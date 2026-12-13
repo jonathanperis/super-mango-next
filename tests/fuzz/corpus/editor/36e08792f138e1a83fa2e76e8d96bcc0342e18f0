@@ -1,7 +1,0 @@
-format_screen_count = 1
-
-[[checkpoints]]
-x = nan
-y = 120.0
-version = 1
-coins = {}

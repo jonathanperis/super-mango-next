@@ -1,0 +1,839 @@
+#!/usr/bin/env bun
+/**
+ * Super Mango Next — Pure-Bun Chrome Metal WebGL2 E2E,
+ * Performance Scorecard, Mobile Responsive & Live Production QA Gate.
+ *
+ * Usage:
+ *   bun run test:e2e                                  # local typecheck + bun test + build + E2E
+ *   bun run test:perf                                 # adds 1080p & Retina 4K GPU profiling
+ *   bun scripts/verify-e2e.mjs --screenshots <dir>    # local E2E + deterministic visual captures
+ *   bun scripts/verify-e2e.mjs --url <https://...> [--screenshots <dir>] [--perf]
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+// Parse CLI args
+const argv = process.argv.slice(2);
+const flagSet = new Set(argv);
+const runPerfExtended = flagSet.has('--perf');
+const skipBuild = flagSet.has('--no-build');
+const skipUnit = flagSet.has('--no-unit');
+const shotIdx = argv.indexOf('--screenshots');
+const SCREENSHOT_DIR = shotIdx >= 0 && argv[shotIdx + 1] ? path.resolve(argv[shotIdx + 1]) : null;
+const urlIdx = argv.indexOf('--url');
+const LIVE_URL_RAW = urlIdx >= 0 && argv[urlIdx + 1] ? argv[urlIdx + 1].trim() : null;
+const LIVE_URL = LIVE_URL_RAW ? (LIVE_URL_RAW.endsWith('/') ? LIVE_URL_RAW : `${LIVE_URL_RAW}/`) : null;
+const portIdx = argv.indexOf('--port');
+const PORT = portIdx >= 0 && argv[portIdx + 1] ? Number(argv[portIdx + 1]) : 4187;
+const CDP_PORT = PORT + 5040;
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+].filter(Boolean);
+const CHROME = CHROME_CANDIDATES.find((p) => fs.existsSync(p));
+if (!CHROME) {
+  console.error('ERROR: Could not find Chrome/Chromium binary. Set CHROME_PATH.');
+  process.exit(1);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForHttp(url, timeoutMs = 20000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return res;
+    } catch {}
+    await sleep(150);
+  }
+  throw new Error(`Timeout waiting for ${url}`);
+}
+
+function dirStats(rootDir) {
+  const byExt = {};
+  let totalBytes = 0;
+  let totalFiles = 0;
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.isFile()) {
+        const sz = fs.statSync(full).size;
+        const ext = (path.extname(ent.name).replace('.', '') || 'other').toLowerCase();
+        if (!byExt[ext]) byExt[ext] = { count: 0, bytes: 0 };
+        byExt[ext].count++;
+        byExt[ext].bytes += sz;
+        totalBytes += sz;
+        totalFiles++;
+      }
+    }
+  }
+  walk(rootDir);
+  return { totalFiles, totalBytes, byExt };
+}
+
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.id = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data.toString());
+      if (msg.id) {
+        const p = this.pending.get(msg.id);
+        if (p) {
+          this.pending.delete(msg.id);
+          if (msg.error) p.reject(new Error(JSON.stringify(msg.error)));
+          else p.resolve(msg.result);
+        }
+      } else if (msg.method) {
+        const arr = this.listeners.get(msg.method) || [];
+        for (const fn of arr) fn(msg.params);
+      }
+    });
+  }
+  send(method, params = {}) {
+    const id = this.id++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  on(method, fn) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(fn);
+  }
+  close() {
+    this.ws.close();
+  }
+}
+
+async function connectCdp(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+  return new CdpClient(ws);
+}
+
+async function evalJson(cdp, expr) {
+  const res = await cdp.send('Runtime.evaluate', {
+    expression: `JSON.stringify(${expr})`,
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  if (res?.exceptionDetails) {
+    throw new Error(`Eval error: ${res.exceptionDetails.text} ${res.exceptionDetails.exception?.description || ''}`);
+  }
+  return res?.result?.value ? JSON.parse(res.result.value) : null;
+}
+
+// Read-only WebGL2 + RAF instrumentation injected before page scripts
+const INSTRUMENT_SCRIPT = `
+(() => {
+  const stats = {
+    bootStart: performance.now(),
+    readyAt: null,
+    firstFrameCpuMs: null,
+    programsCreated: 0, programsDeleted: 0,
+    texturesCreated: 0, texturesDeleted: 0,
+    buffersCreated: 0, buffersDeleted: 0,
+    vaosCreated: 0, vaosDeleted: 0,
+    fbosCreated: 0, fbosDeleted: 0,
+    shaderCompiles: 0,
+    glRef: null,
+    capturing: false,
+    curFrame: null,
+    frames: [],
+  };
+
+  function newBucket() {
+    return {
+      calls: 0, instancedCalls: 0, tris: 0,
+      shadowCalls: 0, shadowTris: 0,
+      sceneAndGtaoCalls: 0, sceneAndGtaoTris: 0,
+      postQuadCalls: 0, programSwitches: 0, fboSwitches: 0,
+      rafStart: 0, rafCpuMs: 0, rafDeltaMs: 0,
+    };
+  }
+  function countTris(mode, count, instances = 1) {
+    if (mode === 4) return Math.floor(count / 3) * instances;
+    if (mode === 5 || mode === 6) return Math.max(0, count - 2) * instances;
+    return 0;
+  }
+
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+    const ctx = origGetContext.call(this, type, attrs);
+    if (ctx && this.id === 'game-canvas' && (type === 'webgl2' || type === 'webgl') && !ctx.__profiled) {
+      ctx.__profiled = true;
+      stats.glRef = ctx;
+      stats.contextAttrs = ctx.getContextAttributes();
+      const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+      stats.unmaskedRenderer = dbg ? ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER);
+
+      let curVpW = 0, curVpH = 0;
+      const origVp = ctx.viewport.bind(ctx);
+      ctx.viewport = function(x, y, w, h) { curVpW = w; curVpH = h; return origVp(x, y, w, h); };
+
+      const wrapCount = (fn, key) => {
+        const orig = ctx[fn]?.bind(ctx);
+        if (!orig) return;
+        ctx[fn] = function(...a) { stats[key]++; return orig(...a); };
+      };
+      wrapCount('createProgram', 'programsCreated');
+      wrapCount('deleteProgram', 'programsDeleted');
+      wrapCount('createTexture', 'texturesCreated');
+      wrapCount('deleteTexture', 'texturesDeleted');
+      wrapCount('createBuffer', 'buffersCreated');
+      wrapCount('deleteBuffer', 'buffersDeleted');
+      wrapCount('createVertexArray', 'vaosCreated');
+      wrapCount('deleteVertexArray', 'vaosDeleted');
+      wrapCount('createFramebuffer', 'fbosCreated');
+      wrapCount('deleteFramebuffer', 'fbosDeleted');
+      wrapCount('compileShader', 'shaderCompiles');
+
+      let lastProg = null;
+      const origUseProg = ctx.useProgram.bind(ctx);
+      ctx.useProgram = function(p) {
+        if (stats.capturing && stats.curFrame && p !== lastProg) {
+          stats.curFrame.programSwitches++;
+          lastProg = p;
+        }
+        return origUseProg(p);
+      };
+      const origBindFbo = ctx.bindFramebuffer.bind(ctx);
+      ctx.bindFramebuffer = function(t, fb) {
+        if (stats.capturing && stats.curFrame) stats.curFrame.fboSwitches++;
+        return origBindFbo(t, fb);
+      };
+
+      function rec(mode, count, instances, isInst) {
+        if (!stats.capturing || !stats.curFrame) return;
+        const f = stats.curFrame;
+        const t = countTris(mode, count, instances);
+        f.calls++;
+        if (isInst) f.instancedCalls++;
+        f.tris += t;
+        if (curVpW === curVpH && (curVpW === 1024 || curVpW === 2048 || curVpW === 4096)) {
+          f.shadowCalls++;
+          f.shadowTris += t;
+        } else if (t <= 2 && !isInst) {
+          f.postQuadCalls++;
+        } else {
+          f.sceneAndGtaoCalls++;
+          f.sceneAndGtaoTris += t;
+        }
+      }
+
+      const origDE = ctx.drawElements.bind(ctx);
+      ctx.drawElements = function(m, c, ty, o) { rec(m, c, 1, false); return origDE(m, c, ty, o); };
+      const origDA = ctx.drawArrays.bind(ctx);
+      ctx.drawArrays = function(m, first, c) { rec(m, c, 1, false); return origDA(m, first, c); };
+      if (ctx.drawElementsInstanced) {
+        const origDEI = ctx.drawElementsInstanced.bind(ctx);
+        ctx.drawElementsInstanced = function(m, c, ty, o, inst) { rec(m, c, inst, true); return origDEI(m, c, ty, o, inst); };
+      }
+      if (ctx.drawArraysInstanced) {
+        const origDAI = ctx.drawArraysInstanced.bind(ctx);
+        ctx.drawArraysInstanced = function(m, first, c, inst) { rec(m, first, c, inst); return origDAI(m, first, c, inst); };
+      }
+    }
+    return ctx;
+  };
+
+  let lastRaf = 0;
+  const origRaf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = function(cb) {
+    return origRaf((ts) => {
+      const t0 = performance.now();
+      if (window.__SANDBOX_READY__ && stats.readyAt === null) {
+        stats.readyAt = t0 - stats.bootStart;
+      }
+      if (stats.capturing) {
+        const b = newBucket();
+        b.rafStart = t0;
+        b.rafDeltaMs = lastRaf > 0 ? (t0 - lastRaf) : 0;
+        lastRaf = t0;
+        stats.curFrame = b;
+        cb(ts);
+        b.rafCpuMs = performance.now() - t0;
+        stats.frames.push(b);
+        stats.curFrame = null;
+      } else {
+        lastRaf = t0;
+        cb(ts);
+        const dt = performance.now() - t0;
+        if (window.__SANDBOX_READY__ && stats.firstFrameCpuMs === null) {
+          stats.firstFrameCpuMs = +dt.toFixed(2);
+        }
+      }
+    });
+  };
+
+  window.__E2E_PERF__ = {
+    stats,
+    start() { stats.frames = []; lastRaf = 0; stats.capturing = true; },
+    stop() {
+      stats.capturing = false;
+      const frames = stats.frames.filter((f) => f.calls > 0);
+      const deltas = frames.slice(1).map((f) => f.rafDeltaMs).filter((d) => d > 0).sort((a, b) => a - b);
+      const cpus = frames.map((f) => f.rafCpuMs).sort((a, b) => a - b);
+      const pct = (a, p) => a.length ? a[Math.min(a.length - 1, Math.floor(a.length * p))] : 0;
+      const mean = (a) => a.length ? a.reduce((s, v) => s + v, 0) / a.length : 0;
+      const mid = frames[Math.floor(frames.length / 2)] || {};
+      const apiStats = window.__SANDBOX_API__?.getStats?.() || null;
+      return {
+        frameCount: frames.length,
+        medianMs: +pct(deltas, 0.5).toFixed(2),
+        meanMs: +mean(deltas).toFixed(2),
+        p95Ms: +pct(deltas, 0.95).toFixed(2),
+        fpsMedian: deltas.length ? +(1000 / pct(deltas, 0.5)).toFixed(1) : 0,
+        fpsMean: deltas.length ? +(1000 / mean(deltas)).toFixed(1) : 0,
+        cpuMedianMs: +pct(cpus, 0.5).toFixed(2),
+        cpuMaxMs: +(cpus[cpus.length - 1] || 0).toFixed(2),
+        firstFrameCpuMs: stats.firstFrameCpuMs,
+        perFrameDraw: {
+          totalCalls: mid.calls || 0,
+          instancedCalls: mid.instancedCalls || 0,
+          nonInstancedCalls: (mid.calls || 0) - (mid.instancedCalls || 0),
+          shadowCalls: mid.shadowCalls || 0,
+          sceneAndGtaoCalls: mid.sceneAndGtaoCalls || 0,
+          postQuadCalls: mid.postQuadCalls || 0,
+          totalTris: mid.tris || 0,
+          shadowTris: mid.shadowTris || 0,
+          sceneAndGtaoTris: mid.sceneAndGtaoTris || 0,
+          programSwitches: mid.programSwitches || 0,
+          fboSwitches: mid.fboSwitches || 0,
+        },
+        rendererInfo: apiStats?.renderInfo || null,
+        memoryInfo: apiStats?.memoryInfo || null,
+        quality: apiStats?.quality || null,
+        gpuResources: {
+          programs: stats.programsCreated - stats.programsDeleted,
+          textures: stats.texturesCreated - stats.texturesDeleted,
+          buffers: stats.buffersCreated - stats.buffersDeleted,
+          vaos: stats.vaosCreated - stats.vaosDeleted,
+          fbos: stats.fbosCreated - stats.fbosDeleted,
+        },
+        canvas: {
+          w: stats.glRef?.canvas?.width || 0,
+          h: stats.glRef?.canvas?.height || 0,
+          dpr: window.devicePixelRatio,
+        },
+        contextAttrs: stats.contextAttrs,
+        unmaskedRenderer: stats.unmaskedRenderer,
+        webgpuSupported: Boolean(window.__WEBGPU_SUPPORTED__),
+        webgpuInfo: window.__WEBGPU_INFO__ || null,
+      };
+    },
+  };
+})();
+`;
+
+function assertCheck(failures, cond, msg) {
+  if (!cond) failures.push(msg);
+}
+
+const failures = [];
+let buildMs = 0;
+let distInfo = null;
+
+// 1. Local pre-flight checks (skipped in --url live production mode)
+if (!LIVE_URL) {
+  if (!skipUnit) {
+    console.log('[Gate 1a] Running bun run typecheck...');
+    const tcRes = spawnSync('bun', ['run', 'typecheck'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    if (tcRes.status !== 0) {
+      console.error(tcRes.stdout, tcRes.stderr);
+      failures.push(`bun run typecheck exited with code ${tcRes.status}`);
+    } else {
+      console.log('  bun run typecheck: PASS');
+    }
+
+    console.log('[Gate 1b] Running bun test...');
+    const tRes = spawnSync('bun', ['test'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    if (tRes.status !== 0) {
+      console.error(tRes.stdout, tRes.stderr);
+      failures.push(`bun test exited with code ${tRes.status}`);
+    } else {
+      console.log('  bun test: PASS');
+    }
+  }
+
+  if (!skipBuild) {
+    console.log('[Gate 1c] Running bun run build...');
+    const bt0 = Date.now();
+    const bRes = spawnSync('bun', ['run', 'build'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    buildMs = Date.now() - bt0;
+    if (bRes.status !== 0) {
+      console.error(bRes.stdout, bRes.stderr);
+      failures.push(`bun run build exited with code ${bRes.status}`);
+    } else {
+      console.log(`  bun run build: PASS (${buildMs}ms)`);
+    }
+  }
+
+  distInfo = dirStats(path.join(REPO_ROOT, 'dist'));
+  console.log(
+    `  dist/ footprint: ${(distInfo.totalBytes / 1048576).toFixed(2)} MB (${distInfo.totalFiles} files)`
+  );
+
+  if (failures.length > 0) {
+    console.error('PRE-FLIGHT FAILURES:\n - ' + failures.join('\n - '));
+    process.exit(1);
+  }
+} else {
+  console.log(`[Live Mode] Validating deployed URL: ${LIVE_URL}`);
+}
+
+const BASE_URL = LIVE_URL || `http://127.0.0.1:${PORT}/`;
+
+// 2. Launch local Vite preview (unless --url) + Headless Chrome Metal WebGL2
+const vite = LIVE_URL
+  ? null
+  : spawn('bunx', ['vite', 'preview', '--port', String(PORT), '--strictPort', '--host', '127.0.0.1'], {
+      cwd: REPO_ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+const chromeProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'mango-e2e-chrome-'));
+const chrome = spawn(CHROME, [
+  '--headless=new',
+  `--remote-debugging-port=${CDP_PORT}`,
+  `--user-data-dir=${chromeProfile}`,
+  '--window-size=1280,720',
+  '--use-gl=angle',
+  '--use-angle=metal',
+  '--enable-webgl',
+  '--ignore-gpu-blocklist',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-background-timer-throttling',
+  '--enable-precise-memory-info',
+  'about:blank',
+], { stdio: ['ignore', 'pipe', 'pipe'] });
+
+async function waitReady(cdp, timeoutMs = 30000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const ok = await evalJson(cdp, 'Boolean(window.__SANDBOX_READY__)');
+    if (ok) return Date.now() - t0;
+    await sleep(60);
+  }
+  return -1;
+}
+
+const report = {
+  targetUrl: BASE_URL,
+  liveMode: Boolean(LIVE_URL),
+  buildMs,
+  distMB: distInfo ? +(distInfo.totalBytes / 1048576).toFixed(2) : null,
+  distFiles: distInfo ? distInfo.totalFiles : null,
+  distByExtKB: distInfo
+    ? Object.fromEntries(
+        Object.entries(distInfo.byExt).map(([k, v]) => [k, { count: v.count, kb: +(v.bytes / 1024).toFixed(1) }])
+      )
+    : null,
+  e2e: {},
+  perf: {},
+  mobile: {},
+  shots: {},
+  failures: [],
+};
+
+try {
+  await waitForHttp(BASE_URL, 25000);
+  const targets = await (await waitForHttp(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+  const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+  const cdp = await connectCdp(pageTarget.webSocketDebuggerUrl);
+
+  await cdp.send('Page.enable');
+  await cdp.send('Runtime.enable');
+  await cdp.send('Log.enable');
+  await cdp.send('Network.enable');
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: INSTRUMENT_SCRIPT });
+
+  let errors = [];
+  let autoplayWarnings = [];
+  let webglWarnings = [];
+  let badHttp = [];
+  let reqMap = new Map();
+
+  function resetTrackers() {
+    errors = [];
+    autoplayWarnings = [];
+    webglWarnings = [];
+    badHttp = [];
+    reqMap = new Map();
+  }
+
+  cdp.on('Runtime.consoleAPICalled', (p) => {
+    const txt = (p.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+    if (p.type === 'error') errors.push(`console.error: ${txt}`);
+    else if (p.type === 'warning') {
+      if (/AudioContext was not allowed to start/i.test(txt)) autoplayWarnings.push(txt);
+      else if (/webgl|gl_|shader|framebuffer|feedback/i.test(txt)) webglWarnings.push(txt);
+    }
+  });
+  cdp.on('Runtime.exceptionThrown', (p) => {
+    errors.push(`exception: ${p.exceptionDetails?.text || ''} ${p.exceptionDetails?.exception?.description || ''}`);
+  });
+  cdp.on('Log.entryAdded', (p) => {
+    const txt = p.entry?.text || '';
+    if (p.entry?.level === 'error') errors.push(`log.error: ${txt}`);
+    else if (p.entry?.level === 'warning') {
+      if (/AudioContext was not allowed to start/i.test(txt)) autoplayWarnings.push(txt);
+      else if (/webgl|gl_|shader|framebuffer|feedback/i.test(txt)) webglWarnings.push(txt);
+    }
+  });
+  cdp.on('Network.responseReceived', (p) => {
+    reqMap.set(p.requestId, {
+      url: p.response.url,
+      status: p.response.status,
+      contentLength: Number(p.response.headers?.['content-length'] || p.response.headers?.['Content-Length'] || 0) || 0,
+      encoded: 0,
+    });
+    if (p.response.status >= 400) badHttp.push(`${p.response.status} ${p.response.url}`);
+  });
+  cdp.on('Network.loadingFinished', (p) => {
+    const r = reqMap.get(p.requestId);
+    if (r) r.encoded = p.encodedDataLength || 0;
+  });
+  cdp.on('Network.loadingFailed', (p) => {
+    if (!p.canceled) badHttp.push(`loadFailed: ${p.errorText}`);
+  });
+
+  // =========================================================================
+  // GATE 2: Cold Boot, Network Payload, Autoplay Hygiene & Live E2E Gameplay
+  // =========================================================================
+  console.log('[Gate 2] Cold boot, payload audit, autoplay hygiene & live gameplay E2E...');
+  resetTrackers();
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 720, deviceScaleFactor: 1, mobile: false,
+  });
+  await cdp.send('Page.navigate', { url: BASE_URL });
+  const bootMs = await waitReady(cdp);
+  await sleep(600);
+
+  const bootAutoplayWarnings = autoplayWarnings.length;
+  const splashHidden = await evalJson(
+    cdp,
+    `(() => { const el = document.getElementById('loading-screen'); return !el || el.classList.contains('hidden') || getComputedStyle(el).opacity === '0'; })()`
+  );
+
+  // Measure steady-state 1280x720 @ 1x BEFORE touching menus
+  await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
+  await sleep(1800);
+  const perf720 = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
+  report.perf['1280x720_1x'] = perf720;
+
+  // Live gesture + movement + jump -> triggers audio decode & gameplay physics
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
+  await sleep(450);
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space' });
+  await sleep(350);
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space' });
+  await sleep(350);
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight' });
+  // Wait for all 38 audio cues to finish fetching (especially on remote CDN)
+  await sleep(LIVE_URL ? 2200 : 900);
+
+  // Tally network payload after gesture (includes audio files)
+  const netByExt = {};
+  let totalNetBytes = 0;
+  let audioOk = 0;
+  let glbOk = 0;
+  const seenUrls = new Map();
+  for (const r of reqMap.values()) {
+    if (!seenUrls.has(r.url) || r.encoded > seenUrls.get(r.url).encoded) seenUrls.set(r.url, r);
+  }
+  for (const r of seenUrls.values()) {
+    const pn = new URL(r.url).pathname;
+    const ext = pn.endsWith('/') ? 'html' : (path.extname(pn).replace('.', '').toLowerCase() || 'other');
+    const bytes = r.encoded > 0 ? r.encoded : r.contentLength;
+    if (!netByExt[ext]) netByExt[ext] = { count: 0, bytes: 0 };
+    netByExt[ext].count++;
+    netByExt[ext].bytes += bytes;
+    totalNetBytes += bytes;
+    if ((r.status === 200 || r.status === 304) && /\.(ogg|mp3|wav)$/i.test(pn)) audioOk++;
+    if ((r.status === 200 || r.status === 304) && /\.glb$/i.test(pn)) glbOk++;
+  }
+
+  // Test Pause (Escape) -> Settings (golden_hour) -> Resume
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  await sleep(220);
+  const pauseCheck = await evalJson(
+    cdp,
+    `({ paused: window.__SANDBOX_API__.getStats().paused, drawerVisible: !document.querySelector('.drawer-backdrop')?.classList.contains('hidden'), hasStagesTab: Boolean(document.querySelector('.drawer-tab[data-tab="stages"]')) })`
+  );
+
+  // Switch to Settings tab & change lighting mood to golden_hour via DOM
+  const settingsMoodCheck = await evalJson(
+    cdp,
+    `(() => {
+      document.querySelector('.drawer-tab[data-tab="settings"]')?.click();
+      const sel = document.querySelector('select[data-setting="lightingPreset"]');
+      const opts = sel ? [...sel.options].map(o => o.value) : [];
+      if (sel) { sel.value = 'golden_hour'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+      return { preset: window.__SANDBOX_API__.getStats().lightingPreset, options: opts };
+    })()`
+  );
+  await sleep(200);
+  await evalJson(cdp, `window.__SANDBOX_API__.closeDrawer()`);
+  await sleep(200);
+  const resumedCheck = await evalJson(cdp, `({ paused: window.__SANDBOX_API__.getStats().paused })`);
+
+  report.e2e = {
+    bootMs,
+    splashHidden,
+    bootAutoplayWarnings,
+    totalRequests: seenUrls.size,
+    totalNetMB: +(totalNetBytes / 1048576).toFixed(2),
+    netByExtKB: Object.fromEntries(
+      Object.entries(netByExt).map(([k, v]) => [k, { count: v.count, kb: +(v.bytes / 1024).toFixed(1) }])
+    ),
+    glbFilesLoaded200: glbOk,
+    audioFilesLoaded200: audioOk,
+    pauseCheck,
+    settingsMoodCheck,
+    resumedCheck,
+    errors: [...errors],
+    webglWarnings: [...webglWarnings],
+    badHttp: [...badHttp],
+  };
+
+  assertCheck(failures, bootMs > 0, 'Live boot timed out waiting for __SANDBOX_READY__');
+  assertCheck(failures, splashHidden, 'Loading splash did not hide after boot');
+  assertCheck(failures, bootAutoplayWarnings === 0, `Got ${bootAutoplayWarnings} Chrome AudioContext autoplay warnings on boot`);
+  assertCheck(failures, errors.length === 0, `Live E2E console/JS errors: ${errors.join(' | ')}`);
+  assertCheck(failures, webglWarnings.length === 0, `Live E2E WebGL warnings: ${webglWarnings.join(' | ')}`);
+  assertCheck(failures, badHttp.length === 0, `Live E2E HTTP errors: ${badHttp.join(' | ')}`);
+  assertCheck(failures, audioOk >= 38, `Expected >= 38 audio cues 200 OK, got ${audioOk}`);
+  assertCheck(failures, glbOk >= 40, `Expected >= 40 GLB models 200 OK, got ${glbOk}`);
+  assertCheck(failures, pauseCheck?.paused && pauseCheck?.drawerVisible, 'Pause drawer did not open on Escape');
+  assertCheck(failures, !pauseCheck?.hasStagesTab, 'Unexpected multi-stage Stages tab still present in drawer');
+  assertCheck(failures, settingsMoodCheck?.preset === 'golden_hour', `Lighting preset switch failed: ${JSON.stringify(settingsMoodCheck)}`);
+  assertCheck(failures, !settingsMoodCheck?.options?.includes('volcanic'), 'Unexpected volcanic option still present in lighting preset dropdown');
+  assertCheck(failures, resumedCheck?.paused === false, 'Drawer did not resume game');
+  assertCheck(failures, perf720.perFrameDraw.totalCalls < 650, `Draw calls too high: ${perf720.perFrameDraw.totalCalls} (budget < 650)`);
+  assertCheck(failures, perf720.contextAttrs?.antialias === false, `Backbuffer antialias should be false (got ${perf720.contextAttrs?.antialias})`);
+  assertCheck(failures, perf720.contextAttrs?.powerPreference === 'high-performance', `WebGL powerPreference should be high-performance (got ${perf720.contextAttrs?.powerPreference})`);
+
+  // =========================================================================
+  // GATE 3: Extended Multi-Resolution Perf Profiling (--perf)
+  // =========================================================================
+  if (runPerfExtended) {
+    console.log('[Gate 3] Extended 1920x1080 @ 1x and @ 2x Retina profiling...');
+    resetTrackers();
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false,
+    });
+    await cdp.send('Page.navigate', { url: BASE_URL });
+    await waitReady(cdp);
+    await sleep(600);
+    await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
+    await sleep(1800);
+    report.perf['1920x1080_1x'] = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
+
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1920, height: 1080, deviceScaleFactor: 2, mobile: false,
+    });
+    await cdp.send('Page.navigate', { url: BASE_URL });
+    await waitReady(cdp);
+    await sleep(600);
+    await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
+    await sleep(1800);
+    report.perf['1920x1080_2x'] = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
+    assertCheck(failures, errors.length === 0, `1080p perf errors: ${errors.join(' | ')}`);
+  }
+
+  // =========================================================================
+  // GATE 4: Mobile Portrait (390x844 @ 2x) HUD Overflow & Touch Controls
+  // =========================================================================
+  console.log('[Gate 4] Mobile portrait 390x844 responsive & HUD overflow check...');
+  resetTrackers();
+  await cdp.send('Runtime.evaluate', { expression: 'try { localStorage.clear(); } catch {}' });
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 2, mobile: true,
+  });
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await cdp.send('Page.navigate', { url: BASE_URL });
+  await waitReady(cdp);
+  await sleep(600);
+
+  const mobileCheck = await evalJson(
+    cdp,
+    `(() => {
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const pills = [...document.querySelectorAll('.hud-pill')].map((el) => {
+        const b = el.getBoundingClientRect();
+        return { text: el.textContent.trim().replace(/\\s+/g, ' '), x: +b.x.toFixed(1), y: +b.y.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1), right: +b.right.toFixed(1), bottom: +b.bottom.toFixed(1) };
+      });
+      const maxRightOverflow = pills.reduce((m, p) => Math.max(m, Math.max(0, +(p.right - vw).toFixed(1))), 0);
+      const pillsOverlap = pills.length >= 2 && pills[0].right > pills[1].x && pills[0].y < pills[1].bottom && pills[1].y < pills[0].bottom;
+      const titleBadge = document.querySelector('.title-badge')?.getBoundingClientRect();
+      const touchEl = document.querySelector('.touch-controls');
+      const touchVisible = touchEl ? getComputedStyle(touchEl).display !== 'none' : false;
+      return {
+        vw, vh, scrollW: document.documentElement.scrollWidth,
+        pills, maxRightOverflow, pillsOverlap,
+        titleOverflow: titleBadge ? (titleBadge.left < 0 || titleBadge.right > vw) : false,
+        touchVisible,
+        canvasW: document.getElementById('game-canvas')?.width || 0,
+        canvasH: document.getElementById('game-canvas')?.height || 0,
+      };
+    })()`
+  );
+  report.mobile = mobileCheck;
+  assertCheck(failures, mobileCheck.maxRightOverflow === 0, `Mobile 390x844 HUD pill right overflow: +${mobileCheck.maxRightOverflow}px`);
+  assertCheck(failures, !mobileCheck.pillsOverlap, `Mobile 390x844 HUD pills overlap: ${JSON.stringify(mobileCheck.pills)}`);
+  assertCheck(failures, !mobileCheck.titleOverflow, `Mobile 390x844 title badge overflows viewport`);
+  assertCheck(failures, mobileCheck.touchVisible, 'Mobile 390x844 touch controls not visible');
+  assertCheck(failures, errors.length === 0, `Mobile errors: ${errors.join(' | ')}`);
+  assertCheck(failures, badHttp.length === 0, `Mobile badHttp: ${badHttp.join(' | ')}`);
+
+  if (SCREENSHOT_DIR) {
+    fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    const outPath = path.join(SCREENSHOT_DIR, 'three_mobile_portrait.png');
+    fs.writeFileSync(outPath, Buffer.from(data, 'base64'));
+    report.shots.mobile_portrait = outPath;
+  }
+
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+
+  // =========================================================================
+  // GATE 5: Deterministic Visual QA Captures (when --screenshots <dir> set)
+  // =========================================================================
+  if (SCREENSHOT_DIR) {
+    console.log('[Gate 5] Capturing deterministic visual QA shots + 2x2 anim strip...');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280, height: 720, deviceScaleFactor: 1, mobile: false,
+    });
+    const scratchDir = path.join(SCREENSHOT_DIR, 'scratch');
+    fs.mkdirSync(scratchDir, { recursive: true });
+
+    const SHOTS = [
+      { query: 'concept',        file: 'three_concept_hero.png' },
+      { query: 'start',          file: 'three_sandbox_start.png' },
+      { query: 'bridge',         file: 'three_sandbox_bridge.png' },
+      { query: 'mood_golden',    file: 'three_mood_golden.png' },
+      { query: 'anim_frame&f=0', file: 'scratch/mega_anim_f0.png' },
+      { query: 'anim_frame&f=1', file: 'scratch/mega_anim_f1.png' },
+      { query: 'anim_frame&f=2', file: 'scratch/mega_anim_f2.png' },
+      { query: 'anim_frame&f=3', file: 'scratch/mega_anim_f3.png' },
+    ];
+
+    for (const shot of SHOTS) {
+      resetTrackers();
+      await cdp.send('Page.navigate', { url: `${BASE_URL}?shot=${shot.query}` });
+      const ms = await waitReady(cdp);
+      await sleep(180);
+      const info = await evalJson(cdp, 'window.__SANDBOX_INFO__ || null');
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      const outPath = path.join(SCREENSHOT_DIR, shot.file);
+      fs.writeFileSync(outPath, Buffer.from(data, 'base64'));
+      report.shots[shot.query] = {
+        path: outPath,
+        readyMs: ms,
+        errors: errors.length,
+        autoplayWarnings: autoplayWarnings.length,
+        webglWarnings: webglWarnings.length,
+        badHttp: badHttp.length,
+        mixers: info?.entities?.mixers ?? null,
+        mangoActiveClip: info?.mangoActiveClip ?? null,
+      };
+      assertCheck(failures, ms > 0, `[shot=${shot.query}] timed out`);
+      assertCheck(failures, errors.length === 0, `[shot=${shot.query}] errors: ${errors.join(' | ')}`);
+      assertCheck(failures, autoplayWarnings.length === 0, `[shot=${shot.query}] autoplay warnings: ${autoplayWarnings.length}`);
+      assertCheck(failures, webglWarnings.length === 0, `[shot=${shot.query}] webgl warnings: ${webglWarnings.join(' | ')}`);
+      assertCheck(failures, badHttp.length === 0, `[shot=${shot.query}] badHttp: ${badHttp.join(' | ')}`);
+    }
+
+    const pyScript = `
+from PIL import Image, ImageDraw, ImageChops
+import math, os, sys
+out_dir = sys.argv[1]
+def img_rms(a, b):
+    diff = ImageChops.difference(a, b)
+    h = diff.histogram()
+    sq = sum((idx % 256) ** 2 * cnt for idx, cnt in enumerate(h))
+    return round(math.sqrt(sq / (a.width * a.height * 3)), 2)
+
+frames = [Image.open(os.path.join(out_dir, "scratch", f"mega_anim_f{i}.png")).convert("RGB") for i in range(4)]
+rms = [img_rms(frames[i], frames[i+1]) for i in range(3)]
+
+bridge_img = Image.open(os.path.join(out_dir, "three_sandbox_bridge.png")).convert("RGB")
+golden_img = Image.open(os.path.join(out_dir, "three_mood_golden.png")).convert("RGB")
+mood_rms = img_rms(bridge_img, golden_img)
+
+cw, ch, hdr, pad = 960, 540, 28, 8
+cell_h = ch + hdr
+sheet = Image.new("RGB", (cw * 2 + pad * 3, cell_h * 2 + pad * 3), (18, 24, 34))
+draw = ImageDraw.Draw(sheet)
+labels = [
+    "F0: Mango sprint + instanced puffs + reactive bridge dip + bouncepad ring",
+    "F1: Elastic takeoff clear of rail + Draco saw + cracking bridge planks",
+    "F2: 4-finger soar + 4-pt star glints + flapping birds + rattling planks",
+    "F3: Last Star 360 starburst & confetti + vertical plank tumble + spider",
+]
+coords = [(pad, pad), (pad*2+cw, pad), (pad, pad*2+cell_h), (pad*2+cw, pad*2+cell_h)]
+for img, (x, y), label in zip(frames, coords, labels):
+    draw.rectangle([x, y, x + cw, y + hdr], fill=(28, 38, 54))
+    draw.text((x + 12, y + 8), label, fill=(255, 246, 214))
+    sheet.paste(img.resize((cw, ch), Image.Resampling.LANCZOS), (x, y + hdr))
+out_path = os.path.join(out_dir, "three_mega_anim_strip.png")
+sheet.save(out_path, optimize=True)
+print(f"RMS={rms} MOOD_RMS={mood_rms}")
+`;
+    const pyRes = spawnSync('python3', ['-c', pyScript, SCREENSHOT_DIR], { encoding: 'utf8' });
+    if (pyRes.status === 0) {
+      report.shots.anim_strip_path = path.join(SCREENSHOT_DIR, 'three_mega_anim_strip.png');
+      report.shots.anim_strip_rms = pyRes.stdout.trim();
+      const moodMatch = pyRes.stdout.match(/MOOD_RMS=([0-9.]+)/);
+      const moodRms = moodMatch ? Number(moodMatch[1]) : 0;
+      report.shots.bridgeVsGoldenRms = moodRms;
+      assertCheck(failures, moodRms > 6.0, `three_sandbox_bridge.png and three_mood_golden.png are visually identical (RMS=${moodRms})`);
+    } else {
+      failures.push(`Pillow contact-sheet composite failed: ${pyRes.stderr}`);
+    }
+  }
+
+  cdp.close();
+} finally {
+  chrome.kill('SIGTERM');
+  if (vite) vite.kill('SIGTERM');
+  await sleep(250);
+  chrome.kill('SIGKILL');
+  if (vite) vite.kill('SIGKILL');
+  fs.rmSync(chromeProfile, { recursive: true, force: true });
+}
+
+report.failures = failures;
+console.log('\n=== VERIFY SANDBOX E2E REPORT ===');
+console.log(JSON.stringify(report, null, 2));
+
+if (failures.length > 0) {
+  console.error('\nFAILED GATES:\n - ' + failures.join('\n - '));
+  process.exit(1);
+}
+console.log('\nALL E2E, PERF, MOBILE & VISUAL GATES PASSED!');
+process.exit(0);

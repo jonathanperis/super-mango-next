@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://jonathanperis.dev/super-mango-editor/sitemap-index.xml

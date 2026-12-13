@@ -1,0 +1,679 @@
+"""
+Alpine diorama scenery & living setpiece GLB builders:
+  - mountain_alpine.glb & mountain_alpine_b.glb (asymmetric craggy variant!)
+  - pine_tree.glb (5 -> 2 materials via COLOR_0 tier tinting, -60% tris & draw calls!)
+  - cloud_puff.glb (lean 9-lobe cumulus)
+  - waterwheel.glb (NEW — rustic timber & iron wheel with baked `Spin` clip!)
+  - butterfly.glb (NEW — rigged pastel toy butterfly with baked `Flutter` clip!)
+  - lilypad.glb (NEW — floating clay lilypad with mini coral-pink lotus bud!)
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Dict, List, Sequence, Tuple
+
+import bmesh
+import bpy
+from mathutils import Euler, Matrix, Vector
+
+from .common import (
+    add_ellipsoid,
+    add_lathe_profile,
+    add_tube_along_points,
+    apply_modifiers,
+    b2g,
+    bake_vertex_ao,
+    ensure_uv_box,
+    export_glb,
+    g2b,
+    join_objects,
+    lerp,
+    lerp_rgb,
+    link_mesh,
+    make_material,
+    push_object_nla_clip,
+    reset_scene,
+    set_smooth,
+    smoothstep,
+)
+
+
+# ---------------------------------------------------------------------------
+# 1. Crisp Low-Poly Faceted Alpine Mountains (mountain_alpine & mountain_alpine_b)
+# ---------------------------------------------------------------------------
+
+def _build_mountain_peak_bm(
+    bm: bmesh.types.BMesh,
+    center_xz: Tuple[float, float],
+    height: float,
+    r_scale: float,
+    n_ridges: int,
+    ridge_r_var: Sequence[float],
+    buttress_angles: Sequence[Tuple[float, float]],
+    seed: float,
+    has_snow: bool = True,
+    summit_lean: Tuple[float, float] = (0.03, -0.02),
+) -> None:
+    cx, cz = center_xz
+    n_cols = n_ridges * 2
+
+    snow_t = []
+    for i in range(n_cols):
+        is_ridge = (i % 2 == 0)
+        ang = 2.0 * math.pi * i / n_cols
+        jag = 0.020 * math.sin(ang * 3.0 + seed) + 0.012 * math.cos(ang * 5.0 - seed * 0.6)
+        base_st = 0.760 if is_ridge else 0.818
+        snow_t.append(max(0.73, min(0.845, base_st + jag)))
+
+    def col_ang(i: int, t: float) -> float:
+        base_a = 2.0 * math.pi * i / n_cols
+        jitter = 0.055 * math.sin(i * 2.3 + seed * 0.8)
+        twist = 0.11 * t * math.sin(i * 1.1 + seed)
+        return base_a + jitter + twist
+
+    def slope_radius(i: int, t: float) -> float:
+        ang = col_ang(i, t)
+        r_core = 0.98 * r_scale * ((1.0 - t) ** 0.75)
+        r_var = lerp(1.0, ridge_r_var[i % len(ridge_r_var)], 1.0 - 0.24 * (t ** 1.4))
+        butt = 0.0
+        if t < 0.62:
+            bt = (1.0 - t / 0.62) ** 1.35
+            for ba, bamp in buttress_angles:
+                da = math.atan2(math.sin(ang - ba), math.cos(ang - ba))
+                butt += bamp * r_scale * math.exp(-((da / 0.56) ** 2)) * bt
+        return r_core * r_var + butt * (0.88 if i % 2 == 0 else 0.70)
+
+    def make_ring(t_list: Sequence[float], radial_boost: float = 0.0, y_boost: float = 0.0) -> List[bmesh.types.BMVert]:
+        ring = []
+        for i in range(n_cols):
+            t = t_list[i]
+            ang = col_ang(i, t)
+            rr = max(0.015, slope_radius(i, t) + radial_boost)
+            ox = cx + summit_lean[0] * t
+            oz = cz + summit_lean[1] * t
+            ring.append(bm.verts.new(g2b(ox + rr * math.cos(ang), (t + y_boost) * height, oz + rr * math.sin(ang))))
+        return ring
+
+    if has_snow:
+        rock_fracs = [0.0, 0.30, 0.62, 1.0]
+        rock_rings = [make_ring([f * st for st in snow_t]) for f in rock_fracs]
+    else:
+        rock_rings = [make_ring([f] * n_cols) for f in (0.0, 0.35, 0.68, 0.90)]
+
+    for j in range(len(rock_rings) - 1):
+        r0, r1 = rock_rings[j], rock_rings[j + 1]
+        for i in range(n_cols):
+            ni = (i + 1) % n_cols
+            if (i + j) % 2 == 0:
+                f1 = bm.faces.new((r0[i], r1[i], r1[ni]))
+                f2 = bm.faces.new((r0[i], r1[ni], r0[ni]))
+            else:
+                f1 = bm.faces.new((r0[i], r1[i], r0[ni]))
+                f2 = bm.faces.new((r1[i], r1[ni], r0[ni]))
+            f1.material_index = 0; f1.smooth = False
+            f2.material_index = 0; f2.smooth = False
+
+    bc = bm.verts.new(g2b(cx, 0.0, cz))
+    for i in range(n_cols):
+        ni = (i + 1) % n_cols
+        f = bm.faces.new((bc, rock_rings[0][i], rock_rings[0][ni]))
+        f.material_index = 0
+        f.smooth = False
+
+    if not has_snow:
+        apex_v = bm.verts.new(g2b(cx + summit_lean[0], height, cz + summit_lean[1]))
+        for i in range(n_cols):
+            ni = (i + 1) % n_cols
+            f = bm.faces.new((apex_v, rock_rings[-1][ni], rock_rings[-1][i]))
+            f.material_index = 0
+            f.smooth = False
+        return
+
+    snow_lip_ring = make_ring(snow_t, radial_boost=0.015 * r_scale, y_boost=0.008)
+    snow_mid_ring = make_ring([lerp(st, 1.0, 0.48) for st in snow_t], radial_boost=0.012 * r_scale, y_boost=0.004)
+    snow_top_ring = make_ring([lerp(st, 1.0, 0.84) for st in snow_t], radial_boost=0.006 * r_scale, y_boost=0.000)
+
+    for i in range(n_cols):
+        ni = (i + 1) % n_cols
+        f1 = bm.faces.new((rock_rings[-1][i], snow_lip_ring[i], snow_lip_ring[ni]))
+        f2 = bm.faces.new((rock_rings[-1][i], snow_lip_ring[ni], rock_rings[-1][ni]))
+        f1.material_index = 1; f1.smooth = False
+        f2.material_index = 1; f2.smooth = False
+
+    snow_rings = [snow_lip_ring, snow_mid_ring, snow_top_ring]
+    for j in range(len(snow_rings) - 1):
+        r0, r1 = snow_rings[j], snow_rings[j + 1]
+        for i in range(n_cols):
+            ni = (i + 1) % n_cols
+            if (i + j) % 2 == 0:
+                f1 = bm.faces.new((r0[i], r1[i], r1[ni]))
+                f2 = bm.faces.new((r0[i], r1[ni], r0[ni]))
+            else:
+                f1 = bm.faces.new((r0[i], r1[i], r0[ni]))
+                f2 = bm.faces.new((r1[i], r1[ni], r0[ni]))
+            f1.material_index = 1; f1.smooth = False
+            f2.material_index = 1; f2.smooth = False
+
+    apex_v = bm.verts.new(g2b(cx + summit_lean[0], height, cz + summit_lean[1]))
+    for i in range(n_cols):
+        ni = (i + 1) % n_cols
+        f = bm.faces.new((apex_v, snow_top_ring[ni], snow_top_ring[i]))
+        f.material_index = 1
+        f.smooth = False
+
+
+def _finalize_mountain(bm: bmesh.types.BMesh, name: str, filename: str, target_r: float = 1.12) -> Dict[str, object]:
+    mat_rock = make_material("AlpineSlateClay", "#5C7C9C", roughness=0.84, metallic=0.0)
+    mat_snow = make_material("AlpineSnowCap", "#E2EDF8", roughness=0.72, metallic=0.0)
+
+    bm.normal_update()
+    ys = [b2g(v.co)[1] for v in bm.verts]
+    y_min, y_max = min(ys), max(ys)
+    max_r = max(math.hypot(b2g(v.co)[0], b2g(v.co)[2]) for v in bm.verts)
+    sy = 1.0 / max(y_max - y_min, 1e-6)
+    sr = target_r / max(max_r, 1e-6)
+    for v in bm.verts:
+        x, y, z = b2g(v.co)
+        v.co = g2b(x * sr, (y - y_min) * sy, z * sr)
+
+    obj = link_mesh(name, bm, materials=[mat_rock, mat_snow], smooth=False)
+    set_smooth(obj, False)
+    ensure_uv_box(obj, scale=0.6)
+
+    def mtn_ao(gx, gy, gz, gnx, gny, gnz, midx):
+        if midx == 1:
+            lip_t = smoothstep(0.15, -0.35, gny) * 0.45
+            cool_s = smoothstep(-0.20, 0.70, gnx) * 0.16
+            return lerp_rgb((1.0, 1.0, 1.0), (0.76, 0.85, 0.96), min(1.0, lip_t + cool_s))
+        base_t = (1.0 - smoothstep(0.0, 0.32, gy)) * 0.34
+        cool_t = smoothstep(-0.35, 0.65, gnx) * 0.24
+        return lerp_rgb((1.0, 1.0, 1.0), (0.58, 0.68, 0.82), min(1.0, base_t + cool_t))
+
+    bake_vertex_ao(obj, mtn_ao)
+    return export_glb(filename, has_vertex_color=True)
+
+
+def build_mountain_alpine() -> Dict[str, object]:
+    """Primary broad low-poly flat-faceted alpine peak (base Y=0, apex Y=1.0, top ~22-26% snow cap)."""
+    reset_scene()
+    bm = bmesh.new()
+    ridge_r_var = [1.15, 0.83, 1.09, 0.87, 1.18, 0.81, 1.11, 0.85, 1.16, 0.84,
+                   1.07, 0.86, 1.15, 0.82, 1.12, 0.85, 1.10, 0.84, 1.13, 0.86]
+    _build_mountain_peak_bm(
+        bm, (0.0, 0.0), height=1.0, r_scale=1.0, n_ridges=10,
+        ridge_r_var=ridge_r_var, buttress_angles=[(-0.45, 0.28), (1.85, 0.26), (3.85, 0.30)],
+        seed=0.9, has_snow=True, summit_lean=(0.03, -0.02),
+    )
+    return _finalize_mountain(bm, "MountainAlpine", "mountain_alpine.glb", target_r=1.12)
+
+
+def build_mountain_alpine_b() -> Dict[str, object]:
+    """
+    NEW asymmetric alpine mountain variant (base Y=0, apex Y=1.0):
+    Dramatic leaning main peak + craggy rock-only left shoulder crag (Y ~ 0.56, ZERO floating snow blobs!)
+    so staggered horizon skylines feel genuinely handcrafted!
+    """
+    reset_scene()
+    bm = bmesh.new()
+    ridge_main = [1.18, 0.80, 1.12, 0.85, 1.06, 0.84, 1.20, 0.82, 1.08, 0.88,
+                  1.16, 0.81, 1.10, 0.86, 1.14, 0.83, 1.07, 0.86]
+    _build_mountain_peak_bm(
+        bm, (0.14, 0.02), height=1.0, r_scale=0.94, n_ridges=9,
+        ridge_r_var=ridge_main, buttress_angles=[(0.35, 0.30), (2.40, 0.24), (4.60, 0.28)],
+        seed=2.7, has_snow=True, summit_lean=(0.09, -0.04),
+    )
+    # Integrated craggy rock-only left-flank shoulder peak (no snow -> zero floating white side-blobs!)
+    ridge_sub = [1.14, 0.84, 1.10, 0.86, 1.16, 0.82, 1.08, 0.87, 1.12, 0.85, 1.15, 0.84]
+    _build_mountain_peak_bm(
+        bm, (-0.48, 0.14), height=0.58, r_scale=0.56, n_ridges=6,
+        ridge_r_var=ridge_sub, buttress_angles=[(-2.4, 0.18), (0.8, 0.15)],
+        seed=4.1, has_snow=False, summit_lean=(-0.06, 0.03),
+    )
+    return _finalize_mountain(bm, "MountainAlpineB", "mountain_alpine_b.glb", target_r=1.18)
+
+
+# ---------------------------------------------------------------------------
+# 2. Lean 2-Material 4-Tier Pine Tree (5 -> 2 materials via COLOR_0 tier tint!)
+# ---------------------------------------------------------------------------
+
+def _add_fluted_pine_tier(
+    bm: bmesh.types.BMesh,
+    y_bot: float,
+    y_top: float,
+    r_bot: float,
+    r_top: float,
+    n_lobes: int,
+    phase: float,
+    mat_idx: int,
+    rounded_tip: bool = False,
+) -> None:
+    segs = n_lobes * 4  # lean pre-subsurf ring (Subsurf 1 smooths into silky flutes at -60% tris!)
+    if rounded_tip:
+        prof = [
+            (0.06, 0.36, 0.05, 0.00),
+            (0.01, 0.84, 0.14, 0.06),
+            (0.06, 1.00, 0.18, 0.07),
+            (0.24, 0.82, 0.14, 0.01),
+            (0.54, 0.50, 0.09, 0.00),
+            (0.82, 0.22, 0.03, 0.00),
+            (0.95, 0.09, 0.01, 0.00),
+        ]
+    else:
+        prof = [
+            (0.08, 0.34, 0.04, 0.00),
+            (0.01, 0.84, 0.15, 0.065),
+            (0.07, 1.00, 0.19, 0.075),
+            (0.26, 0.86, 0.15, 0.02),
+            (0.60, 0.58, 0.10, 0.00),
+            (1.00, r_top / max(r_bot, 1e-4), 0.02, 0.00),
+        ]
+    h = y_top - y_bot
+    rings: List[List[bmesh.types.BMVert]] = []
+    for u, r_frac, amp_frac, droop in prof:
+        ring: List[bmesh.types.BMVert] = []
+        for i in range(segs):
+            ang = 2.0 * math.pi * i / segs
+            c = math.cos(n_lobes * (ang + phase) * 0.5)
+            lobe = (abs(c) ** 0.70) * 2.0 - 1.0
+            rr = r_bot * (r_frac + amp_frac * lobe)
+            yy = y_bot + h * u - droop * h * max(0.0, lobe)
+            ring.append(bm.verts.new(g2b(rr * math.cos(ang), yy, rr * math.sin(ang))))
+        rings.append(ring)
+
+    for j in range(len(rings) - 1):
+        r0, r1 = rings[j], rings[j + 1]
+        for i in range(segs):
+            ni = (i + 1) % segs
+            f = bm.faces.new((r0[i], r1[i], r1[ni], r0[ni]))
+            f.material_index = mat_idx
+            f.smooth = True
+
+    bc = bm.verts.new(g2b(0.0, y_bot + 0.08 * h, 0.0))
+    for i in range(segs):
+        ni = (i + 1) % segs
+        f = bm.faces.new((bc, rings[0][i], rings[0][ni]))
+        f.material_index = mat_idx
+        f.smooth = True
+
+    tc = bm.verts.new(g2b(0.0, y_top, 0.0))
+    for i in range(segs):
+        ni = (i + 1) % segs
+        f = bm.faces.new((tc, rings[-1][ni], rings[-1][i]))
+        f.material_index = mat_idx
+        f.smooth = True
+
+
+def build_pine_tree() -> Dict[str, object]:
+    """
+    Base Y = 0, height 1.40: ONLY 2 materials (`PineTrunk` + merged `PineFoliage`, down from 5!)
+    with 4-tier emerald gradient (#338C40 -> #54BD5C) AND deep forest under-bough AO baked into COLOR_0!
+    """
+    reset_scene()
+    mat_trunk = make_material("PineTrunk", "#7E492A", roughness=0.80)
+    # Single foliage material at top-tier bright pine green (#54BD5C); lower tiers & shadows shaded via COLOR_0!
+    mat_foliage = make_material("PineFoliage", "#54BD5C", roughness=0.68)
+
+    bm = bmesh.new()
+    trunk_prof = [(0.128, 0.00), (0.132, 0.025), (0.110, 0.10), (0.088, 0.22), (0.075, 0.37)]
+    add_lathe_profile(bm, trunk_prof, segs=12, mat_idx=0)
+    _add_fluted_pine_tier(bm, 0.23, 0.62, 0.48, 0.17, 9, 0.00, 1)
+    _add_fluted_pine_tier(bm, 0.47, 0.86, 0.41, 0.15, 8, 0.34, 1)
+    _add_fluted_pine_tier(bm, 0.71, 1.10, 0.33, 0.12, 7, 0.14, 1)
+    _add_fluted_pine_tier(bm, 0.94, 1.40, 0.24, 0.01, 6, 0.48, 1, rounded_tip=True)
+
+    obj = link_mesh("PineTree", bm, materials=[mat_trunk, mat_foliage], smooth=True)
+    sub = obj.modifiers.new("Subsurf", "SUBSURF")
+    sub.levels = 1
+    sub.render_levels = 1
+    apply_modifiers(obj)
+    set_smooth(obj, True)
+    ensure_uv_box(obj, scale=0.8)
+
+    # Encode BOTH vertical tier emerald gradient AND under-bough crevice AO into COLOR_0!
+    def pine_ao(gx, gy, gz, gnx, gny, gnz, midx):
+        if midx == 0:
+            t = smoothstep(0.08, 0.30, gy)
+            return lerp_rgb((1.0, 1.0, 1.0), (0.40, 0.30, 0.24), t)
+        # Height-based tier tint (darker forest green at lower tiers, brighter sunlit crown at top!)
+        h_t = smoothstep(0.24, 1.25, gy)
+        tier_col = (lerp(0.62, 1.00, h_t), lerp(0.76, 1.00, h_t), lerp(0.68, 0.96, h_t))
+        # Under-bough occlusion + tucked neck shadows under overlapping tier skirts
+        under = smoothstep(0.18, -0.55, gny) * 0.78
+        neck = 0.0
+        for skirt_y in (0.50, 0.74, 0.96):
+            neck = max(neck, math.exp(-((gy - skirt_y) / 0.075) ** 2) * smoothstep(0.32, 0.12, math.hypot(gx, gz)) * 0.82)
+        ao_t = min(1.0, max(under, neck))
+        return lerp_rgb(tier_col, (0.24, 0.44, 0.28), ao_t)
+
+    bake_vertex_ao(obj, pine_ao)
+    return export_glb("pine_tree.glb", has_vertex_color=True)
+
+
+# ---------------------------------------------------------------------------
+# 3. Lean 9-Lobe Cumulus Cloud (cloud_puff.glb)
+# ---------------------------------------------------------------------------
+
+def build_cloud_puff() -> Dict[str, object]:
+    """Centered 2.35 x 1.00 x 0.96 plush 9-lobe cumulus clay cloud (lean ~2.2K tris + Draco!)."""
+    reset_scene()
+    mat_cloud = make_material("ClayCloud", "#FFFFFF", roughness=0.90, metallic=0.0)
+
+    bm = bmesh.new()
+    puffs = [
+        ( 0.00,  0.22,  0.00, 0.50, 0.50, 0.44),
+        ( 0.32,  0.28, -0.12, 0.32, 0.32, 0.32),
+        (-0.46,  0.06,  0.04, 0.40, 0.38, 0.38),
+        ( 0.48,  0.07, -0.02, 0.40, 0.38, 0.38),
+        (-0.88, -0.11,  0.02, 0.32, 0.26, 0.30),
+        ( 0.89, -0.10,  0.02, 0.32, 0.27, 0.30),
+        ( 0.20, -0.11,  0.26, 0.37, 0.27, 0.30),
+        (-0.30, -0.10,  0.24, 0.35, 0.26, 0.29),
+        (-0.12, -0.05, -0.25, 0.38, 0.30, 0.30),
+    ]
+    for cx, cy, cz, rx, ry, rz in puffs:
+        add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=16, v_rings=10, flatten_bottom_y=-0.36)
+
+    obj = link_mesh("CloudPuff", bm, material=mat_cloud, smooth=True)
+    rem = obj.modifiers.new("VoxelRemesh", "REMESH")
+    rem.mode = "VOXEL"
+    rem.voxel_size = 0.042
+    rem.use_smooth_shade = True
+    sm = obj.modifiers.new("ClaySmooth", "SMOOTH")
+    sm.factor = 0.5
+    sm.iterations = 5
+    dec = obj.modifiers.new("Decimate", "DECIMATE")
+    dec.ratio = 0.22
+    apply_modifiers(obj)
+
+    bm2 = bmesh.new()
+    bm2.from_mesh(obj.data)
+    xs = [b2g(v.co)[0] for v in bm2.verts]
+    ys = [b2g(v.co)[1] for v in bm2.verts]
+    zs = [b2g(v.co)[2] for v in bm2.verts]
+    cx0, cy0, cz0 = 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys)), 0.5 * (min(zs) + max(zs))
+    sx, sy, sz = 2.35 / (max(xs) - min(xs)), 1.00 / (max(ys) - min(ys)), 0.96 / (max(zs) - min(zs))
+    for v in bm2.verts:
+        gx, gy, gz = b2g(v.co)
+        v.co = g2b((gx - cx0) * sx, (gy - cy0) * sy, (gz - cz0) * sz)
+    bm2.normal_update()
+    bm2.to_mesh(obj.data)
+    bm2.free()
+    set_smooth(obj, True)
+    ensure_uv_box(obj, scale=0.5)
+
+    def cloud_ao(gx, gy, gz, gnx, gny, gnz, _m):
+        t = smoothstep(0.10, -0.80, gny) * 0.75 + (1.0 - smoothstep(-0.50, -0.20, gy)) * 0.15
+        return lerp_rgb((1.0, 1.0, 1.0), (0.80, 0.86, 1.0), min(1.0, t))
+
+    bake_vertex_ao(obj, cloud_ao)
+    return export_glb("cloud_puff.glb", has_vertex_color=True)
+
+
+# ---------------------------------------------------------------------------
+# 4. NEW Living Setpieces: waterwheel.glb (`Spin`), butterfly.glb (`Flutter`), lilypad.glb
+# ---------------------------------------------------------------------------
+
+def build_waterwheel() -> Dict[str, object]:
+    """
+    NEW iconic Nintendo diorama rustic timber & iron waterwheel (centered at axle (0,0,0),
+    diameter 1.80, depth 0.52, XY plane rotating around Z) with baked `Spin` NLA clip!
+    """
+    reset_scene()
+    mat_timber = make_material("WaterwheelTimber", "#8F5431", roughness=0.68)
+    mat_paddle = make_material("WaterwheelPaddle", "#B86E3E", roughness=0.64)
+    mat_iron = make_material("WaterwheelIron", "#4A5668", roughness=0.36, metallic=0.78)
+
+    parts: List[bpy.types.Object] = []
+    bm = bmesh.new()
+
+    # 1. Central thick timber hub + iron axle rings & end caps (along Z axis)
+    hub_prof = [(0.18, -0.30), (0.21, -0.27), (0.21, 0.27), (0.18, 0.30)]
+    add_lathe_profile(bm, hub_prof, segs=18, rot_euler_gltf=(math.pi * 0.5, 0.0, 0.0), mat_idx=0)
+    for rz in (-0.23, 0.23):
+        ring_p = [(0.218, rz - 0.025), (0.228, rz - 0.02), (0.228, rz + 0.02), (0.218, rz + 0.025)]
+        add_lathe_profile(bm, ring_p, segs=18, rot_euler_gltf=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+    axle_p = [(0.08, -0.36), (0.095, -0.34), (0.095, 0.34), (0.08, 0.36)]
+    add_lathe_profile(bm, axle_p, segs=14, rot_euler_gltf=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+
+    # 2. Double wooden outer rims (front Z = +0.20 & back Z = -0.20, radius 0.72)
+    for rim_z in (-0.20, 0.20):
+        pts, rads = [], []
+        for k in range(32):
+            th = 2.0 * math.pi * k / 32
+            pts.append(Vector((0.72 * math.cos(th), 0.72 * math.sin(th), rim_z)))
+            rads.append(0.056)
+        add_tube_along_points(bm, pts, rads, ring_segs=8, closed_loop=True, cap_ends=False, mat_idx=0, scale_x_z=(1.15, 0.75))
+
+    # 3. 8 paired radial timber spokes (front & back)
+    for k in range(8):
+        th = 2.0 * math.pi * k / 8
+        c, s = math.cos(th), math.sin(th)
+        for sz in (-0.18, 0.18):
+            pts = [Vector((0.18 * c, 0.18 * s, sz)), Vector((0.72 * c, 0.72 * s, sz))]
+            add_tube_along_points(bm, pts, [0.040, 0.036], ring_segs=6, mat_idx=0)
+
+    obj_frame = link_mesh("WheelFrame", bm, materials=[mat_timber, mat_paddle, mat_iron], smooth=True)
+    parts.append(obj_frame)
+
+    # 4. 8 chunky beveled cedar paddle buckets spanning between front & back rims (outer radius 0.90!)
+    for k in range(8):
+        th = 2.0 * math.pi * k / 8 + math.pi / 8
+        bm_p = bmesh.new()
+        # Local paddle: radial length 0.32 (X), thickness 0.065 (Y), width 0.50 (Z)
+        bmesh.ops.create_cube(bm_p, size=1.0, matrix=Matrix.Diagonal((0.32, 0.50, 0.065, 1.0)))
+        o_p = link_mesh(f"Paddle_{k}", bm_p, material=mat_paddle, smooth=True)
+        bev = o_p.modifiers.new("Bevel", "BEVEL")
+        bev.width = 0.014
+        bev.segments = 2
+        apply_modifiers(o_p)
+        set_smooth(o_p, True)
+        # Position paddle radially at r = 0.74 tilted slightly to scoop water!
+        c, s = math.cos(th), math.sin(th)
+        o_p.location = g2b(0.74 * c, 0.74 * s, 0.0)
+        # Rotate around glTF Z (= Blender -Y axis -> rotation_euler.y = -th - 0.20)
+        o_p.rotation_euler = (0.0, -(th + 0.18), 0.0)
+        bpy.context.view_layer.objects.active = o_p
+        o_p.select_set(True)
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        o_p.select_set(False)
+        parts.append(o_p)
+
+    obj = join_objects(parts, "Waterwheel")
+    ensure_uv_box(obj, scale=0.9)
+
+    def wheel_ao(gx, gy, gz, gnx, gny, gnz, midx):
+        r = math.hypot(gx, gy)
+        hub_sh = (1.0 - smoothstep(0.18, 0.38, r)) * 0.42
+        rim_sh = math.exp(-((r - 0.72) / 0.10) ** 2) * 0.24
+        return lerp_rgb((1.0, 0.98, 0.94), (0.44, 0.30, 0.20), min(1.0, hub_sh + rim_sh))
+
+    bake_vertex_ao(obj, wheel_ao)
+
+    # Smooth continuous 360 deg Z-spin over 90 frames (3.0s per stately waterwheel revolution, linear!)
+    push_object_nla_clip(
+        obj,
+        "Spin",
+        [
+            (1,  None, (0.0, 0.0, 0.0), None),
+            (24, None, (0.0, math.pi * 0.5, 0.0), None),
+            (46, None, (0.0, math.pi, 0.0), None),
+            (69, None, (0.0, math.pi * 1.5, 0.0), None),
+            (91, None, (0.0, math.pi * 2.0, 0.0), None),
+        ],
+        interpolation="LINEAR",
+    )
+    return export_glb("waterwheel.glb", has_animations=True, has_vertex_color=True)
+
+
+def build_butterfly() -> Dict[str, object]:
+    """
+    NEW adorable miniature toy butterfly (centered at (0,0,0), wingspan 0.28, faces +X)
+    with rigged WingL / WingR bones and looping 12-frame `Flutter` NLA clip!
+    """
+    reset_scene()
+    mat_body = make_material("ButterflyBody", "#5A3E2B", roughness=0.58)
+    mat_wing = make_material("ButterflyWing", "#FFE066", roughness=0.34, coat_weight=0.25)
+    mat_tip = make_material("ButterflyTip", "#FF8466", roughness=0.32, coat_weight=0.25)
+
+    # Body + antennae
+    bm_b = bmesh.new()
+    add_ellipsoid(bm_b, (0.00, 0.00, 0.0), (0.068, 0.020, 0.020), u_segs=12, v_rings=8, mat_idx=0)
+    add_ellipsoid(bm_b, (0.062, 0.008, 0.0), (0.022, 0.020, 0.020), u_segs=10, v_rings=6, mat_idx=0)
+    for sz in (-1.0, 1.0):
+        pts = [Vector((0.072, 0.016, sz * 0.008)), Vector((0.095, 0.036, sz * 0.024)), Vector((0.106, 0.042, sz * 0.032))]
+        add_tube_along_points(bm_b, pts, [0.004, 0.003, 0.0055], ring_segs=6, mat_idx=0)
+    obj_body = link_mesh("Body", bm_b, material=mat_body, smooth=True)
+    ensure_uv_box(obj_body, scale=4.0)
+
+    def make_wing(side_z: float, name: str) -> bpy.types.Object:
+        bm_w = bmesh.new()
+        # Forewing (plump sculpted rounded teardrop extending along side_z)
+        add_ellipsoid(bm_w, (0.022, 0.005, side_z * 0.075), (0.056, 0.007, 0.072), (0.0, -side_z * 0.22, 0.0), 14, 6, 0)
+        # Cute coral accent spot near forewing tip
+        add_ellipsoid(bm_w, (0.038, 0.007, side_z * 0.108), (0.026, 0.008, 0.026), (0.0, 0.0, 0.0), 10, 6, 1)
+        # Hindwing (rounder smaller lobe behind)
+        add_ellipsoid(bm_w, (-0.042, -0.002, side_z * 0.052), (0.042, 0.006, 0.048), (0.0, side_z * 0.20, 0.0), 12, 6, 0)
+        o = link_mesh(name, bm_w, materials=[mat_wing, mat_tip], smooth=True)
+        ensure_uv_box(o, scale=4.0)
+        return o
+
+    obj_wl = make_wing(-1.0, "WingL")
+    obj_wr = make_wing(1.0, "WingR")
+
+    # Armature with Root, WingL, WingR bones (bone-parented regular meshes -> works with .clone() & SkeletonUtils.clone()!)
+    arm_data = bpy.data.armatures.new("ButterflyRig")
+    arm_obj = bpy.data.objects.new("ButterflyRig", arm_data)
+    bpy.context.collection.objects.link(arm_obj)
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+
+    b_root = arm_data.edit_bones.new("Root")
+    b_root.head = g2b(0.0, 0.0, 0.0)
+    b_root.tail = g2b(0.05, 0.0, 0.0)
+
+    b_wl = arm_data.edit_bones.new("WingLBone")
+    b_wl.head = g2b(0.0, 0.0, -0.012)
+    b_wl.tail = g2b(0.0, 0.0, -0.10)
+    b_wl.parent = b_root
+
+    b_wr = arm_data.edit_bones.new("WingRBone")
+    b_wr.head = g2b(0.0, 0.0, 0.012)
+    b_wr.tail = g2b(0.0, 0.0, 0.10)
+    b_wr.parent = b_root
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    def bind(child: bpy.types.Object, bname: str, blen: float) -> None:
+        child.parent = arm_obj
+        child.parent_type = "BONE"
+        child.parent_bone = bname
+        tail_mat = arm_obj.matrix_world @ arm_obj.pose.bones[bname].matrix @ Matrix.Translation((0.0, blen, 0.0))
+        child.matrix_parent_inverse = tail_mat.inverted()
+
+    bind(obj_body, "Root", 0.05)
+    bind(obj_wl, "WingLBone", 0.088)
+    bind(obj_wr, "WingRBone", 0.088)
+
+    # Bake lively 12-frame looping `Flutter` clip (brisk wing flaps + tiny buoyant body bob!)
+    arm_obj.animation_data_create()
+    act = bpy.data.actions.new(name="Flutter")
+    arm_obj.animation_data.action = act
+    pb_r = arm_obj.pose.bones["Root"]
+    pb_l = arm_obj.pose.bones["WingLBone"]
+    pb_w = arm_obj.pose.bones["WingRBone"]
+    for b in (pb_r, pb_l, pb_w):
+        b.rotation_mode = "XYZ"
+
+    # WingLBone points along -Z (local +Y = -Z, local +X = +X -> rot_x flaps up/down!)
+    for frame, flap_rad, bob_y in [(1, 0.85, -0.012), (4, -0.58, 0.014), (7, 0.85, -0.012), (10, -0.58, 0.014), (13, 0.85, -0.012)]:
+        pb_r.location = (0.0, 0.0, bob_y)
+        pb_r.keyframe_insert("location", frame=frame)
+        pb_l.rotation_euler = (-flap_rad, 0.0, 0.0)
+        pb_l.keyframe_insert("rotation_euler", frame=frame)
+        pb_w.rotation_euler = (flap_rad, 0.0, 0.0)
+        pb_w.keyframe_insert("rotation_euler", frame=frame)
+
+    track = arm_obj.animation_data.nla_tracks.new()
+    track.name = "Flutter"
+    strip = track.strips.new("Flutter", 1, act)
+    strip.name = "Flutter"
+    arm_obj.animation_data.action = None
+    pb_r.location = (0.0, 0.0, 0.0)
+    pb_l.rotation_euler = (0.0, 0.0, 0.0)
+    pb_w.rotation_euler = (0.0, 0.0, 0.0)
+
+    return export_glb("butterfly.glb", has_animations=True, has_vertex_color=False)
+
+
+def build_lilypad() -> Dict[str, object]:
+    """
+    NEW sculpted floating clay lilypad (waterline Y = 0, diameter 0.54, thickness 0.055):
+    Plump emerald disc with classic V-cutout notch, upturned rounded rim, radial vein AO,
+    and an adorable off-center sculpted coral-pink & gold mini lotus bud!
+    """
+    reset_scene()
+    mat_pad = make_material("LilypadClay", "#4CB242", roughness=0.52)
+    mat_petal = make_material("LotusPetal", "#FF7B94", roughness=0.30, coat_weight=0.40)
+    mat_gold = make_material("LotusCenter", "#FFD23F", roughness=0.28, coat_weight=0.40)
+
+    bm = bmesh.new()
+    # V-notched lilypad disc spanning angles from +0.26 rad to 2*pi - 0.26 rad!
+    n_arc = 28
+    a0, a1 = 0.26, 2.0 * math.pi - 0.26
+    r_outer = 0.27
+    # Build 3 rings (center-notch, mid, rounded upturned outer rim) on top & bottom
+    c_top = bm.verts.new(g2b(0.0, 0.022, 0.0))
+    c_bot = bm.verts.new(g2b(0.0, -0.014, 0.0))
+    r_mid_t, r_mid_b = [], []
+    r_rim_t, r_rim_b = [], []
+    for i in range(n_arc + 1):
+        u = i / n_arc
+        ang = lerp(a0, a1, u)
+        # Subtle organic lobe wave around perimeter
+        rad = r_outer * (1.0 + 0.035 * math.sin(ang * 5.0 + 0.4))
+        c, s = math.cos(ang), math.sin(ang)
+        r_mid_t.append(bm.verts.new(g2b(0.55 * rad * c, 0.018, 0.55 * rad * s)))
+        r_mid_b.append(bm.verts.new(g2b(0.55 * rad * c, -0.016, 0.55 * rad * s)))
+        r_rim_t.append(bm.verts.new(g2b(rad * c, 0.036, rad * s)))  # softly upturned lip!
+        r_rim_b.append(bm.verts.new(g2b(0.96 * rad * c, 0.002, 0.96 * rad * s)))
+
+    for i in range(n_arc):
+        bm.faces.new((c_top, r_mid_t[i + 1], r_mid_t[i])).material_index = 0
+        bm.faces.new((r_mid_t[i], r_mid_t[i + 1], r_rim_t[i + 1], r_rim_t[i])).material_index = 0
+        bm.faces.new((c_bot, r_mid_b[i], r_mid_b[i + 1])).material_index = 0
+        bm.faces.new((r_mid_b[i], r_rim_b[i], r_rim_b[i + 1], r_mid_b[i + 1])).material_index = 0
+        bm.faces.new((r_rim_t[i], r_rim_t[i + 1], r_rim_b[i + 1], r_rim_b[i])).material_index = 0
+
+    # Cap the 2 V-cutout notch walls cleanly
+    bm.faces.new((c_top, r_mid_t[0], r_mid_b[0], c_bot)).material_index = 0
+    bm.faces.new((r_mid_t[0], r_rim_t[0], r_rim_b[0], r_mid_b[0])).material_index = 0
+    bm.faces.new((c_top, c_bot, r_mid_b[-1], r_mid_t[-1])).material_index = 0
+    bm.faces.new((r_mid_t[-1], r_mid_b[-1], r_rim_b[-1], r_rim_t[-1])).material_index = 0
+    for f in bm.faces:
+        f.smooth = True
+
+    # Cute off-center mini coral-pink & gold lotus flower bud!
+    lc = Vector((-0.075, 0.036, -0.045))
+    add_ellipsoid(bm, (lc.x, lc.y + 0.014, lc.z), (0.026, 0.022, 0.026), u_segs=10, v_rings=6, mat_idx=2)
+    for k in range(6):
+        ang = 2.0 * math.pi * k / 6.0
+        px = lc.x + 0.036 * math.cos(ang)
+        pz = lc.z + 0.036 * math.sin(ang)
+        add_ellipsoid(bm, (px, lc.y + 0.018, pz), (0.028, 0.022, 0.018), (0.0, -ang, 0.48), 10, 6, 1)
+
+    obj = link_mesh("Lilypad", bm, materials=[mat_pad, mat_petal, mat_gold], smooth=True)
+    ensure_uv_box(obj, scale=2.0)
+
+    def pad_ao(gx, gy, gz, gnx, gny, gnz, midx):
+        if midx != 0:
+            return (1.0, 1.0, 1.0, 1.0)
+        r = math.hypot(gx, gz)
+        ang = math.atan2(gz, gx)
+        vein = (0.5 - 0.5 * math.cos(ang * 7.0)) * smoothstep(0.02, 0.22, r) * 0.22
+        center_sh = (1.0 - smoothstep(0.0, 0.10, r)) * 0.35
+        under = smoothstep(0.01, -0.015, gy) * 0.40
+        return lerp_rgb((1.0, 1.0, 0.94), (0.36, 0.58, 0.30), min(1.0, vein + center_sh + under))
+
+    bake_vertex_ao(obj, pad_ao)
+    return export_glb("lilypad.glb", has_vertex_color=True)

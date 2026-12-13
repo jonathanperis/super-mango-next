@@ -1,0 +1,20 @@
+{
+  "name": "Super Mango Next — 3D Clay Diorama",
+  "short_name": "Super Mango",
+  "description": "Playable Pixar/Nintendo-inspired 3D miniature clay diorama platformer with Blender skeletal animation and adaptive Web Audio.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1c88eb",
+  "theme_color": "#1c88eb",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "./ui/icon_mango.webp",
+      "sizes": "256x256",
+      "type": "image/webp",
+      "purpose": "any maskable"
+    }
+  ]
+}

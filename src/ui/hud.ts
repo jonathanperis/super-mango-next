@@ -1,0 +1,831 @@
+import type { GameSettings, LightingPreset, QualityTier, StageRecord } from '../level/types';
+
+export interface HudCallbacks {
+  onRestart?: () => void;
+  onTogglePause?: (wantPaused?: boolean) => void;
+  onTogglePhotoMode?: () => void;
+  onSettingsChange?: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
+  onVolumeChange?: (channel: 'master' | 'music' | 'sfx', value: number) => void;
+  onUiClick?: () => void;
+  suppressWelcome?: boolean;
+  isShotMode?: boolean;
+}
+
+export interface HudStatsUpdate {
+  hearts?: number;
+  maxHearts?: number;
+  lives?: number;
+  score?: number;
+  coinsCollected?: number;
+  totalCoins?: number;
+}
+
+export interface StageClearPayload {
+  score: number;
+  coinsCollected: number;
+  totalCoins: number;
+  timeSec: number;
+  mastery?: {
+    allCoins: boolean;
+    noDamage: boolean;
+    underPar: boolean;
+    parTime: number;
+  };
+  isNewPb?: boolean;
+}
+
+export interface TouchInputState {
+  left: boolean;
+  right: boolean;
+  up: boolean;
+  down: boolean;
+  jump: boolean;
+  run: boolean;
+}
+
+/**
+ * Glossy translucent glass HUD, Pause/Settings drawer, Photo Mode badge,
+ * 3-Star Mastery medals, and multi-touch mobile controls for Creator's Playground.
+ */
+export class HudUI {
+  root: HTMLElement;
+  private _onRestart: (() => void) | null;
+  private _onTogglePause: ((wantPaused?: boolean) => void) | null;
+  private _onTogglePhotoMode: (() => void) | null;
+  private _onSettingsChange: (<K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void) | null;
+  private _onVolumeChange: ((channel: 'master' | 'music' | 'sfx', value: number) => void) | null;
+  private _onUiClick: (() => void) | null;
+
+  private _welcomeDismissed: boolean;
+  private _isShotMode: boolean;
+  private _toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private _hearts = 3;
+  private _maxHearts = 3;
+  private _lives = 3;
+  private _score = 0;
+  private _coinsCollected = 0;
+  private _totalCoins = 14;
+  private _timerVisible = false;
+  private _drawerOpen = false;
+  private _activeTab: 'pause' | 'settings' = 'pause';
+
+  private _topBar!: HTMLDivElement;
+  private _leftPill!: HTMLDivElement;
+  private _rightPill!: HTMLDivElement;
+  private _heartImgs: HTMLImageElement[] = [];
+  private _livesVal!: HTMLSpanElement;
+  private _scoreVal!: HTMLSpanElement;
+  private _coinImg!: HTMLImageElement;
+  private _coinsCount!: HTMLSpanElement;
+  private _timerEl!: HTMLSpanElement;
+  private _menuBtn!: HTMLButtonElement;
+  private _welcomeEl!: HTMLDivElement;
+  private _photoBadge!: HTMLDivElement;
+  private _hintEl!: HTMLDivElement;
+  private _toastEl!: HTMLDivElement;
+  private _modalEl!: HTMLDivElement;
+  private _modalTitle!: HTMLDivElement;
+  private _masteryRow!: HTMLDivElement;
+  private _modalStats!: HTMLDivElement;
+  private _modalBtn!: HTMLButtonElement;
+  private _drawerBackdrop!: HTMLDivElement;
+  private _pbSummaryEl!: HTMLSpanElement;
+  private _tabBtns: Record<string, HTMLButtonElement> = {};
+  private _tabPanels: Record<string, HTMLDivElement> = {};
+  private _controls: Record<string, HTMLSelectElement | HTMLInputElement> = {};
+  private _touchRoot!: HTMLDivElement;
+
+  private _touchState: TouchInputState = {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    jump: false,
+    run: false,
+  };
+
+  constructor(rootEl: HTMLElement, opts: HudCallbacks = {}) {
+    this.root = rootEl;
+    this._onRestart = opts.onRestart || null;
+    this._onTogglePause = opts.onTogglePause || null;
+    this._onTogglePhotoMode = opts.onTogglePhotoMode || null;
+    this._onSettingsChange = opts.onSettingsChange || null;
+    this._onVolumeChange = opts.onVolumeChange || null;
+    this._onUiClick = opts.onUiClick || null;
+
+    this._welcomeDismissed = Boolean(opts.suppressWelcome);
+    this._isShotMode = Boolean(opts.isShotMode);
+
+    this._buildDom();
+    if (this._welcomeDismissed) {
+      this._welcomeEl.classList.add('hidden');
+    }
+  }
+
+  private _clickSfx(): void {
+    this._onUiClick?.();
+  }
+
+  private _buildDom(): void {
+    this.root.innerHTML = '';
+
+    // 1. Top Bar (Left: Hearts + Lives, Right: Score + Coins + Timer + Menu button)
+    const bar = document.createElement('div');
+    bar.className = 'hud-bar';
+
+    const leftPill = document.createElement('div');
+    leftPill.className = 'hud-pill';
+    this._leftPill = leftPill;
+
+    const heartsGroup = document.createElement('div');
+    heartsGroup.className = 'hud-group';
+    this._heartImgs = [];
+    for (let i = 0; i < this._maxHearts; i++) {
+      const img = document.createElement('img');
+      img.className = 'hud-icon hud-heart';
+      img.src = './ui/icon_star.webp';
+      img.alt = 'Heart';
+      img.draggable = false;
+      heartsGroup.appendChild(img);
+      this._heartImgs.push(img);
+    }
+
+    const divider = document.createElement('div');
+    divider.className = 'hud-divider';
+
+    const livesGroup = document.createElement('div');
+    livesGroup.className = 'hud-group';
+    const mangoImg = document.createElement('img');
+    mangoImg.className = 'hud-icon';
+    mangoImg.src = './ui/icon_mango.webp';
+    mangoImg.alt = 'Lives';
+    mangoImg.draggable = false;
+    const livesVal = document.createElement('span');
+    livesVal.className = 'hud-value';
+    livesVal.textContent = '×3';
+    this._livesVal = livesVal;
+    livesGroup.appendChild(mangoImg);
+    livesGroup.appendChild(livesVal);
+
+    leftPill.appendChild(heartsGroup);
+    leftPill.appendChild(divider);
+    leftPill.appendChild(livesGroup);
+
+    const barRight = document.createElement('div');
+    barRight.className = 'hud-bar-right';
+
+    const rightPill = document.createElement('div');
+    rightPill.className = 'hud-pill';
+    this._rightPill = rightPill;
+
+    const scoreLabel = document.createElement('span');
+    scoreLabel.className = 'hud-label';
+    scoreLabel.textContent = 'SCORE';
+    const scoreVal = document.createElement('span');
+    scoreVal.className = 'hud-value hud-score-value';
+    scoreVal.textContent = '0';
+    this._scoreVal = scoreVal;
+
+    const coinImg = document.createElement('img');
+    coinImg.className = 'hud-icon hud-coin';
+    coinImg.src = './ui/icon_coin.webp';
+    coinImg.alt = 'Coins';
+    coinImg.draggable = false;
+    this._coinImg = coinImg;
+
+    const coinsCount = document.createElement('span');
+    coinsCount.className = 'hud-coins-count';
+    coinsCount.textContent = '0/14';
+    if (this._isShotMode) coinsCount.style.display = 'none';
+    this._coinsCount = coinsCount;
+
+    const timerEl = document.createElement('span');
+    timerEl.className = 'hud-timer';
+    timerEl.textContent = '00.0s';
+    timerEl.style.display = 'none';
+    this._timerEl = timerEl;
+
+    rightPill.appendChild(scoreLabel);
+    rightPill.appendChild(scoreVal);
+    rightPill.appendChild(coinImg);
+    rightPill.appendChild(coinsCount);
+    rightPill.appendChild(timerEl);
+
+    const menuBtn = document.createElement('button');
+    menuBtn.type = 'button';
+    menuBtn.className = 'hud-action-btn';
+    menuBtn.setAttribute('aria-label', 'Pause and Settings');
+    menuBtn.title = 'Menu / Settings (Esc)';
+    menuBtn.textContent = '⚙';
+    if (this._isShotMode) menuBtn.style.display = 'none';
+    menuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._clickSfx();
+      this._onTogglePause?.();
+    });
+    this._menuBtn = menuBtn;
+
+    barRight.appendChild(rightPill);
+    barRight.appendChild(menuBtn);
+
+    bar.appendChild(leftPill);
+    bar.appendChild(barRight);
+    this._topBar = bar;
+
+    // 2. Compact Non-Blocking Welcome Pill (auto-dismisses on first input)
+    const welcome = document.createElement('div');
+    welcome.className = 'title-badge';
+    welcome.innerHTML = `
+      <img src="./ui/super_mango_next_logo.webp" alt="Super Mango Next" draggable="false" />
+      <div class="title-badge-text">
+        <span class="title-badge-title">Creator's Playground</span>
+        <span class="title-badge-sub">Move or Jump to Play · Esc Menu · C Photo Mode</span>
+      </div>
+    `;
+    this._welcomeEl = welcome;
+
+    // 3. Photo Mode Floating Badge
+    const photoBadge = document.createElement('div');
+    photoBadge.className = 'photo-badge hidden';
+    photoBadge.textContent = 'Photo Mode · Drag Orbit · Scroll Zoom · H HUD · F2 Snap · C Exit';
+    this._photoBadge = photoBadge;
+
+    // 4. Bottom-Center Subtle Controls Hint Pill
+    const hint = document.createElement('div');
+    hint.className = 'controls-hint';
+    hint.innerHTML =
+      '<kbd>Arrows</kbd> / <kbd>WASD</kbd> Move · ' +
+      '<kbd>Space</kbd> Jump · ' +
+      '<kbd>Shift</kbd> Run · ' +
+      '<kbd>↓</kbd> Pound · ' +
+      '<kbd>C</kbd> Photo · ' +
+      '<kbd>Esc</kbd> Menu · ' +
+      '<kbd>R</kbd> Restart · ' +
+      '<kbd>M</kbd> Mute';
+    this._hintEl = hint;
+
+    // 5. Floating Status Toast
+    const toast = document.createElement('div');
+    toast.className = 'hud-toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    this._toastEl = toast;
+
+    // 6. Stage Clear / Game Over Glass Modal (3-Star Mastery Medals + Play Again)
+    const modal = document.createElement('div');
+    modal.className = 'win-modal hidden';
+    const card = document.createElement('div');
+    card.className = 'win-modal-card';
+
+    const title = document.createElement('div');
+    title.className = 'win-modal-title';
+    title.textContent = 'STAGE CLEAR!';
+    this._modalTitle = title;
+
+    const masteryRow = document.createElement('div');
+    masteryRow.className = 'mastery-stars';
+    this._masteryRow = masteryRow;
+
+    const stats = document.createElement('div');
+    stats.className = 'win-modal-stats';
+    stats.textContent = 'SCORE: 0';
+    this._modalStats = stats;
+
+    const modalActions = document.createElement('div');
+    modalActions.className = 'win-modal-actions';
+
+    const replayBtn = document.createElement('button');
+    replayBtn.type = 'button';
+    replayBtn.className = 'win-btn';
+    replayBtn.textContent = 'Play Again (R)';
+    replayBtn.addEventListener('click', () => {
+      this._clickSfx();
+      this._onRestart?.();
+    });
+    this._modalBtn = replayBtn;
+
+    modalActions.appendChild(replayBtn);
+
+    card.appendChild(title);
+    card.appendChild(masteryRow);
+    card.appendChild(stats);
+    card.appendChild(modalActions);
+    modal.appendChild(card);
+    this._modalEl = modal;
+
+    // 7. Pause & Settings Frosted Glass Drawer (focused strictly on Creator's Playground!)
+    this._drawerBackdrop = this._buildDrawer();
+
+    // 8. Multi-Touch Mobile Controls
+    this._touchRoot = this._buildTouchControls();
+
+    this.root.appendChild(bar);
+    this.root.appendChild(welcome);
+    this.root.appendChild(photoBadge);
+    this.root.appendChild(toast);
+    this.root.appendChild(hint);
+    this.root.appendChild(modal);
+    this.root.appendChild(this._drawerBackdrop);
+    this.root.appendChild(this._touchRoot);
+  }
+
+  private _buildDrawer(): HTMLDivElement {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'drawer-backdrop hidden';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('aria-label', 'Game Menu');
+
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        this._clickSfx();
+        this._onTogglePause?.(false);
+      }
+    });
+
+    const drawer = document.createElement('div');
+    drawer.className = 'glass-drawer';
+
+    const header = document.createElement('div');
+    header.className = 'drawer-header';
+    const dTitle = document.createElement('div');
+    dTitle.className = 'drawer-title';
+    dTitle.textContent = "Creator's Playground";
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'drawer-close';
+    closeBtn.setAttribute('aria-label', 'Resume Game');
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', () => {
+      this._clickSfx();
+      this._onTogglePause?.(false);
+    });
+    header.appendChild(dTitle);
+    header.appendChild(closeBtn);
+
+    const tabs = document.createElement('div');
+    tabs.className = 'drawer-tabs';
+    this._tabBtns = {};
+    this._tabPanels = {};
+    const tabDefs: Array<['pause' | 'settings', string]> = [
+      ['pause', 'Pause'],
+      ['settings', 'Settings'],
+    ];
+    for (const [id, label] of tabDefs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `drawer-tab${id === 'pause' ? ' active' : ''}`;
+      btn.textContent = label;
+      btn.dataset.tab = id;
+      btn.addEventListener('click', () => {
+        this._clickSfx();
+        this._setDrawerTab(id);
+      });
+      tabs.appendChild(btn);
+      this._tabBtns[id] = btn;
+    }
+
+    // Panel 1: Pause & Personal Best
+    const pausePanel = document.createElement('div');
+    pausePanel.className = 'drawer-panel';
+
+    const pbRow = document.createElement('div');
+    pbRow.className = 'setting-row';
+    const pbLbl = document.createElement('span');
+    pbLbl.className = 'setting-label';
+    pbLbl.textContent = 'Personal Best';
+    const pbVal = document.createElement('span');
+    pbVal.className = 'stage-meta';
+    pbVal.textContent = 'Par 28s · Unplayed';
+    this._pbSummaryEl = pbVal;
+    pbRow.appendChild(pbLbl);
+    pbRow.appendChild(pbVal);
+    pausePanel.appendChild(pbRow);
+
+    const movesRow = document.createElement('div');
+    movesRow.className = 'setting-row';
+    movesRow.innerHTML =
+      '<span class="setting-label">Moves</span>' +
+      '<span class="stage-meta">Stomp Enemies · ↓ Ground Pound · Hold Jump on Springs</span>';
+    pausePanel.appendChild(movesRow);
+
+    const camRow = document.createElement('div');
+    camRow.className = 'setting-row';
+    camRow.innerHTML =
+      '<span class="setting-label">Camera & Speedrun</span>' +
+      '<span class="stage-meta">C Photo Mode · H Hide HUD · F2 Snap · T Timer</span>';
+    pausePanel.appendChild(camRow);
+
+    const pauseBtnRow = document.createElement('div');
+    pauseBtnRow.className = 'win-modal-actions';
+    const resumeBtn = document.createElement('button');
+    resumeBtn.type = 'button';
+    resumeBtn.className = 'win-btn';
+    resumeBtn.textContent = 'Resume (Esc)';
+    resumeBtn.addEventListener('click', () => {
+      this._clickSfx();
+      this._onTogglePause?.(false);
+    });
+    const restartBtn = document.createElement('button');
+    restartBtn.type = 'button';
+    restartBtn.className = 'win-btn secondary';
+    restartBtn.textContent = 'Restart (R)';
+    restartBtn.addEventListener('click', () => {
+      this._clickSfx();
+      this._onTogglePause?.(false);
+      this._onRestart?.();
+    });
+    const photoBtn = document.createElement('button');
+    photoBtn.type = 'button';
+    photoBtn.className = 'win-btn secondary';
+    photoBtn.textContent = 'Photo Mode (C)';
+    photoBtn.addEventListener('click', () => {
+      this._clickSfx();
+      this._onTogglePause?.(false);
+      this._onTogglePhotoMode?.();
+    });
+    pauseBtnRow.appendChild(resumeBtn);
+    pauseBtnRow.appendChild(restartBtn);
+    pauseBtnRow.appendChild(photoBtn);
+    pausePanel.appendChild(pauseBtnRow);
+    this._tabPanels.pause = pausePanel;
+
+    // Panel 2: Settings (4 Curated Alpine Lighting Moods, Quality, Effects, Audio)
+    const settingsPanel = document.createElement('div');
+    settingsPanel.className = 'drawer-panel hidden';
+    this._controls = {};
+
+    const addSelect = <K extends 'quality' | 'lightingPreset'>(
+      key: K,
+      label: string,
+      options: Array<[GameSettings[K], string]>,
+      defaultVal: GameSettings[K]
+    ) => {
+      const row = document.createElement('label');
+      row.className = 'setting-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'setting-label';
+      lbl.textContent = label;
+      const sel = document.createElement('select');
+      sel.className = 'setting-select';
+      sel.dataset.setting = key;
+      for (const [val, txt] of options) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = txt;
+        if (val === defaultVal) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => {
+        this._clickSfx();
+        this._onSettingsChange?.(key, sel.value as GameSettings[K]);
+      });
+      row.appendChild(lbl);
+      row.appendChild(sel);
+      settingsPanel.appendChild(row);
+      this._controls[key] = sel;
+    };
+
+    const addToggle = <K extends 'gtao' | 'dof' | 'bloom' | 'ghost' | 'timer' | 'reducedShake'>(
+      key: K,
+      label: string,
+      checked: boolean
+    ) => {
+      const row = document.createElement('label');
+      row.className = 'setting-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'setting-label';
+      lbl.textContent = label;
+      const inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.className = 'setting-toggle';
+      inp.checked = checked;
+      inp.dataset.setting = key;
+      inp.addEventListener('change', () => {
+        this._clickSfx();
+        this._onSettingsChange?.(key, inp.checked);
+      });
+      row.appendChild(lbl);
+      row.appendChild(inp);
+      settingsPanel.appendChild(row);
+      this._controls[key] = inp;
+    };
+
+    const addSlider = (key: 'master' | 'music' | 'sfx', label: string, value: number) => {
+      const row = document.createElement('label');
+      row.className = 'setting-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'setting-label';
+      lbl.textContent = label;
+      const inp = document.createElement('input');
+      inp.type = 'range';
+      inp.min = '0';
+      inp.max = '100';
+      inp.value = String(Math.round(value * 100));
+      inp.className = 'setting-slider';
+      inp.dataset.volume = key;
+      inp.addEventListener('input', () => {
+        this._onVolumeChange?.(key, Number(inp.value) / 100);
+      });
+      row.appendChild(lbl);
+      row.appendChild(inp);
+      settingsPanel.appendChild(row);
+      this._controls[`vol_${key}`] = inp;
+    };
+
+    addSelect(
+      'quality',
+      'Graphics Quality',
+      [
+        ['ultra', 'Ultra (4K Shadows + Full AO)'],
+        ['high', 'High (Balanced 60 FPS)'],
+        ['balanced', 'Balanced (Fastest)'],
+      ],
+      'high'
+    );
+    addSelect(
+      'lightingPreset',
+      'Lighting Mood',
+      [
+        ['sunny', 'Sunny Meadow'],
+        ['golden_hour', 'Golden Hour'],
+        ['alpenglow_sunset', 'Alpenglow Sunset'],
+        ['misty_dawn', 'Misty Dawn'],
+      ],
+      'sunny'
+    );
+    addToggle('gtao', 'Ambient Occlusion (GTAO)', true);
+    addToggle('dof', 'Miniature Bokeh DoF', true);
+    addToggle('bloom', 'Soft Bloom Glow', true);
+    addToggle('ghost', 'PB Ghost Mango Racer', true);
+    addToggle('timer', 'Show Speedrun Timer (T)', false);
+    addToggle('reducedShake', 'Reduced Camera Shake', false);
+    addSlider('master', 'Master Volume', 0.72);
+    addSlider('music', 'Music Volume', 0.34);
+    addSlider('sfx', 'SFX Volume', 1.0);
+    this._tabPanels.settings = settingsPanel;
+
+    drawer.appendChild(header);
+    drawer.appendChild(tabs);
+    drawer.appendChild(pausePanel);
+    drawer.appendChild(settingsPanel);
+    backdrop.appendChild(drawer);
+    return backdrop;
+  }
+
+  private _buildTouchControls(): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'touch-controls';
+    wrap.setAttribute('aria-label', 'Touch Controls');
+
+    const dpad = document.createElement('div');
+    dpad.className = 'touch-dpad';
+    const actions = document.createElement('div');
+    actions.className = 'touch-actions';
+
+    const bindTouchBtn = (label: string, key: keyof TouchInputState, extraClass = '') => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `touch-btn ${extraClass}`.trim();
+      btn.textContent = label;
+      btn.setAttribute('aria-label', key);
+      const setPressed = (down: boolean) => {
+        this._touchState[key] = down;
+        btn.classList.toggle('active', down);
+      };
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        btn.setPointerCapture?.(e.pointerId);
+        setPressed(true);
+      });
+      btn.addEventListener('pointerup', () => setPressed(false));
+      btn.addEventListener('pointercancel', () => setPressed(false));
+      btn.addEventListener('lostpointercapture', () => setPressed(false));
+      return btn;
+    };
+
+    dpad.appendChild(bindTouchBtn('◀', 'left'));
+    dpad.appendChild(bindTouchBtn('▶', 'right'));
+    dpad.appendChild(bindTouchBtn('▲', 'up'));
+    dpad.appendChild(bindTouchBtn('▼', 'down'));
+
+    actions.appendChild(bindTouchBtn('RUN', 'run', 'touch-btn-run'));
+    actions.appendChild(bindTouchBtn('JUMP', 'jump', 'touch-btn-jump'));
+
+    wrap.appendChild(dpad);
+    wrap.appendChild(actions);
+    return wrap;
+  }
+
+  getTouchInput(): TouchInputState {
+    return this._touchState;
+  }
+
+  clearTouchInput(): void {
+    this._touchState.left = false;
+    this._touchState.right = false;
+    this._touchState.up = false;
+    this._touchState.down = false;
+    this._touchState.jump = false;
+    this._touchState.run = false;
+  }
+
+  private _setDrawerTab(tabId: 'pause' | 'settings'): void {
+    this._activeTab = tabId;
+    for (const [id, btn] of Object.entries(this._tabBtns)) {
+      btn.classList.toggle('active', id === tabId);
+    }
+    for (const [id, panel] of Object.entries(this._tabPanels)) {
+      panel.classList.toggle('hidden', id !== tabId);
+    }
+  }
+
+  openDrawer(tabId: 'pause' | 'settings' = 'pause'): void {
+    this._drawerOpen = true;
+    this._setDrawerTab(tabId === 'settings' ? 'settings' : 'pause');
+    this._drawerBackdrop.classList.remove('hidden');
+  }
+
+  closeDrawer(): void {
+    this._drawerOpen = false;
+    this._drawerBackdrop.classList.add('hidden');
+  }
+
+  isDrawerOpen(): boolean {
+    return this._drawerOpen;
+  }
+
+  syncSettingsUi(
+    settings?: Partial<GameSettings>,
+    volumes?: { master?: number; music?: number; sfx?: number }
+  ): void {
+    if (settings) {
+      if (this._controls.quality && settings.quality) {
+        (this._controls.quality as HTMLSelectElement).value = settings.quality as QualityTier;
+      }
+      if (this._controls.lightingPreset && settings.lightingPreset) {
+        (this._controls.lightingPreset as HTMLSelectElement).value =
+          settings.lightingPreset as LightingPreset;
+      }
+      const boolKeys: Array<'gtao' | 'dof' | 'bloom' | 'ghost' | 'timer' | 'reducedShake'> = [
+        'gtao',
+        'dof',
+        'bloom',
+        'ghost',
+        'timer',
+        'reducedShake',
+      ];
+      for (const k of boolKeys) {
+        if (this._controls[k] && typeof settings[k] === 'boolean') {
+          (this._controls[k] as HTMLInputElement).checked = Boolean(settings[k]);
+        }
+      }
+    }
+    if (volumes) {
+      for (const k of ['master', 'music', 'sfx'] as const) {
+        if (this._controls[`vol_${k}`] && typeof volumes[k] === 'number') {
+          (this._controls[`vol_${k}`] as HTMLInputElement).value = String(
+            Math.round((volumes[k] ?? 0) * 100)
+          );
+        }
+      }
+    }
+  }
+
+  updatePersonalBest(rec?: StageRecord | null, parTime = 28): void {
+    if (!this._pbSummaryEl) return;
+    if (rec && Number.isFinite(rec.bestTime)) {
+      const stars = (rec.allCoins ? 1 : 0) + (rec.noDamage ? 1 : 0) + (rec.underPar ? 1 : 0);
+      this._pbSummaryEl.textContent =
+        `${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} · PB ${rec.bestTime.toFixed(1)}s · Best ${rec.bestScore || 0}`;
+    } else {
+      this._pbSummaryEl.textContent = `Par ${parTime}s · Unplayed`;
+    }
+  }
+
+  setPhotoModeBadge(visible: boolean): void {
+    this._photoBadge.classList.toggle('hidden', !visible);
+  }
+
+  setTimerVisible(visible: boolean): void {
+    this._timerVisible = Boolean(visible);
+    this._timerEl.style.display = this._timerVisible && !this._isShotMode ? '' : 'none';
+  }
+
+  updateTimer(sec: number): void {
+    if (!this._timerVisible) return;
+    const mins = Math.floor(sec / 60);
+    const rem = (sec % 60).toFixed(1).padStart(4, '0');
+    this._timerEl.textContent = mins > 0 ? `${mins}:${rem}` : `${rem}s`;
+  }
+
+  setHudVisible(visible: boolean): void {
+    const display = visible ? '' : 'none';
+    this._topBar.style.display = display;
+    this._hintEl.style.display = display;
+    if (!visible) {
+      this._welcomeEl.classList.add('hidden');
+      this._toastEl.classList.remove('visible');
+    }
+  }
+
+  setControlsHintVisible(visible: boolean): void {
+    this._hintEl.classList.toggle('hidden', !visible);
+  }
+
+  dismissWelcome(): void {
+    if (this._welcomeDismissed) return;
+    this._welcomeDismissed = true;
+    this._welcomeEl.classList.add('hidden');
+  }
+
+  updateStats({ hearts, maxHearts, lives, score, coinsCollected, totalCoins }: HudStatsUpdate): void {
+    if (typeof maxHearts === 'number') this._maxHearts = maxHearts;
+    if (typeof hearts === 'number') {
+      this._hearts = Math.max(0, Math.min(this._maxHearts, hearts));
+      for (let i = 0; i < this._heartImgs.length; i++) {
+        this._heartImgs[i].classList.toggle('lost', i >= this._hearts);
+      }
+    }
+    if (typeof lives === 'number') {
+      this._lives = Math.max(0, lives);
+      this._livesVal.textContent = `×${this._lives}`;
+    }
+    if (typeof score === 'number') {
+      this._score = score;
+      this._scoreVal.textContent = String(score);
+    }
+    if (typeof coinsCollected === 'number') this._coinsCollected = coinsCollected;
+    if (typeof totalCoins === 'number') this._totalCoins = totalCoins;
+    if (this._coinsCount) {
+      this._coinsCount.textContent = `${this._coinsCollected}/${this._totalCoins}`;
+    }
+  }
+
+  popScore(): void {
+    this._rightPill.classList.remove('pop');
+    void this._rightPill.offsetWidth;
+    this._rightPill.classList.add('pop');
+  }
+
+  pulseHurt(): void {
+    this._leftPill.classList.remove('hurt');
+    void this._leftPill.offsetWidth;
+    this._leftPill.classList.add('hurt');
+  }
+
+  popHearts(): void {
+    this._leftPill.classList.remove('pop');
+    void this._leftPill.offsetWidth;
+    this._leftPill.classList.add('pop');
+  }
+
+  showToast(message: string, durationMs = 1800): void {
+    this._toastEl.textContent = message;
+    this._toastEl.classList.add('visible');
+    if (this._toastTimer) clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => {
+      this._toastEl.classList.remove('visible');
+      this._toastTimer = null;
+    }, durationMs);
+  }
+
+  showStageClear({ score, coinsCollected, totalCoins, timeSec, mastery, isNewPb = false }: StageClearPayload): void {
+    this._modalTitle.textContent = isNewPb ? 'STAGE CLEAR · NEW PB!' : 'STAGE CLEAR!';
+    this._modalTitle.classList.remove('gameover');
+    const mins = Math.floor(timeSec / 60);
+    const secs = (timeSec % 60).toFixed(1).padStart(4, '0');
+    const timeStr = mins > 0 ? `${mins}:${secs}` : `${secs}s`;
+    this._modalStats.textContent =
+      `SCORE ${score}  ·  COINS ${coinsCollected}/${totalCoins}  ·  TIME ${timeStr}`;
+
+    this._masteryRow.innerHTML = '';
+    const badges: Array<[string, boolean]> = [
+      ['★ All Coins', Boolean(mastery?.allCoins)],
+      ['★ No Damage', Boolean(mastery?.noDamage)],
+      [`★ Par <${mastery?.parTime ?? 28}s`, Boolean(mastery?.underPar)],
+    ];
+    for (const [lbl, earned] of badges) {
+      const b = document.createElement('span');
+      b.className = `mastery-badge${earned ? ' earned' : ''}`;
+      b.textContent = lbl;
+      this._masteryRow.appendChild(b);
+    }
+
+    this._modalBtn.textContent = 'Play Again (R / Enter)';
+    this._modalEl.classList.remove('hidden');
+  }
+
+  showGameOver({ score, coinsCollected, totalCoins }: { score: number; coinsCollected: number; totalCoins: number }): void {
+    this._modalTitle.textContent = 'GAME OVER';
+    this._modalTitle.classList.add('gameover');
+    this._masteryRow.innerHTML = '';
+    this._modalStats.textContent = `SCORE ${score}  ·  COINS ${coinsCollected}/${totalCoins}`;
+    this._modalBtn.textContent = 'Try Again (R / Enter)';
+    this._modalEl.classList.remove('hidden');
+  }
+
+  hideModal(): void {
+    this._modalEl.classList.add('hidden');
+  }
+}

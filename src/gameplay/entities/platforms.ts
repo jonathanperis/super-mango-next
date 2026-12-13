@@ -1,0 +1,1025 @@
+import * as THREE from 'three';
+import {
+  TILE_SIZE,
+  GAME_H,
+  FLOOR_Y,
+  FLOOR_GAP_W,
+  RAIL_TILE_W,
+  RAIL_TILE_H,
+  BRIDGE_TILE_W,
+  FLOAT_PLATFORM_PIECE_W,
+} from '../../level/coordinates';
+import { ACTOR_Z, BOUNCEPAD_ART_X, BOUNCEPAD_ART_W } from '../player';
+
+export const HAZARD_Z = 0.14;
+export const SAW_Z = 0.60;
+export const AXE_Z = 0.30;
+
+export const FLOAT_PLATFORM_H = 16;
+export const CRUMBLE_STAND_LIMIT = 0.75;
+export const CRUMBLE_FALL_GRAVITY = 250;
+export const CRUMBLE_FALL_INITIAL_VY = 20;
+
+export const BRIDGE_FALL_DELAY = 0.2;
+export const BRIDGE_FALL_GRAVITY = 250;
+export const BRIDGE_FALL_INITIAL_VY = 20;
+
+export const BOUNCEPAD_SRC_H = 18;
+
+export function to3D(wxPx, wyPx, zPlane) {
+  return new THREE.Vector3(wxPx / TILE_SIZE, (GAME_H - wyPx) / TILE_SIZE, zPlane);
+}
+
+export function rectsIntersect(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+export function posMod(n, m) {
+  return ((n % m) + m) % m;
+}
+
+export function createBraidedRopeTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#d7b278';
+  ctx.fillRect(0, 0, 64, 64);
+
+  for (let i = -64; i < 128; i += 10) {
+    ctx.strokeStyle = '#a57a43';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + 64, 64);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#edd19f';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(i + 4, 0);
+    ctx.lineTo(i + 68, 64);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(9, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function enableShadowsAndSkinSafety(root) {
+  root.traverse((obj) => {
+    if (obj.isMesh || obj.isSkinnedMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      if (obj.isSkinnedMesh) {
+        obj.frustumCulled = false;
+      }
+    }
+  });
+}
+
+export function cloneMaterialsUnique(root) {
+  root.traverse((obj) => {
+    if ((obj.isMesh || obj.isSkinnedMesh) && obj.material) {
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map((m) => (m ? m.clone() : m));
+      } else {
+        obj.material = obj.material.clone();
+      }
+    }
+  });
+}
+
+export function bindMixer(root, animations) {
+  if (!Array.isArray(animations) || animations.length === 0) {
+    return { mixer: null, actions: {}, clipNames: [] };
+  }
+  const mixer = new THREE.AnimationMixer(root);
+  const actions = {};
+  const clipNames = [];
+  for (const clip of animations) {
+    const action = mixer.clipAction(clip);
+    const key = clip.name.toLowerCase();
+    actions[key] = action;
+    actions[clip.name] = action;
+    clipNames.push(clip.name);
+  }
+  return { mixer, actions, clipNames };
+}
+
+export function findAction(actions, name) {
+  if (!actions || !name) return null;
+  const lower = name.toLowerCase();
+  if (actions[lower]) return actions[lower];
+  for (const [k, act] of Object.entries(actions)) {
+    if (k.toLowerCase().includes(lower)) return act;
+  }
+  return null;
+}
+
+export function buildRailsData(railsRaw) {
+  const rails = [];
+  for (const r of railsRaw) {
+    const layout = String(r.layout || 'RECT').toUpperCase();
+    const x0 = Math.floor(Number(r.x ?? 0));
+    const y0 = Math.floor(Number(r.y ?? 0));
+    const wTiles = Math.max(2, Math.floor(Number(r.w ?? 2)));
+    const hTiles = Math.max(2, Math.floor(Number(r.h ?? 2)));
+    let endCap = Math.floor(Number(r.end_cap ?? 0));
+    const tiles = [];
+    let closed = false;
+
+    if (layout === 'RECT') {
+      closed = true;
+      endCap = 1;
+      for (let i = 0; i < wTiles; i++) tiles.push({ x: x0 + i * RAIL_TILE_W, y: y0 });
+      for (let j = 1; j < hTiles - 1; j++) {
+        tiles.push({ x: x0 + (wTiles - 1) * RAIL_TILE_W, y: y0 + j * RAIL_TILE_H });
+      }
+      for (let i = wTiles - 1; i >= 0; i--) {
+        tiles.push({ x: x0 + i * RAIL_TILE_W, y: y0 + (hTiles - 1) * RAIL_TILE_H });
+      }
+      for (let j = hTiles - 2; j >= 1; j--) {
+        tiles.push({ x: x0, y: y0 + j * RAIL_TILE_H });
+      }
+    } else {
+      closed = false;
+      for (let i = 0; i < wTiles; i++) tiles.push({ x: x0 + i * RAIL_TILE_W, y: y0 });
+    }
+
+    rails.push({ tiles, count: tiles.length, closed, endCap });
+  }
+  return rails;
+}
+
+export function railWorldPos(rail, tIn) {
+  const count = rail.count;
+  if (count < 1) return { x: 0, y: 0 };
+  const t = rail.closed ? posMod(tIn, count) : Math.max(0, Math.min(count - 1, tIn));
+  const i = Math.max(0, Math.min(count - 1, Math.floor(t)));
+  const j = rail.closed ? (i + 1) % count : Math.min(i + 1, count - 1);
+  const frac = t - i;
+  const ti = rail.tiles[i];
+  const tj = rail.tiles[j];
+  const ciX = ti.x + RAIL_TILE_W * 0.5;
+  const ciY = ti.y + RAIL_TILE_H * 0.5;
+  const cjX = tj.x + RAIL_TILE_W * 0.5;
+  const cjY = tj.y + RAIL_TILE_H * 0.5;
+  return { x: ciX + (cjX - ciX) * frac, y: ciY + (cjY - ciY) * frac };
+}
+
+export function spawnBridges(ctx, bridgesRaw) {
+  const ropeMat = new THREE.MeshStandardMaterial({
+    color: 0xe3c28d,
+    map: ctx._ropeTex,
+    roughness: 0.85,
+    metalness: 0.0,
+  });
+
+  for (const bItem of bridgesRaw) {
+    const bx = Number(bItem.x ?? 0);
+    const by = Number(bItem.y ?? 172);
+    const bcount = Math.max(2, Math.floor(Number(bItem.brick_count ?? 6)));
+
+    const bridgeGroup = new THREE.Group();
+    bridgeGroup.name = 'Bridge3D';
+    ctx.group.add(bridgeGroup);
+
+    const spanW3 = (bcount * BRIDGE_TILE_W) / TILE_SIZE;
+    const xLeft3 = bx / TILE_SIZE;
+    const xRight3 = xLeft3 + spanW3;
+    const yTop3 = (GAME_H - by) / TILE_SIZE;
+    const sagDepth = Math.max(0.065, Math.min(0.15, spanW3 * 0.048));
+
+    const endXs = [xLeft3 + 0.04, xRight3 - 0.04];
+    const zSides = [-0.46, 0.46];
+    for (const endX of endXs) {
+      for (const zSide of zSides) {
+        const { node: post } = ctx._instantiateAsset('bridge_post', () => makeFallbackPost());
+        post.position.set(endX, yTop3 - 0.06, ACTOR_Z + zSide);
+        bridgeGroup.add(post);
+      }
+    }
+
+    const ropeSamples = Math.max(10, bcount * 2);
+    const ropeDeformers = [];
+    const registerRopeDeformer = (geo, scaleWeight) => {
+      const posAttr = geo.attributes.position;
+      const count = posAttr.count;
+      const baseY = new Float32Array(count);
+      const uSpan = new Float32Array(count);
+      const spanLen = Math.max(0.001, xRight3 - xLeft3 - 0.08);
+      for (let vi = 0; vi < count; vi++) {
+        baseY[vi] = posAttr.getY(vi);
+        const vx = posAttr.getX(vi);
+        uSpan[vi] = Math.max(0, Math.min(1, (vx - (xLeft3 + 0.04)) / spanLen));
+      }
+      ropeDeformers.push({ posAttr, baseY, uSpan, weight: scaleWeight });
+    };
+
+    for (const zSide of zSides) {
+      const pts = [];
+      for (let s = 0; s <= ropeSamples; s++) {
+        const u = s / ropeSamples;
+        const rx = xLeft3 + 0.04 + (xRight3 - xLeft3 - 0.08) * u;
+        const ry = yTop3 + 0.42 - Math.sin(u * Math.PI) * (sagDepth * 1.48);
+        pts.push(new THREE.Vector3(rx, ry, ACTOR_Z + zSide));
+      }
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const tubeGeo = new THREE.TubeGeometry(curve, 28, 0.032, 8, false);
+      registerRopeDeformer(tubeGeo, 0.72);
+      const ropeMesh = new THREE.Mesh(tubeGeo, ropeMat);
+      ropeMesh.castShadow = true;
+      ropeMesh.receiveShadow = true;
+      bridgeGroup.add(ropeMesh);
+
+      const lowPts = [];
+      for (let s = 0; s <= ropeSamples; s++) {
+        const u = s / ropeSamples;
+        const rx = xLeft3 + 0.04 + (xRight3 - xLeft3 - 0.08) * u;
+        const ry = yTop3 - 0.04 - Math.sin(u * Math.PI) * sagDepth;
+        lowPts.push(new THREE.Vector3(rx, ry, ACTOR_Z + zSide * 0.88));
+      }
+      const lowCurve = new THREE.CatmullRomCurve3(lowPts);
+      const lowGeo = new THREE.TubeGeometry(lowCurve, 22, 0.018, 6, false);
+      registerRopeDeformer(lowGeo, 1.0);
+      const lowTube = new THREE.Mesh(lowGeo, ropeMat);
+      lowTube.castShadow = true;
+      bridgeGroup.add(lowTube);
+    }
+
+    const bricks = [];
+    for (let k = 0; k < bcount; k++) {
+      const u = (k + 0.5) / bcount;
+      const sagY = -Math.sin(u * Math.PI) * sagDepth;
+      const { node: plank } = ctx._instantiateAsset('bridge_plank', () => makeFallbackPlank());
+      const px3 = (bx + (k + 0.5) * BRIDGE_TILE_W) / TILE_SIZE;
+      const baseY3 = yTop3 + sagY;
+      const slopeTilt = -Math.cos(u * Math.PI) * sagDepth * 0.85;
+      plank.position.set(px3, baseY3, ACTOR_Z);
+      plank.rotation.set(0, 0, slopeTilt);
+      bridgeGroup.add(plank);
+
+      bricks.push({
+        yOffset: 0,
+        fallVy: 0,
+        falling: false,
+        active: true,
+        fallDelay: -1,
+        baseX3: px3,
+        baseY3,
+        baseTilt: slopeTilt,
+        dipY: 0,
+        dipVel: 0,
+        rotX: 0,
+        rotZ: slopeTilt,
+        node: plank,
+      });
+    }
+
+    ctx._bridges.push({
+      x: bx,
+      baseY: by,
+      brickCount: bcount,
+      bricks,
+      ropeDeformers,
+      lastRiderBrick: -1,
+      prevDipBuf: new Float32Array(bcount),
+      root: bridgeGroup,
+    });
+  }
+}
+
+export function impulseBridge(ctx, bridgeIdx, brickIdx, strength = 1.0, emitWood = true) {
+  const b = ctx._bridges[bridgeIdx];
+  if (!b) return;
+  const bricks = b.bricks;
+  for (let offset = -2; offset <= 2; offset++) {
+    const k = brickIdx + offset;
+    if (k < 0 || k >= bricks.length) continue;
+    const br = bricks[k];
+    if (!br.active || br.falling) continue;
+    const falloff = offset === 0 ? 1.0 : Math.abs(offset) === 1 ? 0.52 : 0.22;
+    br.dipVel -= 1.35 * strength * falloff;
+  }
+  const center = bricks[brickIdx];
+  if (emitWood && center && center.active && !center.falling) {
+    ctx.particles?.emitWoodDust(center.baseX3, center.baseY3 + center.dipY, ACTOR_Z, 4);
+  }
+}
+
+/**
+ * Ground-pound smash: instantly breaks the touched bridge plank and shakes its neighbors!
+ */
+export function shatterBridgeAt(ctx, bridgeIdx, wxCenter) {
+  const b = ctx._bridges[bridgeIdx];
+  if (!b) return false;
+  const idx = Math.floor((wxCenter - b.x) / BRIDGE_TILE_W);
+  if (idx < 0 || idx >= b.bricks.length) return false;
+  let brokeAny = false;
+  for (let offset = -1; offset <= 1; offset++) {
+    const k = idx + offset;
+    if (k < 0 || k >= b.bricks.length) continue;
+    const br = b.bricks[k];
+    if (!br.active || br.falling) continue;
+    if (offset === 0) {
+      br.falling = true;
+      br.fallVy = BRIDGE_FALL_INITIAL_VY + 70;
+      ctx.particles?.emitWoodDust(br.baseX3, br.baseY3 + br.dipY, ACTOR_Z, 9);
+      ctx.audio?.playBridgeCrumble(ctx._audioPan(br.baseX3));
+      brokeAny = true;
+    } else if (br.fallDelay < 0) {
+      br.fallDelay = BRIDGE_FALL_DELAY * 0.45;
+      br.dipVel -= 1.8;
+    }
+  }
+  return brokeAny;
+}
+
+export function resetBridgesInPlace(ctx) {
+  for (const b of ctx._bridges) {
+    b.lastRiderBrick = -1;
+    b._ropesDirty = true;
+    for (const br of b.bricks) {
+      br.yOffset = 0;
+      br.fallVy = 0;
+      br.falling = false;
+      br.active = true;
+      br.fallDelay = -1;
+      br.dipY = 0;
+      br.dipVel = 0;
+      br.rotX = 0;
+      br.rotZ = br.baseTilt;
+      br.node.visible = true;
+      br.node.position.set(br.baseX3, br.baseY3, ACTOR_Z);
+      br.node.rotation.set(0, 0, br.baseTilt);
+    }
+    if (b.ropeDeformers) {
+      for (const def of b.ropeDeformers) {
+        for (let vi = 0; vi < def.posAttr.count; vi++) {
+          def.posAttr.setY(vi, def.baseY[vi]);
+        }
+        def.posAttr.needsUpdate = true;
+      }
+    }
+  }
+}
+
+export function updateBridges(ctx, dt, player) {
+  const landedIdx = player ? player.landedBridgeIdx : -1;
+  const pcx = player ? player.getCenterX() : 0;
+
+  const SPRING_K = 120.0;
+  const COUPLE_K = 48.0;
+  const DAMP = 9.5;
+  const RIDER_LOAD_Y = -0.095;
+
+  for (let bi = 0; bi < ctx._bridges.length; bi++) {
+    const b = ctx._bridges[bi];
+    const bricks = b.bricks;
+    const n = bricks.length;
+    let riderBrick = -1;
+
+    if (landedIdx === bi) {
+      const idx = Math.floor((pcx - b.x) / BRIDGE_TILE_W);
+      if (idx >= 0 && idx < n) {
+        riderBrick = idx;
+        const touched = bricks[idx];
+        if (touched.active && !touched.falling) {
+          if (b.lastRiderBrick !== idx) {
+            const landedHard = player && !player.wasOnGround;
+            impulseBridge(ctx, bi, idx, landedHard ? 1.35 : 0.82, true);
+          }
+          if (touched.fallDelay < 0) {
+            touched.fallDelay = 0;
+            ctx.audio?.playBridgeCreak(ctx._audioPan(touched.baseX3));
+          }
+        }
+      }
+    }
+    b.lastRiderBrick = riderBrick;
+
+    for (let k = 0; k < n; k++) {
+      b.prevDipBuf[k] = bricks[k].active && !bricks[k].falling ? bricks[k].dipY : 0;
+    }
+
+    let maxAbsDip = 0;
+    for (let k = 0; k < n; k++) {
+      const br = bricks[k];
+      if (!br.active) continue;
+      const plank = br.node;
+
+      if (!br.falling) {
+        const curDip = b.prevDipBuf[k];
+        const leftDip = k > 0 ? b.prevDipBuf[k - 1] : 0;
+        const rightDip = k + 1 < n ? b.prevDipBuf[k + 1] : 0;
+        const distToRider = riderBrick >= 0 ? Math.abs(k - riderBrick) : 99;
+        const weightTarget =
+          distToRider === 0
+            ? RIDER_LOAD_Y
+            : distToRider === 1
+              ? RIDER_LOAD_Y * 0.48
+              : distToRider === 2
+                ? RIDER_LOAD_Y * 0.16
+                : 0;
+
+        const accel =
+          SPRING_K * (weightTarget - curDip) +
+          COUPLE_K * ((leftDip + rightDip) * 0.5 - curDip) -
+          DAMP * br.dipVel;
+        br.dipVel += accel * dt;
+        br.dipY = Math.max(-0.22, Math.min(0.14, curDip + br.dipVel * dt));
+        if (Math.abs(br.dipY) < 0.0004 && Math.abs(br.dipVel) < 0.002 && weightTarget === 0) {
+          br.dipY = 0;
+          br.dipVel = 0;
+        }
+        if (Math.abs(br.dipY) > maxAbsDip) maxAbsDip = Math.abs(br.dipY);
+
+        const wavePitch = (rightDip - leftDip) * 0.55;
+        let rattleX = 0;
+        let rattleY = 0;
+        let rattleZ = 0;
+        let rattlePitchX = 0;
+
+        if (br.fallDelay >= 0) {
+          br.fallDelay += dt;
+          const prog = Math.min(1, br.fallDelay / BRIDGE_FALL_DELAY);
+          const amp = 0.45 + 0.95 * prog;
+          rattleX = Math.sin(ctx._time * 82 + k * 2.1) * 0.014 * amp;
+          rattleY = Math.sin(ctx._time * 68 + k) * 0.026 * amp;
+          rattleZ = Math.sin(ctx._time * 74 + k * 1.3) * 0.115 * amp;
+          rattlePitchX = Math.cos(ctx._time * 64 + k) * 0.08 * amp;
+          if (br.fallDelay >= BRIDGE_FALL_DELAY) {
+            br.falling = true;
+            br.fallVy = BRIDGE_FALL_INITIAL_VY;
+            ctx.particles?.emitWoodDust(br.baseX3, br.baseY3 + br.dipY, ACTOR_Z, 6);
+            ctx.audio?.playBridgeCrumble(ctx._audioPan(br.baseX3));
+          }
+        }
+
+        plank.position.set(br.baseX3 + rattleX, br.baseY3 + br.dipY + rattleY, ACTOR_Z);
+        plank.rotation.set(rattlePitchX, 0, br.baseTilt + wavePitch + rattleZ);
+      } else {
+        br.fallVy += BRIDGE_FALL_GRAVITY * dt;
+        br.yOffset += br.fallVy * dt;
+        br.rotX += dt * 3.8;
+        br.rotZ += dt * (k % 2 === 0 ? 2.6 : -2.6);
+        plank.position.y = br.baseY3 + br.dipY - br.yOffset / TILE_SIZE;
+        plank.rotation.set(br.rotX, 0, br.rotZ);
+        if (b.baseY + br.yOffset > GAME_H + 64) {
+          br.active = false;
+          plank.visible = false;
+        }
+      }
+    }
+
+    if (b.ropeDeformers && (maxAbsDip > 0.0005 || b._ropesDirty)) {
+      b._ropesDirty = maxAbsDip > 0.0005;
+      for (let r = 0; r < b.ropeDeformers.length; r++) {
+        const def = b.ropeDeformers[r];
+        const { posAttr, baseY, uSpan, weight } = def;
+        for (let vi = 0; vi < posAttr.count; vi++) {
+          const u = uSpan[vi];
+          const fIdx = u * (n - 1);
+          const i0 = Math.max(0, Math.min(n - 1, Math.floor(fIdx)));
+          const i1 = Math.min(n - 1, i0 + 1);
+          const frac = fIdx - i0;
+          const d0 = bricks[i0].active && !bricks[i0].falling ? bricks[i0].dipY : 0;
+          const d1 = bricks[i1].active && !bricks[i1].falling ? bricks[i1].dipY : 0;
+          const pinMask = Math.sin(u * Math.PI);
+          const dip = (d0 + (d1 - d0) * frac) * pinMask * weight;
+          posAttr.setY(vi, baseY[vi] + dip);
+        }
+        posAttr.needsUpdate = true;
+      }
+    }
+  }
+}
+
+export function spawnFloatPlatforms(ctx, fpsRaw) {
+  const sandMat = new THREE.MeshStandardMaterial({
+    color: 0xd9a872,
+    roughness: 0.76,
+    metalness: 0.0,
+    ...(ctx._floatTopMaps.map ? { map: ctx._floatTopMaps.map } : {}),
+    ...(ctx._floatTopMaps.normalMap
+      ? { normalMap: ctx._floatTopMaps.normalMap, normalScale: new THREE.Vector2(0.85, 0.85) }
+      : {}),
+    ...(ctx._floatTopMaps.roughnessMap ? { roughnessMap: ctx._floatTopMaps.roughnessMap } : {}),
+    ...(ctx._floatTopMaps.aoMap ? { aoMap: ctx._floatTopMaps.aoMap } : {}),
+  });
+
+  const crumbleTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xeba94b,
+    roughness: 0.52,
+    metalness: 0.05,
+  });
+
+  for (const fpItem of fpsRaw) {
+    const mode = String(fpItem.mode || 'STATIC').toUpperCase();
+    const tileCount = Math.max(2, Math.floor(Number(fpItem.tile_count ?? 3)));
+    const wPx = tileCount * FLOAT_PLATFORM_PIECE_W;
+    const hPx = FLOAT_PLATFORM_H;
+    let xPx = Number(fpItem.x ?? 0);
+    let yPx = Number(fpItem.y ?? 180);
+    const railIndex = Math.floor(Number(fpItem.rail_index ?? 0));
+    const tOffset = Number(fpItem.t_offset ?? 0);
+    const speed = Number(fpItem.speed ?? 0);
+
+    if (mode === 'RAIL' && railIndex >= 0 && railIndex < ctx._rails.length) {
+      const cpos = railWorldPos(ctx._rails[railIndex], tOffset);
+      xPx = cpos.x - wPx * 0.5;
+      yPx = cpos.y - hPx * 0.5;
+    }
+
+    const fpGroup = new THREE.Group();
+    fpGroup.name = `FloatPlatform_${mode}`;
+    const w3 = wPx / TILE_SIZE;
+    const h3 = hPx / TILE_SIZE;
+
+    const { node: slab, isFallback } = ctx._instantiateAsset('float_platform', () =>
+      makeFallbackFloatPlatform(w3, h3, sandMat)
+    );
+    if (!isFallback) {
+      slab.scale.set(w3, 1.0, 1.0);
+      slab.traverse((obj) => {
+        if (obj.isMesh && obj.material) {
+          const mname = String(obj.material.name || '').toLowerCase();
+          if (mname.includes('sand') || mname.includes('paver') || mname.includes('top')) {
+            const cloned = obj.material.clone();
+            if (!cloned.map && ctx._floatTopMaps.map) {
+              cloned.map = ctx._floatTopMaps.map;
+              cloned.normalMap = ctx._floatTopMaps.normalMap || null;
+              cloned.normalScale?.set(0.75, 0.75);
+            }
+            cloned.color.multiply(new THREE.Color(0xf2d9bc));
+            obj.material = cloned;
+          }
+        }
+      });
+    }
+    fpGroup.add(slab);
+
+    if (mode === 'CRUMBLE') {
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w3 * 0.86, 0.036, 1.12), crumbleTrimMat);
+      trim.position.set(0, -h3 * 0.5, 0);
+      trim.castShadow = true;
+      fpGroup.add(trim);
+    }
+
+    fpGroup.position.copy(to3D(xPx + wPx * 0.5, yPx, ACTOR_Z));
+    ctx.group.add(fpGroup);
+
+    ctx._floatPlatforms.push({
+      mode,
+      initX: xPx,
+      initY: yPx,
+      initT: tOffset,
+      x: xPx,
+      y: yPx,
+      prevX: xPx,
+      prevY: yPx,
+      w: wPx,
+      h: hPx,
+      active: true,
+      standTimer: 0,
+      standLimit: mode === 'CRUMBLE' ? CRUMBLE_STAND_LIMIT : 0,
+      falling: false,
+      fallVy: 0,
+      railIndex,
+      t: tOffset,
+      speed,
+      direction: 1,
+      node: fpGroup,
+    });
+  }
+}
+
+export function resetFloatPlatformsInPlace(ctx) {
+  for (const fp of ctx._floatPlatforms) {
+    fp.x = fp.initX;
+    fp.y = fp.initY;
+    fp.prevX = fp.initX;
+    fp.prevY = fp.initY;
+    fp.t = fp.initT;
+    fp.direction = 1;
+    fp.active = true;
+    fp.standTimer = 0;
+    fp.falling = false;
+    fp.fallVy = 0;
+    fp.node.visible = true;
+    fp.node.position.copy(to3D(fp.x + fp.w * 0.5, fp.y, ACTOR_Z));
+  }
+}
+
+export function updateFloatPlatforms(ctx, dt, player) {
+  const landedIdx = player ? player.landedFpIdx : -1;
+  for (let i = 0; i < ctx._floatPlatforms.length; i++) {
+    const fp = ctx._floatPlatforms[i];
+    if (!fp.active) continue;
+
+    fp.prevX = fp.x;
+    fp.prevY = fp.y;
+    let shakeX = 0;
+    let shakeY = 0;
+
+    if (fp.mode === 'CRUMBLE') {
+      if (!fp.falling) {
+        if (landedIdx === i) {
+          const fpx3 = (fp.x + fp.w * 0.5) / TILE_SIZE;
+          if (fp.standTimer === 0) ctx.audio?.playBridgeCreak(ctx._audioPan(fpx3));
+          fp.standTimer += dt;
+          const intensity = Math.max(0.25, Math.min(1, fp.standTimer / CRUMBLE_STAND_LIMIT));
+          shakeX = Math.sin(ctx._time * 60) * 0.03 * intensity;
+          shakeY = Math.cos(ctx._time * 47) * 0.015 * intensity;
+          if (fp.standTimer >= fp.standLimit) {
+            fp.falling = true;
+            fp.fallVy = CRUMBLE_FALL_INITIAL_VY;
+            ctx.audio?.playFloatCrumble(ctx._audioPan(fpx3));
+            ctx.particles?.emitWoodDust(fpx3, (GAME_H - fp.y) / TILE_SIZE, ACTOR_Z, 6);
+          }
+        } else {
+          fp.standTimer = 0;
+        }
+      } else {
+        fp.fallVy += CRUMBLE_FALL_GRAVITY * dt;
+        fp.y += fp.fallVy * dt;
+        if (fp.y > GAME_H + 64) {
+          fp.active = false;
+          fp.node.visible = false;
+          continue;
+        }
+      }
+    } else if (fp.mode === 'RAIL') {
+      const rail = ctx._rails[fp.railIndex];
+      if (rail) {
+        if (rail.closed) {
+          fp.t = posMod(fp.t + fp.speed * dt, rail.count);
+        } else {
+          fp.t += fp.speed * fp.direction * dt;
+          if (fp.t >= rail.count - 1) {
+            fp.t = rail.count - 1;
+            fp.direction = -1;
+          } else if (fp.t <= 0) {
+            fp.t = 0;
+            fp.direction = 1;
+          }
+        }
+        const tSafe = !rail.closed && fp.t >= rail.count - 1 ? rail.count - 1 - 0.0001 : fp.t;
+        const cpos = railWorldPos(rail, tSafe);
+        fp.x = cpos.x - fp.w * 0.5;
+        fp.y = cpos.y - fp.h * 0.5;
+      }
+    }
+
+    if (landedIdx === i && player) {
+      const dx = fp.x - fp.prevX;
+      const dy = fp.y - fp.prevY;
+      if (Math.abs(dx) > 0.0001 || Math.abs(dy) > 0.0001) {
+        player.carryBy(dx, dy);
+      }
+    }
+
+    const pos3 = to3D(fp.x + fp.w * 0.5, fp.y, ACTOR_Z);
+    fp.node.position.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
+  }
+}
+
+export function spawnBouncepads(ctx, level) {
+  const groups = [
+    ['bouncepads_small', 0x52cc44, -380, 'small'],
+    ['bouncepads_medium', 0xffd23f, -536.25, 'medium'],
+    ['bouncepads_high', 0xeb3b48, -700, 'high'],
+  ];
+
+  for (const [key, defaultColor, defaultVy, tier] of groups) {
+    const arr = level?.[key] || [];
+    for (const pItem of arr) {
+      const px = Number(pItem.x ?? 0);
+      const launchVy = Number(pItem.launch_vy ?? defaultVy);
+      const ptype = String(pItem.pad_type || '').toUpperCase();
+      let capHex = defaultColor;
+      if (ptype === 'GREEN') capHex = 0x52cc44;
+      else if (ptype === 'WOOD') capHex = 0xffd23f;
+      else if (ptype === 'RED') capHex = 0xeb3b48;
+
+      const inst = ctx._instantiateAsset('bouncepad', () => makeFallbackBouncepad());
+      const node = inst.node;
+      cloneMaterialsUnique(node);
+
+      let capObj = null;
+      let springObj = null;
+      node.traverse((obj) => {
+        const nm = String(obj.name || '').toLowerCase();
+        if (nm.includes('cap') || nm.includes('cushion') || nm.includes('pad')) {
+          if (!capObj) capObj = obj;
+        }
+        if (nm.includes('spring') || nm.includes('coil') || nm.includes('helix')) {
+          if (!springObj) springObj = obj;
+        }
+        if (obj.isMesh && obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            const mn = String(m.name || '').toLowerCase();
+            const isCap =
+              nm.includes('cap') ||
+              nm.includes('cushion') ||
+              mn.includes('cap') ||
+              mn.includes('cushion') ||
+              mn.includes('vinyl');
+            if (isCap) {
+              m.color.setHex(capHex);
+              m.roughness = 0.24;
+              m.metalness = 0.04;
+            }
+          }
+        }
+      });
+
+      const idleAct = findAction(inst.actions, 'idle');
+      const bounceAct = findAction(inst.actions, 'bounce');
+      if (idleAct) {
+        idleAct.setLoop(THREE.LoopRepeat, Infinity);
+        idleAct.play();
+      }
+      if (bounceAct) {
+        bounceAct.setLoop(THREE.LoopOnce, 1);
+        bounceAct.clampWhenFinished = false;
+      }
+
+      node.position.copy(to3D(px + BOUNCEPAD_ART_X + BOUNCEPAD_ART_W * 0.5, FLOOR_Y, ACTOR_Z));
+      ctx.group.add(node);
+
+      ctx._bouncepads.push({
+        x: px,
+        y: FLOOR_Y - BOUNCEPAD_SRC_H,
+        launchVy,
+        tier,
+        bounceTimer: 0,
+        node,
+        mixer: inst.mixer,
+        idleAction: idleAct,
+        bounceAction: bounceAct,
+        capObj,
+        springObj,
+        capRestY: capObj ? capObj.position.y : 0.36,
+        springRestScaleY: springObj ? springObj.scale.y : 1,
+      });
+    }
+  }
+}
+
+export function triggerBouncepad(ctx, padIndex) {
+  const bp = ctx._bouncepads[padIndex];
+  if (!bp) return;
+  bp.bounceTimer = 0.42;
+  if (bp.bounceAction) {
+    bp.bounceAction.reset();
+    bp.bounceAction.enabled = true;
+    bp.bounceAction.setEffectiveWeight(1);
+    bp.bounceAction.play();
+  }
+  const ringHex = bp.tier === 'small' ? 0x7eff6e : bp.tier === 'high' ? 0xff6b78 : 0xffe468;
+  const maxR = bp.tier === 'high' ? 0.88 : bp.tier === 'medium' ? 0.74 : 0.62;
+  const pos3 = to3D(bp.x + BOUNCEPAD_ART_X + BOUNCEPAD_ART_W * 0.5, FLOOR_Y - 12, ACTOR_Z);
+  ctx.particles?.emitShockwave(pos3.x, pos3.y - 0.14, pos3.z, ringHex, maxR);
+  ctx.particles?.emitSparkle(pos3.x, pos3.y, pos3.z, 8, 0xfff08a);
+}
+
+export function updateBouncepads(ctx, dt) {
+  for (let i = 0; i < ctx._bouncepads.length; i++) {
+    const bp = ctx._bouncepads[i];
+    if (bp.bounceTimer <= 0) continue;
+    bp.bounceTimer = Math.max(0, bp.bounceTimer - dt);
+    if (!bp.bounceAction) {
+      const progress = 1 - bp.bounceTimer / 0.42;
+      let springY = 1 + Math.sin(progress * Math.PI * 3) * 0.45 * (1 - progress);
+      if (progress < 0.14) springY = 0.65 + (1.42 - 0.65) * (progress / 0.14);
+      if (bp.springObj) {
+        bp.springObj.scale.y = bp.springRestScaleY * Math.max(0.55, Math.min(1.5, springY));
+      }
+      if (bp.capObj) {
+        bp.capObj.position.y = bp.capRestY * Math.max(0.65, Math.min(1.42, springY));
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive 3D Checkpoints (`checkpoint_flag.glb`, Screens 2 & 3 + TOML)
+// ---------------------------------------------------------------------------
+
+function isOverGap(gaps, xPx) {
+  for (let i = 0; i < gaps.length; i++) {
+    if (xPx >= gaps[i] - 24 && xPx <= gaps[i] + FLOOR_GAP_W + 24) return true;
+  }
+  return false;
+}
+
+export function spawnCheckpoints(ctx, level, activatedSet = new Set()) {
+  const specs = [];
+  if (Array.isArray(level?.checkpoints) && level.checkpoints.length > 0) {
+    for (const cp of level.checkpoints) {
+      specs.push({ x: Number(cp.x ?? 640), y: Number(cp.y ?? FLOOR_Y) });
+    }
+  } else {
+    // Auto-place interactive checkpoint flags cleanly on safe floor ground around Screens 2 & 3+
+    const screenCount = Math.max(1, Math.floor(Number(level?.screen_count ?? 4)));
+    if (screenCount >= 4) {
+      const candidates =
+        screenCount === 4
+          ? [518, 1006] // Safe lush floor grass on Screen 2 (clear of pillar/spider) & Screen 3
+          : Array.from({ length: Math.min(4, Math.floor(screenCount / 2)) }, (_, k) =>
+              Math.round(((k + 1) / (Math.min(4, Math.floor(screenCount / 2)) + 1)) * ctx._worldW)
+            );
+      for (const cx of candidates) {
+        let safeX = cx;
+        for (let shift = 0; shift < 8 && isOverGap(ctx._floorGaps, safeX); shift++) {
+          safeX += 48;
+        }
+        if (!isOverGap(ctx._floorGaps, safeX) && safeX < ctx._worldW - 140) {
+          specs.push({ x: safeX, y: FLOOR_Y });
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < specs.length; i++) {
+    const sp = specs[i];
+    const activated = activatedSet.has(i);
+    const inst = ctx._instantiateAsset('checkpoint_flag', () => makeFallbackCheckpointFlag());
+    const node = inst.node;
+    cloneMaterialsUnique(node);
+
+    const idleAct = findAction(inst.actions, 'idlewave') || findAction(inst.actions, 'idle');
+    const raiseAct = findAction(inst.actions, 'raise');
+    if (raiseAct) {
+      raiseAct.setLoop(THREE.LoopOnce, 1);
+      raiseAct.clampWhenFinished = true;
+    }
+    if (idleAct) {
+      idleAct.setLoop(THREE.LoopRepeat, Infinity);
+      idleAct.play();
+    }
+
+    // Place slightly behind Mango's Z lane so he runs cleanly in front of the flagpole
+    const pos3 = to3D(sp.x, sp.y, ACTOR_Z - 0.24);
+    node.position.copy(pos3);
+    ctx.group.add(node);
+
+    const cpObj = {
+      index: i,
+      x: sp.x,
+      y: sp.y,
+      activated,
+      raiseTimer: activated ? 1 : 0,
+      node,
+      idleAction: idleAct,
+      raiseAction: raiseAct,
+      pos3,
+    };
+    _tintCheckpointFlag(cpObj, activated);
+    ctx._checkpoints.push(cpObj);
+  }
+}
+
+function _tintCheckpointFlag(cp, activated) {
+  cp.node.traverse((obj) => {
+    if (!obj.isMesh || !obj.material) return;
+    const nm = String(obj.name || '').toLowerCase();
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      const mn = String(m.name || '').toLowerCase();
+      if (
+        nm.includes('banner') ||
+        nm.includes('cloth') ||
+        nm.includes('pennant') ||
+        ((nm.includes('flag') || mn.includes('flag')) && !nm.includes('pole') && !nm.includes('rig'))
+      ) {
+        m.color.setHex(activated ? 0x3be06e : 0xf2524a);
+        if (m.emissive) {
+          m.emissive.setHex(activated ? 0x1ea84a : 0x000000);
+          m.emissiveIntensity = activated ? 0.35 : 0.0;
+        }
+      }
+    }
+  });
+}
+
+export function checkCheckpoints(ctx, player) {
+  if (!player || ctx._checkpoints.length === 0) return;
+  const phit = player.getHitbox();
+  for (let i = 0; i < ctx._checkpoints.length; i++) {
+    const cp = ctx._checkpoints[i];
+    if (cp.activated) continue;
+    const box = { x: cp.x - 18, y: cp.y - 68, w: 36, h: 72 };
+    if (rectsIntersect(phit, box)) {
+      cp.activated = true;
+      cp.raiseTimer = 0.01;
+      _tintCheckpointFlag(cp, true);
+      if (cp.raiseAction) {
+        cp.raiseAction.reset();
+        cp.raiseAction.enabled = true;
+        cp.raiseAction.setEffectiveWeight(1);
+        cp.raiseAction.play();
+      }
+      ctx._activeCheckpoint = { x: cp.x - 16, y: cp.y };
+      ctx.particles?.emitCheckpointBurst(cp.pos3.x, cp.pos3.y, ACTOR_Z);
+      ctx.particles?.emitPopup(cp.pos3.x, cp.pos3.y + 0.85, ACTOR_Z, 'CHECKPOINT!', '#6cff9a', 1.12);
+      ctx.audio?.playCheckpoint?.(ctx._audioPan(cp.pos3.x));
+      ctx.callbacks.onCheckpointReached?.(cp);
+    }
+  }
+}
+
+export function makeFallbackPlank() {
+  const g = new THREE.Group();
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(0.3, 0.095, 0.94),
+    new THREE.MeshStandardMaterial({ color: 0xb06b3e, roughness: 0.72 })
+  );
+  m.position.y = -0.048;
+  g.add(m);
+  return g;
+}
+
+export function makeFallbackPost() {
+  const g = new THREE.Group();
+  const m = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.072, 0.078, 0.56, 10),
+    new THREE.MeshStandardMaterial({ color: 0x8c5332, roughness: 0.76 })
+  );
+  m.position.y = 0.28;
+  g.add(m);
+  return g;
+}
+
+export function makeFallbackFloatPlatform(w3, h3, topMat) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(w3 - 0.04, h3 * 0.72, 1.06),
+    new THREE.MeshStandardMaterial({ color: 0xb87a4a, roughness: 0.78 })
+  );
+  body.position.y = -h3 * 0.6;
+  g.add(body);
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(w3 + 0.04, h3 * 0.44, 1.14), topMat);
+  cap.position.y = -h3 * 0.22;
+  g.add(cap);
+  return g;
+}
+
+export function makeFallbackBouncepad() {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(
+    new THREE.BoxGeometry(0.46, 0.07, 0.46),
+    new THREE.MeshStandardMaterial({ color: 0x606c7a, metalness: 0.75, roughness: 0.3 })
+  );
+  base.name = 'Base';
+  base.position.y = 0.035;
+  g.add(base);
+
+  const spring = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.14, 0.14, 0.28, 12),
+    new THREE.MeshStandardMaterial({ color: 0xc2ccd6, metalness: 0.85, roughness: 0.24 })
+  );
+  spring.name = 'Spring';
+  spring.position.y = 0.2;
+  g.add(spring);
+
+  const cap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.25, 0.25, 0.12, 16),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.24 })
+  );
+  cap.name = 'Cap';
+  cap.position.y = 0.36;
+  g.add(cap);
+  return g;
+}
+
+export function makeFallbackCheckpointFlag() {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.035, 0.042, 1.15, 10),
+    new THREE.MeshStandardMaterial({ color: 0xe6dcc8, roughness: 0.42 })
+  );
+  pole.position.y = 0.58;
+  g.add(pole);
+  const finial = new THREE.Mesh(
+    new THREE.SphereGeometry(0.08, 12, 10),
+    new THREE.MeshStandardMaterial({ color: 0xffd23f, metalness: 0.6, roughness: 0.22 })
+  );
+  finial.position.y = 1.18;
+  g.add(finial);
+  const flag = new THREE.Mesh(
+    new THREE.BoxGeometry(0.44, 0.26, 0.04),
+    new THREE.MeshStandardMaterial({ color: 0xf2524a, roughness: 0.38 })
+  );
+  flag.name = 'FlagCloth';
+  flag.position.set(0.22, 0.96, 0);
+  g.add(flag);
+  return g;
+}

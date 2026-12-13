@@ -1,7 +1,0 @@
-format_version = 1
-screen_count = 1
-floor_gaps = [192]
-
-[[checkpoints]]
-x = 160.0
-y = 252.0
