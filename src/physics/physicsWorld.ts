@@ -85,6 +85,13 @@ export interface SolidBoxPx {
   w: number;
   h: number;
   maxZ: number;
+  surface: 'terrace' | 'pillar';
+}
+
+export function isTerracePlatform(p: { tile_width?: number; surface?: 'terrace' | 'pillar' }): boolean {
+  if (p.surface === 'terrace') return true;
+  if (p.surface === 'pillar') return false;
+  return Math.max(1, Number(p.tile_width || 1)) >= 2;
 }
 
 interface KinematicEntry {
@@ -249,20 +256,22 @@ export class PhysicsWorld {
       addFloorSpan(cursor, worldW);
     }
 
-    // 3. Register 100% SOLID terracotta pillar boxes (walls, ceilings & tops block completely!)
+    // 3. Register 100% SOLID terracotta terraces (front playable lane Z=0) & recessed climbable pillars
     const platforms = level.platforms || [];
     platforms.forEach((p, idx) => {
       const px0 = Number(p.x);
       const pw = Math.max(1, Number(p.tile_width || 1)) * TILE_SIZE;
       const pyTop = platformTopY(Math.max(1, Number(p.tile_height || 1)));
       const ph = Math.max(4, FLOOR_Y - pyTop);
+      const isTerrace = isTerracePlatform(p);
 
       this._solidPillarsPx.push({
         x: px0,
         y: pyTop,
         w: pw,
         h: ph,
-        maxZ: PILLAR_VISUAL_FRONT_Z,
+        maxZ: isTerrace ? FLOOR_Z_CENTER + FLOOR_HALF_Z : PILLAR_VISUAL_FRONT_Z,
+        surface: isTerrace ? 'terrace' : 'pillar',
       });
 
       const x0 = wx(px0);
@@ -275,17 +284,20 @@ export class PhysicsWorld {
       const hx = 0.5 * (x1 - x0);
       const hy = 0.5 * (yTop - yBot);
 
+      const zCenter = isTerrace ? FLOOR_Z_CENTER : PILLAR_Z_CENTER;
+      const zHalf = isTerrace ? FLOOR_HALF_Z : PILLAR_HALF_Z;
+
       const body = this._world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, PILLAR_Z_CENTER),
+        RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, zCenter),
       );
       const col = this._world.createCollider(
-        RAPIER.ColliderDesc.cuboid(hx, hy, PILLAR_HALF_Z)
-          .setFriction(0.7)
+        RAPIER.ColliderDesc.cuboid(hx, hy, zHalf)
+          .setFriction(0.72)
           .setRestitution(0.12)
           .setCollisionGroups(makeCollisionGroups(LAYER_TERRAIN_SOLID, LAYER_ALL)),
         body,
       );
-      this._colliderIds.set(col.handle, `pillar_${idx}`);
+      this._colliderIds.set(col.handle, isTerrace ? `terrace_${idx}` : `pillar_${idx}`);
     });
 
     // 4. Record ladder rects so getClimbableFrontZ separates free-standing ladders from pillar vines/ropes
@@ -359,41 +371,60 @@ export class PhysicsWorld {
     this._playerBody.setTranslation(this._scratchPos, true);
     this._world.propagateModifiedBodyPositionsToColliders();
 
-    this._scratchDelta.x = dx3;
-    this._scratchDelta.y = dy3;
-    this._scratchDelta.z = 0;
-
     const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
-    this._kcc.computeColliderMovement(
-      this._playerCollider,
-      this._scratchDelta,
-      undefined,
-      filterGroups,
-    );
 
-    const corr = this._kcc.computedMovement();
-    const nextX3 = curX3 + corr.x;
-    const nextY3 = curY3 + corr.y;
-
-    let grounded = this._kcc.computedGrounded();
+    let nextX3 = curX3;
+    let nextY3 = curY3;
+    let grounded = false;
     let hitCeiling = false;
     let hitWallLeft = false;
     let hitWallRight = false;
 
-    const count = this._kcc.numComputedCollisions();
-    for (let i = 0; i < count; i++) {
+    // Pass 1: Horizontal sweep (isolated from flat-floor grazing so running never triggers false wall stops!)
+    if (Math.abs(dx3) > 1e-6) {
+      this._scratchDelta.x = dx3;
+      this._scratchDelta.y = 0;
+      this._scratchDelta.z = 0;
+      this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
+      const corrX = this._kcc.computedMovement();
+      nextX3 = curX3 + corrX.x;
+
+      const countX = this._kcc.numComputedCollisions();
+      for (let i = 0; i < countX; i++) {
+        const col = this._kcc.computedCollision(i);
+        const n = col?.normal1;
+        if (!n) continue;
+        if (n.x > 0.55) hitWallLeft = true;
+        if (n.x < -0.55) hitWallRight = true;
+      }
+      if (dx3 < -1e-4 && corrX.x > dx3 + 1e-3) hitWallLeft = true;
+      if (dx3 > 1e-4 && corrX.x < dx3 - 1e-3) hitWallRight = true;
+
+      this._scratchPos.x = nextX3;
+      this._scratchPos.y = curY3;
+      this._scratchPos.z = curZ3;
+      this._playerBody.setTranslation(this._scratchPos, true);
+      this._world.propagateModifiedBodyPositionsToColliders();
+    }
+
+    // Pass 2: Vertical sweep (clean grounding & ceiling detection)
+    this._scratchDelta.x = 0;
+    this._scratchDelta.y = dy3;
+    this._scratchDelta.z = 0;
+    this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
+    const corrY = this._kcc.computedMovement();
+    nextY3 = curY3 + corrY.y;
+
+    grounded = this._kcc.computedGrounded();
+    const countY = this._kcc.numComputedCollisions();
+    for (let i = 0; i < countY; i++) {
       const col = this._kcc.computedCollision(i);
       const n = col?.normal1;
       if (!n) continue;
       if (n.y > 0.55) grounded = true;
       if (n.y < -0.55) hitCeiling = true;
-      if (n.x > 0.55) hitWallLeft = true;
-      if (n.x < -0.55) hitWallRight = true;
     }
-
-    if (dy3 > 1e-4 && corr.y < dy3 - 1e-3) hitCeiling = true;
-    if (dx3 < -1e-4 && corr.x > dx3 + 1e-3) hitWallLeft = true;
-    if (dx3 > 1e-4 && corr.x < dx3 - 1e-3) hitWallRight = true;
+    if (dy3 > 1e-4 && corrY.y < dy3 - 1e-3) hitCeiling = true;
 
     this._scratchPos.x = nextX3;
     this._scratchPos.y = nextY3;

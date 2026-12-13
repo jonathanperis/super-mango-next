@@ -1,18 +1,25 @@
 :root {
   --font-display: 'Fredoka', 'Nunito', ui-rounded, 'SF Pro Rounded', 'Hiragino Maru Gothic ProN',
     -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --glass-bg: rgba(16, 27, 45, 0.56);
-  --glass-bg-strong: rgba(14, 24, 42, 0.82);
-  --glass-border: rgba(255, 255, 255, 0.24);
-  --glass-highlight: rgba(255, 255, 255, 0.38);
-  --glass-shadow: 0 10px 30px rgba(10, 22, 42, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  --accent-gold: #ffd447;
+  --wonder-cream: #fffdf4;
+  --wonder-cream-warm: #fff4d6;
+  --wonder-badge-top: #2c74df;
+  --wonder-badge-bot: #1a4ea8;
+  --wonder-badge-lip: rgba(16, 42, 94, 0.56);
+  --wonder-shadow: 0 4px 0 var(--wonder-badge-lip), 0 10px 24px rgba(10, 32, 74, 0.28),
+    inset 0 2px 0 rgba(255, 255, 255, 0.42);
+  --glass-bg: rgba(20, 52, 108, 0.72);
+  --glass-bg-strong: rgba(16, 36, 76, 0.90);
+  --glass-border: rgba(255, 253, 244, 0.92);
+  --glass-highlight: rgba(255, 255, 255, 0.46);
+  --glass-shadow: 0 10px 30px rgba(10, 26, 58, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  --accent-gold: #ffe047;
   --accent-coral: #ff6b6b;
   --accent-mint: #6be585;
-  --accent-sky: #70cbff;
+  --accent-sky: #88dcff;
   --text-main: #ffffff;
-  --text-soft: rgba(236, 246, 255, 0.86);
-  --focus-ring: 0 0 0 3px rgba(255, 212, 71, 0.85);
+  --text-soft: rgba(242, 249, 255, 0.92);
+  --focus-ring: 0 0 0 3px rgba(255, 224, 71, 0.92);
 }
 
 *,
@@ -176,25 +183,23 @@ select:focus-visible,
   min-width: 0;
 }
 
-/* Translucent Glossy Glass Pill */
+/* Super Mario Bros. Wonder Chunky Sunlit Cream-Bordered Toy Pill */
 .hud-pill {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 16px;
+  padding: 7px 16px;
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(28, 46, 74, 0.62) 0%, var(--glass-bg) 100%);
-  border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-shadow);
-  backdrop-filter: blur(14px) saturate(1.4);
-  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  background: linear-gradient(180deg, var(--wonder-badge-top) 0%, var(--wonder-badge-bot) 100%);
+  border: 3px solid var(--wonder-cream);
+  box-shadow: var(--wonder-shadow);
   color: var(--text-main);
-  font-weight: 700;
+  font-weight: 800;
   font-size: 16px;
   letter-spacing: 0.02em;
-  text-shadow: 0 1px 3px rgba(8, 18, 36, 0.55);
-  transition: transform 0.16s cubic-bezier(0.22, 1.35, 0.36, 1), opacity 0.25s ease;
+  text-shadow: 0 2px 0 rgba(12, 34, 78, 0.72), 0 3px 6px rgba(8, 22, 52, 0.35);
+  transition: transform 0.16s cubic-bezier(0.22, 1.45, 0.36, 1), opacity 0.25s ease;
   white-space: nowrap;
   flex-shrink: 1;
   min-width: 0;
@@ -203,22 +208,29 @@ select:focus-visible,
 .hud-pill::before {
   content: '';
   position: absolute;
-  left: 12px;
-  right: 12px;
-  top: 1px;
-  height: 44%;
+  left: 14px;
+  right: 14px;
+  top: 2px;
+  height: 40%;
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0) 100%);
   pointer-events: none;
 }
 
 .hud-pill.pop {
-  animation: hudPop 0.32s cubic-bezier(0.22, 1.5, 0.36, 1);
+  animation: hudPop 0.38s cubic-bezier(0.22, 1.65, 0.36, 1);
 }
 
 .hud-pill.hurt {
-  animation: hudShake 0.32s ease;
-  border-color: rgba(255, 110, 110, 0.65);
+  animation: hudShake 0.34s ease;
+  border-color: #ffd1d6;
+  background: linear-gradient(180deg, #e84c5c 0%, #b82238 100%);
+}
+
+.hud-value.bump,
+.hud-coins-count.bump,
+.hud-icon.bump {
+  animation: counterBump 0.32s cubic-bezier(0.22, 1.7, 0.36, 1);
 }
 
 .hud-group {
@@ -295,63 +307,173 @@ select:focus-visible,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
+  width: 42px;
+  height: 42px;
   border-radius: 999px;
-  border: 1px solid var(--glass-border);
-  background: linear-gradient(180deg, rgba(28, 46, 74, 0.68) 0%, var(--glass-bg) 100%);
-  box-shadow: var(--glass-shadow);
-  backdrop-filter: blur(14px) saturate(1.4);
-  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  border: 3px solid var(--wonder-cream);
+  background: linear-gradient(180deg, #ffbe3b 0%, #eb8a1a 100%);
+  box-shadow: 0 4px 0 rgba(138, 66, 8, 0.52), 0 8px 18px rgba(10, 26, 58, 0.26),
+    inset 0 2px 0 rgba(255, 255, 255, 0.48);
   color: #ffffff;
   font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 800;
+  font-size: 18px;
+  font-weight: 900;
+  text-shadow: 0 2px 0 rgba(120, 56, 4, 0.6);
   cursor: pointer;
   flex-shrink: 0;
-  transition: transform 0.14s ease, background 0.14s ease;
+  transition: transform 0.14s cubic-bezier(0.22, 1.5, 0.36, 1), filter 0.14s ease;
 }
 
 .hud-action-btn:hover {
-  transform: scale(1.06);
-  background: rgba(34, 58, 94, 0.78);
+  transform: translateY(-1px) scale(1.08);
+  filter: brightness(1.06);
 }
 
 .hud-action-btn:active {
-  transform: scale(0.95);
+  transform: translateY(2px) scale(0.95);
 }
 
-/* Compact Non-Blocking Welcome / Title Badge */
-.title-badge {
+/* Super Mario Bros. Wonder Progress Strip (3 Wonder Coins + Seed + ✨ WONDER! badge) */
+.hud-wonder-strip {
   position: absolute;
-  top: 72px;
+  top: 66px;
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 20px;
-  max-width: calc(100vw - 24px);
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(24, 42, 70, 0.72) 0%, rgba(14, 26, 46, 0.66) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  box-shadow: 0 12px 32px rgba(10, 22, 42, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.32);
-  backdrop-filter: blur(16px) saturate(1.45);
-  -webkit-backdrop-filter: blur(16px) saturate(1.45);
+  justify-content: center;
+  gap: 8px;
+  max-width: calc(100vw - 20px);
   pointer-events: none;
-  transition: opacity 0.4s ease, transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 11;
+}
+
+.hud-wonder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(46, 36, 108, 0.80) 0%, rgba(28, 22, 74, 0.86) 100%);
+  border: 2.5px solid var(--wonder-cream);
+  box-shadow: 0 3px 0 rgba(20, 14, 58, 0.52), 0 8px 18px rgba(14, 16, 48, 0.26),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.32);
+  transition: transform 0.2s ease, box-shadow 0.25s ease;
+}
+
+.hud-wonder-strip.wonder-live .hud-wonder-pill {
+  background: linear-gradient(180deg, #6828b8 0%, #3a1878 100%);
+  border-color: #ffe870;
+  box-shadow: 0 3px 0 rgba(48, 12, 92, 0.6), 0 0 18px rgba(255, 120, 212, 0.55);
+}
+
+.wonder-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1;
+  background: rgba(255, 255, 255, 0.12);
+  border: 2px dashed rgba(255, 240, 196, 0.44);
+  color: rgba(255, 240, 196, 0.36);
+  transition: transform 0.22s cubic-bezier(0.22, 1.6, 0.36, 1), background 0.22s ease,
+    border-color 0.22s ease, color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.wonder-coin-slot.earned {
+  border-style: solid;
+  border-color: #fffdf4;
+  background: linear-gradient(135deg, #ffe85c 0%, #ff9f2e 55%, #b852ff 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(84, 24, 108, 0.72);
+  box-shadow: 0 0 12px rgba(255, 216, 84, 0.72), inset 0 1.5px 0 rgba(255, 255, 255, 0.65);
+}
+
+.wonder-seed-slot {
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+  border-color: rgba(136, 236, 255, 0.48);
+  color: rgba(136, 236, 255, 0.36);
+}
+
+.wonder-seed-slot.earned {
+  border-style: solid;
+  border-color: #fffdf4;
+  background: linear-gradient(135deg, #5ef4ff 0%, #6ee898 48%, #ffe45c 100%);
+  color: #163a5c;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.75);
+  box-shadow: 0 0 14px rgba(102, 242, 255, 0.78), inset 0 1.5px 0 rgba(255, 255, 255, 0.8);
+}
+
+.wonder-slot.bump,
+.wonder-active-badge.bump {
+  animation: counterBump 0.38s cubic-bezier(0.22, 1.75, 0.36, 1);
+}
+
+.wonder-dot-divider {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 253, 244, 0.45);
+  margin: 0 1px;
+}
+
+.wonder-active-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 2.5px solid #fffdf4;
+  background: linear-gradient(90deg, #ff5ec4 0%, #9b4dff 52%, #32d8ff 100%);
+  box-shadow: 0 3px 0 rgba(62, 16, 114, 0.56), 0 0 18px rgba(255, 110, 212, 0.68);
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+  text-shadow: 0 1.5px 0 rgba(52, 12, 92, 0.65);
+  white-space: nowrap;
+  animation: wonderPulse 1.1s ease-in-out infinite alternate;
+}
+
+.wonder-active-badge.hidden {
+  display: none;
+}
+
+/* Bright Sunlit Cream-Bordered Wonder Welcome Ribbon (never darkens sky!) */
+.title-badge {
+  position: absolute;
+  top: 108px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 18px;
+  max-width: calc(100vw - 20px);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 253, 242, 0.96) 0%, rgba(255, 241, 204, 0.94) 100%);
+  border: 3px solid #ffffff;
+  box-shadow: 0 4px 0 rgba(182, 128, 56, 0.38), 0 10px 26px rgba(16, 44, 92, 0.24),
+    inset 0 2px 0 rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+  transition: opacity 0.38s ease, transform 0.38s cubic-bezier(0.22, 1.2, 0.36, 1);
 }
 
 .title-badge.hidden {
   opacity: 0;
-  transform: translate(-50%, -14px) scale(0.96);
+  transform: translate(-50%, -14px) scale(0.94);
 }
 
 .title-badge img {
-  height: 30px;
+  height: 28px;
   width: auto;
   object-fit: contain;
-  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.35));
+  filter: drop-shadow(0 2px 3px rgba(60, 30, 12, 0.22));
   flex-shrink: 0;
 }
 
@@ -364,18 +486,19 @@ select:focus-visible,
 
 .title-badge-title {
   font-size: 15px;
-  font-weight: 800;
-  color: #ffffff;
+  font-weight: 900;
+  color: #c82538;
   letter-spacing: 0.01em;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .title-badge-sub {
-  font-size: 12px;
-  font-weight: 600;
-  color: rgba(214, 238, 255, 0.88);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #244f8c;
 }
 
-/* Bottom Controls Hint Pill */
+/* Bottom Controls Hint Pill (auto-fades 3s after first player movement) */
 .controls-hint {
   align-self: center;
   display: inline-flex;
@@ -383,37 +506,40 @@ select:focus-visible,
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  padding: 7px 16px;
+  padding: 6px 15px;
   max-width: calc(100vw - 24px);
   border-radius: 999px;
-  background: rgba(14, 25, 42, 0.48);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  box-shadow: 0 6px 20px rgba(8, 18, 36, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  backdrop-filter: blur(12px) saturate(1.3);
-  -webkit-backdrop-filter: blur(12px) saturate(1.3);
-  font-size: 12.5px;
-  font-weight: 700;
-  color: rgba(242, 249, 255, 0.92);
+  background: rgba(24, 56, 112, 0.62);
+  border: 2px solid rgba(255, 253, 244, 0.82);
+  box-shadow: 0 3px 0 rgba(12, 30, 68, 0.38), 0 6px 18px rgba(8, 18, 36, 0.22);
+  backdrop-filter: blur(10px) saturate(1.3);
+  -webkit-backdrop-filter: blur(10px) saturate(1.3);
+  font-size: 12px;
+  font-weight: 800;
+  color: #fffdf4;
   letter-spacing: 0.015em;
-  text-shadow: 0 1px 2px rgba(6, 16, 30, 0.5);
-  transition: opacity 0.3s ease;
+  text-shadow: 0 1px 2px rgba(8, 22, 52, 0.6);
+  transition: opacity 0.45s ease, transform 0.45s ease;
 }
 
 .controls-hint.hidden {
   opacity: 0;
+  transform: translateY(8px);
   pointer-events: none;
 }
 
 .controls-hint kbd {
   display: inline-block;
   padding: 1px 6px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+  background: rgba(255, 253, 244, 0.92);
+  border: 1px solid #ffffff;
+  box-shadow: 0 2px 0 rgba(16, 40, 88, 0.35);
   font-family: var(--font-display);
   font-size: 11px;
-  font-weight: 800;
-  color: #ffffff;
+  font-weight: 900;
+  color: #1c4a9c;
+  text-shadow: none;
 }
 
 /* Photo Mode Floating Badge */
@@ -862,35 +988,40 @@ select:focus-visible,
   width: 56px;
   height: 56px;
   border-radius: 999px;
-  border: 1.5px solid rgba(255, 255, 255, 0.34);
-  background: rgba(16, 28, 48, 0.56);
-  box-shadow: 0 8px 20px rgba(8, 18, 36, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  border: 3px solid var(--wonder-cream);
+  background: linear-gradient(180deg, rgba(44, 116, 223, 0.86) 0%, rgba(24, 74, 164, 0.90) 100%);
+  box-shadow: 0 4px 0 rgba(12, 34, 78, 0.48), 0 8px 18px rgba(8, 18, 36, 0.28),
+    inset 0 2px 0 rgba(255, 255, 255, 0.42);
   color: #ffffff;
   font-family: var(--font-display);
   font-size: 18px;
   font-weight: 900;
+  text-shadow: 0 2px 0 rgba(12, 34, 78, 0.65);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   touch-action: none;
-  transition: transform 0.08s ease, background 0.08s ease;
+  transition: transform 0.08s ease, filter 0.08s ease;
 }
 
 .touch-btn-jump {
   width: 66px;
   height: 66px;
-  background: linear-gradient(180deg, rgba(255, 118, 102, 0.78) 0%, rgba(234, 61, 72, 0.82) 100%);
-  border-color: rgba(255, 255, 255, 0.5);
+  background: linear-gradient(180deg, #ff7a68 0%, #e43242 100%);
+  border-color: var(--wonder-cream);
+  box-shadow: 0 4px 0 rgba(138, 22, 36, 0.56), 0 8px 20px rgba(10, 22, 48, 0.30),
+    inset 0 2px 0 rgba(255, 255, 255, 0.45);
   font-size: 14px;
 }
 
 .touch-btn-run {
   width: 52px;
   height: 52px;
-  background: linear-gradient(180deg, rgba(255, 212, 71, 0.72) 0%, rgba(232, 162, 24, 0.78) 100%);
-  color: #1c2434;
+  background: linear-gradient(180deg, #ffe258 0%, #f0a418 100%);
+  color: #542804;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+  box-shadow: 0 4px 0 rgba(146, 84, 6, 0.52), 0 8px 18px rgba(10, 22, 48, 0.26),
+    inset 0 2px 0 rgba(255, 255, 255, 0.55);
   font-size: 12px;
 }
 
@@ -948,8 +1079,9 @@ select:focus-visible,
 
   .hud-pill {
     gap: 5px;
-    padding: 5px 10px;
+    padding: 4px 10px;
     font-size: 13px;
+    border-width: 2.5px;
   }
 
   .hud-group {
@@ -985,28 +1117,60 @@ select:focus-visible,
   }
 
   .hud-action-btn {
-    width: 32px;
-    height: 32px;
-    font-size: 14px;
+    width: 34px;
+    height: 34px;
+    font-size: 15px;
+    border-width: 2.5px;
+  }
+
+  .hud-wonder-strip {
+    top: 48px;
+    gap: 5px;
+  }
+
+  .hud-wonder-pill {
+    padding: 3px 8px;
+    gap: 4px;
+    border-width: 2px;
+  }
+
+  .wonder-slot {
+    width: 19px;
+    height: 19px;
+    font-size: 10.5px;
+    border-width: 1.5px;
+  }
+
+  .wonder-seed-slot {
+    width: 21px;
+    height: 21px;
+    font-size: 11.5px;
+  }
+
+  .wonder-active-badge {
+    padding: 3px 9px;
+    font-size: 11px;
+    border-width: 2px;
   }
 
   .title-badge {
-    top: 56px;
-    gap: 8px;
-    padding: 7px 14px;
-    border-radius: 18px;
+    top: 82px;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border-width: 2.5px;
   }
 
   .title-badge img {
-    height: 22px;
+    height: 20px;
   }
 
   .title-badge-title {
-    font-size: 13px;
+    font-size: 12.5px;
   }
 
   .title-badge-sub {
-    font-size: 11px;
+    font-size: 10.5px;
   }
 
   .controls-hint {
@@ -1101,11 +1265,43 @@ select:focus-visible,
   0% {
     transform: scale(1);
   }
-  40% {
-    transform: scale(1.1);
+  28% {
+    transform: scale(1.15, 0.90);
+  }
+  58% {
+    transform: scale(0.95, 1.07);
+  }
+  82% {
+    transform: scale(1.03, 0.98);
   }
   100% {
     transform: scale(1);
+  }
+}
+
+@keyframes counterBump {
+  0% {
+    transform: scale(1);
+  }
+  32% {
+    transform: scale(1.26, 0.88);
+  }
+  65% {
+    transform: scale(0.94, 1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes wonderPulse {
+  0% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  100% {
+    transform: scale(1.07);
+    filter: brightness(1.14);
   }
 }
 

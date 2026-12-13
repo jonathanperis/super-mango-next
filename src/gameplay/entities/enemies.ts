@@ -97,7 +97,22 @@ export function spawnSpiders(ctx, spidersRaw) {
     }
 
     const initYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
-    const pos3 = to3D(sx + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
+    const centerOff = SPIDER_ART_X + SPIDER_ART_W * 0.5;
+    const startCenter = sx + centerOff;
+    let groundY = FLOOR_Y;
+    let p0 = Number(sItem.patrol_x0 ?? sx - 60);
+    let p1 = Number(sItem.patrol_x1 ?? sx + 60);
+    const terraces = (ctx.physics?.getSolidPillarBoxesPx?.() || []).filter((b: any) => b.surface === 'terrace');
+    for (const t of terraces) {
+      if (startCenter >= t.x && startCenter <= t.x + t.w) {
+        groundY = t.y;
+        p0 = Math.max(p0, t.x + 12 - centerOff);
+        p1 = Math.min(p1, t.x + t.w - 12 - centerOff + SPIDER_FRAME_W);
+        break;
+      }
+    }
+
+    const pos3 = to3D(startCenter, groundY, ACTOR_Z);
     node.position.copy(pos3);
     node.rotation.y = initYaw;
     ctx.group.add(node);
@@ -109,9 +124,10 @@ export function spawnSpiders(ctx, spidersRaw) {
       initX: sx,
       initVx: svx,
       x: sx,
+      groundY,
       vx: svx,
-      patrolX0: Number(sItem.patrol_x0 ?? sx - 60),
-      patrolX1: Number(sItem.patrol_x1 ?? sx + 60),
+      patrolX0: p0,
+      patrolX1: p1,
       phase: Number(sItem.frame_index ?? 0) * 2.0,
       yaw: initYaw,
       alive: true,
@@ -134,8 +150,14 @@ export function updateSpiders(ctx, dt) {
       if (s.defeatTimer > 0) {
         s.defeatTimer = Math.max(0, s.defeatTimer - dt);
         const prog = 1 - s.defeatTimer / DEFEAT_DURATION;
-        if (!s.defeatAction) {
+        if (s.stompFlashTimer > 0) {
+          s.stompFlashTimer = Math.max(0, s.stompFlashTimer - dt);
+          const k = s.stompFlashTimer / 0.055;
+          s.node.scale.set(1 + 0.36 * k, Math.max(0.42, 1 - 0.58 * k), 1 + 0.36 * k);
+        } else if (!s.defeatAction) {
           s.node.scale.set(1.32, Math.max(0.18, 0.32 * (1 - prog * 0.5)), 1.32);
+        } else {
+          s.node.scale.set(1, 1, 1);
         }
         if (s.defeatTimer === 0) s.node.visible = false;
       }
@@ -185,13 +207,32 @@ export function updateSpiders(ctx, dt) {
       }
     }
 
+    // Keep floor-patrolling spiders clear of solid front-lane terrace side walls
+    const sGroundY = s.groundY ?? FLOOR_Y;
+    if (sGroundY >= FLOOR_Y - 1) {
+      const boxes = ctx.physics?.getSolidPillarBoxesPx?.() || [];
+      for (let ti = 0; ti < boxes.length; ti++) {
+        const t = boxes[ti];
+        if (t.surface !== 'terrace') continue;
+        if (svx > 0 && artCenter + SPIDER_GAP_MARGIN >= t.x && artCenter < t.x + t.w) {
+          sx = t.x - SPIDER_GAP_MARGIN - centerOff - 0.5;
+          svx = -Math.abs(svx);
+          break;
+        } else if (svx < 0 && artCenter - SPIDER_GAP_MARGIN <= t.x + t.w && artCenter > t.x) {
+          sx = t.x + t.w + SPIDER_GAP_MARGIN - centerOff + 0.5;
+          svx = Math.abs(svx);
+          break;
+        }
+      }
+    }
+
     s.x = sx;
     s.vx = svx;
     s.phase += dt * 15;
     const targetYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
     s.yaw = lerpAngle(s.yaw, targetYaw, Math.min(1, dt * 12));
 
-    to3DInto(sx + centerOff, FLOOR_Y, ACTOR_Z, s.currPos3);
+    to3DInto(sx + centerOff, sGroundY, ACTOR_Z, s.currPos3);
     s.node.position.copy(s.currPos3);
     s.node.rotation.y = s.yaw;
     placeShadow(s.shadow, s.currPos3.x, s.currPos3.y, s.currPos3.z);
@@ -268,8 +309,14 @@ export function updateJumpingSpiders(ctx, dt) {
       if (s.defeatTimer > 0) {
         s.defeatTimer = Math.max(0, s.defeatTimer - dt);
         const prog = 1 - s.defeatTimer / DEFEAT_DURATION;
-        if (!s.defeatAction) {
+        if (s.stompFlashTimer > 0) {
+          s.stompFlashTimer = Math.max(0, s.stompFlashTimer - dt);
+          const k = s.stompFlashTimer / 0.055;
+          s.node.scale.set(1 + 0.36 * k, Math.max(0.42, 1 - 0.58 * k), 1 + 0.36 * k);
+        } else if (!s.defeatAction) {
           s.node.scale.set(1.32, Math.max(0.18, 0.32 * (1 - prog * 0.5)), 1.32);
+        } else {
+          s.node.scale.set(1, 1, 1);
         }
         if (s.defeatTimer === 0) s.node.visible = false;
       }
@@ -383,7 +430,9 @@ export function updateJumpingSpiders(ctx, dt) {
     s.vx = svx;
     s.onGround = onG;
     s.phase += dt * 16;
-    const targetYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
+    // Subtle Wonder 3/4 camera-bias yaw during Telegraph so pounce expression pops toward the lens
+    const teleBias = s.telegraphTimer > 0 ? (svx > 0 ? -0.14 : 0.14) : 0;
+    const targetYaw = (svx > 0 ? Math.PI - 0.52 : 0.52) + teleBias;
     s.yaw = lerpAngle(s.yaw, targetYaw, Math.min(1, dt * 12));
 
     to3DInto(sx + centerOff, FLOOR_Y + s.y, ACTOR_Z, s.currPos3);
@@ -580,6 +629,13 @@ export function spawnFish(ctx, fishRaw, isFaster) {
     node.visible = false;
     ctx.group.add(node);
 
+    const morphMeshes: any[] = [];
+    node.traverse((obj: any) => {
+      if ((obj.isMesh || obj.isSkinnedMesh) && obj.morphTargetDictionary && obj.morphTargetInfluences) {
+        morphMeshes.push(obj);
+      }
+    });
+
     targetArr.push({
       initX: boundFx,
       initVx: fvx,
@@ -588,6 +644,9 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       y: submergeY,
       waterY,
       submergeY,
+      morphMeshes,
+      morphGasp: 0,
+      morphWide: 0,
       vx: fvx,
       vy: 0,
       patrolX0: p0,
@@ -725,6 +784,24 @@ export function updateFish(ctx, arr, isFaster, dt) {
     const pitchUp = Math.max(-1.26, Math.min(1.26, Math.atan2(-f.vy, 95)));
     f.node.position.copy(f.currPos3);
     f.node.rotation.set(0, f.yaw, -pitchUp);
+
+    // Defensively drive Wonder fish morphs (MouthGasp & EyeWide) peaking during Breach / ApexFlip!
+    if (f.morphMeshes && f.morphMeshes.length > 0) {
+      const isAirborne = !f.submerged && f.y < f.waterY;
+      const nearApex = isAirborne && (Math.abs(f.vy) < 220 || f.apexFlipped);
+      const targetGasp = nearApex ? 1.0 : isAirborne ? 0.55 : 0.0;
+      const targetWide = nearApex ? 0.95 : isAirborne ? 0.50 : 0.0;
+      const mRate = Math.min(1, dt * 16);
+      f.morphGasp += (targetGasp - f.morphGasp) * mRate;
+      f.morphWide += (targetWide - f.morphWide) * mRate;
+      for (let mi = 0; mi < f.morphMeshes.length; mi++) {
+        const m = f.morphMeshes[mi];
+        const dict = m.morphTargetDictionary;
+        const infl = m.morphTargetInfluences;
+        if (dict.MouthGasp !== undefined) infl[dict.MouthGasp] = f.morphGasp;
+        if (dict.EyeWide !== undefined) infl[dict.EyeWide] = f.morphWide;
+      }
+    }
   }
 }
 
@@ -792,6 +869,10 @@ export function resetEnemiesInPlace(ctx) {
 function _defeatEnemy(ctx, enemy, player, kind, box) {
   enemy.alive = false;
   enemy.defeatTimer = DEFEAT_DURATION;
+  enemy.stompFlashTimer = 0.055;
+  if (enemy.node?.scale) {
+    enemy.node.scale.set(1.36, 0.42, 1.36);
+  }
   if (enemy.shadow) enemy.shadow.visible = false;
   if (enemy.defeatAction) {
     enemy.mixer?.stopAllAction();
@@ -833,7 +914,7 @@ export function testEnemyCollisions(ctx, player, phit) {
       if (!s.alive) continue;
       const box = {
         x: s.x + SPIDER_ART_X,
-        y: FLOOR_Y - SPIDER_ART_H,
+        y: (s.groundY ?? FLOOR_Y) - SPIDER_ART_H,
         w: SPIDER_ART_W,
         h: SPIDER_ART_H,
       };

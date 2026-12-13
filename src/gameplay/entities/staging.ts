@@ -10,14 +10,26 @@ export function stageConceptShowcase(ctx) {
   for (const s of ctx._circularSaws) s.node.visible = false;
   for (const sb of ctx._spikeBlocks) sb.node.visible = false;
   for (const bp of ctx._bouncepads) {
-    if (bp.x >= 1300) bp.node.visible = false;
+    if (bp.x >= 1500) bp.node.visible = false;
   }
   for (const b of [...ctx._birds, ...ctx._fasterBirds]) b.node.visible = false;
   for (const cp of ctx._checkpoints) cp.node.visible = false;
+  for (const bud of ctx._wonderBuds || []) bud.node.visible = false;
+  for (const wc of ctx._wonderCoins || []) wc.node.visible = false;
+  if (ctx._wonderFlower) ctx._wonderFlower.node.visible = false;
+  if (ctx._wonderSeed) ctx._wonderSeed.node.visible = false;
+  for (let i = 1; i < ctx._spiders.length; i++) {
+    ctx._spiders[i].node.visible = false;
+    if (ctx._spiders[i].shadow) ctx._spiders[i].shadow.visible = false;
+  }
+  for (const js of ctx._jumpingSpiders || []) {
+    js.node.visible = false;
+    if (js.shadow) js.shadow.visible = false;
+  }
 
   if (ctx._spiders.length > 0) {
     const heroSpider = ctx._spiders[0];
-    const pos3 = to3D(1504, 172, PILLAR_TOP_Z);
+    const pos3 = to3D(1772, 172, PILLAR_TOP_Z);
     heroSpider.node.position.copy(pos3);
     heroSpider.currPos3.copy(pos3);
     placeShadow(heroSpider.shadow, pos3.x, pos3.y, pos3.z);
@@ -34,9 +46,9 @@ export function stageConceptShowcase(ctx) {
   }
 
   const arcTargets = [
-    { wx: 1412, wy: 106, yaw: -0.48 },
-    { wx: 1444, wy: 106, yaw: -0.44 },
-    { wx: 1474, wy: 124, yaw: -0.40 },
+    { wx: 1680, wy: 108, yaw: -0.48 },
+    { wx: 1712, wy: 108, yaw: -0.44 },
+    { wx: 1742, wy: 126, yaw: -0.40 },
   ];
   for (let i = 0; i < arcTargets.length && i < ctx._coins.length; i++) {
     const c = ctx._coins[i];
@@ -58,7 +70,7 @@ export function stageConceptShowcase(ctx) {
   }
 
   for (let i = arcTargets.length; i < ctx._coins.length; i++) {
-    if (ctx._coins[i].x >= 1200) ctx._coins[i].node.visible = false;
+    if (ctx._coins[i].x >= 1520) ctx._coins[i].node.visible = false;
   }
 
   if (ctx._lastStar) {
@@ -68,58 +80,57 @@ export function stageConceptShowcase(ctx) {
 }
 
 export function stageStartShot(ctx) {
-  if (ctx._jumpingSpiders.length > 0) {
-    const js = ctx._jumpingSpiders[0];
-    js.x = 198.5;
-    js.y = 0;
-    js.vx = -55;
-    js.onGround = true;
-    js.telegraphTimer = 0;
-    js.yaw = 0.62;
-    const pos3 = to3D(js.x + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
-    js.node.position.copy(pos3);
-    js.currPos3.copy(pos3);
-    js.node.rotation.set(0, js.yaw, 0);
-    js.node.scale.set(1, 1, 1);
-    placeShadow(js.shadow, pos3.x, pos3.y, pos3.z, 0);
-    if (js.walkAction && js.mixer) {
-      js.mixer.stopAllAction();
-      js.walkAction.reset();
-      js.walkAction.enabled = true;
-      js.walkAction.setEffectiveWeight(1);
-      js.walkAction.play();
-      const dur = js.walkAction.getClip().duration || 1;
-      js.walkAction.time = dur * 0.25;
-      js.walkAction.paused = true;
-      js.mixer.update(0);
+  if (ctx._spiders.length > 0) {
+    const sp = ctx._spiders[0];
+    // Centered cleanly on Terrace #1 (144..288), well clear of the 5th arc coin at x=240
+    sp.x = 166;
+    sp.vx = -42;
+    sp.yaw = 0.62;
+    const gy = sp.groundY ?? 220;
+    const pos3 = to3D(sp.x + SPIDER_ART_X + SPIDER_ART_W * 0.5, gy, ACTOR_Z);
+    sp.node.position.copy(pos3);
+    sp.currPos3.copy(pos3);
+    sp.node.rotation.set(0, sp.yaw, 0);
+    sp.node.scale.set(1, 1, 1);
+    placeShadow(sp.shadow, pos3.x, pos3.y, pos3.z, 0);
+    if (sp.walkAction && sp.mixer) {
+      sp.mixer.stopAllAction();
+      sp.walkAction.reset();
+      sp.walkAction.enabled = true;
+      sp.walkAction.setEffectiveWeight(1);
+      sp.walkAction.play();
+      const dur = sp.walkAction.getClip().duration || 1;
+      sp.walkAction.time = dur * 0.25;
+      sp.walkAction.paused = true;
+      sp.mixer.update(0);
     }
   }
 }
 
 export function stageScreen2Shot(ctx) {
-  if (ctx._spiders.length > 0) {
-    const sp = ctx._spiders[0];
-    sp.x = 638;
-    const pos3 = to3D(sp.x + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
-    sp.node.position.copy(pos3);
-    sp.currPos3.copy(pos3);
-    placeShadow(sp.shadow, pos3.x, pos3.y, pos3.z);
-    sp.node.rotation.set(0, 0.68, 0);
-    if (sp.walkAction) {
-      const dur = sp.walkAction.getClip().duration || 1;
-      sp.walkAction.time = dur * 0.25;
-      sp.mixer?.update(0);
+  if (ctx._jumpingSpiders.length > 0) {
+    const js = ctx._jumpingSpiders[0];
+    js.x = 528;
+    const pos3 = to3D(js.x + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
+    js.node.position.copy(pos3);
+    js.currPos3.copy(pos3);
+    placeShadow(js.shadow, pos3.x, pos3.y, pos3.z);
+    js.node.rotation.set(0, 0.68, 0);
+    if (js.walkAction) {
+      const dur = js.walkAction.getClip().duration || 1;
+      js.walkAction.time = dur * 0.25;
+      js.mixer?.update(0);
     }
   }
 }
 
 export function setupAnimStripActors(ctx) {
-  if (ctx._spiders.length > 0) {
-    const sp = ctx._spiders[0];
-    sp.x = 1510;
-    sp.vx = -62;
-    sp.patrolX0 = 1445;
-    sp.patrolX1 = 1580;
+  if (ctx._spiders.length > 1) {
+    const sp = ctx._spiders[1];
+    sp.x = 1710;
+    sp.vx = -56;
+    sp.patrolX0 = 1600;
+    sp.patrolX1 = 1768;
     sp.yaw = 0.56;
     const pos3 = to3D(sp.x + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
     sp.node.position.copy(pos3);
@@ -127,19 +138,13 @@ export function setupAnimStripActors(ctx) {
     sp.node.rotation.y = sp.yaw;
     placeShadow(sp.shadow, pos3.x, pos3.y, pos3.z);
   }
-  if (ctx._birds.length > 1) {
-    const b = ctx._birds[1];
-    b.x = 1455;
-    b.baseY = 40;
-    b.vx = -72;
-    b.patrolX0 = 1220;
-    b.patrolX1 = 1580;
-  }
-  for (const s of ctx._circularSaws) {
-    if (s.patrolX1 >= 1350) {
-      s.x = 1440;
-      s.direction = -1;
-    }
+  if (ctx._fasterBirds.length > 0) {
+    const b = ctx._fasterBirds[0];
+    b.x = 1740;
+    b.baseY = 44;
+    b.vx = -76;
+    b.patrolX0 = 1480;
+    b.patrolX1 = 1920;
   }
 }
 
@@ -162,7 +167,7 @@ export function stageBridgeActionShot(ctx) {
     updateLastStarHalo(ctx, 1.05);
   }
   for (const c of ctx._coins) {
-    if (c.x >= 1200) {
+    if (c.x >= 1560) {
       if (c.spinAction && c.mixer) {
         c.spinAction.reset();
         c.spinAction.enabled = true;

@@ -54,6 +54,11 @@ export function posMod(n, m) {
 }
 
 export function createBraidedRopeTexture() {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([215, 178, 120, 255]), 1, 1);
+    tex.needsUpdate = true;
+    return tex as unknown as THREE.CanvasTexture;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 64;
@@ -725,6 +730,8 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       t: tOffset,
       speed,
       direction: 1,
+      wavePhase: tOffset,
+      waveAmp: 5,
       node: fpGroup,
     });
   }
@@ -741,6 +748,8 @@ export function resetFloatPlatformsInPlace(ctx) {
     fp.prevY = fp.initY;
     fp.t = fp.initT;
     fp.direction = 1;
+    fp.wavePhase = fp.initT;
+    fp.waveAmp = 5;
     fp.active = true;
     fp.standTimer = 0;
     fp.falling = false;
@@ -846,6 +855,14 @@ export function updateFloatPlatforms(ctx, dt, player) {
         fp.x = cpos.x - fp.w * 0.5;
         fp.y = cpos.y - fp.h * 0.5;
       }
+    } else if (fp.mode === 'WONDER_WAVE') {
+      // Gentle hover normally; surges into a musical rhythmic vertical sine-wave ride during Wonder Mode!
+      const activeWonder = Boolean(ctx._wonderActive);
+      const targetAmp = activeWonder ? 34 : 5;
+      const targetFreq = activeWonder ? Math.max(2.0, fp.speed || 2.2) : 1.1;
+      fp.waveAmp = (fp.waveAmp ?? 5) + (targetAmp - (fp.waveAmp ?? 5)) * Math.min(1, dt * 3.5);
+      fp.wavePhase = (fp.wavePhase ?? fp.initT) + targetFreq * dt;
+      fp.y = fp.initY + Math.sin(fp.wavePhase) * fp.waveAmp;
     }
 
     if (landedIdx === i && player) {
@@ -858,7 +875,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
 
     const pos3 = to3DInto(fp.x + fp.w * 0.5, fp.y, FLOAT_Z, _tmpPos3);
     fp.node.position.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
-    if (fp.mode === 'RAIL' && ctx.physics) {
+    if ((fp.mode === 'RAIL' || fp.mode === 'WONDER_WAVE') && ctx.physics) {
       ctx.physics.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
     }
   }

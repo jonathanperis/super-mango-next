@@ -12,6 +12,7 @@ import {
   worldWidthPx,
 } from '../level/coordinates';
 import type { LevelData, RailData } from '../level/types';
+import { applyWonderStylizedShading } from './dioramaScene';
 import { createWaterMesh, createValleyRiverMesh } from './waterShader';
 
 /**
@@ -51,23 +52,39 @@ const WORLD_MODELS = [
   'grass_cap_single',
   'grass_cap_left',
   'grass_cap_mid',
+  'grass_cap_mid_b',
   'grass_cap_right',
   'dirt_zigzag_block',
   'dirt_zigzag_block_b',
   'dirt_deep_block',
   'dirt_slab_wide',
+  'dirt_stone_inlay',
+  'cliff_moss_drape',
+  'waterfall_rocks',
+  'meadow_bush',
+  'flower_cluster',
+  'tree_round_canopy',
+  'hill_mound_striped',
+  'stone_arch',
   'mountain_alpine',
   'mountain_alpine_b',
   'pine_tree',
   'cloud_puff',
+  'cloud_puff_wide',
+  'cloud_puff_tall',
+  'fg_fern_frond',
   'daisy',
   'mushroom_tan',
   'mushroom_red',
   'grass_tuft',
+  'dewdrop_leaf',
   'pebble',
   'vine_segment',
   'ladder_rung',
+  'ladder_rail_post',
   'rope_segment',
+  'bridge_anchor_bracket',
+  'wooden_fence',
   'signpost',
   'waterwheel',
   'butterfly',
@@ -95,20 +112,29 @@ export interface BuiltRail {
 export interface WorldFoliageHandles {
   windUniform: { value: number };
   playerUniform: { value: THREE.Vector4 };
+  playerVelUniform: { value: THREE.Vector3 };
   swayingVines: THREE.Group[];
   mistMaterials: THREE.ShaderMaterial[];
+}
+
+export interface WaterGapAnchor {
+  x: number;
+  y: number;
+  z: number;
+  width: number;
 }
 
 export interface SandboxWorldHandle {
   worldGroup: THREE.Group;
   clouds: THREE.Object3D[];
   waterMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[];
+  waterGapAnchors: WaterGapAnchor[];
   railsData: BuiltRail[];
   worldW3d: number;
   biome: 'sunny';
   foliageHandles: WorldFoliageHandles;
   updateFoliage: (t: number) => void;
-  updateFoliagePlayer: (x: number, y: number, z: number, speed?: number) => void;
+  updateFoliagePlayer: (x: number, y: number, z: number, speed?: number, vx?: number, vy?: number) => void;
   updateSetpieces: (t: number) => void;
   dispose: () => void;
 }
@@ -118,6 +144,18 @@ interface ClayTextures {
   clayBump: THREE.Texture | null;
   clayRoughMap: THREE.CanvasTexture | null;
   grassRoughMap: THREE.CanvasTexture | null;
+  grassTurfAlbedo: THREE.Texture | null;
+  grassTurfNormal: THREE.Texture | null;
+  grassTurfRough: THREE.Texture | null;
+  terracottaAlbedo: THREE.Texture | null;
+  terracottaNormal: THREE.Texture | null;
+  terracottaRough: THREE.Texture | null;
+  carvedWoodAlbedo: THREE.Texture | null;
+  carvedWoodNormal: THREE.Texture | null;
+  carvedWoodRough: THREE.Texture | null;
+  mossyStoneAlbedo: THREE.Texture | null;
+  mossyStoneNormal: THREE.Texture | null;
+  mossyStoneRough: THREE.Texture | null;
 }
 
 interface Disposable {
@@ -149,7 +187,7 @@ function lerp(a: number, b: number, t: number): number {
 async function loadTextureSafe(
   texLoader: THREE.TextureLoader,
   urls: string | string[],
-  { repeatX = 2, repeatY = 2 } = {}
+  { repeatX = 2, repeatY = 2, srgb = false } = {}
 ): Promise<THREE.Texture | null> {
   const list = Array.isArray(urls) ? urls : [urls];
   for (const url of list) {
@@ -161,7 +199,7 @@ async function loadTextureSafe(
       tex.wrapT = THREE.RepeatWrapping;
       tex.repeat.set(repeatX, repeatY);
       tex.anisotropy = 4;
-      tex.colorSpace = THREE.NoColorSpace;
+      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       tex.needsUpdate = true;
       return tex;
     } catch {
@@ -211,13 +249,57 @@ function remapGrayscaleToRange(
 }
 
 async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTextures> {
-  const [clayNormal, clayBump] = await Promise.all([
+  const [
+    clayNormal,
+    clayBump,
+    grassTurfAlbedo,
+    grassTurfNormal,
+    grassTurfRough,
+    terracottaAlbedo,
+    terracottaNormal,
+    terracottaRough,
+    carvedWoodAlbedo,
+    carvedWoodNormal,
+    carvedWoodRough,
+    mossyStoneAlbedo,
+    mossyStoneNormal,
+    mossyStoneRough,
+  ] = await Promise.all([
     loadTextureSafe(texLoader, ['./textures/clay_normal.webp']),
     loadTextureSafe(texLoader, ['./textures/clay_bump.webp']),
+    loadTextureSafe(texLoader, ['./textures/grass_turf_albedo.webp'], { repeatX: 1.5, repeatY: 1.5, srgb: true }),
+    loadTextureSafe(texLoader, ['./textures/grass_turf_normal.webp'], { repeatX: 1.5, repeatY: 1.5 }),
+    loadTextureSafe(texLoader, ['./textures/grass_turf_rough.webp'], { repeatX: 1.5, repeatY: 1.5 }),
+    loadTextureSafe(texLoader, ['./textures/terracotta_clay_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
+    loadTextureSafe(texLoader, ['./textures/terracotta_clay_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, ['./textures/terracotta_clay_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, ['./textures/carved_wood_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
+    loadTextureSafe(texLoader, ['./textures/carved_wood_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, ['./textures/carved_wood_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, ['./textures/mossy_stone_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
+    loadTextureSafe(texLoader, ['./textures/mossy_stone_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, ['./textures/mossy_stone_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
   ]);
   const clayRoughMap = remapGrayscaleToRange(clayBump, 0.44, 0.64, 2, 2);
   const grassRoughMap = remapGrayscaleToRange(clayBump, 0.54, 0.72, 2, 2);
-  return { clayNormal, clayBump, clayRoughMap, grassRoughMap };
+  return {
+    clayNormal,
+    clayBump,
+    clayRoughMap,
+    grassRoughMap,
+    grassTurfAlbedo,
+    grassTurfNormal,
+    grassTurfRough,
+    terracottaAlbedo,
+    terracottaNormal,
+    terracottaRough,
+    carvedWoodAlbedo,
+    carvedWoodNormal,
+    carvedWoodRough,
+    mossyStoneAlbedo,
+    mossyStoneNormal,
+    mossyStoneRough,
+  };
 }
 
 async function loadWorldModels(gltfLoader: GLTFLoader): Promise<{
@@ -312,21 +394,52 @@ interface WindOptions {
 }
 
 /**
- * GPU vertex-shader breeze sway + interactive player-reactive radial foliage
- * bending (`uPlayerPos` = vec4(x, y, z, speed)) working seamlessly on both
- * InstancedMesh and regular Meshes!
+ * Convenience helper for `@three-game` / character loaders: applies the shared
+ * Super Mario Bros. Wonder stylized wrap-diffuse + pastel bounce + sunlit Fresnel
+ * rim shading across all standard/physical meshes in a character or enemy rig.
+ */
+export function applyWonderShadingToCharacter(root: THREE.Object3D | null | undefined): void {
+  if (!root) return;
+  root.traverse((child: any) => {
+    if (!child.isMesh || !child.material) return;
+    const mats: THREE.Material[] = Array.isArray(child.material) ? child.material : [child.material];
+    for (const mat of mats) {
+      applyWonderStylizedShading(mat, {
+        wrap: 0.36,
+        shadowTint: '#5EC2F8',
+        shadowTintStrength: 0.16,
+        rimColor: '#FFF6CC',
+        coolRimColor: '#98E0FF',
+        rimStrength: 0.30,
+        rimPower: 2.6,
+        bottomBounceColor: '#78D458',
+        bottomBounceStrength: 0.06,
+      });
+    }
+  });
+}
+
+/**
+ * GPU vertex-shader breeze sway + velocity-biased interactive player meadow wake
+ * (`uPlayerPos` = vec4(x, y, z, speed), `uPlayerVel` = vec3(vx, vy, wakeStrength))
+ * working seamlessly on both InstancedMesh and regular Meshes!
  */
 function applyFoliageWindSway(
   mat: THREE.Material | null | undefined,
   windUniform: { value: number } | null,
   playerUniform: { value: THREE.Vector4 } | null,
+  playerVelUniform: { value: THREE.Vector3 } | null,
   { height = 0.25, amp = 0.03, freq = 2.15, reactive = true }: WindOptions = {}
 ): void {
   if (!mat || !windUniform) return;
-  const key = `foliage-wind-react-v2-${height.toFixed(2)}-${amp.toFixed(3)}-${freq.toFixed(2)}-${reactive ? 1 : 0}`;
-  mat.onBeforeCompile = (shader) => {
+  const key = `foliage-wind-react-v3-${height.toFixed(2)}-${amp.toFixed(3)}-${freq.toFixed(2)}-${reactive ? 1 : 0}`;
+  const prevCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
     shader.uniforms.uWindTime = windUniform;
     shader.uniforms.uPlayerPos = playerUniform || { value: new THREE.Vector4(-999, -999, 0, 0) };
+    shader.uniforms.uPlayerVel = playerVelUniform || { value: new THREE.Vector3(0, 0, 0) };
     shader.uniforms.uWindHeight = { value: height };
     shader.uniforms.uWindAmp = { value: amp };
     shader.uniforms.uWindFreq = { value: freq };
@@ -338,6 +451,7 @@ function applyFoliageWindSway(
           '#include <common>',
           'uniform float uWindTime;',
           'uniform vec4 uPlayerPos;',
+          'uniform vec3 uPlayerVel;',
           'uniform float uWindHeight;',
           'uniform float uWindAmp;',
           'uniform float uWindFreq;',
@@ -362,17 +476,24 @@ function applyFoliageWindSway(
           'if (uReactive > 0.5) {',
           '  vec3 toBlade = wPosWind.xyz - uPlayerPos.xyz;',
           '  float distXZ = length(vec2(toBlade.x, toBlade.z * 1.15));',
-          '  float vGate = 1.0 - smoothstep(0.15, 0.95, abs(toBlade.y));',
-          '  float push = (1.0 - smoothstep(0.06, 0.85, distXZ)) * vGate * clamp(0.55 + uPlayerPos.w * 0.25, 0.55, 1.45);',
+          '  float vGate = 1.0 - smoothstep(0.18, 1.05, abs(toBlade.y));',
+          '  float wakeBoost = clamp(0.62 + uPlayerPos.w * 0.28 + uPlayerVel.z * 0.35, 0.62, 1.65);',
+          '  float push = (1.0 - smoothstep(0.06, 1.05, distXZ)) * vGate * wakeBoost;',
           '  vec2 pDir = normalize(vec2(toBlade.x, toBlade.z) + vec2(0.0001, 0.0001));',
-          '  transformed.x += pDir.x * push * 0.22 * wBend;',
-          '  transformed.z += pDir.y * push * 0.16 * wBend;',
-          '  transformed.y -= push * 0.055 * wBend;',
+          '  // Blend radial separation with directional player velocity wake + springy meadow rustle',
+          '  float velLean = clamp(uPlayerVel.x * 0.14, -0.26, 0.26);',
+          '  float rustle = sin(uWindTime * 15.0 + wPosWind.x * 9.0) * 0.032 * uPlayerVel.z;',
+          '  transformed.x += (pDir.x * 0.22 + velLean + rustle) * push * wBend;',
+          '  transformed.z += pDir.y * push * 0.18 * wBend;',
+          '  transformed.y += (-0.048 + clamp(uPlayerVel.y * 0.025, -0.02, 0.04)) * push * wBend;',
           '}',
         ].join('\n')
       );
   };
-  mat.customProgramCacheKey = () => key;
+  mat.customProgramCacheKey = () => {
+    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
+    return base ? `${base}|${key}` : key;
+  };
   mat.needsUpdate = true;
 }
 
@@ -380,7 +501,7 @@ function applyFoliageWindSway(
 
 function enhanceTerrainPrototype(
   proto: THREE.Group | null | undefined,
-  kind: 'grass' | 'zigzag' | 'deep',
+  kind: 'grass' | 'zigzag' | 'deep' | 'inlay',
   textures: ClayTextures
 ): THREE.Group | null {
   if (!proto) return null;
@@ -393,29 +514,64 @@ function enhanceTerrainPrototype(
 
     let mat: THREE.MeshStandardMaterial;
     if (kind === 'grass') {
+      const hasTurfMap = Boolean(textures.grassTurfAlbedo);
       mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#6EC034'),
-        normalMap: textures.clayNormal || null,
-        normalScale: new THREE.Vector2(0.42, 0.42),
-        roughnessMap: textures.grassRoughMap || textures.clayRoughMap || null,
-        roughness: textures.grassRoughMap || textures.clayRoughMap ? 1.0 : 0.62,
+        // Calibrated sunlit neutral-lime tint when Nano Banana 3 turf albedo is bound (never double-darkened!)
+        color: new THREE.Color(hasTurfMap ? '#EEFFE0' : '#6EC034'),
+        map: textures.grassTurfAlbedo || null,
+        normalMap: textures.grassTurfNormal || textures.clayNormal || null,
+        normalScale: new THREE.Vector2(hasTurfMap ? 0.52 : 0.42, hasTurfMap ? 0.52 : 0.42),
+        roughnessMap: textures.grassTurfRough || textures.grassRoughMap || textures.clayRoughMap || null,
+        roughness:
+          textures.grassTurfRough || textures.grassRoughMap || textures.clayRoughMap ? 1.0 : 0.62,
         metalness: 0.0,
         vertexColors: hasColor,
-        envMapIntensity: 0.30,
+        envMapIntensity: 0.34,
       });
       applyGrassClayVariation(mat);
+      applyWonderStylizedShading(mat, {
+        wrap: 0.34,
+        shadowTint: '#55C4E8',
+        shadowTintStrength: 0.16,
+        rimColor: '#FFF7C8',
+        coolRimColor: '#8AE4FF',
+        rimStrength: 0.24,
+        rimPower: 2.7,
+        bottomBounceColor: '#66C84E',
+        bottomBounceStrength: 0.05,
+      });
     } else {
+      const hasClayMap = Boolean(textures.terracottaAlbedo);
       const defaultCol = kind === 'zigzag' ? '#DF9356' : '#CC804B';
-      const baseCol = origMat?.color ? origMat.color.clone() : new THREE.Color(defaultCol);
+      // For dirt_stone_inlay (which bakes slate cobble hues into COLOR_0), use bright neutral tint + normal/rough
+      // so slate cobbles stay cool grey-blue while terracotta clay masonry reads rich & tactile!
+      const useClayAlbedo = hasClayMap && kind !== 'inlay';
+      const baseCol = useClayAlbedo
+        ? new THREE.Color(kind === 'zigzag' ? '#FFF6EC' : '#F4E5D8')
+        : origMat?.color
+          ? origMat.color.clone()
+          : new THREE.Color(defaultCol);
       mat = new THREE.MeshStandardMaterial({
         color: baseCol,
+        map: useClayAlbedo ? textures.terracottaAlbedo : null,
         vertexColors: hasColor,
-        normalMap: textures.clayNormal || null,
-        normalScale: new THREE.Vector2(0.32, 0.32),
-        roughnessMap: textures.clayRoughMap || null,
-        roughness: textures.clayRoughMap ? 1.0 : 0.62,
+        normalMap: textures.terracottaNormal || textures.clayNormal || null,
+        normalScale: new THREE.Vector2(hasClayMap ? 0.44 : 0.32, hasClayMap ? 0.44 : 0.32),
+        roughnessMap: textures.terracottaRough || textures.clayRoughMap || null,
+        roughness: textures.terracottaRough || textures.clayRoughMap ? 1.0 : 0.62,
         metalness: 0.0,
-        envMapIntensity: 0.62,
+        envMapIntensity: 0.58,
+      });
+      applyWonderStylizedShading(mat, {
+        wrap: 0.32,
+        shadowTint: '#64B2EC',
+        shadowTintStrength: 0.18,
+        rimColor: '#FFE8B8',
+        coolRimColor: '#8ED0FF',
+        rimStrength: 0.21,
+        rimPower: 2.9,
+        bottomBounceColor: '#C87E4E',
+        bottomBounceStrength: 0.06,
       });
     }
     child.material = mat;
@@ -425,8 +581,9 @@ function enhanceTerrainPrototype(
 
 function enhanceCloudPrototype(proto: THREE.Group | null | undefined): THREE.Group | null {
   if (!proto) return null;
-  const topCol = new THREE.Color('#FFFFFF');
-  const botCol = new THREE.Color('#B8DCFA');
+  // Warm sunlit cream-white top -> pastel sky-periwinkle underside (Super Mario Bros. Wonder cumulus!)
+  const topCol = new THREE.Color('#FFFDF5');
+  const botCol = new THREE.Color('#B8CEF8');
   const tmpCol = new THREE.Color();
 
   proto.traverse((child: any) => {
@@ -444,15 +601,27 @@ function enhanceCloudPrototype(proto: THREE.Group | null | undefined): THREE.Gro
       }
       geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     }
-    child.material = new THREE.MeshStandardMaterial({
+    const cloudMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#FFFFFF'),
       vertexColors: Boolean(geom?.attributes?.color),
-      roughness: 0.88,
+      roughness: 0.86,
       metalness: 0.0,
-      emissive: new THREE.Color('#70BEF8'),
-      emissiveIntensity: 0.075,
-      envMapIntensity: 0.36,
+      emissive: new THREE.Color('#88C8FA'),
+      emissiveIntensity: 0.085,
+      envMapIntensity: 0.38,
     });
+    applyWonderStylizedShading(cloudMat, {
+      wrap: 0.42,
+      shadowTint: '#9EC2FA',
+      shadowTintStrength: 0.20,
+      rimColor: '#FFF6D4',
+      coolRimColor: '#CBE6FF',
+      rimStrength: 0.34,
+      rimPower: 2.3,
+      bottomBounceColor: '#A8D4FF',
+      bottomBounceStrength: 0.08,
+    });
+    child.material = cloudMat;
     child.castShadow = false;
     child.receiveShadow = false;
   });
@@ -474,6 +643,16 @@ function enhanceMountainPrototype(proto: THREE.Group | null | undefined): THREE.
       cloned.normalMap = null;
       cloned.metalness = 0.0;
       cloned.envMapIntensity = 0.55;
+      applyWonderStylizedShading(cloned, {
+        wrap: 0.28,
+        shadowTint: '#7AB8F2',
+        shadowTintStrength: 0.14,
+        rimColor: '#FFF6DC',
+        coolRimColor: '#A8DCFF',
+        rimStrength: 0.16,
+        rimPower: 3.0,
+        bottomBounceStrength: 0.0,
+      });
       cloned.needsUpdate = true;
       return cloned;
     });
@@ -482,17 +661,56 @@ function enhanceMountainPrototype(proto: THREE.Group | null | undefined): THREE.
   return proto;
 }
 
+function applyWonderHillStripes(mat: THREE.MeshStandardMaterial): void {
+  const key = 'wonder-hill-stripes-v1';
+  const prevCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHillLocalPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHillLocalPos = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHillLocalPos;')
+      .replace(
+        '#include <color_fragment>',
+        [
+          '#include <color_fragment>',
+          '// Crisp Super Mario Bros. Wonder vertical scalloped stripes + sunlit crown lift',
+          'float hAng = atan(vHillLocalPos.x, max(abs(vHillLocalPos.z), 0.12));',
+          'float hStripe = smoothstep(-0.18, 0.18, sin(hAng * 10.0));',
+          'vec3 hLight = vec3(1.10, 1.12, 0.94);',
+          'vec3 hDeep = vec3(0.82, 0.95, 0.88);',
+          'diffuseColor.rgb *= mix(hDeep, hLight, hStripe);',
+          'float hCrown = smoothstep(0.15, 1.15, vHillLocalPos.y);',
+          'diffuseColor.rgb *= mix(0.88, 1.06, hCrown);',
+        ].join('\n')
+      );
+  };
+  mat.customProgramCacheKey = () => {
+    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
+    return base ? `${base}|${key}` : key;
+  };
+  mat.needsUpdate = true;
+}
+
 function enhancePropPrototype(
   proto: THREE.Group | null | undefined,
   textures: ClayTextures,
   {
     windUniform = null,
     playerUniform = null,
+    playerVelUniform = null,
     windOpts = null,
+    pbrKind = 'clay',
+    usePbrAlbedo = false,
   }: {
     windUniform?: { value: number } | null;
     playerUniform?: { value: THREE.Vector4 } | null;
+    playerVelUniform?: { value: THREE.Vector3 } | null;
     windOpts?: WindOptions | null;
+    pbrKind?: 'clay' | 'wood' | 'stone' | 'foliage';
+    usePbrAlbedo?: boolean;
   } = {}
 ): THREE.Group | null {
   if (!proto) return null;
@@ -504,15 +722,60 @@ function enhancePropPrototype(
     const upgraded = mats.map((m) => {
       const cloned: any = m ? m.clone() : new THREE.MeshStandardMaterial({ color: '#66C94F' });
       if (hasColor) cloned.vertexColors = true;
-      if (textures.clayNormal && !cloned.normalMap) {
-        cloned.normalMap = textures.clayNormal;
-        cloned.normalScale = new THREE.Vector2(0.18, 0.18);
+      const matTag = `${child.name || ''} ${cloned.name || ''}`.toLowerCase();
+      const isGlossyOrMetal =
+        (cloned.metalness ?? 0) > 0.25 ||
+        (cloned.clearcoat ?? 0) > 0.3 ||
+        matTag.includes('iron') ||
+        matTag.includes('metal') ||
+        matTag.includes('dew') ||
+        matTag.includes('bead') ||
+        matTag.includes('petal');
+
+      if (!isGlossyOrMetal) {
+        if (pbrKind === 'wood' && textures.carvedWoodNormal) {
+          if (usePbrAlbedo && textures.carvedWoodAlbedo && !cloned.map) {
+            cloned.map = textures.carvedWoodAlbedo;
+            cloned.color?.set('#FFF6EA');
+          }
+          cloned.normalMap = textures.carvedWoodNormal;
+          cloned.normalScale = new THREE.Vector2(0.38, 0.38);
+          if (textures.carvedWoodRough) {
+            cloned.roughnessMap = textures.carvedWoodRough;
+            cloned.roughness = 1.0;
+          }
+        } else if (pbrKind === 'stone' && textures.mossyStoneNormal) {
+          if (usePbrAlbedo && textures.mossyStoneAlbedo && !cloned.map) {
+            cloned.map = textures.mossyStoneAlbedo;
+            cloned.color?.set('#FFFDF6');
+          }
+          cloned.normalMap = textures.mossyStoneNormal;
+          cloned.normalScale = new THREE.Vector2(0.42, 0.42);
+          if (textures.mossyStoneRough) {
+            cloned.roughnessMap = textures.mossyStoneRough;
+            cloned.roughness = 1.0;
+          }
+        } else if (textures.clayNormal && !cloned.normalMap) {
+          cloned.normalMap = textures.clayNormal;
+          cloned.normalScale = new THREE.Vector2(0.18, 0.18);
+        }
       }
       cloned.metalness = cloned.metalness ?? 0.0;
       cloned.roughness = cloned.roughness ?? 0.58;
       if (windUniform && windOpts) {
-        applyFoliageWindSway(cloned, windUniform, playerUniform, windOpts);
+        applyFoliageWindSway(cloned, windUniform, playerUniform, playerVelUniform, windOpts);
       }
+      applyWonderStylizedShading(cloned, {
+        wrap: 0.36,
+        shadowTint: '#56BFE8',
+        shadowTintStrength: 0.16,
+        rimColor: '#FFF5C2',
+        coolRimColor: '#90DCFF',
+        rimStrength: 0.25,
+        rimPower: 2.7,
+        bottomBounceColor: '#72CF4A',
+        bottomBounceStrength: 0.05,
+      });
       return cloned;
     });
     child.material = Array.isArray(child.material) ? upgraded : upgraded[0];
@@ -612,11 +875,12 @@ interface InstanceBucket {
   hasColor: boolean;
 }
 
-const SPATIAL_CHUNK_WIDTH = 10.5;
-// Only spatially chunk the 5 heaviest bulk terrain/foliage/pine meshes so frustum culling
-// keeps triangles <1.15M while keeping draw calls <270 across all resolutions!
+const SPATIAL_CHUNK_WIDTH = 13.5;
+// Spatially chunk the heaviest bulk terrain/foliage/pine models so off-screen Acts 3-5 are
+// cleanly frustum-culled (cutting ~350K+ off-screen tris with 0 extra visible draw calls!)
 const CHUNKED_MODEL_KEYS = new Set<string>([
   'dirt_zigzag_block',
+  'dirt_zigzag_block_b',
   'dirt_deep_block',
   'dirt_slab_wide',
   'grass_tuft',
@@ -759,7 +1023,7 @@ function computeFloorSpans(gapIntervals: SpanInterval[], worldWPx: number): Span
   }
   if (cursor < worldWPx - 0.5) spans.push({ a: cursor, b: worldWPx });
 
-  const apronPx = 240;
+  const apronPx = 160;
   if (spans.length === 0) {
     spans.push({ a: -apronPx, b: 0 }, { a: worldWPx, b: worldWPx + apronPx });
   } else {
@@ -804,6 +1068,10 @@ function enqueueTerrainSpan(
     scaleZ,
     hasZigzagB,
     hasWideSlab,
+    hasGrassMidB = false,
+    hasStoneInlay = false,
+    hasMossDrape = false,
+    hasWonderFlora = false,
     seed,
     isFloor = true,
     castShadows = true,
@@ -819,6 +1087,10 @@ function enqueueTerrainSpan(
     scaleZ: number;
     hasZigzagB: boolean;
     hasWideSlab: boolean;
+    hasGrassMidB?: boolean;
+    hasStoneInlay?: boolean;
+    hasMossDrape?: boolean;
+    hasWonderFlora?: boolean;
     seed: number;
     isFloor?: boolean;
     castShadows?: boolean;
@@ -842,7 +1114,7 @@ function enqueueTerrainSpan(
     if (nCols > 1) {
       if (ci === 0) capName = 'grass_cap_left';
       else if (ci === nCols - 1) capName = 'grass_cap_right';
-      else capName = 'grass_cap_mid';
+      else capName = hasGrassMidB && valleyBlend === 0 && hashUnit(seed, ci, 541) > 0.56 ? 'grass_cap_mid_b' : 'grass_cap_mid';
     }
     batcher.add(capName, composeMatrix(cx, topY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
       color: capColor,
@@ -861,6 +1133,23 @@ function enqueueTerrainSpan(
       castShadow: castShadows && !isFloor,
       receiveShadow: receiveShadows,
     });
+
+    // Living grass-to-dirt seam: hanging mossy roots tucked strictly inside cliff body (never over waterfall gaps!)
+    if (
+      hasMossDrape &&
+      valleyBlend === 0 &&
+      scatterProps &&
+      (nCols <= 2 || (ci > 0 && ci < nCols - 1)) &&
+      hashUnit(seed, ci, 619) > 0.68
+    ) {
+      const mx = cx + (hashUnit(seed, ci, 621) - 0.5) * colW * 0.36;
+      const mz = zCenter + 0.71 * scaleZ;
+      const ms = 0.84 + hashUnit(seed, ci, 627) * 0.34;
+      batcher.add('cliff_moss_drape', composeMatrix(mx, topY - 0.14, mz, 0, 0, 0, ms, ms, ms), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+    }
   }
 
   const enqueueBrick = (
@@ -872,10 +1161,19 @@ function enqueueTerrainSpan(
     rowDarken: number,
     rowCastShadow: boolean
   ) => {
+    // Mix ~22% sculpted river-cobble stone inlay blocks into foreground deep dirt rows!
+    const useInlay =
+      key === 'dirt_deep_block' &&
+      hasStoneInlay &&
+      valleyBlend === 0 &&
+      sx >= 0.85 &&
+      sx <= 1.15 &&
+      hashUnit(seed, idx, 719) < 0.23;
+    const finalKey = useInlay ? 'dirt_stone_inlay' : key;
     const zJit = (hashUnit(seed, idx, 702) - 0.5) * 0.028;
     const tilt = (hashUnit(seed, idx, 703) - 0.5) * 0.014;
-    const flip = hashUnit(seed, idx, 704) > 0.5 ? Math.PI : 0;
-    batcher.add(key, composeMatrix(cx, rowY, zCenter + zJit, 0, flip, tilt, sx, 1, scaleZ), {
+    const flip = !useInlay && hashUnit(seed, idx, 704) > 0.5 ? Math.PI : 0;
+    batcher.add(finalKey, composeMatrix(cx, rowY, zCenter + zJit, 0, flip, tilt, sx, 1, scaleZ), {
       color: computeBrickColor(seed, idx, 701, rowDarken, valleyBlend),
       castShadow: rowCastShadow,
       receiveShadow: receiveShadows,
@@ -891,8 +1189,8 @@ function enqueueTerrainSpan(
     const rowCastShadow = castShadows && !isFloor && r <= 2;
 
     if (isFloor && r >= 3) {
-      // Deep portrait-only subterranean masonry (rows 4..6): span 4 columns per slab to save ~250K tris
-      const stride = 4;
+      // Deep portrait-only subterranean masonry (rows 4..6): span 6 columns per slab to save ~220K+ tris
+      const stride = 6;
       const offset = r % 2 === 0 ? 1 : 0;
       let ci = 0;
       if (offset > 0 && nCols > 2) {
@@ -947,7 +1245,17 @@ function enqueueTerrainSpan(
   }
 
   if (scatterProps) {
-    enqueueSurfaceProps(batcher, { x0, x1, topY, zCenter, scaleZ, seed, isFloor, castShadows });
+    enqueueSurfaceProps(batcher, {
+      x0,
+      x1,
+      topY,
+      zCenter,
+      scaleZ,
+      seed,
+      isFloor,
+      castShadows,
+      hasWonderFlora,
+    });
   }
 }
 
@@ -967,6 +1275,7 @@ function enqueueSurfaceProps(
     seed,
     isFloor,
     castShadows,
+    hasWonderFlora = false,
   }: {
     x0: number;
     x1: number;
@@ -976,6 +1285,7 @@ function enqueueSurfaceProps(
     seed: number;
     isFloor: boolean;
     castShadows: boolean;
+    hasWonderFlora?: boolean;
   }
 ): void {
   const margin = 0.14;
@@ -983,8 +1293,8 @@ function enqueueSurfaceProps(
   if (usableW <= 0.08) return;
   const halfDepth = 0.62 * scaleZ;
 
-  // 1. Flowers, twin mushrooms & smooth garden pebbles
-  const step = isFloor ? 0.54 : 0.46;
+  // 1. Lush Wonder multi-bloom flower clusters, pastel bushes, dewdrop clovers, mushrooms & pebbles
+  const step = isFloor ? 0.58 : 0.50;
   const slots = Math.max(1, Math.floor(usableW / step));
   for (let s = 0; s < slots; s++) {
     if (hashUnit(seed, s, 11) < 0.28) continue;
@@ -996,9 +1306,15 @@ function enqueueSurfaceProps(
 
     const hKind = hashUnit(seed, s, 37);
     const yaw = hashUnit(seed, s, 41) * Math.PI * 2;
-    const sc = 0.84 + hashUnit(seed, s, 43) * 0.38;
+    const sc = 0.84 + hashUnit(seed, s, 43) * 0.36;
 
-    if (hKind < 0.44) {
+    if (hasWonderFlora && hKind < 0.24) {
+      // Multi-bloom Wonder flower & clover patch (pink/butter/sky blossoms!)
+      batcher.add('flower_cluster', composeMatrix(px, topY + 0.002, pz, 0, yaw, 0, sc * 0.92, sc * 0.92, sc * 0.92), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+    } else if (hKind < 0.46) {
       const ht = hashUnit(seed, s, 47);
       const daisyCol = ht > 0.67 ? DAISY_CORAL : ht > 0.34 ? DAISY_YELLOW : null;
       batcher.add('daisy', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
@@ -1007,8 +1323,14 @@ function enqueueSurfaceProps(
         castShadow: false,
         receiveShadow: true,
       });
-    } else if (hKind < 0.84) {
-      const mKey = hKind < 0.66 ? 'mushroom_tan' : 'mushroom_red';
+    } else if (hasWonderFlora && hKind < 0.58) {
+      // Glossy ceramic dewdrop clover leaf tucked near sunlit grass edges
+      batcher.add('dewdrop_leaf', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc * 1.12, sc * 1.12, sc * 1.12), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+    } else if (hKind < 0.85) {
+      const mKey = hKind < 0.72 ? 'mushroom_tan' : 'mushroom_red';
       batcher.add(mKey, composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
         castShadow: false,
         receiveShadow: true,
@@ -1029,29 +1351,49 @@ function enqueueSurfaceProps(
     }
   }
 
-  // 2. Dense 2.5x instanced grass tufts along back band & front lip (baked AO + micro-AO; no shadow-pass bloat!)
-  const tuftMargin = 0.07;
+  // 1b. Chunky pastel Wonder meadow bushes softening back -Z cliff shoulders & terraces!
+  if (hasWonderFlora && usableW >= 1.25) {
+    const bushStep = isFloor ? 2.45 : 1.95;
+    const bushSlots = Math.max(1, Math.floor(usableW / bushStep));
+    for (let bi = 0; bi < bushSlots; bi++) {
+      if (hashUnit(seed, bi, 311) < 0.34) continue;
+      const bx = clamp(
+        x0 + 0.42 + ((bi + 0.5) * (usableW - 0.5)) / bushSlots + (hashUnit(seed, bi, 317) - 0.5) * 0.48,
+        x0 + 0.38,
+        x1 - 0.38
+      );
+      const bz = zCenter - halfDepth * (0.64 + hashUnit(seed, bi, 331) * 0.22);
+      const bs = (isFloor ? 0.88 : 0.72) + hashUnit(seed, bi, 337) * 0.32;
+      batcher.add('meadow_bush', composeMatrix(bx, topY - 0.02, bz, 0, hashUnit(seed, bi, 347) * Math.PI * 2, 0, bs, bs * 0.94, bs), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+    }
+  }
+
+  // 2. Crisp instanced grass tufts along back band & front lip (calibrated so Nano Banana 3 clover turf shines!)
+  const tuftMargin = 0.08;
   const tuftW = x1 - x0 - tuftMargin * 2;
   if (tuftW <= 0.05) return;
-  const tuftStep = 0.19;
+  const tuftStep = 0.31;
   const tuftSlots = Math.max(2, Math.floor(tuftW / tuftStep));
   const ty = topY - 0.006;
 
   for (let s = 0; s < tuftSlots; s++) {
     const baseX = x0 + tuftMargin + ((s + 0.5) * tuftW) / tuftSlots;
-    if (hashUnit(seed, s, 211) > 0.26) {
-      const px = clamp(baseX + (hashUnit(seed, s, 223) - 0.5) * tuftStep * 0.8, x0 + tuftMargin, x1 - tuftMargin);
+    if (hashUnit(seed, s, 211) > 0.28) {
+      const px = clamp(baseX + (hashUnit(seed, s, 223) - 0.5) * tuftStep * 0.72, x0 + tuftMargin, x1 - tuftMargin);
       const pz = zCenter - halfDepth * (0.34 + hashUnit(seed, s, 227) * 0.56);
-      const sc = 0.86 + hashUnit(seed, s, 233) * 0.40;
+      const sc = 0.94 + hashUnit(seed, s, 233) * 0.38;
       batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 229) * Math.PI * 2, 0, sc, sc * 1.06, sc), {
         castShadow: false,
         receiveShadow: true,
       });
     }
-    if (s % 2 === 0 && hashUnit(seed, s, 239) > (isFloor ? 0.44 : 0.62)) {
-      const px = clamp(baseX + (hashUnit(seed, s, 241) - 0.5) * tuftStep * 0.9, x0 + tuftMargin, x1 - tuftMargin);
+    if (s % 2 === 0 && hashUnit(seed, s, 239) > (isFloor ? 0.48 : 0.66)) {
+      const px = clamp(baseX + (hashUnit(seed, s, 241) - 0.5) * tuftStep * 0.82, x0 + tuftMargin, x1 - tuftMargin);
       const pz = zCenter + halfDepth * (0.76 + hashUnit(seed, s, 251) * 0.16);
-      const sc = isFloor ? 0.68 + hashUnit(seed, s, 263) * 0.28 : 0.52 + hashUnit(seed, s, 263) * 0.20;
+      const sc = isFloor ? 0.74 + hashUnit(seed, s, 263) * 0.28 : 0.56 + hashUnit(seed, s, 263) * 0.20;
       batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 257) * Math.PI * 2, 0, sc, sc * 1.04, sc), {
         castShadow: false,
         receiveShadow: true,
@@ -1063,38 +1405,61 @@ function enqueueSurfaceProps(
 function enqueueCuratedHeroProps(
   batcher: ModelInstanceBatcher,
   level: LevelData,
-  hasSignpost: boolean
+  models: Record<string, THREE.Group | null>
 ): void {
   const floorTopY = wy(FLOOR_Y);
   const maxX = wx(worldWidthPx(level));
-  const items: Array<{ key: string; x: number; y: number; z: number; s: number; col?: THREE.Color | null }> = [
-    { key: 'mushroom_tan', x: wx(114), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.16 * PLATFORM_SCALE_Z, s: 1.12 },
-    { key: 'mushroom_tan', x: wx(120), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.07 * PLATFORM_SCALE_Z, s: 0.68 },
-    { key: 'daisy', x: wx(94), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER + 0.18 * PLATFORM_SCALE_Z, s: 1.08, col: null },
-    { key: 'daisy', x: wx(618), y: floorTopY, z: FLOOR_Z_CENTER + 0.42, s: 1.12, col: DAISY_CORAL },
-    { key: 'daisy', x: wx(628), y: floorTopY, z: FLOOR_Z_CENTER + 0.34, s: 0.96, col: DAISY_YELLOW },
-    { key: 'mushroom_red', x: wx(714), y: wy(platformTopY(3)), z: PLATFORM_Z_CENTER - 0.15 * PLATFORM_SCALE_Z, s: 1.16 },
-    { key: 'mushroom_tan', x: wx(721), y: wy(platformTopY(3)), z: PLATFORM_Z_CENTER - 0.07 * PLATFORM_SCALE_Z, s: 0.72 },
-    { key: 'daisy', x: wx(1316), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER + 0.16 * PLATFORM_SCALE_Z, s: 1.06, col: null },
-    { key: 'mushroom_tan', x: wx(1512), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.14 * PLATFORM_SCALE_Z, s: 1.18 },
-    { key: 'mushroom_tan', x: wx(1519), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.06 * PLATFORM_SCALE_Z, s: 0.70 },
-  ];
-  for (let i = 0; i < items.length; i++) {
-    const p = items[i];
-    if (p.x > maxX) continue;
-    batcher.add(p.key, composeMatrix(p.x, p.y + 0.004, p.z, 0, i * 0.92, 0, p.s, p.s, p.s), {
-      color: p.col || null,
-      petalOnly: p.key === 'daisy',
+
+  // Dynamically anchor curated twin-mushroom & flower landmarks atop actual level platforms
+  // (works cleanly across Sunpetal Meadow 5-screen layout with zero floating props!)
+  if (Array.isArray(level?.platforms)) {
+    for (let i = 0; i < level.platforms.length; i++) {
+      const p = level.platforms[i];
+      if (!p || i % 2 !== 0) continue;
+      const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      const th = Math.max(1, Math.round(Number(p.tile_height ?? 1)));
+      const surface = (p as any).surface as 'terrace' | 'pillar' | undefined;
+      const isTerrace = surface === 'terrace' || (surface !== 'pillar' && tw >= 2);
+      const px = wx(Number(p.x ?? 0) + tw * TILE_SIZE * 0.72);
+      const py = wy(platformTopY(th)) + 0.004;
+      const pz = isTerrace ? FLOOR_Z_CENTER - 0.34 : PLATFORM_Z_CENTER - 0.12;
+      const mKey = i % 4 === 1 ? 'mushroom_red' : 'mushroom_tan';
+      batcher.add(mKey, composeMatrix(px, py, pz, 0, i * 0.9, 0, 1.12, 1.12, 1.12), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+      batcher.add('mushroom_tan', composeMatrix(px + 0.14, py, pz + 0.06, 0, i * 1.4, 0, 0.68, 0.68, 0.68), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+    }
+  }
+
+  // Charming wooden signpost landmark welcoming players into Act 1 Sunpetal Meadow
+  if (models.signpost && maxX > 3.5) {
+    batcher.add('signpost', composeMatrix(wx(96), floorTopY, -0.26, 0, 0.28, 0, 1.0, 1.0, 1.0), {
       castShadow: false,
       receiveShadow: true,
     });
   }
-  // Charming wooden signpost landmark near Screen 1 meadow start
-  if (hasSignpost && maxX > 4.0) {
-    batcher.add('signpost', composeMatrix(wx(148), floorTopY, 0.46, 0, 0.24, 0, 1.0, 1.0, 1.0), {
-      castShadow: true,
-      receiveShadow: true,
-    });
+
+  // Sculpted cedar & iron anchor brackets securing both cliff ends of every suspension bridge!
+  if (models.bridge_anchor_bracket && Array.isArray(level?.bridges)) {
+    for (let i = 0; i < level.bridges.length; i++) {
+      const b = level.bridges[i];
+      if (!b) continue;
+      const bx0 = wx(Number(b.x ?? 0)) - 0.04;
+      const bx1 = wx(Number(b.x ?? 0) + Math.max(1, Number(b.brick_count ?? 5)) * 16) + 0.04;
+      const by = wy(Number(b.y ?? FLOOR_Y)) - 0.04;
+      batcher.add('bridge_anchor_bracket', composeMatrix(bx0, by, FLOOR_Z_CENTER + 0.06, 0, 0, 0, 0.95, 0.95, 0.95), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+      batcher.add('bridge_anchor_bracket', composeMatrix(bx1, by, FLOOR_Z_CENTER + 0.06, 0, Math.PI, 0, 0.95, 0.95, 0.95), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+    }
   }
 }
 
@@ -1323,10 +1688,11 @@ function buildClimbables(
   // (e.g. ?shot=concept hiding Climbables) hide rails, rungs, vines, and ropes cleanly together!
   const climbBatcher = new ModelInstanceBatcher(false);
 
-  // 1. Warm-wood 3D Ladders (instanced side rails + sculpted ladder_rung.glb!)
+  // 1. Warm-wood 3D Ladders (sculpted ladder_rail_post.glb side rails + sculpted ladder_rung.glb!)
   if (Array.isArray(level.ladders) && level.ladders.length > 0) {
     const railMatrices: THREE.Matrix4[] = [];
     const rungMatrices: THREE.Matrix4[] = [];
+    const hasSculptedRail = Boolean(models.ladder_rail_post);
     const hasSculptedRung = Boolean(models.ladder_rung);
 
     for (const d of level.ladders) {
@@ -1342,10 +1708,22 @@ function buildClimbables(
       const totalH = Math.max(0.25, topY - botY);
       const midY = (topY + botY) * 0.5;
 
-      railMatrices.push(
-        composeMatrix(cx - 0.145, midY, LADDER_Z, 0, 0, 0, 1, totalH, 1),
-        composeMatrix(cx + 0.145, midY, LADDER_Z, 0, 0, 0, 1, totalH, 1)
-      );
+      if (hasSculptedRail) {
+        // ladder_rail_post.glb spans local Y ∈ [0, 1], pivot at bottom -> scale Y by totalH from botY!
+        climbBatcher.add('ladder_rail_post', composeMatrix(cx - 0.145, botY, LADDER_Z, 0, 0, 0, 1, totalH, 1), {
+          castShadow: true,
+          receiveShadow: true,
+        });
+        climbBatcher.add('ladder_rail_post', composeMatrix(cx + 0.145, botY, LADDER_Z, 0, Math.PI, 0, 1, totalH, 1), {
+          castShadow: true,
+          receiveShadow: true,
+        });
+      } else {
+        railMatrices.push(
+          composeMatrix(cx - 0.145, midY, LADDER_Z, 0, 0, 0, 1, totalH, 1),
+          composeMatrix(cx + 0.145, midY, LADDER_Z, 0, 0, 0, 1, totalH, 1)
+        );
+      }
 
       const nRungs = Math.max(2, Math.floor(totalH / 0.24));
       for (let ri = 0; ri < nRungs; ri++) {
@@ -1651,7 +2029,7 @@ function createVolumetricSunShafts(
     uniforms: {
       uTime: { value: 0 },
       uColor: { value: new THREE.Color('#FFF4CE') },
-      uOpacity: { value: 0.065 },
+      uOpacity: { value: 0.105 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -1666,12 +2044,12 @@ function createVolumetricSunShafts(
       uniform float uOpacity;
       varying vec2 vUv;
       void main() {
-        // Feathered elliptical light beam nestled gently in the misty valley passes
+        // Warm pulsing painterly Wonder sunbeams nestled across the misty alpine valley
         float across = sin(vUv.x * 3.14159265);
-        float along = smoothstep(0.0, 0.28, vUv.y) * (1.0 - smoothstep(0.45, 0.92, vUv.y));
-        float streak = 0.80 + 0.20 * sin(vUv.x * 11.0 + uTime * 0.45);
-        float shimmer = 0.90 + 0.10 * sin(uTime * 0.7 + vUv.y * 3.0);
-        float a = pow(clamp(across, 0.0, 1.0), 2.2) * along * streak * shimmer * uOpacity;
+        float along = smoothstep(0.0, 0.26, vUv.y) * (1.0 - smoothstep(0.42, 0.94, vUv.y));
+        float streak = 0.78 + 0.22 * sin(vUv.x * 11.0 + uTime * 0.45);
+        float pulse = 0.84 + 0.16 * sin(uTime * 0.65 + vUv.y * 2.4 + vUv.x * 1.8);
+        float a = pow(clamp(across, 0.0, 1.0), 2.0) * along * streak * pulse * uOpacity;
         if (a < 0.001) discard;
         gl_FragColor = vec4(uColor, a);
       }
@@ -1705,6 +2083,7 @@ interface SetpieceState {
   butterflies: THREE.Object3D[];
   butterflyMixers: THREE.AnimationMixer[];
   petalMesh: THREE.InstancedMesh | null;
+  petalMat: THREE.MeshBasicMaterial | null;
   petalSeeds: Array<{
     baseX: number;
     baseY: number;
@@ -1729,12 +2108,13 @@ function buildWildlifeAndSetpieces(
     butterflies: [],
     butterflyMixers: [],
     petalMesh: null,
+    petalMat: null,
     petalSeeds: [],
   };
 
-  // 1. Drifting Spring Petals as 1 InstancedMesh
-  const petalCount = 26;
-  const petalGeo = new THREE.CircleGeometry(0.042, 6);
+  // 1. Drifting Spring Petals (scales cleanly for 5-screen courses, glows luminously in Wonder Mode!)
+  const petalCount = Math.max(28, Math.min(52, Math.round(worldW3d * 0.95)));
+  const petalGeo = new THREE.CircleGeometry(0.044, 6);
   const petalMat = new THREE.MeshBasicMaterial({
     color: '#FFF3F8',
     transparent: true,
@@ -1742,6 +2122,7 @@ function buildWildlifeAndSetpieces(
     side: THREE.DoubleSide,
     depthWrite: false,
   });
+  setpieces.petalMat = petalMat;
   const petalInst = new THREE.InstancedMesh(petalGeo, petalMat, petalCount);
   petalInst.name = 'DriftingSpringPetals';
   petalInst.userData.excludeFromAO = true;
@@ -1885,13 +2266,17 @@ function enqueuePanoramicBackdrop(
   batcher: ModelInstanceBatcher,
   clouds: THREE.Object3D[],
   mistMaterials: THREE.ShaderMaterial[],
-  disposables: Disposable[]
+  disposables: Disposable[],
+  gapCentersX: number[] = []
 ): void {
   const minX = -10.0;
   const maxX = worldW3d + 10.0;
   const hasMtnB = Boolean(models.mountain_alpine_b);
   const hasZigzagB = Boolean(models.dirt_zigzag_block_b);
   const hasWideSlab = Boolean(models.dirt_slab_wide);
+  const hasRoundTree = Boolean(models.tree_round_canopy);
+  const hasStripedHill = Boolean(models.hill_mound_striped);
+  const hasStoneArch = Boolean(models.stone_arch);
 
   // 1. Broad Faceted Snow-Capped Alpine Peaks across 2 Staggered Depth Planes
   const heroXs: number[] = [];
@@ -1971,28 +2356,82 @@ function enqueuePanoramicBackdrop(
 
   createVolumetricSunShafts(parent, worldW3d, disposables, mistMaterials);
 
-  // 3. Instanced 3-Tier Canyon Pine Valley Pillars (Z = -3.5..-11.2)
-  let xI = minX + 0.2;
+  // 3. Multi-Plane Wonder Midground: Iconic Rounded Striped Hills, Viaduct Stone Arches & Selective Pine/Canopy Islands
+  // 3a. Iconic Super Mario Bros. Wonder pastel striped hills (replaces boxy background cube clutter!)
+  if (hasStripedHill) {
+    let xH = minX + 0.8;
+    let idxH = 0;
+    while (xH <= maxX + 1.5) {
+      const farTier = idxH % 2 === 1;
+      const hz = farTier
+        ? -10.4 - hashUnit(641, idxH, 3) * 2.8
+        : -6.8 - hashUnit(641, idxH, 5) * 2.2;
+      const hy = farTier
+        ? -2.35 + hashUnit(641, idxH, 7) * 0.65
+        : -2.55 + hashUnit(641, idxH, 11) * 0.55;
+      const hs = farTier
+        ? 2.25 + hashUnit(641, idxH, 13) * 0.95
+        : 1.65 + hashUnit(641, idxH, 17) * 0.72;
+      const valleyBlend = clamp((Math.abs(hz) - 4.0) / 10.0, 0, 1) * 0.18 + 0.06;
+      const hCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend);
+      batcher.add(
+        'hill_mound_striped',
+        composeMatrix(xH, hy, hz, 0, (hashUnit(641, idxH, 19) - 0.5) * 0.45, 0, hs * 1.08, hs * (0.92 + hashUnit(641, idxH, 23) * 0.34), hs),
+        { color: hCol, castShadow: false, receiveShadow: false }
+      );
+      // Crown select striped hills with a joyful broadleaf canopy tree or alpine pine!
+      if (hashUnit(641, idxH, 29) > 0.38) {
+        const tKey = hasRoundTree && idxH % 2 === 0 ? 'tree_round_canopy' : 'pine_tree';
+        const ts = 0.92 + hashUnit(641, idxH, 31) * 0.42;
+        const crownY = hy + 1.18 * hs * (0.92 + hashUnit(641, idxH, 23) * 0.34) - 0.08;
+        batcher.add(
+          tKey,
+          composeMatrix(xH + (hashUnit(641, idxH, 37) - 0.5) * 0.4, crownY, hz + 0.12, 0, hashUnit(641, idxH, 41) * Math.PI * 2, 0, ts, ts, ts),
+          { color: hCol, castShadow: false, receiveShadow: false }
+        );
+      }
+      xH += 3.9 + hashUnit(641, idxH, 43) * 1.9;
+      idxH++;
+    }
+  }
+
+  // 3b. Storybook Mossy Limestone Viaduct Arches framing midground canyon waterfall passes!
+  if (hasStoneArch) {
+    const archXs =
+      gapCentersX.length > 0
+        ? gapCentersX
+        : [worldW3d * 0.25, worldW3d * 0.58, worldW3d * 0.84];
+    for (let ai = 0; ai < archXs.length; ai++) {
+      const ax = archXs[ai] + (ai % 2 === 0 ? 0.35 : -0.35);
+      const az = -4.8 - (ai % 2) * 1.55;
+      const asc = 1.55 + (ai % 2) * 0.28;
+      const aCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, 0.10 + (ai % 2) * 0.05);
+      batcher.add(
+        'stone_arch',
+        composeMatrix(ax, -2.18, az, 0, (ai % 2 === 0 ? 0.08 : -0.08), 0, asc * 1.08, asc, asc * 0.95),
+        { color: aCol, castShadow: false, receiveShadow: true }
+      );
+    }
+  }
+
+  // 3c. Selective Near-Mid Valley Islands (airier spacing so Wonder striped hills & stone arches shine & tris stay < 1.5M!)
+  let xI = minX + 1.8;
   let idxI = 0;
   while (xI <= maxX) {
-    const tier = idxI % 3;
+    const tier = idxI % 2;
     const cz =
       tier === 0
-        ? -3.5 - hashUnit(613, idxI, 3) * 1.9
-        : tier === 1
-          ? -6.2 - hashUnit(613, idxI, 5) * 2.2
-          : -9.0 - hashUnit(613, idxI, 9) * 2.4;
+        ? -3.9 - hashUnit(613, idxI, 3) * 1.5
+        : -6.5 - hashUnit(613, idxI, 5) * 1.8;
     const topY =
       tier === 0
-        ? -0.55 + hashUnit(613, idxI, 7) * 1.15
-        : tier === 1
-          ? -0.25 + hashUnit(613, idxI, 11) * 1.10
-          : 0.05 + hashUnit(613, idxI, 15) * 1.05;
-    const widthU = 1.60 + hashUnit(613, idxI, 13) * 1.15;
+        ? -0.58 + hashUnit(613, idxI, 7) * 1.05
+        : -0.22 + hashUnit(613, idxI, 11) * 1.05;
+    const widthU = 1.60 + hashUnit(613, idxI, 13) * 0.95;
     const seed = 2100 + idxI * 67;
     const x0 = xI - widthU * 0.5;
     const x1 = xI + widthU * 0.5;
-    const rows = tier === 2 ? 2 : 3;
+    const rows = 1;
     const valleyBlend = cz <= -3.8 ? clamp((Math.abs(cz) - 3.6) / 7.8, 0, 1) * 0.14 + 0.08 : 0;
     const vCol =
       valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
@@ -2014,14 +2453,15 @@ function enqueuePanoramicBackdrop(
       valleyBlend,
     });
 
-    const treeCount = tier < 2 && widthU > 2.20 ? 2 : 1;
+    const treeCount = widthU > 2.25 ? 2 : 1;
     for (let ti = 0; ti < treeCount; ti++) {
       const frac = treeCount === 1 ? 0.5 + (hashUnit(seed, ti, 9) - 0.5) * 0.18 : 0.27 + ti * 0.46;
       const tx = lerp(x0 + 0.28, x1 - 0.28, frac);
       const tz = cz + (hashUnit(seed, ti, 11) - 0.5) * 0.34;
-      const ps = 0.86 + hashUnit(seed, ti, 17) * 0.48;
+      const ps = 0.86 + hashUnit(seed, ti, 17) * 0.44;
+      const treeKey = hasRoundTree && (idxI + ti) % 2 === 1 ? 'tree_round_canopy' : 'pine_tree';
       batcher.add(
-        'pine_tree',
+        treeKey,
         composeMatrix(
           tx,
           topY + 0.004,
@@ -2030,7 +2470,7 @@ function enqueuePanoramicBackdrop(
           hashUnit(seed, ti, 13) * Math.PI * 2,
           0,
           ps,
-          ps * (0.95 + hashUnit(seed, ti, 19) * 0.22),
+          ps * (0.95 + hashUnit(seed, ti, 19) * 0.20),
           ps
         ),
         { color: vCol, castShadow: false, receiveShadow: false }
@@ -2057,105 +2497,71 @@ function enqueuePanoramicBackdrop(
         castShadow: false,
         receiveShadow: true,
       });
-      const bs = ms * 0.62;
-      batcher.add(
-        mKey,
-        composeMatrix(clamp(mx + 0.12, x0 + 0.16, x1 - 0.16), topY + 0.004, mz + 0.05, 0, hashUnit(seed, 12, 101) * Math.PI * 2, 0, bs, bs, bs),
-        { color: vCol, castShadow: false, receiveShadow: true }
-      );
-    }
-    if (hashUnit(seed, 13, 103) < 0.35) {
-      const ds = 0.88 + hashUnit(seed, 13, 127) * 0.28;
-      const dt = hashUnit(seed, 13, 131);
-      const dCol = dt > 0.66 ? DAISY_CORAL : dt > 0.33 ? DAISY_YELLOW : vCol;
-      batcher.add(
-        'daisy',
-        composeMatrix(
-          lerp(x0 + 0.22, x1 - 0.22, hashUnit(seed, 13, 107)),
-          topY + 0.004,
-          cz + 0.12 + hashUnit(seed, 13, 109) * 0.28,
-          0,
-          hashUnit(seed, 13, 113) * Math.PI * 2,
-          0,
-          ds,
-          ds,
-          ds
-        ),
-        { color: dCol, petalOnly: true, castShadow: false, receiveShadow: true }
-      );
-    }
-    const nTufts = 3 + Math.floor(hashUnit(seed, 15, 137) * 3);
-    for (let gi = 0; gi < nTufts; gi++) {
-      const ts = 0.76 + hashUnit(seed, gi, 59) * 0.44;
-      batcher.add(
-        'grass_tuft',
-        composeMatrix(
-          lerp(x0 + 0.16, x1 - 0.16, hashUnit(seed, gi, 43)),
-          topY + 0.004,
-          cz + (hashUnit(seed, gi, 47) - 0.45) * 0.56,
-          0,
-          hashUnit(seed, gi, 53) * Math.PI * 2,
-          0,
-          ts,
-          ts,
-          ts
-        ),
-        { color: vCol, castShadow: false, receiveShadow: true }
-      );
     }
 
-    xI += 3.05 + hashUnit(613, idxI, 17) * 1.35;
+    xI += 7.2 + hashUnit(613, idxI, 17) * 2.4;
     idxI++;
   }
 
-  // 4. Instanced Drifting Puffy Sculpted Cumulus Clouds (1 draw call total!)
+  // 4. Instanced Drifting Puffy Cumulus Clouds across 3 Sculpted Variants (breaks stamp repetition!)
   const cloudGroup = new THREE.Group();
   cloudGroup.name = 'DioramaClouds';
   parent.add(cloudGroup);
   const wrapMinX = minX - 4.0;
   const wrapMaxX = maxX + 4.0;
-  const cloudProto = models.cloud_puff || createFallbackModel('cloud_puff');
-  cloudProto.updateMatrixWorld(true);
+  const cloudVariantKeys = ['cloud_puff', 'cloud_puff_wide', 'cloud_puff_tall'].filter((k) => Boolean(models[k]));
+  if (cloudVariantKeys.length === 0) cloudVariantKeys.push('cloud_puff');
 
-  const cloudSpecs: Array<{
-    x: number;
-    y: number;
-    z: number;
-    s: number;
-    driftSpeed: number;
-    phase: number;
-  }> = [];
+  const cloudSpecsByVariant: Array<
+    Array<{
+      x: number;
+      y: number;
+      z: number;
+      s: number;
+      driftSpeed: number;
+      phase: number;
+    }>
+  > = cloudVariantKeys.map(() => []);
+
   let xC = minX - 1.8;
   let idxC = 0;
   while (xC <= maxX + 2.0) {
-    cloudSpecs.push({
+    const vIdx = idxC % cloudVariantKeys.length;
+    cloudSpecsByVariant[vIdx].push({
       x: xC,
-      y: 3.85 + hashUnit(727, idxC, 7) * 1.35,
+      y: 3.85 + hashUnit(727, idxC, 7) * 1.38,
       z: -9.2 - hashUnit(727, idxC, 3) * 6.4,
-      s: 0.72 + hashUnit(727, idxC, 11) * 0.48,
+      s: 0.72 + hashUnit(727, idxC, 11) * 0.46,
       driftSpeed: 0.10 + hashUnit(727, idxC, 13) * 0.14,
       phase: hashUnit(727, idxC, 19) * Math.PI * 2,
     });
-    xC += 4.3 + hashUnit(727, idxC, 23) * 2.0;
+    xC += 4.4 + hashUnit(727, idxC, 23) * 2.1;
     idxC++;
   }
 
-  let cloudSrcMesh: THREE.Mesh | null = null;
-  cloudProto.traverse((c: any) => {
-    if (!cloudSrcMesh && c.isMesh && c.geometry) cloudSrcMesh = c;
-  });
+  for (let vi = 0; vi < cloudVariantKeys.length; vi++) {
+    const specs = cloudSpecsByVariant[vi];
+    if (specs.length === 0) continue;
+    const protoKey = cloudVariantKeys[vi];
+    const cloudProto = models[protoKey] || createFallbackModel('cloud_puff');
+    cloudProto.updateMatrixWorld(true);
 
-  if (cloudSrcMesh && cloudSpecs.length > 0) {
+    let cloudSrcMesh: THREE.Mesh | null = null;
+    cloudProto.traverse((c: any) => {
+      if (!cloudSrcMesh && c.isMesh && c.geometry) cloudSrcMesh = c;
+    });
+    if (!cloudSrcMesh) continue;
+
     const src = cloudSrcMesh as THREE.Mesh;
-    const cloudInst = new THREE.InstancedMesh(src.geometry, src.material, cloudSpecs.length);
-    cloudInst.name = 'Inst_DioramaClouds';
+    const cloudInst = new THREE.InstancedMesh(src.geometry, src.material, specs.length);
+    cloudInst.name = `Inst_DioramaClouds_${vi}`;
     cloudInst.castShadow = false;
     cloudInst.receiveShadow = false;
     cloudInst.frustumCulled = false;
     const localMat = src.matrixWorld.clone();
 
-    for (let i = 0; i < cloudSpecs.length; i++) {
-      const sp = cloudSpecs[i];
+    for (let i = 0; i < specs.length; i++) {
+      const sp = specs[i];
       const proxy = new THREE.Object3D();
       proxy.position.set(sp.x, sp.y, sp.z);
       proxy.scale.set(sp.s, sp.s * 0.94, sp.s);
@@ -2182,6 +2588,8 @@ function enqueuePanoramicBackdrop(
 
 // ---- Per-Frame Living World Updaters ----------------------------------------
 
+const _dirtyCloudInsts: THREE.InstancedMesh[] = [];
+
 export function updateWorldClouds(
   clouds: THREE.Object3D[] | null | undefined,
   dt: number,
@@ -2190,7 +2598,7 @@ export function updateWorldClouds(
   if (!Array.isArray(clouds) || clouds.length === 0) return;
   const safeDt = Number.isFinite(dt) ? dt : 0;
   const t = Number.isFinite(elapsed) ? elapsed : 0;
-  let dirtyInst: THREE.InstancedMesh | null = null;
+  _dirtyCloudInsts.length = 0;
   for (let i = 0; i < clouds.length; i++) {
     const cld = clouds[i];
     if (!cld || !cld.userData) continue;
@@ -2222,11 +2630,13 @@ export function updateWorldClouds(
       );
       if (cloudLocalMat) _tmpMat.multiply(cloudLocalMat);
       cloudInst.setMatrixAt(cloudIndex, _tmpMat);
-      dirtyInst = cloudInst;
+      if (_dirtyCloudInsts.indexOf(cloudInst) === -1) {
+        _dirtyCloudInsts.push(cloudInst);
+      }
     }
   }
-  if (dirtyInst) {
-    dirtyInst.instanceMatrix.needsUpdate = true;
+  for (let i = 0; i < _dirtyCloudInsts.length; i++) {
+    _dirtyCloudInsts[i].instanceMatrix.needsUpdate = true;
   }
 }
 
@@ -2235,23 +2645,35 @@ export function updateFoliagePlayer(
   x: number,
   y: number,
   z: number,
-  speed = 0
+  speed = 0,
+  vx?: number,
+  vy?: number
 ): void {
   const handles = (worldHandles as SandboxWorldHandle)?.foliageHandles || (worldHandles as WorldFoliageHandles);
   if (!handles?.playerUniform) return;
   const pu = handles.playerUniform.value;
+  const pv = handles.playerVelUniform?.value;
   const tx = Number.isFinite(x) ? x : -999;
   const ty = Number.isFinite(y) ? y : -999;
   const tz = Number.isFinite(z) ? z : 0;
   const sp = Number.isFinite(speed) ? Math.abs(speed) : 0;
-  // Smooth spring follow so blades bend & rebound organically as Mango sprints past
+  // Smooth spring follow + damped directional velocity wake for Wonder meadow rustle
   if (pu.x < -500) {
     pu.set(tx, ty, tz, sp);
+    if (pv) pv.set(0, 0, 0);
   } else {
+    const rawVx = typeof vx === 'number' && Number.isFinite(vx) ? vx : (tx - pu.x) * 14.0;
+    const rawVy = typeof vy === 'number' && Number.isFinite(vy) ? vy : (ty - pu.y) * 14.0;
     pu.x += (tx - pu.x) * 0.32;
     pu.y += (ty - pu.y) * 0.32;
     pu.z += (tz - pu.z) * 0.32;
     pu.w += (sp - pu.w) * 0.25;
+    if (pv) {
+      const targetWake = clamp(Math.hypot(rawVx, rawVy) * 0.32 + sp * 0.18, 0, 1.5);
+      pv.x += (clamp(rawVx, -6, 6) - pv.x) * 0.22;
+      pv.y += (clamp(rawVy, -6, 6) - pv.y) * 0.22;
+      pv.z += (targetWake - pv.z) * 0.18;
+    }
   }
 }
 
@@ -2300,7 +2722,8 @@ export function updateWorldFoliage(
 function stepSetpieces(
   setpieces: SetpieceState | null | undefined,
   t: number,
-  lastState: { prevT: number | null }
+  lastState: { prevT: number | null },
+  scene?: THREE.Scene | null
 ): void {
   if (!setpieces) return;
   const time = Number.isFinite(t) ? t : 0;
@@ -2337,17 +2760,26 @@ function stepSetpieces(
       wingR.rotation.y = -flap;
     }
   }
-  // Drifting spring petals
+  // Drifting spring petals (rise & glow extra luminously in HDR during Wonder Bloom Mode!)
   if (setpieces.petalMesh) {
+    const wonderW = typeof scene?.userData?.getWonderMode === 'function'
+      ? Number(scene.userData.getWonderMode()) || 0
+      : 0;
+    if (setpieces.petalMat) {
+      setpieces.petalMat.opacity = 0.72 + wonderW * 0.24;
+      setpieces.petalMat.color.setRGB(1.0 + wonderW * 0.65, 0.95 + wonderW * 0.52, 0.98 + wonderW * 0.72);
+    }
     const seeds = setpieces.petalSeeds;
+    const speedDir = wonderW > 0.25 ? -0.52 : 0.35; // float gracefully upward like magic petals during Wonder Mode!
     for (let i = 0; i < seeds.length; i++) {
       const s = seeds[i];
-      const px = s.baseX + Math.sin(time * 0.75 + s.phase) * 0.65;
-      const py = 1.2 + (((s.baseY - time * s.speed * 0.35) % 3.4) + 3.4) % 3.4;
+      const px = s.baseX + Math.sin(time * (0.75 + wonderW * 0.5) + s.phase) * (0.65 + wonderW * 0.3);
+      const py = 1.2 + (((s.baseY - time * s.speed * speedDir) % 3.6) + 3.6) % 3.6;
       const pz = s.baseZ + Math.cos(time * 0.6 + s.phase) * 0.32;
+      const sc = s.scale * (1.0 + wonderW * (0.35 + 0.18 * Math.sin(time * 5.0 + s.phase)));
       setpieces.petalMesh.setMatrixAt(
         i,
-        composeMatrixInto(_tmpMat, px, py, pz, time * 1.2 + s.phase, time * 0.9 + s.phase, time * 0.7, s.scale, s.scale, s.scale)
+        composeMatrixInto(_tmpMat, px, py, pz, time * 1.2 + s.phase, time * 0.9 + s.phase, time * 0.7, sc, sc, sc)
       );
     }
     setpieces.petalMesh.instanceMatrix.needsUpdate = true;
@@ -2378,39 +2810,109 @@ export async function buildSandboxWorld(
 
   const windUniform = { value: 0 };
   const playerUniform = { value: new THREE.Vector4(-999, -999, 0, 0) };
+  const playerVelUniform = { value: new THREE.Vector3(0, 0, 0) };
   const swayingVines: THREE.Group[] = [];
   const mistMaterials: THREE.ShaderMaterial[] = [];
 
-  // Upgrade loaded Blender prototypes with velvety clay materials, AO & wind/player sway
-  for (const capKey of ['grass_cap_single', 'grass_cap_left', 'grass_cap_mid', 'grass_cap_right']) {
+  // Upgrade loaded Blender prototypes with Nano Banana 3 PBR sets, Wonder shading & velocity-biased wind sway
+  for (const capKey of [
+    'grass_cap_single',
+    'grass_cap_left',
+    'grass_cap_mid',
+    'grass_cap_mid_b',
+    'grass_cap_right',
+  ]) {
     enhanceTerrainPrototype(models[capKey], 'grass', textures);
   }
   enhanceTerrainPrototype(models.dirt_zigzag_block, 'zigzag', textures);
   enhanceTerrainPrototype(models.dirt_zigzag_block_b, 'zigzag', textures);
   enhanceTerrainPrototype(models.dirt_deep_block, 'deep', textures);
   enhanceTerrainPrototype(models.dirt_slab_wide, 'deep', textures);
+  enhanceTerrainPrototype(models.dirt_stone_inlay, 'inlay', textures);
   enhanceCloudPrototype(models.cloud_puff);
+  enhanceCloudPrototype(models.cloud_puff_wide);
+  enhanceCloudPrototype(models.cloud_puff_tall);
   enhanceMountainPrototype(models.mountain_alpine);
   enhanceMountainPrototype(models.mountain_alpine_b);
   enhancePropPrototype(models.grass_tuft, textures, {
     windUniform,
     playerUniform,
+    playerVelUniform,
     windOpts: { height: 0.25, amp: 0.028, freq: 2.35, reactive: true },
   });
   enhancePropPrototype(models.daisy, textures, {
     windUniform,
     playerUniform,
+    playerVelUniform,
     windOpts: { height: 0.20, amp: 0.022, freq: 2.05, reactive: true },
+  });
+  enhancePropPrototype(models.flower_cluster, textures, {
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    windOpts: { height: 0.28, amp: 0.022, freq: 2.15, reactive: true },
+  });
+  enhancePropPrototype(models.meadow_bush, textures, {
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    windOpts: { height: 0.52, amp: 0.016, freq: 1.75, reactive: true },
+  });
+  enhancePropPrototype(models.dewdrop_leaf, textures, {
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    windOpts: { height: 0.12, amp: 0.012, freq: 2.40, reactive: true },
+  });
+  enhancePropPrototype(models.fg_fern_frond, textures, {
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    windOpts: { height: 0.88, amp: 0.036, freq: 1.55, reactive: false },
   });
   enhancePropPrototype(models.pine_tree, textures, {
     windUniform,
     playerUniform,
+    playerVelUniform,
     windOpts: { height: 1.38, amp: 0.048, freq: 1.35, reactive: false },
   });
-  enhancePropPrototype(models.mushroom_tan, textures);
-  enhancePropPrototype(models.mushroom_red, textures);
-  enhancePropPrototype(models.pebble, textures);
-  for (const optKey of ['signpost', 'waterwheel', 'lilypad', 'ladder_rung', 'rope_segment', 'vine_segment']) {
+  enhancePropPrototype(models.tree_round_canopy, textures, {
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    windOpts: { height: 1.44, amp: 0.042, freq: 1.45, reactive: false },
+  });
+  enhancePropPrototype(models.mushroom_tan, textures, {
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    windOpts: { height: 0.24, amp: 0.008, freq: 1.85, reactive: true },
+  });
+  enhancePropPrototype(models.mushroom_red, textures, {
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    windOpts: { height: 0.24, amp: 0.008, freq: 1.95, reactive: true },
+  });
+  enhancePropPrototype(models.cliff_moss_drape, textures);
+  enhancePropPrototype(models.hill_mound_striped, textures);
+  if (models.hill_mound_striped) {
+    models.hill_mound_striped.traverse((c: any) => {
+      if (c.isMesh && c.material?.isMeshStandardMaterial) {
+        applyWonderHillStripes(c.material);
+      }
+    });
+  }
+  enhancePropPrototype(models.stone_arch, textures, { pbrKind: 'stone', usePbrAlbedo: true });
+  enhancePropPrototype(models.waterfall_rocks, textures, { pbrKind: 'stone', usePbrAlbedo: false });
+  enhancePropPrototype(models.pebble, textures, { pbrKind: 'stone', usePbrAlbedo: false });
+  enhancePropPrototype(models.ladder_rung, textures, { pbrKind: 'wood', usePbrAlbedo: true });
+  enhancePropPrototype(models.ladder_rail_post, textures, { pbrKind: 'wood', usePbrAlbedo: true });
+  enhancePropPrototype(models.wooden_fence, textures, { pbrKind: 'wood', usePbrAlbedo: true });
+  enhancePropPrototype(models.signpost, textures, { pbrKind: 'wood', usePbrAlbedo: false });
+  enhancePropPrototype(models.waterwheel, textures, { pbrKind: 'wood', usePbrAlbedo: false });
+  enhancePropPrototype(models.bridge_anchor_bracket, textures, { pbrKind: 'wood', usePbrAlbedo: false });
+  for (const optKey of ['lilypad', 'rope_segment', 'vine_segment']) {
     enhancePropPrototype(models[optKey], textures);
   }
 
@@ -2425,6 +2927,10 @@ export async function buildSandboxWorld(
   const batcher = new ModelInstanceBatcher();
   const hasZigzagB = Boolean(models.dirt_zigzag_block_b);
   const hasWideSlab = Boolean(models.dirt_slab_wide);
+  const hasGrassMidB = Boolean(models.grass_cap_mid_b);
+  const hasStoneInlay = Boolean(models.dirt_stone_inlay);
+  const hasMossDrape = Boolean(models.cliff_moss_drape);
+  const hasWonderFlora = Boolean(models.flower_cluster && models.meadow_bush);
 
   // ---- 1. Ground Floor Terrain (6 rows deep for desktop + portrait phones) --
   const gapIntervals = computeGapIntervals(level?.floor_gaps, worldWPx);
@@ -2442,6 +2948,10 @@ export async function buildSandboxWorld(
       scaleZ: FLOOR_SCALE_Z,
       hasZigzagB,
       hasWideSlab,
+      hasGrassMidB,
+      hasStoneInlay,
+      hasMossDrape,
+      hasWonderFlora,
       seed: 100 + i * 37,
       isFloor: true,
       castShadows: true,
@@ -2464,7 +2974,7 @@ export async function buildSandboxWorld(
   ) => {
     const spanW = tx1 - tx0;
     if (spanW < 0.6) return;
-    const nCols = Math.max(1, Math.round(spanW * 0.5));
+    const nCols = Math.max(1, Math.round(spanW * 0.34));
     const colW = spanW / nCols;
     const capColor =
       valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
@@ -2508,8 +3018,8 @@ export async function buildSandboxWorld(
       composeMatrix((rx0 + rx1) * 0.5, -0.92, -1.50, 0, 0, 0, Math.max(0.2, rw - 0.12), 3.3, 1.38)
     );
 
-    // Sparse surface pebbles & tufts along Tier A terrace for lush Photo Mode close-ups
-    const tSlots = Math.max(1, Math.floor(rw / 1.45));
+    // Sparse surface pebbles, tufts, meadow bushes & rustic pasture fences along Tier A terrace!
+    const tSlots = Math.max(1, Math.floor(rw / 2.35));
     for (let s = 0; s < tSlots; s++) {
       const px = lerp(rx0 + 0.35, rx1 - 0.35, (s + 0.5) / tSlots);
       const pz = -1.54 + (hashUnit(1410 + i, s, 3) - 0.5) * 0.42;
@@ -2518,12 +3028,30 @@ export async function buildSandboxWorld(
         castShadow: false,
         receiveShadow: true,
       });
+      if (models.meadow_bush && hashUnit(1410 + i, s, 13) > 0.72) {
+        const bs = 0.82 + hashUnit(1410 + i, s, 15) * 0.34;
+        batcher.add('meadow_bush', composeMatrix(px, tierATopY - 0.02, -1.78, 0, s * 1.3, 0, bs, bs, bs), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
       if (hashUnit(1410 + i, s, 17) > 0.68) {
         const ps = 0.72 + hashUnit(1410 + i, s, 19) * 0.45;
         batcher.add('pebble', composeMatrix(px + 0.22, tierATopY + 0.004, pz - 0.14, 0, s * 1.1, 0, ps, ps, ps), {
           castShadow: false,
           receiveShadow: true,
         });
+      }
+    }
+    if (models.wooden_fence && rw >= 3.2) {
+      const fStart = rx0 + 0.85;
+      const fCount = Math.min(3, Math.floor((rw - 1.5) / 1.0));
+      for (let fi = 0; fi < fCount; fi++) {
+        batcher.add(
+          'wooden_fence',
+          composeMatrix(fStart + fi * 0.98, tierATopY + 0.002, -1.86, 0, 0.03 * (fi % 2 === 0 ? 1 : -1), 0, 1.0, 1.0, 1.0),
+          { castShadow: false, receiveShadow: true }
+        );
       }
     }
 
@@ -2542,11 +3070,12 @@ export async function buildSandboxWorld(
         skirtMatrices.push(
           composeMatrix((sx0 + sx1) * 0.5, -1.28, tierBZ, 0, 0, 0, Math.max(0.2, sx1 - sx0 - 0.08), 2.5, 1.16)
         );
-        // Rooted alpine pine on alternating hillside shelves
-        if (hashUnit(tSeed, 3, 7) > 0.44) {
+        // Rooted broadleaf canopy tree or alpine pine on alternating hillside shelves
+        if (hashUnit(tSeed, 3, 7) > 0.42) {
           const pScale = 0.78 + hashUnit(tSeed, 4, 11) * 0.34;
+          const tKey = models.tree_round_canopy && (i + j) % 2 === 0 ? 'tree_round_canopy' : 'pine_tree';
           batcher.add(
-            'pine_tree',
+            tKey,
             composeMatrix(
               lerp(sx0 + 0.35, sx1 - 0.35, hashUnit(tSeed, 5, 13)),
               tierBTopY + 0.004,
@@ -2568,13 +3097,20 @@ export async function buildSandboxWorld(
   if (skirtMatrices.length > 0) {
     const skirtGeo = new THREE.BoxGeometry(1, 1, 1);
     const skirtMat = new THREE.MeshStandardMaterial({
-      color: '#9A6542',
-      normalMap: textures.clayNormal || null,
-      normalScale: new THREE.Vector2(0.26, 0.26),
-      roughnessMap: textures.clayRoughMap || null,
-      roughness: textures.clayRoughMap ? 1.0 : 0.76,
+      color: textures.terracottaAlbedo ? '#D6B69C' : '#9A6542',
+      map: textures.terracottaAlbedo || null,
+      normalMap: textures.terracottaNormal || textures.clayNormal || null,
+      normalScale: new THREE.Vector2(0.32, 0.32),
+      roughnessMap: textures.terracottaRough || textures.clayRoughMap || null,
+      roughness: textures.terracottaRough || textures.clayRoughMap ? 1.0 : 0.76,
       metalness: 0.0,
       envMapIntensity: 0.42,
+    });
+    applyWonderStylizedShading(skirtMat, {
+      wrap: 0.30,
+      shadowTint: '#64B2EC',
+      shadowTintStrength: 0.16,
+      rimStrength: 0.14,
     });
     const skirtInst = new THREE.InstancedMesh(skirtGeo, skirtMat, skirtMatrices.length);
     skirtInst.name = 'Inst_RearHillsideFoundation';
@@ -2587,12 +3123,13 @@ export async function buildSandboxWorld(
     disposables.push(skirtGeo, skirtMat, skirtInst);
   }
 
-  // ---- 2. Translucent Crystal Water in Floor Gaps + Continuous River Gorge --
+  // ---- 2. Translucent Crystal Water in Floor Gaps + Mossy Waterfall Rocks + River Gorge --
   const waterGroup = new THREE.Group();
   waterGroup.name = 'WaterGaps';
   worldGroup.add(waterGroup);
 
   const gapCentersX: number[] = [];
+  const waterGapAnchors: WaterGapAnchor[] = [];
   for (let i = 0; i < gapIntervals.length; i++) {
     const gap = gapIntervals[i];
     const x0 = wx(gap.a) - 0.05;
@@ -2600,12 +3137,32 @@ export async function buildSandboxWorld(
     const cx = (x0 + x1) * 0.5;
     gapCentersX.push(cx);
     const w = Math.max(0.3, x1 - x0);
+    waterGapAnchors.push({ x: cx, y: WATER_SURFACE_Y, z: FLOOR_Z_CENTER, width: w });
     // Match foreground tabletop Z depth centered on FLOOR_Z_CENTER
     const liquidMesh = createWaterMesh(w, WATER_BODY_H, 1.68);
     liquidMesh.position.set(cx, WATER_SURFACE_Y - WATER_BODY_H * 0.5, FLOOR_Z_CENTER);
     waterGroup.add(liquidMesh);
     waterMeshes.push(liquidMesh);
     disposables.push(liquidMesh.geometry, liquidMesh.material);
+
+    // Sculpted mossy river boulders framing both cliff lips & rear gorge plunge of every waterfall!
+    if (models.waterfall_rocks) {
+      batcher.add(
+        'waterfall_rocks',
+        composeMatrix(x0 - 0.06, WATER_SURFACE_Y - 0.10, FLOOR_Z_CENTER + 0.62, 0, 0.25 + i * 0.8, 0, 0.72, 0.78, 0.72),
+        { castShadow: false, receiveShadow: true }
+      );
+      batcher.add(
+        'waterfall_rocks',
+        composeMatrix(x1 + 0.06, WATER_SURFACE_Y - 0.10, FLOOR_Z_CENTER + 0.62, 0, Math.PI - 0.3 + i * 0.7, 0, 0.72, 0.78, 0.72),
+        { castShadow: false, receiveShadow: true }
+      );
+      batcher.add(
+        'waterfall_rocks',
+        composeMatrix(cx, WATER_SURFACE_Y - 0.18, FLOOR_Z_CENTER - 0.78, 0, i * 1.1, 0, 0.96, 0.88, 0.85),
+        { castShadow: false, receiveShadow: true }
+      );
+    }
   }
 
   const valleyRiver = createValleyRiverMesh(worldW3d + 36.0, 22.0, gapCentersX);
@@ -2614,7 +3171,7 @@ export async function buildSandboxWorld(
   waterMeshes.push(valleyRiver);
   disposables.push(valleyRiver.geometry, valleyRiver.material);
 
-  // ---- 3. Recessed One-Way Platforms Growing Out of Bedrock -----------------
+  // ---- 3. Front-Lane Stepped Clay Terraces & Recessed Climbable Pillars -----
   if (Array.isArray(level?.platforms)) {
     for (let i = 0; i < level.platforms.length; i++) {
       const p = level.platforms[i];
@@ -2622,15 +3179,23 @@ export async function buildSandboxWorld(
       const px = Number(p.x ?? 0);
       const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
       const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      const surface = (p as any).surface as 'terrace' | 'pillar' | undefined;
+      // Front-lane stepped terrace (`surface === 'terrace'` or `tile_width >= 2` unless explicitly `'pillar'`):
+      // renders flush on the playable Z = 0 lane (tucked 0.014u from floor brick face to guarantee 0 Z-fighting!)
+      const isTerrace = surface === 'terrace' || (surface !== 'pillar' && tw >= 2);
       enqueueTerrainSpan(batcher, {
         x0: wx(px),
         x1: wx(px + tw * TILE_SIZE),
         topY: wy(platformTopY(th)),
         rows: th + 1,
-        zCenter: PLATFORM_Z_CENTER,
-        scaleZ: PLATFORM_SCALE_Z,
+        zCenter: isTerrace ? FLOOR_Z_CENTER - 0.014 : PLATFORM_Z_CENTER,
+        scaleZ: isTerrace ? FLOOR_SCALE_Z - 0.02 : PLATFORM_SCALE_Z,
         hasZigzagB,
         hasWideSlab,
+        hasGrassMidB: isTerrace && hasGrassMidB,
+        hasStoneInlay: isTerrace && hasStoneInlay,
+        hasMossDrape: isTerrace && hasMossDrape,
+        hasWonderFlora,
         seed: 900 + i * 53,
         isFloor: false,
         castShadows: true,
@@ -2640,7 +3205,7 @@ export async function buildSandboxWorld(
     }
   }
 
-  enqueueCuratedHeroProps(batcher, level, Boolean(models.signpost));
+  enqueueCuratedHeroProps(batcher, level, models);
 
   // ---- 4. Instanced 3D Riveted Steel Rails ----------------------------------
   const railsGroup = new THREE.Group();
@@ -2654,7 +3219,7 @@ export async function buildSandboxWorld(
   worldGroup.add(climbGroup);
   buildClimbables(climbGroup, level || {}, models, textures, swayingVines, disposables);
 
-  // ---- 6. Panoramic Mountains, Mist, Sun Shafts, Canyon Cliffs & Clouds -----
+  // ---- 6. Panoramic Mountains, Mist, Sun Shafts, Striped Hills, Arches & Clouds -----
   const backdropGroup = new THREE.Group();
   backdropGroup.name = 'DioramaBackdrop';
   worldGroup.add(backdropGroup);
@@ -2665,7 +3230,8 @@ export async function buildSandboxWorld(
     batcher,
     clouds,
     mistMaterials,
-    disposables
+    disposables,
+    gapCentersX
   );
 
   // Commit ALL static terrain, flora, pines, mountains, and props into compact InstancedMeshes!
@@ -2673,6 +3239,47 @@ export async function buildSandboxWorld(
   instancedGroup.name = 'InstancedDioramaWorld';
   worldGroup.add(instancedGroup);
   batcher.build(instancedGroup, models, disposables);
+
+  // ---- 6b. Foreground Soft-Focus Diorama Framing (1 lean InstancedMesh blurred by bilateral DoF!) --
+  if (models.fg_fern_frond) {
+    const fgGroup = new THREE.Group();
+    fgGroup.name = 'ForegroundFraming';
+    fgGroup.userData.isForegroundFraming = true;
+    fgGroup.userData.excludeFromAO = true;
+    const isCompactViewport = typeof window !== 'undefined' && window.innerWidth <= 640;
+    fgGroup.visible = !isCompactViewport;
+    const fgBatcher = new ModelInstanceBatcher(false);
+    const isNearWaterGap = (x3: number): boolean => {
+      for (let gi = 0; gi < gapIntervals.length; gi++) {
+        const g0 = wx(gapIntervals[gi].a) - 1.35;
+        const g1 = wx(gapIntervals[gi].b) + 1.35;
+        if (x3 >= g0 && x3 <= g1) return true;
+      }
+      return false;
+    };
+    let xF = -1.2;
+    let idxF = 0;
+    while (xF <= worldW3d + 2.5) {
+      if (!isNearWaterGap(xF)) {
+        const fz = 2.42 + hashUnit(863, idxF, 3) * 0.44;
+        const fy = -0.56 + hashUnit(863, idxF, 5) * 0.18;
+        const fs = 1.02 + hashUnit(863, idxF, 7) * 0.34;
+        const yaw = (idxF % 2 === 0 ? 0.28 : -0.32) + (hashUnit(863, idxF, 11) - 0.5) * 0.22;
+        fgBatcher.add('fg_fern_frond', composeMatrix(xF, fy, fz, 0.10, yaw, 0, fs, fs, fs), {
+          castShadow: false,
+          receiveShadow: false,
+        });
+      }
+      xF += 7.2 + hashUnit(863, idxF, 13) * 2.4;
+      idxF++;
+    }
+    fgBatcher.build(fgGroup, models, disposables);
+    fgGroup.traverse((c: any) => {
+      c.userData = c.userData || {};
+      c.userData.excludeFromAO = true;
+    });
+    worldGroup.add(fgGroup);
+  }
 
   // ---- 7. Ambient Living Wildlife & Animated Diorama Setpieces --------------
   const setpieceGroup = new THREE.Group();
@@ -2690,6 +3297,7 @@ export async function buildSandboxWorld(
   const foliageHandles: WorldFoliageHandles = {
     windUniform,
     playerUniform,
+    playerVelUniform,
     swayingVines,
     mistMaterials,
   };
@@ -2699,6 +3307,7 @@ export async function buildSandboxWorld(
     worldGroup,
     clouds,
     waterMeshes,
+    waterGapAnchors,
     railsData,
     worldW3d,
     biome: 'sunny',
@@ -2706,11 +3315,11 @@ export async function buildSandboxWorld(
     updateFoliage(t: number) {
       updateWorldFoliage(foliageHandles, t);
     },
-    updateFoliagePlayer(x: number, y: number, z: number, speed = 0) {
-      updateFoliagePlayer(foliageHandles, x, y, z, speed);
+    updateFoliagePlayer(x: number, y: number, z: number, speed = 0, vx?: number, vy?: number) {
+      updateFoliagePlayer(foliageHandles, x, y, z, speed, vx, vy);
     },
     updateSetpieces(t: number) {
-      stepSetpieces(setpieces, t, setpieceState);
+      stepSetpieces(setpieces, t, setpieceState, scene);
     },
     dispose() {
       for (const mixer of setpieces.butterflyMixers) {

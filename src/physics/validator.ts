@@ -115,6 +115,15 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
   (resolved.coins || []).forEach((c, i) =>
     resolveCollectible(c, `coins[${i}]`, pillars, floatRects, bridgeRects, adjustments),
   );
+  (resolved.wonder_coins || []).forEach((wc, i) =>
+    resolveCollectible(wc, `wonder_coins[${i}]`, pillars, floatRects, bridgeRects, adjustments),
+  );
+  if (resolved.wonder_flower) {
+    resolveCollectible(resolved.wonder_flower, 'wonder_flower', pillars, floatRects, bridgeRects, adjustments);
+  }
+  if (resolved.wonder_seed) {
+    resolveCollectible(resolved.wonder_seed, 'wonder_seed', pillars, floatRects, bridgeRects, adjustments);
+  }
   if (resolved.last_star) {
     resolveCollectible(resolved.last_star, 'last_star', pillars, floatRects, bridgeRects, adjustments);
   }
@@ -271,6 +280,17 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
       (bp) => bp.x >= p.x - 96 && bp.x <= p.x + 12 && bounceHeightPx(bp.launch_vy) >= p.h - 16,
     );
     if (hasBounce) return;
+
+    // 6e. Stepped terrace/platform staircase from left side within Mango jump height?
+    const hasStepUp = pillars.some(
+      (other) =>
+        other !== p &&
+        other.x + other.w >= p.x - 84 &&
+        other.x <= p.x + 12 &&
+        other.y - p.y <= MANGO_MAX_JUMP_PX &&
+        other.y > p.y,
+    );
+    if (hasStepUp) return;
 
     reachabilityIssues.push(
       `pillar[${idx}] at x=${p.x}..${p.x + p.w} (h=${p.h}px) has no valid jump/climb/bridge/bouncepad path from the left`,

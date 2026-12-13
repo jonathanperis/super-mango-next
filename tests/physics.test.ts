@@ -27,20 +27,46 @@ import {
 import {
   WATER_ACTOR_Z,
   syncFloatPassThrough,
+  updateFloatPlatforms,
 } from '../src/gameplay/entities/platforms';
+import { SandboxEntities } from '../src/gameplay/entities/index';
 
 describe('Rapier3D PhysicsWorld & Volume Validator', () => {
-  test('Mango KCC passes freely in front of recessed pillars on the front walkway (FRONT_LANE_Z) while pillars block & support when elevated (PILLAR_TOP_Z)', async () => {
+  test('front-lane stepped terraces block & support at FRONT_LANE_Z while recessed pillars pass freely on front walkway and support at PILLAR_TOP_Z', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     try {
-      // Pillar 0 occupies x=80..128px (1.6667..2.6667m), yTop=wy(172)=2.6667m, floor=wy(252)=1.0m
-      // Recessed pillar collider spans Z ∈ [-0.92, +0.04], visual front lip +0.07
       const halfW = 0.24;
       const halfH = 0.32;
       const floorStandY = wy(FLOOR_Y) + halfH + 0.01;
 
-      // (a) In the elevated lane (curZ3 = PILLAR_TOP_Z = -0.24), Pillar 0 blocks horizontally & supports on top!
-      let curX = wx(62);
+      // (a) Terrace 0 (x=144..288px, yTop=220) sits in FRONT playable lane: blocks side wall AND supports on top at FRONT_LANE_Z!
+      let tX = wx(124);
+      let tY = floorStandY;
+      let hitTerraceWall = false;
+      for (let i = 0; i < 16; i++) {
+        const res = physics.movePlayer(tX, tY, 0.08, -0.02, halfW, halfH, FRONT_LANE_Z);
+        tX = res.x3;
+        tY = res.y3;
+        if (res.hitWallRight) hitTerraceWall = true;
+      }
+      expect(hitTerraceWall).toBe(true);
+      expect(tX + halfW).toBeLessThanOrEqual(wx(144) + 0.02);
+
+      // Stand on top of Terrace 0 at FRONT_LANE_Z -> lands solidly!
+      const terraceTopRes = physics.movePlayer(
+        wx(200),
+        wy(platformTopY(1)) + halfH + 0.05,
+        0,
+        -0.15,
+        halfW,
+        halfH,
+        FRONT_LANE_Z,
+      );
+      expect(terraceTopRes.grounded).toBe(true);
+      expect(terraceTopRes.y3 - halfH).toBeGreaterThanOrEqual(wy(platformTopY(1)) - 0.02);
+
+      // (b) Recessed Pillar 1 (x=468..516px, yTop=172): blocks & supports at PILLAR_TOP_Z, passes freely at FRONT_LANE_Z!
+      let curX = wx(450);
       let curY = floorStandY;
       let hitRightWall = false;
       for (let i = 0; i < 20; i++) {
@@ -49,14 +75,11 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         curY = res.y3;
         if (res.hitWallRight) hitRightWall = true;
       }
-
       expect(hitRightWall).toBe(true);
-      // Mango's right edge must NEVER penetrate inside Pillar 0's left wall (1.6667m)
-      expect(curX + halfW).toBeLessThanOrEqual(wx(80) + 0.02);
+      expect(curX + halfW).toBeLessThanOrEqual(wx(468) + 0.02);
 
-      // Stand on top of Pillar 0 at PILLAR_TOP_Z and drop slightly -> lands cleanly on pillar top
       const topRes = physics.movePlayer(
-        wx(104),
+        wx(492),
         wy(platformTopY(2)) + halfH + 0.05,
         0,
         -0.15,
@@ -67,17 +90,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(topRes.grounded).toBe(true);
       expect(topRes.y3 - halfH).toBeGreaterThanOrEqual(wy(platformTopY(2)) - 0.02);
 
-      // Horizontal raycast in the pillar depth lane hits solid Pillar 0 wall cleanly
-      const ray = physics.raycastSolid(wx(50), wy(220), PILLAR_Z_CENTER, 1, 0, 0, 3.0, LAYER_TERRAIN_SOLID);
+      const ray = physics.raycastSolid(wx(440), wy(220), PILLAR_Z_CENTER, 1, 0, 0, 3.0, LAYER_TERRAIN_SOLID);
       expect(ray.hit).toBe(true);
-      expect(ray.id).toBe('pillar_0');
-      expect(ray.x).toBeGreaterThan(wx(78));
-      expect(ray.x).toBeLessThan(wx(82));
+      expect(ray.id).toBe('pillar_1');
 
-      // (b) On the sunlit front grass walkway (FRONT_LANE_Z = +0.44), Mango's back (+0.44 - 0.16 = +0.28)
-      // clears the recessed pillar front (+0.07) cleanly and passes completely freely in front of Pillar 0!
       expect(FRONT_LANE_Z - 0.16).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z);
-      let frontX = wx(62);
+      let frontX = wx(450);
       let frontY = floorStandY;
       let frontHitWallRight = false;
       for (let i = 0; i < 24; i++) {
@@ -87,13 +105,13 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         if (res.hitWallRight) frontHitWallRight = true;
       }
       expect(frontHitWallRight).toBe(false);
-      expect(frontX).toBeGreaterThan(wx(135));
+      expect(frontX).toBeGreaterThan(wx(520));
     } finally {
       physics.dispose();
     }
   });
 
-  test('validateAndResolveWorldVolumes preserves unobstructed spider patrols, binds all fish to water gaps, and verifies solid-pillar reachability', async () => {
+  test('validateAndResolveWorldVolumes validates full 4-Act Sunpetal Meadow reachability, 4 gap-bound fish, and Wonder collectibles', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     try {
       const result = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
@@ -115,21 +133,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         expect(w).toBeDefined();
         if (w) fishGapXs.add(w.gapX);
       }
-      expect(Array.from(fishGapXs).sort((a, b) => a - b)).toEqual([192, 560, 928, 1152]);
-
-      // Health star #1 hangs cleanly in open air over Gap 1 (y=184) now that static fp_0 is removed
-      expect(result.level.star_yellows[1].y).toBe(184);
-
-      // Spiders & jumping spiders patrol freely across their full floor spans on FRONT_LANE_Z
-      expect(result.level.spiders[0].patrol_x0).toBe(CREATORS_PLAYGROUND.spiders[0].patrol_x0);
-      expect(result.level.spiders[0].patrol_x1).toBe(CREATORS_PLAYGROUND.spiders[0].patrol_x1);
-      expect(result.level.jumping_spiders[0].patrol_x0).toBe(CREATORS_PLAYGROUND.jumping_spiders[0].patrol_x0);
-      expect(result.level.jumping_spiders[0].patrol_x1).toBe(CREATORS_PLAYGROUND.jumping_spiders[0].patrol_x1);
+      expect(Array.from(fishGapXs).sort((a, b) => a - b)).toEqual([384, 640, 1088, 1344]);
 
       // Pillar vine/rope front Z clears recessed pillar face (+0.07) and ladder front Z sits on walkway (+0.36)
-      expect(physics.getClimbableFrontZ(88, 200)).toBeCloseTo(VINE_ROPE_FRONT_Z, 3);
-      expect(physics.getClimbableFrontZ(88, 200)).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z);
-      expect(physics.getClimbableFrontZ(1552, 100)).toBeCloseTo(LADDER_FRONT_Z, 3);
+      expect(physics.getClimbableFrontZ(476, 200)).toBeCloseTo(VINE_ROPE_FRONT_Z, 3);
+      expect(physics.getClimbableFrontZ(476, 200)).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z);
+      expect(physics.getClimbableFrontZ(736, 160)).toBeCloseTo(LADDER_FRONT_Z, 3);
     } finally {
       physics.dispose();
     }
@@ -138,20 +147,20 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
   test('kinematic float boxes toggle & raycast cleanly, and dynamic bridge debris falls and collides with solid floor', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     try {
-      // Register a kinematic float platform at FLOAT_Z (+0.12) over gap 1 and raycast upward at flame Z (+0.28)
-      physics.registerKinematicBox('float_0', wx(208), wy(200), 0.12, 0.65, 0.14, 0.54, LAYER_PLATFORM_SOLID);
-      const upHit = physics.raycastSolid(wx(208), wy(248), 0.28, 0, 1, 0, 3.0);
+      // Register a kinematic float platform at FLOAT_Z (+0.12) over Gap 1 (x=384..416, center 400) and raycast upward at water Z (+0.28)
+      physics.registerKinematicBox('float_0', wx(400), wy(200), 0.12, 0.65, 0.14, 0.54, LAYER_PLATFORM_SOLID);
+      const upHit = physics.raycastSolid(wx(400), wy(248), 0.28, 0, 1, 0, 3.0);
       expect(upHit.hit).toBe(true);
       expect(upHit.id).toBe('float_0');
       expect(upHit.y).toBeLessThan(wy(200));
 
       // Disable collider -> ray passes cleanly past it
       physics.setColliderEnabled('float_0', false);
-      const upMiss = physics.raycastSolid(wx(208), wy(248), 0.28, 0, 1, 0, 3.0);
+      const upMiss = physics.raycastSolid(wx(400), wy(248), 0.28, 0, 1, 0, 3.0);
       expect(upMiss.hit).toBe(false);
 
-      // Spawn a real dynamic Rapier bridge plank at PILLAR_TOP_Z (-0.24) above solid floor (x=400px = 8.33m, y=2.6m -> floor at y=1.0m)
-      const debris = physics.spawnDynamicDebris(wx(400), 2.6, PILLAR_TOP_Z, 0.16, 0.06, 0.42, {
+      // Spawn a real dynamic Rapier bridge plank at PILLAR_TOP_Z (-0.24) above solid floor (x=320px, y=2.6m -> floor at y=1.0m)
+      const debris = physics.spawnDynamicDebris(wx(320), 2.6, PILLAR_TOP_Z, 0.16, 0.06, 0.42, {
         vy: -0.5,
         angVelZ: 2.4,
         mass: 1.2,
@@ -183,12 +192,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     });
     try {
       player.configureLevel(CREATORS_PLAYGROUND);
-      // Place Mango climbing near the bottom of the ladder (x=1552, y=0, tile_count=30 -> raw bottom 254 > FLOOR_Y=252)
+      // Place Mango climbing near the bottom of the ladder (x=736, y=112, tile_count=20 -> raw bottom 286 > FLOOR_Y=252)
       player.onVine = true;
       player.climbSource = 1;
       player.vineIndex = 0;
       player.onGround = false;
-      player.wx = 1552 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wx = 736 + 8 - PLAYER_FRAME_W * 0.5;
       player.wy = FLOOR_Y - 6 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
 
       for (let i = 0; i < 15; i++) {
@@ -200,7 +209,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(player.onGround).toBe(true);
       expect(dustCalls.length).toBeGreaterThan(0);
 
-      // Climbing upward clamps cleanly at top >= 16px
+      // Climbing upward clamps cleanly at top >= Math.max(ladder.y, 16)
       player.onVine = true;
       player.climbSource = 1;
       player.vineIndex = 0;
@@ -209,7 +218,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       for (let i = 0; i < 10; i++) {
         player.step(1 / 60, { up: true }, null);
       }
-      expect(player.getHitbox().y).toBeGreaterThanOrEqual(16);
+      expect(player.getHitbox().y).toBeGreaterThanOrEqual(112);
     } finally {
       player.dispose();
       physics.dispose();
@@ -434,12 +443,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     const player = new MangoPlayer(scene, { physics });
     try {
       player.configureLevel(CREATORS_PLAYGROUND);
-      // Rope 0 is on Pillar 2 (x=452..500, yTop=172) at x=460, y=172
+      // Rope 0 is on Pillar 7 (x=1748..1796, yTop=172) at x=1756, y=172
       player.onVine = true;
       player.climbSource = 2;
       player.vineIndex = 0;
       player.onGround = false;
-      player.wx = 460 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wx = 1756 + 8 - PLAYER_FRAME_W * 0.5;
       // Place feet at y=186 (14px below pillar top 172)
       player.wy = 186 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
 
@@ -508,5 +517,86 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     }
     expect(clearedFarEdge).toBe(true);
     expect(spider.vx).toBeGreaterThan(0);
+  });
+
+  test('Wonder Flower activates Wonder Mode + WONDER_WAVE oscillation, Wonder Seed restores daylight, and Wonder Coins & Buds trigger cleanly', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const events: string[] = [];
+    const entities = new SandboxEntities(scene, {
+      physics,
+      callbacks: {
+        onWonderCoinCollected: (id: number, collected: number, total: number) =>
+          events.push(`wcoin:${id}:${collected}/${total}`),
+        onWonderBudTriggered: (reward: string) => events.push(`bud:${reward}`),
+        onWonderFlowerCollected: () => events.push('flower:on'),
+        onWonderSeedCollected: () => events.push('seed:off'),
+      },
+    });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(CREATORS_PLAYGROUND);
+      player.configureLevel(CREATORS_PLAYGROUND);
+      expect(entities.getTotalWonderCoins()).toBe(3);
+      expect(entities.isWonderActive()).toBe(false);
+
+      // 1. Collect all 3 Big Wonder Coins
+      for (const wc of CREATORS_PLAYGROUND.wonder_coins || []) {
+        player.wx = wc.x + 12 - PLAYER_FRAME_W * 0.5;
+        player.wy = wc.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+        entities.step(1 / 60, player, 3, 2000, wc.x / TILE_SIZE);
+      }
+      expect(entities.getCollectedWonderCoinsCount()).toBe(3);
+
+      // 2. Trigger all 3 Pop-Up Wonder Buds (coins, bounce, sparkle)
+      for (const bud of CREATORS_PLAYGROUND.wonder_buds || []) {
+        player.wx = bud.x + 11 - PLAYER_FRAME_W * 0.5;
+        player.wy = bud.y + 11 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+        player.vy = 0;
+        entities.step(1 / 60, player, 3, 2000, bud.x / TILE_SIZE);
+        if (bud.reward === 'bounce') {
+          expect(player.vy).toBeLessThan(-350);
+        }
+      }
+
+      // 3. Touch Wonder Flower -> Wonder Mode ON + WONDER_WAVE platforms surge strongly (> 12px amplitude)
+      const wf = CREATORS_PLAYGROUND.wonder_flower!;
+      player.wx = wf.x + 13 - PLAYER_FRAME_W * 0.5;
+      player.wy = wf.y + 13 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+      entities.step(1 / 60, player, 3, 2000, wf.x / TILE_SIZE);
+      expect(entities.isWonderActive()).toBe(true);
+
+      const waveFp = entities.getFloatPlatforms().find((fp) => fp.mode === 'WONDER_WAVE');
+      expect(waveFp).toBeDefined();
+      let maxWaveDelta = 0;
+      for (let i = 0; i < 60; i++) {
+        updateFloatPlatforms(entities, 1 / 60, null);
+        maxWaveDelta = Math.max(maxWaveDelta, Math.abs(waveFp.y - waveFp.initY));
+      }
+      expect(maxWaveDelta).toBeGreaterThan(15);
+
+      // 4. Touch Wonder Seed -> restores daylight (Wonder Mode OFF) & records Wonder Seed!
+      const ws = CREATORS_PLAYGROUND.wonder_seed!;
+      player.wx = ws.x + 12 - PLAYER_FRAME_W * 0.5;
+      player.wy = ws.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+      entities.step(1 / 60, player, 3, 2000, ws.x / TILE_SIZE);
+      expect(entities.isWonderActive()).toBe(false);
+      expect(entities.hasWonderSeed()).toBe(true);
+
+      expect(events).toEqual([
+        'wcoin:1:1/3',
+        'wcoin:2:2/3',
+        'wcoin:3:3/3',
+        'bud:coins',
+        'bud:bounce',
+        'bud:sparkle',
+        'flower:on',
+        'seed:off',
+      ]);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
   });
 });

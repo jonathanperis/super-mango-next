@@ -144,6 +144,7 @@ export class AudioManager {
   private _disposed = false;
 
   private _musicWanted = false;
+  private _wonderTempo = false;
   private _bgmSources = new Map<string, AudioBufferSourceNode>();
   private _ambSource: AudioBufferSourceNode | null = null;
   private _sawSource: AudioBufferSourceNode | null = null;
@@ -257,6 +258,33 @@ export class AudioManager {
   setMusicIntensity(level01: number): void {
     this._musicIntensity = clamp(Number(level01) || 0, 0, 1);
     this._applyStemMix(0.28);
+  }
+
+  /**
+   * Wonder Mode tempo shift: smoothly lifts BGM playbackRate to 1.12x with a bright chime,
+   * and glides back to 1.0x when Wonder Mode ends (zero AudioContext construction pre-gesture).
+   */
+  setWonderTempo(active: boolean): void {
+    const next = Boolean(active);
+    const changed = this._wonderTempo !== next;
+    this._wonderTempo = next;
+    const rate = next ? 1.12 : 1.0;
+    const ctx = this._ctx;
+    if (ctx && this._bgmSources.size > 0) {
+      const now = ctx.currentTime;
+      for (const src of this._bgmSources.values()) {
+        try {
+          src.playbackRate.setTargetAtTime(rate, now, 0.22);
+        } catch {}
+      }
+    }
+    if (changed && this._gestureUnlocked && !this._muted) {
+      if (next) {
+        this._playBuffer('sfx_star', { gain: 0.72, rate: 1.18 });
+      } else {
+        this._playBuffer('sfx_checkpoint', { gain: 0.68, rate: 1.1 });
+      }
+    }
   }
 
   private _applyStemMix(tau = 0.25): void {
@@ -775,6 +803,7 @@ export class AudioManager {
           const src = ctx.createBufferSource();
           src.buffer = this._buffers.get(stem)!;
           src.loop = true;
+          src.playbackRate.value = this._wonderTempo ? 1.12 : 1.0;
           const gainNode = this._stemGains.get(stem);
           if (gainNode) src.connect(gainNode);
           src.start(startAt);

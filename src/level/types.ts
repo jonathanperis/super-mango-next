@@ -19,11 +19,24 @@ export interface PlatformData {
   x: number;
   tile_height: number;
   tile_width: number;
+  surface?: 'terrace' | 'pillar';
 }
 
 export interface Point2D {
   x: number;
   y: number;
+}
+
+export interface WonderCoinData {
+  x: number;
+  y: number;
+  id: number;
+}
+
+export interface WonderBudData {
+  x: number;
+  y: number;
+  reward: 'coins' | 'bounce' | 'sparkle';
 }
 
 export interface SpiderData {
@@ -71,7 +84,7 @@ export interface SpikeBlockData {
 }
 
 export interface FloatPlatformData {
-  mode: 'STATIC' | 'CRUMBLE' | 'RAIL' | string;
+  mode: 'STATIC' | 'CRUMBLE' | 'RAIL' | 'WONDER_WAVE' | string;
   x: number;
   y: number;
   tile_count: number;
@@ -155,6 +168,10 @@ export interface LevelData {
   ladders: ClimbableData[];
   ropes: ClimbableData[];
   checkpoints: Array<{ x: number; y?: number }>;
+  wonder_coins?: WonderCoinData[];
+  wonder_buds?: WonderBudData[];
+  wonder_flower?: Point2D | null;
+  wonder_seed?: Point2D | null;
 }
 
 export interface PlayerInput {

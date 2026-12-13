@@ -95,56 +95,69 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     vec3 wetClayRefract = vec3(0.11, 0.24, 0.30); // wet terracotta seen through deep turquoise
     waterCol = mix(waterCol, wetClayRefract, submergedCliff * 0.38 * isFrontFace);
 
-    // 3. Animated downward waterfall streaks & dancing caustic ribbons
-    float warpA = sin(vWorldPos.y * 5.8 + uTime * 3.4 + vWorldPos.x * 4.5) * 0.58;
-    float rib1 = 1.0 - abs(sin(vWorldPos.x * 8.6 + warpA + uTime * 2.2 + vWorldPos.z * 4.2));
-    float rib2 = 1.0 - abs(sin((vWorldPos.x * 6.4 + vWorldPos.y * 4.2) + uTime * 4.8 + vWorldPos.z * 5.2));
-    float causticNet = pow(clamp(rib1 * rib2, 0.0, 1.0), 3.4);
-    float ribbonBand = pow(clamp(rib1, 0.0, 1.0), 5.2) * (1.0 - smoothstep(0.05, 1.15, distTop));
+    // 3. Super Mario Bros. Wonder glossy cel-ribbon waterfalls & dancing aqua caustics
+    // (Zero high-frequency polka-dot speckles — continuous silky vertical ribbons!)
+    float warpA = sin(vWorldPos.y * 4.6 + uTime * 3.2 + vWorldPos.x * 3.8) * 0.48;
+    float rib1 = 1.0 - abs(sin(vWorldPos.x * 7.8 + warpA + uTime * 2.0 + vWorldPos.z * 3.6));
+    float rib2 = 1.0 - abs(sin((vWorldPos.x * 5.6 + vWorldPos.y * 3.4) + uTime * 4.2 + vWorldPos.z * 4.4));
+    float causticNet = smoothstep(0.56, 0.92, rib1 * rib2);
+    float ribbonBand = smoothstep(0.62, 0.94, rib1) * (1.0 - smoothstep(0.05, 1.15, distTop));
 
-    // Downward cascading waterfall curtains & aerated aqua-white foam streaks on the front face
-    float fallFlowA = sin(vWorldPos.x * 15.5 + sin(vWorldPos.y * 3.2 + uTime * 5.4) * 0.85);
-    float fallFlowB = sin(vWorldPos.x * 27.0 - cos(vWorldPos.y * 4.8 + uTime * 7.2) * 0.70);
-    float fallPulse = 0.55 + 0.45 * sin(vWorldPos.y * 7.5 + uTime * 8.6 + vWorldPos.x * 3.0);
-    float streakMask = pow(clamp(fallFlowA * 0.55 + fallFlowB * 0.45, 0.0, 1.0), 2.4) * fallPulse;
-    float cascadeDepthFade = smoothstep(0.0, 0.08, distTop) * (1.0 - smoothstep(0.45, 2.35, distTop) * 0.55);
-    vec3 cascadeGlow = vec3(0.42, 0.88, 0.98) * streakMask * cascadeDepthFade * isFrontFace * 0.58;
+    // Continuous multi-frequency scrolling vertical cel-ribbons on the waterfall front curtain
+    float flowY = vWorldPos.y * 1.45 + uTime * 3.6;
+    float swayA = sin(flowY * 1.35 + vWorldPos.x * 2.4) * 0.36;
+    float swayB = cos(flowY * 0.95 - vWorldPos.x * 1.9) * 0.28;
+    float ribbonWaveA = 0.5 + 0.5 * sin(vWorldPos.x * 10.5 + swayA);
+    float ribbonWaveB = 0.5 + 0.5 * sin(vWorldPos.x * 17.5 + swayB + 1.4);
+    float sheetSurge = 0.72 + 0.28 * sin(vWorldPos.y * 2.2 + uTime * 5.6 + vWorldPos.x * 1.6);
 
-    vec3 causticGlow = vec3(0.10, 0.52, 0.64) * causticNet * (0.52 + 0.28 * isTopFace)
-                     + vec3(0.16, 0.66, 0.78) * ribbonBand * (0.36 * isFrontFace + 0.28 * isTopFace);
+    // 2-step cel-shaded waterfall ribbon bands (luminous aqua inner band + crisp bright foam stripe)
+    float celRibbonAqua = smoothstep(0.46, 0.60, ribbonWaveA * 0.65 + ribbonWaveB * 0.35);
+    float celRibbonSpec = smoothstep(0.76, 0.87, ribbonWaveA * 0.55 + ribbonWaveB * 0.45) * sheetSurge;
+    float cascadeDepthFade = smoothstep(0.0, 0.06, distTop) * (1.0 - smoothstep(0.95, 3.6, distTop) * 0.35);
+    vec3 cascadeGlow = (vec3(0.32, 0.86, 0.98) * celRibbonAqua * 0.36
+                      + vec3(0.86, 0.98, 1.00) * celRibbonSpec * 0.52) * cascadeDepthFade * isFrontFace;
+
+    // Gentle misty aerated sheen toward waterfall plunge base
+    float plungeMistBand = smoothstep(1.2, 3.2, distTop) * isFrontFace * (0.16 + 0.08 * sheetSurge);
+    waterCol = mix(waterCol, vec3(0.70, 0.96, 1.0), plungeMistBand);
+
+    vec3 causticGlow = vec3(0.10, 0.52, 0.64) * causticNet * (0.42 + 0.30 * isTopFace)
+                     + vec3(0.16, 0.66, 0.78) * ribbonBand * (0.28 * isFrontFace + 0.26 * isTopFace);
     waterCol += causticGlow + cascadeGlow;
-    waterCol = mix(waterCol, uDeepColor, 0.10 * isTopFace);
+    waterCol = mix(waterCol, uDeepColor, 0.08 * isTopFace);
 
-    // 4. Diffuse sunlight & grazing-angle Fresnel sky sheen
-    float ndotl = max(dot(N, L), 0.0);
-    waterCol *= (0.82 + 0.28 * ndotl);
+    // 4. Stylized wrap sunlight & grazing-angle Fresnel sky sheen
+    float ndotl = clamp((dot(N, L) + 0.25) / 1.25, 0.0, 1.0);
+    waterCol *= (0.86 + 0.24 * ndotl);
 
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    waterCol = mix(waterCol, uSkyColor, clamp(fresnel * (0.12 + 0.18 * isTopFace), 0.0, 0.25));
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
+    waterCol = mix(waterCol, uSkyColor, clamp(fresnel * (0.14 + 0.22 * isTopFace), 0.0, 0.30));
 
-    // 5. Crisp curling frothy white seafoam along cliff sides, spillover lip & wave crests
+    // 5. Crisp curling frothy white seafoam, scalloped spillover crest & animated shoreline ripples
     float foamWave = sin(vWorldPos.z * 11.0 + uTime * 4.2 + vWorldPos.x * 4.5) * 0.016;
-    float edgeBand = 1.0 - smoothstep(0.0, 0.062 + foamWave, distEdgeX);
-    float sideSpray = edgeBand * isFrontFace * (1.0 - smoothstep(0.0, 0.58, distTop)) * (0.65 + 0.35 * fallPulse);
+    float edgeBand = 1.0 - smoothstep(0.0, 0.066 + foamWave, distEdgeX);
+    float sideSpray = edgeBand * isFrontFace * (1.0 - smoothstep(0.0, 0.72, distTop)) * (0.76 + 0.24 * sheetSurge);
     float wallFoam = max(edgeBand * isTopFace, sideSpray);
-    float lipScallop = sin(vWorldPos.x * 19.0 + uTime * 4.6) * 0.016 + cos(vWorldPos.x * 11.0 - uTime * 3.4) * 0.012;
-    float frontLine = isFrontFace * (1.0 - smoothstep(0.015, 0.072 + lipScallop, distTop));
-    float topFrontRim = isTopFace * (1.0 - smoothstep(0.0, 0.065 + abs(lipScallop), distFrontZ)) * 0.94;
-    float crestFoam = smoothstep(0.032, 0.046, vWaveHeight) * isTopFace * 0.62;
-    float rippleLine = smoothstep(0.94, 0.995, sin(vWorldPos.x * 13.0 - uTime * 4.2 + vWorldPos.z * 5.0)) *
-      isTopFace * 0.16;
+    float lipScallop = sin(vWorldPos.x * 16.0 + uTime * 4.2) * 0.018 + cos(vWorldPos.x * 9.5 - uTime * 3.1) * 0.012;
+    float frontLine = isFrontFace * (1.0 - smoothstep(0.018, 0.088 + lipScallop, distTop));
+    float topFrontRim = isTopFace * (1.0 - smoothstep(0.0, 0.072 + abs(lipScallop), distFrontZ)) * 0.96;
+    float crestFoam = smoothstep(0.030, 0.044, vWaveHeight) * isTopFace * 0.64;
 
-    float foamMask = clamp(max(max(wallFoam, crestFoam), max(max(frontLine, topFrontRim), rippleLine)), 0.0, 1.0);
-    waterCol = mix(waterCol, uFoamColor, foamMask * 0.95);
+    // Animated shoreline ripple rings radiating smoothly off the left & right cliff edges
+    float shoreRingWave = sin(distEdgeX * 34.0 - uTime * 4.8 + sin(vWorldPos.z * 5.0) * 0.8);
+    float shoreRipples = smoothstep(0.76, 0.94, shoreRingWave) * (1.0 - smoothstep(0.06, 0.34, distEdgeX)) * isTopFace * 0.42;
 
-    // 6. Glossy upper-left sun specular + dancing wave-crest & cascade sparkles
+    float foamMask = clamp(max(max(wallFoam, crestFoam), max(max(frontLine, topFrontRim), shoreRipples)), 0.0, 1.0);
+    waterCol = mix(waterCol, uFoamColor, foamMask * 0.96);
+
+    // 6. Glossy 2-step cel sun specular band on water top (clean Wonder liquid glaze!)
     vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 88.0) * (0.50 + 0.48 * isTopFace);
-    float sparkleWave = sin(vWorldPos.x * 18.0 + uTime * 5.0 + vWorldPos.z * 12.0)
-                      * cos(vWorldPos.x * 14.0 - uTime * 4.1 - vWorldPos.z * 16.0);
-    float crestSparkle = pow(clamp(sparkleWave, 0.0, 1.0), 5.5) * isTopFace * smoothstep(0.008, 0.034, vWaveHeight);
-    float fallSparkle = pow(clamp(sin(vWorldPos.x * 22.0 + vWorldPos.y * 14.0 + uTime * 9.5) * cos(vWorldPos.x * 17.0 - vWorldPos.y * 9.0 - uTime * 6.0), 0.0, 1.0), 8.0) * isFrontFace * cascadeDepthFade;
-    waterCol += vec3(1.0, 0.99, 0.96) * (spec + crestSparkle * 0.78 + fallSparkle * 0.42);
+    float ndoth = max(dot(N, H), 0.0);
+    float celSpecSoft = smoothstep(0.84, 0.90, ndoth) * 0.24 * isTopFace;
+    float celSpecCrisp = smoothstep(0.955, 0.980, ndoth) * 0.68 * (0.35 + 0.65 * isTopFace);
+    float smoothGlint = pow(ndoth, 64.0) * 0.28 * isFrontFace;
+    waterCol += vec3(1.0, 0.99, 0.95) * (celSpecSoft + celSpecCrisp + smoothGlint);
 
     float alpha = mix(0.94, 0.92, isTopFace);
     alpha = max(alpha, mix(0.90, 0.98, foamMask));
@@ -220,7 +233,7 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uHazeColor;
   uniform vec3 uSkyColor;
   uniform int uGapCount;
-  uniform float uGapXs[6];
+  uniform float uGapXs[8];
 
   varying vec3 vWorldPos;
   varying vec2 vUv;
@@ -236,7 +249,7 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
 
     // 2. Feeder waterfall streams connecting EVERY foreground floor gap cleanly into the main river
     float feederMask = 0.0;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 8; i++) {
       if (i >= uGapCount) break;
       float gx = uGapXs[i];
       float meander = sin((wz + 1.2) * 1.15 + float(i) * 1.7) * 0.22;
@@ -269,12 +282,12 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     vec3 waterCol = mix(uRiverShallow, uRiverDeep, deepFactor * 0.62);
     waterCol += vec3(0.08, 0.34, 0.44) * pow(ripVal, 3.0) * 0.55;
 
-    // Sparkle glints & foamy rapids along banks and waterfall plunge pools
-    float sparkle = pow(clamp(sin(wx * 7.5 - uTime * 3.6 + wz * 5.2) * cos(wx * 5.1 + uTime * 2.8 - wz * 6.4), 0.0, 1.0), 7.0);
-    waterCol += vec3(0.95, 0.99, 1.0) * sparkle * 0.65;
-    float foamEdge = (1.0 - smoothstep(0.0, 0.16, abs(distMainRiver - 0.94))) * 0.58;
-    float plungeFoam = feederMask * smoothstep(-2.8, -0.8, wz) * (0.35 + 0.25 * ripVal);
-    waterCol = mix(waterCol, uFoamColor, clamp(max(foamEdge, plungeFoam), 0.0, 0.82));
+    // Smooth cel-ribbon sun glints & foamy rapids along banks and waterfall plunge pools
+    float celRibbon = smoothstep(0.68, 0.88, ripVal);
+    waterCol += vec3(0.75, 0.97, 1.0) * celRibbon * 0.36;
+    float foamEdge = (1.0 - smoothstep(0.0, 0.16, abs(distMainRiver - 0.94))) * 0.60;
+    float plungeFoam = feederMask * smoothstep(-2.8, -0.8, wz) * (0.38 + 0.25 * ripVal);
+    waterCol = mix(waterCol, uFoamColor, clamp(max(foamEdge, plungeFoam), 0.0, 0.84));
 
     // Subtle sky sheen
     waterCol = mix(waterCol, uSkyColor, 0.14);
@@ -306,8 +319,8 @@ export function createValleyRiverMesh(
   const geo = new THREE.PlaneGeometry(safeW, safeD, 24, 14);
   geo.rotateX(-Math.PI * 0.5);
 
-  const gapXs = [0, 0, 0, 0, 0, 0];
-  const gapCount = Math.min(6, gapCentersX.length);
+  const gapXs = [0, 0, 0, 0, 0, 0, 0, 0];
+  const gapCount = Math.min(8, gapCentersX.length);
   for (let i = 0; i < gapCount; i++) {
     gapXs[i] = gapCentersX[i];
   }

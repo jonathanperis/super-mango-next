@@ -40,40 +40,48 @@ describe("Creator's Playground Level & Coordinates", () => {
     expect(platformTopY(3)).toBe(124);
     expect(axeTrapY({ y: 0 })).toBe(124);
     expect(circularSawY({ y: 0 })).toBe(140);
-    expect(effectiveSpawn(CREATORS_PLAYGROUND)).toEqual({ x: 80, y: 123.5 });
+    expect(effectiveSpawn(CREATORS_PLAYGROUND)).toEqual({ x: 48, y: 252 });
   });
 
-  test("CREATORS_PLAYGROUND preserves 1:1 exact stage entity counts", () => {
+  test('Sunpetal Meadow (CREATORS_PLAYGROUND) defines complete 4-Act Wonder course', () => {
     const lvl = CREATORS_PLAYGROUND;
-    expect(lvl.name).toBe("Creator's Playground");
-    expect(lvl.screen_count).toBe(4);
-    expect(worldWidthPx(lvl)).toBe(1600);
-    expect(worldWidth3d(lvl)).toBe(1600 / 48);
-    expect(lvl.floor_gaps).toEqual([0, 192, 560, 928, 1152]);
-    expect(lvl.platforms.length).toBe(8);
-    expect(lvl.coins.length).toBe(14);
-    expect(lvl.star_yellows.length).toBe(3);
+    expect(lvl.id).toBe('00_sandbox_01');
+    expect(lvl.name).toBe('Sunpetal Meadow');
+    expect(lvl.screen_count).toBe(5);
+    expect(lvl.par_time).toBe(42);
+    expect(worldWidthPx(lvl)).toBe(2000);
+    expect(worldWidth3d(lvl)).toBe(2000 / 48);
+    expect(lvl.floor_gaps).toEqual([0, 384, 640, 1088, 1344]);
+    expect(lvl.platforms.length).toBe(10);
+    expect(lvl.coins.length).toBe(21);
+    expect(lvl.star_yellows.length).toBe(2);
+    expect(lvl.wonder_coins?.length).toBe(3);
+    expect(lvl.wonder_buds?.length).toBe(3);
+    expect(lvl.wonder_flower).toEqual({ x: 1020, y: 216 });
+    expect(lvl.wonder_seed).toEqual({ x: 1504, y: 124 });
     expect(lvl.spiders.length).toBe(2);
     expect(lvl.jumping_spiders.length).toBe(1);
     expect(lvl.birds.length).toBe(2);
-    expect(lvl.faster_birds.length).toBe(2);
+    expect(lvl.faster_birds.length).toBe(1);
     expect(lvl.fish.length).toBe(2);
     expect(lvl.faster_fish.length).toBe(2);
-    expect(lvl.axe_traps.length).toBe(2);
-    expect(lvl.circular_saws.length).toBe(1);
-    expect(lvl.rails.length).toBe(3);
-    expect(lvl.spike_blocks.length).toBe(3);
+    expect(lvl.axe_traps.length).toBe(0);
+    expect(lvl.circular_saws.length).toBe(0);
+    expect(lvl.rails.length).toBe(0);
+    expect(lvl.spike_blocks.length).toBe(0);
     expect(lvl.blue_flames.length).toBe(0);
     expect(lvl.fire_flames.length).toBe(0);
-    expect(lvl.float_platforms.length).toBe(1);
-    expect(lvl.bridges.length).toBe(1);
+    expect(lvl.float_platforms.length).toBe(5);
+    expect(lvl.float_platforms.filter((fp) => fp.mode === 'WONDER_WAVE').length).toBe(3);
+    expect(lvl.bridges.length).toBe(2);
     expect(
       lvl.bouncepads_small.length + lvl.bouncepads_medium.length + lvl.bouncepads_high.length,
     ).toBe(3);
-    expect(lvl.vines.length).toBe(6);
+    expect(lvl.vines.length).toBe(2);
     expect(lvl.ladders.length).toBe(1);
     expect(lvl.ropes.length).toBe(1);
-    expect(lvl.last_star?.x).toBe(1492);
+    expect(lvl.checkpoints.length).toBe(1);
+    expect(lvl.last_star?.x).toBe(1900);
   });
 });
 
@@ -94,6 +102,10 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
       'ui/icon_mango.webp',
       'ui/icon_coin.webp',
       'models/characters/mango.glb',
+      'models/characters/wonder_flower.glb',
+      'models/characters/wonder_seed.glb',
+      'models/characters/wonder_coin.glb',
+      'models/characters/wonder_bud.glb',
       'models/world/grass_cap_mid.glb',
     ]) {
       const full = path.join(PUBLIC_DIR, rel);
@@ -150,6 +162,9 @@ describe('AudioManager, InputController & Storage', () => {
     });
 
     am.setMusicIntensity(0.85);
+    am.setWonderTempo(true);
+    am.setWonderTempo(false);
+    expect(am._ctx).toBeNull();
     am.playStomp(3, 0.1);
     am.playCheckpoint(0);
     am.playGroundPound(-0.2);

@@ -1,23 +1,25 @@
 /**
- * Native TypeScript definition of Creator's Playground (1:1 exact stage layout).
- * Zero runtime TOML parsing or level fetch required.
+ * Native TypeScript definition of "Sunpetal Meadow" —
+ * A Super Mario Bros. Wonder Kishōtenketsu 4-Act Course (5 screens, 2000px wide).
+ * Still exported as CREATORS_PLAYGROUND with id '00_sandbox_01' for full compatibility.
  */
 import type { LevelData } from './types';
 
 export const CREATORS_PLAYGROUND: LevelData = {
   id: '00_sandbox_01',
-  name: "Creator's Playground",
+  name: 'Sunpetal Meadow',
   description:
-    'The original sandbox — four screens of everything the engine can throw at you. Platforms, gaps, every enemy type, every hazard, every surface.',
-  par_time: 28,
-  screen_count: 4,
-  player_start_x: 80.0,
-  player_start_y: 123.5,
+    'A joyful 4-act Wonder meadow — stepped clay terraces, pop-up Wonder Buds, split bridge routes, a twilight Wonder Flower wave surge, and a soaring viaduct finale.',
+  par_time: 42,
+  screen_count: 5,
+  player_start_x: 48.0,
+  player_start_y: 252.0,
   initial_hearts: 3,
   initial_lives: 3,
   score_per_life: 1000,
   coin_score: 100,
-  floor_gaps: [0, 192, 560, 928, 1152],
+  // Left border waterfall (0) + 4 interior Waterfall Gaps across Acts 1–3
+  floor_gaps: [0, 384, 640, 1088, 1344],
   physics: {
     walk_max_speed: -1.0,
     run_max_speed: -1.0,
@@ -31,101 +33,147 @@ export const CREATORS_PLAYGROUND: LevelData = {
     cam_lookahead_vx_factor: -1.0,
     cam_lookahead_max: -1.0,
   },
-  rails: [
-    { layout: 'RECT', x: 444, y: 35, w: 10, h: 6, end_cap: 0 },
-    { layout: 'RECT', x: 852, y: 50, w: 8, h: 5, end_cap: 0 },
-    { layout: 'HORIZ', x: 1200, y: 112, w: 14, h: 0, end_cap: 0 },
-  ],
+  rails: [],
   platforms: [
-    { x: 80.0, tile_height: 2, tile_width: 1 },
-    { x: 256.0, tile_height: 3, tile_width: 1 },
-    { x: 452.0, tile_height: 2, tile_width: 1 },
-    { x: 680.0, tile_height: 3, tile_width: 1 },
-    { x: 880.0, tile_height: 2, tile_width: 1 },
-    { x: 1050.0, tile_height: 3, tile_width: 1 },
-    { x: 1300.0, tile_height: 2, tile_width: 1 },
-    { x: 1480.0, tile_height: 2, tile_width: 1 },
+    // Act 1 — Playable front-lane stepped clay terrace (144..288, top y=220)
+    { x: 144.0, tile_height: 1, tile_width: 3, surface: 'terrace' },
+
+    // Act 2 — High-route climbable pillar (468..516, top y=172) -> Suspension Bridge #1
+    { x: 468.0, tile_height: 2, tile_width: 1, surface: 'pillar' },
+    // Act 2 — Elevated Vista Terrace (752..848, top y=172) & Checkpoint Plateau (848..992, top y=220)
+    { x: 752.0, tile_height: 2, tile_width: 2, surface: 'terrace' },
+    { x: 848.0, tile_height: 1, tile_width: 3, surface: 'terrace' },
+
+    // Act 3 — Wonder Seed Shrine stepped approach (1408..1456 top y=220 -> 1456..1552 top y=172)
+    { x: 1408.0, tile_height: 1, tile_width: 1, surface: 'terrace' },
+    { x: 1456.0, tile_height: 2, tile_width: 2, surface: 'terrace' },
+
+    // Act 4 — Joyful Viaduct Finale piers (1572..1620 & 1748..1796) + Stepped Finale Stairs (1844..1988)
+    { x: 1572.0, tile_height: 2, tile_width: 1, surface: 'pillar' },
+    { x: 1748.0, tile_height: 2, tile_width: 1, surface: 'pillar' },
+    { x: 1844.0, tile_height: 1, tile_width: 1, surface: 'terrace' },
+    { x: 1892.0, tile_height: 2, tile_width: 2, surface: 'terrace' },
   ],
   coins: [
-    { x: 46.0, y: 236.0 },
-    { x: 170.0, y: 236.0 },
-    { x: 272.0, y: 108.0 },
-    { x: 430.0, y: 236.0 },
-    { x: 595.0, y: 236.0 },
-    { x: 468.0, y: 156.0 },
-    { x: 855.0, y: 236.0 },
-    { x: 1066.0, y: 108.0 },
-    { x: 1130.0, y: 236.0 },
-    { x: 896.0, y: 156.0 },
-    { x: 1230.0, y: 236.0 },
-    { x: 1390.0, y: 236.0 },
-    { x: 1316.0, y: 156.0 },
-    { x: 1496.0, y: 156.0 },
+    // Act 1 — Parabolic 5-coin jump arc guiding onto & over Terrace #1
+    { x: 112.0, y: 224.0 },
+    { x: 136.0, y: 196.0 },
+    { x: 168.0, y: 182.0 },
+    { x: 204.0, y: 182.0 },
+    { x: 240.0, y: 196.0 },
+
+    // Act 2 — Bridge #1 & High-route skill ring framing Big Wonder Coin #2
+    { x: 548.0, y: 142.0 },
+    { x: 584.0, y: 142.0 },
+    { x: 624.0, y: 132.0 },
+    { x: 656.0, y: 94.0 },
+    { x: 688.0, y: 132.0 },
+
+    // Act 2 — Low-route welcoming coins
+    { x: 472.0, y: 234.0 },
+    { x: 536.0, y: 234.0 },
+
+    // Act 3 — Rainbow Wonder-wave coin arc across Waterfall Canyon
+    { x: 1100.0, y: 152.0 },
+    { x: 1160.0, y: 126.0 },
+    { x: 1220.0, y: 114.0 },
+    { x: 1288.0, y: 126.0 },
+    { x: 1356.0, y: 132.0 },
+
+    // Act 4 — Viaduct bridge & finale leap arc toward Goal Star
+    { x: 1656.0, y: 142.0 },
+    { x: 1700.0, y: 142.0 },
+    { x: 1824.0, y: 152.0 },
+    { x: 1864.0, y: 124.0 },
   ],
   star_yellows: [
-    { x: 272.0, y: 108.0 },
-    { x: 196.0, y: 184.0 },
-    { x: 696.0, y: 108.0 },
+    { x: 792.0, y: 138.0 },
+    { x: 1256.0, y: 224.0 },
   ],
   star_greens: [],
   star_reds: [],
+  wonder_coins: [
+    // Big Wonder Coin #1 (1/3): elevated above Waterfall Gap 1
+    { id: 1, x: 396.0, y: 128.0 },
+    // Big Wonder Coin #2 (2/3): inside Act 2 high-route skill coin ring
+    { id: 2, x: 656.0, y: 124.0 },
+    // Big Wonder Coin #3 (3/3): high crest of Act 3 Wonder Wave surge
+    { id: 3, x: 1220.0, y: 80.0 },
+  ],
+  wonder_buds: [
+    // Act 1: 5-coin fountain pop!
+    { x: 306.0, y: 232.0, reward: 'coins' },
+    // Act 2 Low Route: joyful spring bounce pop over Waterfall Gap 2!
+    { x: 586.0, y: 232.0, reward: 'bounce' },
+    // Act 4 Viaduct meadow: golden confetti sparkle pop!
+    { x: 1676.0, y: 232.0, reward: 'sparkle' },
+  ],
+  wonder_flower: { x: 1020.0, y: 216.0 },
+  wonder_seed: { x: 1504.0, y: 124.0 },
   last_star: {
-    x: 1492.0,
-    y: 100.0,
+    x: 1900.0,
+    y: 92.0,
   },
   spiders: [
-    { x: 600.0, vx: 50.0, patrol_x0: 592.0, patrol_x1: 750.0, frame_index: 0 },
-    { x: 1100.0, vx: -50.0, patrol_x0: 1000.0, patrol_x1: 1152.0, frame_index: 1 },
+    // Act 1: gentle patrol spider right on top of Terrace #1
+    { x: 188.0, vx: 42.0, patrol_x0: 148.0, patrol_x1: 282.0, frame_index: 0 },
+    // Act 4: meadow patrol spider under Viaduct Bridge #2
+    { x: 1640.0, vx: -46.0, patrol_x0: 1590.0, patrol_x1: 1768.0, frame_index: 1 },
   ],
-  jumping_spiders: [{ x: 130.0, vx: 55.0, patrol_x0: 46.0, patrol_x1: 310.0 }],
+  jumping_spiders: [
+    // Act 2 Low Route: playful gap-side jumping spider
+    { x: 496.0, vx: 52.0, patrol_x0: 432.0, patrol_x1: 626.0 },
+  ],
   birds: [
-    { x: 100.0, base_y: 60.0, vx: 45.0, patrol_x0: 0.0, patrol_x1: 700.0, frame_index: 0 },
-    { x: 1100.0, base_y: 80.0, vx: -45.0, patrol_x0: 800.0, patrol_x1: 1600.0, frame_index: 1 },
+    { x: 240.0, base_y: 66.0, vx: 44.0, patrol_x0: 80.0, patrol_x1: 820.0, frame_index: 0 },
+    { x: 1180.0, base_y: 64.0, vx: -46.0, patrol_x0: 960.0, patrol_x1: 1640.0, frame_index: 1 },
   ],
   faster_birds: [
-    { x: 600.0, base_y: 50.0, vx: -80.0, patrol_x0: 300.0, patrol_x1: 1100.0, frame_index: 0 },
-    { x: 1200.0, base_y: 40.0, vx: 80.0, patrol_x0: 900.0, patrol_x1: 1600.0, frame_index: 2 },
+    { x: 1380.0, base_y: 44.0, vx: 76.0, patrol_x0: 1040.0, patrol_x1: 1920.0, frame_index: 0 },
   ],
+  // 4 leaping fish bound 1-to-1 to the 4 interior waterfall gaps [384, 640, 1088, 1344]
   fish: [
-    { x: 208.0, vx: 38.0, patrol_x0: 196.0, patrol_x1: 220.0 },
-    { x: 576.0, vx: -38.0, patrol_x0: 564.0, patrol_x1: 588.0 },
+    { x: 400.0, vx: 38.0, patrol_x0: 388.0, patrol_x1: 412.0 },
+    { x: 656.0, vx: -38.0, patrol_x0: 644.0, patrol_x1: 668.0 },
   ],
   faster_fish: [
-    { x: 944.0, vx: 48.0, patrol_x0: 932.0, patrol_x1: 956.0 },
-    { x: 1168.0, vx: -48.0, patrol_x0: 1156.0, patrol_x1: 1180.0 },
+    { x: 1104.0, vx: 48.0, patrol_x0: 1092.0, patrol_x1: 1116.0 },
+    { x: 1360.0, vx: -48.0, patrol_x0: 1348.0, patrol_x1: 1372.0 },
   ],
-  axe_traps: [
-    { pillar_x: 256.0, y: 0.0, mode: 'PENDULUM' },
-    { pillar_x: 680.0, y: 0.0, mode: 'SPIN' },
-  ],
-  circular_saws: [{ x: 1350.0, y: 0.0, patrol_x0: 1350.0, patrol_x1: 1446.0, direction: 1 }],
+  // Joyful World 1-1 Wonder course — zero harsh legacy saws, axes, spikes, or flames!
+  axe_traps: [],
+  circular_saws: [],
   spike_rows: [],
   spike_platforms: [],
-  spike_blocks: [
-    { rail_index: 0, t_offset: 0.0, speed: 1.5 },
-    { rail_index: 1, t_offset: 11.0, speed: 3.0 },
-    { rail_index: 2, t_offset: 0.0, speed: 6.0 },
-  ],
+  spike_blocks: [],
   blue_flames: [],
   fire_flames: [],
   float_platforms: [
-    { mode: 'CRUMBLE', x: 570.0, y: 190.0, tile_count: 3, rail_index: 0, t_offset: 0.0, speed: 0.0 },
+    // Act 1: elevated platform over Waterfall Gap 1 holding Big Wonder Coin #1
+    { mode: 'STATIC', x: 372.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
+    // Act 2 High Route: crumble canopy platform over Waterfall Gap 2
+    { mode: 'CRUMBLE', x: 632.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
+    // Act 3 Wonder Twist: 3 musical surging WONDER_WAVE platforms across the Waterfall Canyon!
+    { mode: 'WONDER_WAVE', x: 1076.0, y: 196.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 2.2 },
+    { mode: 'WONDER_WAVE', x: 1196.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 1.4, speed: 2.2 },
+    { mode: 'WONDER_WAVE', x: 1332.0, y: 176.0, tile_count: 4, rail_index: 0, t_offset: 2.8, speed: 2.2 },
   ],
-  bridges: [{ x: 1350.0, y: 172.0, brick_count: 8 }],
-  bouncepads_small: [{ x: 312.0, launch_vy: -380.0, pad_type: 'GREEN' }],
-  bouncepads_medium: [{ x: 743.5, launch_vy: -536.200012, pad_type: 'WOOD' }],
-  bouncepads_high: [{ x: 1426.0, launch_vy: -700.0, pad_type: 'RED' }],
+  bridges: [
+    // Act 2 High Route: Suspension Bridge #1
+    { x: 516.0, y: 172.0, brick_count: 7 },
+    // Act 4 Viaduct Finale: Suspension Bridge #2
+    { x: 1620.0, y: 172.0, brick_count: 8 },
+  ],
+  bouncepads_small: [{ x: 334.0, launch_vy: -410.0, pad_type: 'GREEN' }],
+  bouncepads_medium: [{ x: 702.0, launch_vy: -510.0, pad_type: 'WOOD' }],
+  bouncepads_high: [{ x: 1790.0, launch_vy: -620.0, pad_type: 'RED' }],
   vines: [
-    { x: 88.0, y: 172.0, tile_count: 2 },
-    { x: 264.0, y: 124.0, tile_count: 3 },
-    { x: 688.0, y: 124.0, tile_count: 3 },
-    { x: 888.0, y: 172.0, tile_count: 2 },
-    { x: 1058.0, y: 124.0, tile_count: 3 },
-    { x: 1308.0, y: 172.0, tile_count: 2 },
+    { x: 476.0, y: 172.0, tile_count: 3 },
+    { x: 1580.0, y: 172.0, tile_count: 3 },
   ],
-  ladders: [{ x: 1552.0, y: 0.0, tile_count: 30 }],
-  ropes: [{ x: 460.0, y: 172.0, tile_count: 1 }],
-  checkpoints: [],
+  ladders: [{ x: 736.0, y: 112.0, tile_count: 20 }],
+  ropes: [{ x: 1756.0, y: 172.0, tile_count: 2 }],
+  checkpoints: [{ x: 940.0, y: 220.0 }],
 };
 
 export default CREATORS_PLAYGROUND;

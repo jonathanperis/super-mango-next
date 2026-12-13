@@ -59,6 +59,7 @@ export class HudUI {
   private _welcomeDismissed: boolean;
   private _isShotMode: boolean;
   private _toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private _hintFadeTimer: ReturnType<typeof setTimeout> | null = null;
   private _hearts = 3;
   private _maxHearts = 3;
   private _lives = 3;
@@ -79,6 +80,14 @@ export class HudUI {
   private _coinsCount!: HTMLSpanElement;
   private _timerEl!: HTMLSpanElement;
   private _menuBtn!: HTMLButtonElement;
+  private _wonderStrip!: HTMLDivElement;
+  private _wonderCoinSlots: HTMLSpanElement[] = [];
+  private _wonderSeedSlot!: HTMLSpanElement;
+  private _wonderActiveBadge!: HTMLSpanElement;
+  private _wonderCoinsCollected = 0;
+  private _wonderCoinsTotal = 3;
+  private _hasWonderSeed = false;
+  private _wonderActive = false;
   private _welcomeEl!: HTMLDivElement;
   private _photoBadge!: HTMLDivElement;
   private _hintEl!: HTMLDivElement;
@@ -232,14 +241,52 @@ export class HudUI {
     bar.appendChild(barRight);
     this._topBar = bar;
 
-    // 2. Compact Non-Blocking Welcome Pill (auto-dismisses on first input)
+    // 1b. Super Mario Bros. Wonder Progress Strip (3 Wonder Coins + Wonder Seed + pulsing ✨ WONDER! badge)
+    const wonderStrip = document.createElement('div');
+    wonderStrip.className = 'hud-wonder-strip';
+    if (this._isShotMode) wonderStrip.style.display = 'none';
+
+    const wonderPill = document.createElement('div');
+    wonderPill.className = 'hud-wonder-pill';
+
+    this._wonderCoinSlots = [];
+    for (let i = 0; i < 3; i++) {
+      const slot = document.createElement('span');
+      slot.className = 'wonder-slot wonder-coin-slot';
+      slot.setAttribute('aria-label', `Wonder Coin ${i + 1}`);
+      slot.textContent = '★';
+      wonderPill.appendChild(slot);
+      this._wonderCoinSlots.push(slot);
+    }
+
+    const wDiv = document.createElement('span');
+    wDiv.className = 'wonder-dot-divider';
+    wonderPill.appendChild(wDiv);
+
+    const seedSlot = document.createElement('span');
+    seedSlot.className = 'wonder-slot wonder-seed-slot';
+    seedSlot.setAttribute('aria-label', 'Wonder Seed');
+    seedSlot.textContent = '✦';
+    this._wonderSeedSlot = seedSlot;
+    wonderPill.appendChild(seedSlot);
+
+    const wonderBadge = document.createElement('span');
+    wonderBadge.className = 'wonder-active-badge hidden';
+    wonderBadge.textContent = '✨ WONDER!';
+    this._wonderActiveBadge = wonderBadge;
+
+    wonderStrip.appendChild(wonderPill);
+    wonderStrip.appendChild(wonderBadge);
+    this._wonderStrip = wonderStrip;
+
+    // 2. Compact Sunlit Wonder Welcome Ribbon (auto-dismisses on first input)
     const welcome = document.createElement('div');
     welcome.className = 'title-badge';
     welcome.innerHTML = `
       <img src="./ui/super_mango_next_logo.webp" alt="Super Mango Next" draggable="false" />
       <div class="title-badge-text">
-        <span class="title-badge-title">Creator's Playground</span>
-        <span class="title-badge-sub">Move or Jump to Play · Esc Menu · C Photo Mode</span>
+        <span class="title-badge-title">Sunpetal Meadow</span>
+        <span class="title-badge-sub">Move or Jump to Play · Esc Menu</span>
       </div>
     `;
     this._welcomeEl = welcome;
@@ -320,6 +367,7 @@ export class HudUI {
     this._touchRoot = this._buildTouchControls();
 
     this.root.appendChild(bar);
+    this.root.appendChild(wonderStrip);
     this.root.appendChild(welcome);
     this.root.appendChild(photoBadge);
     this.root.appendChild(toast);
@@ -350,7 +398,7 @@ export class HudUI {
     header.className = 'drawer-header';
     const dTitle = document.createElement('div');
     dTitle.className = 'drawer-title';
-    dTitle.textContent = "Creator's Playground";
+    dTitle.textContent = 'Sunpetal Meadow';
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'drawer-close';
@@ -722,6 +770,7 @@ export class HudUI {
   setHudVisible(visible: boolean): void {
     const display = visible ? '' : 'none';
     this._topBar.style.display = display;
+    this._wonderStrip.style.display = visible && !this._isShotMode ? '' : 'none';
     this._hintEl.style.display = display;
     if (!visible) {
       this._welcomeEl.classList.add('hidden');
@@ -729,7 +778,50 @@ export class HudUI {
     }
   }
 
+  setWonderProgress(
+    wonderCoinsCollected: number,
+    wonderCoinsTotal: number,
+    hasWonderSeed: boolean,
+    wonderActive: boolean
+  ): void {
+    const total = Math.max(0, Math.min(3, Math.round(wonderCoinsTotal || 0)));
+    const collected = Math.max(0, Math.min(total, Math.round(wonderCoinsCollected || 0)));
+    const prevCoins = this._wonderCoinsCollected;
+    const prevSeed = this._hasWonderSeed;
+    const prevActive = this._wonderActive;
+
+    this._wonderCoinsTotal = total;
+    this._wonderCoinsCollected = collected;
+    this._hasWonderSeed = Boolean(hasWonderSeed);
+    this._wonderActive = Boolean(wonderActive);
+
+    for (let i = 0; i < this._wonderCoinSlots.length; i++) {
+      const slot = this._wonderCoinSlots[i];
+      slot.style.display = i < total ? '' : 'none';
+      const earned = i < collected;
+      slot.classList.toggle('earned', earned);
+      if (earned && i >= prevCoins) {
+        this._bumpEl(slot);
+      }
+    }
+
+    this._wonderSeedSlot.classList.toggle('earned', this._hasWonderSeed);
+    if (this._hasWonderSeed && !prevSeed) {
+      this._bumpEl(this._wonderSeedSlot);
+    }
+
+    this._wonderActiveBadge.classList.toggle('hidden', !this._wonderActive);
+    this._wonderStrip.classList.toggle('wonder-live', this._wonderActive);
+    if (this._wonderActive && !prevActive) {
+      this._bumpEl(this._wonderActiveBadge);
+    }
+  }
+
   setControlsHintVisible(visible: boolean): void {
+    if (this._hintFadeTimer) {
+      clearTimeout(this._hintFadeTimer);
+      this._hintFadeTimer = null;
+    }
     this._hintEl.classList.toggle('hidden', !visible);
   }
 
@@ -737,25 +829,56 @@ export class HudUI {
     if (this._welcomeDismissed) return;
     this._welcomeDismissed = true;
     this._welcomeEl.classList.add('hidden');
+    // Auto-fade bottom desktop keyboard hint bar 3s after first movement so diorama stays 100% pure!
+    if (!this._isShotMode && !this._hintFadeTimer) {
+      this._hintFadeTimer = setTimeout(() => {
+        this._hintEl.classList.add('hidden');
+        this._hintFadeTimer = null;
+      }, 3000);
+    }
+  }
+
+  private _bumpEl(el: HTMLElement | null | undefined): void {
+    if (!el) return;
+    el.classList.remove('bump');
+    void el.offsetWidth;
+    el.classList.add('bump');
   }
 
   updateStats({ hearts, maxHearts, lives, score, coinsCollected, totalCoins }: HudStatsUpdate): void {
     if (typeof maxHearts === 'number') this._maxHearts = maxHearts;
     if (typeof hearts === 'number') {
-      this._hearts = Math.max(0, Math.min(this._maxHearts, hearts));
+      const nextHearts = Math.max(0, Math.min(this._maxHearts, hearts));
+      const changed = nextHearts !== this._hearts;
+      this._hearts = nextHearts;
       for (let i = 0; i < this._heartImgs.length; i++) {
         this._heartImgs[i].classList.toggle('lost', i >= this._hearts);
+        if (changed && i < this._hearts) {
+          this._bumpEl(this._heartImgs[i]);
+        }
       }
     }
     if (typeof lives === 'number') {
-      this._lives = Math.max(0, lives);
+      const nextLives = Math.max(0, lives);
+      const changed = nextLives !== this._lives;
+      this._lives = nextLives;
       this._livesVal.textContent = `×${this._lives}`;
+      if (changed) this._bumpEl(this._livesVal);
     }
     if (typeof score === 'number') {
+      const changed = score !== this._score;
       this._score = score;
       this._scoreVal.textContent = String(score);
+      if (changed) this._bumpEl(this._scoreVal);
     }
-    if (typeof coinsCollected === 'number') this._coinsCollected = coinsCollected;
+    if (typeof coinsCollected === 'number') {
+      const changed = coinsCollected !== this._coinsCollected;
+      this._coinsCollected = coinsCollected;
+      if (changed) {
+        this._bumpEl(this._coinImg);
+        this._bumpEl(this._coinsCount);
+      }
+    }
     if (typeof totalCoins === 'number') this._totalCoins = totalCoins;
     if (this._coinsCount) {
       this._coinsCount.textContent = `${this._coinsCollected}/${this._totalCoins}`;

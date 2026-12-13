@@ -1,0 +1,530 @@
+import * as THREE from 'three';
+import { ACTOR_Z } from '../player';
+import { resolveCollectibleZ } from './collectibles';
+import { findAction, rectsIntersect, to3D } from './platforms';
+
+export const WONDER_COIN_W = 24;
+export const WONDER_COIN_H = 24;
+export const WONDER_BUD_W = 22;
+export const WONDER_BUD_H = 22;
+export const WONDER_FLOWER_W = 26;
+export const WONDER_FLOWER_H = 26;
+export const WONDER_SEED_W = 24;
+export const WONDER_SEED_H = 24;
+
+export function spawnWonderCoins(ctx, coinsRaw = [], collectedIds = new Set<number>()) {
+  for (let i = 0; i < coinsRaw.length; i++) {
+    const item = coinsRaw[i];
+    const id = Number(item.id ?? i + 1);
+    const x = Number(item.x ?? 0);
+    const y = Number(item.y ?? 140);
+    const active = !collectedIds.has(id);
+
+    const inst = ctx._instantiateAsset('wonder_coin', () => makeFallbackWonderCoin());
+    const node = inst.node;
+    const zPlane = resolveCollectibleZ(ctx, x + WONDER_COIN_W * 0.5, y + WONDER_COIN_H * 0.5);
+    const basePos = to3D(x + WONDER_COIN_W * 0.5, y + WONDER_COIN_H * 0.5, zPlane);
+    node.position.copy(basePos);
+    node.visible = active;
+    ctx.group.add(node);
+
+    const spinAct = findAction(inst.actions, 'spin') || findAction(inst.actions, 'float');
+    if (spinAct) {
+      spinAct.setLoop(THREE.LoopRepeat, Infinity);
+      spinAct.play();
+    }
+
+    ctx._wonderCoins.push({
+      id,
+      x,
+      y,
+      active,
+      popTimer: 0,
+      basePos,
+      phase: i * 1.15,
+      node,
+      hasClip: Boolean(spinAct),
+      glintTimer: 0.35 + i * 0.2,
+    });
+  }
+}
+
+export function spawnWonderBuds(ctx, budsRaw = []) {
+  for (let i = 0; i < budsRaw.length; i++) {
+    const item = budsRaw[i];
+    const x = Number(item.x ?? 0);
+    const y = Number(item.y ?? 232);
+    const reward: 'coins' | 'bounce' | 'sparkle' =
+      item.reward === 'bounce' || item.reward === 'sparkle' ? item.reward : 'coins';
+
+    const inst = ctx._instantiateAsset('wonder_bud', () => makeFallbackWonderBud(reward));
+    const node = inst.node;
+    const zPlane = resolveCollectibleZ(ctx, x + WONDER_BUD_W * 0.5, y + WONDER_BUD_H * 0.5);
+    const basePos = to3D(x + WONDER_BUD_W * 0.5, y + WONDER_BUD_H, zPlane);
+    node.position.copy(basePos);
+    ctx.group.add(node);
+
+    const idleAct = findAction(inst.actions, 'idle');
+    const bloomAct = findAction(inst.actions, 'bloom') || findAction(inst.actions, 'open');
+    if (idleAct) {
+      idleAct.setLoop(THREE.LoopRepeat, Infinity);
+      idleAct.play();
+    }
+    if (bloomAct) {
+      bloomAct.setLoop(THREE.LoopOnce, 1);
+      bloomAct.clampWhenFinished = true;
+    }
+
+    ctx._wonderBuds.push({
+      x,
+      y,
+      reward,
+      bloomed: false,
+      bloomProgress: 0,
+      phase: i * 1.4,
+      basePos,
+      node,
+      bloomAction: bloomAct,
+    });
+  }
+}
+
+export function spawnWonderFlower(ctx, raw) {
+  if (!raw) return;
+  const x = Number(raw.x ?? 1020);
+  const y = Number(raw.y ?? 216);
+  const inst = ctx._instantiateAsset('wonder_flower', () => makeFallbackWonderFlower());
+  const node = inst.node;
+  const zPlane = resolveCollectibleZ(ctx, x + WONDER_FLOWER_W * 0.5, y + WONDER_FLOWER_H * 0.5);
+  const basePos = to3D(x + WONDER_FLOWER_W * 0.5, y + WONDER_FLOWER_H * 0.5, zPlane);
+  node.position.copy(basePos);
+  ctx.group.add(node);
+
+  const floatAct = findAction(inst.actions, 'float');
+  if (floatAct) {
+    floatAct.setLoop(THREE.LoopRepeat, Infinity);
+    floatAct.play();
+  }
+
+  const glow = new THREE.PointLight(0x52e8ff, 1.8, 4.2, 1.6);
+  glow.position.set(0, 0.08, 0.25);
+  node.add(glow);
+
+  ctx._wonderFlower = {
+    x,
+    y,
+    active: true,
+    popTimer: 0,
+    basePos,
+    node,
+    light: glow,
+    hasClip: Boolean(floatAct),
+    glintTimer: 0.25,
+  };
+}
+
+export function spawnWonderSeed(ctx, raw) {
+  if (!raw) return;
+  const x = Number(raw.x ?? 1504);
+  const y = Number(raw.y ?? 124);
+  const inst = ctx._instantiateAsset('wonder_seed', () => makeFallbackWonderSeed());
+  const node = inst.node;
+  const zPlane = resolveCollectibleZ(ctx, x + WONDER_SEED_W * 0.5, y + WONDER_SEED_H * 0.5);
+  const basePos = to3D(x + WONDER_SEED_W * 0.5, y + WONDER_SEED_H * 0.5, zPlane);
+  node.position.copy(basePos);
+  ctx.group.add(node);
+
+  const floatAct = findAction(inst.actions, 'float');
+  if (floatAct) {
+    floatAct.setLoop(THREE.LoopRepeat, Infinity);
+    floatAct.play();
+  }
+
+  const glow = new THREE.PointLight(0x4effd6, 2.0, 4.4, 1.6);
+  glow.position.set(0, 0.06, 0.25);
+  node.add(glow);
+
+  ctx._wonderSeed = {
+    x,
+    y,
+    active: !ctx._wonderSeedCollected,
+    popTimer: 0,
+    basePos,
+    node,
+    light: glow,
+    hasClip: Boolean(floatAct),
+    glintTimer: 0.3,
+  };
+  node.visible = ctx._wonderSeed.active;
+}
+
+export function updateWonderEntities(ctx, dt = 0) {
+  const t = ctx._time;
+  const POP_DUR = 0.22;
+
+  // 1. Wonder Coins
+  for (let i = 0; i < ctx._wonderCoins.length; i++) {
+    const wc = ctx._wonderCoins[i];
+    if (!wc.active) {
+      if (wc.popTimer > 0 && dt > 0) {
+        wc.popTimer = Math.max(0, wc.popTimer - dt);
+        const p = 1 - wc.popTimer / POP_DUR;
+        const sc = p < 0.35 ? 1 + (p / 0.35) * 0.62 : Math.max(0, 1.62 * (1 - (p - 0.35) / 0.65));
+        wc.node.scale.setScalar(sc);
+        wc.node.position.set(wc.basePos.x, wc.basePos.y + 0.48 * Math.sin(p * Math.PI), wc.basePos.z);
+        wc.node.rotation.y += dt * 16;
+        if (wc.popTimer === 0) {
+          wc.node.visible = false;
+          wc.node.scale.setScalar(1);
+        }
+      }
+      continue;
+    }
+    if (!wc.hasClip) {
+      wc.node.position.set(wc.basePos.x, wc.basePos.y + Math.sin(t * 2.8 + wc.phase) * 0.07, wc.basePos.z);
+      wc.node.rotation.y = t * 2.1 + wc.phase;
+    }
+    if (dt > 0 && wc.node.visible) {
+      wc.glintTimer -= dt;
+      if (wc.glintTimer <= 0) {
+        wc.glintTimer = ctx._randRange(0.45, 0.9);
+        const p = wc.node.position;
+        ctx.particles?.emitGlint?.(p.x, p.y, p.z, 0xffe48a, 0.2);
+      }
+    }
+  }
+
+  // 2. Pop-Up Wonder Buds
+  for (let i = 0; i < ctx._wonderBuds.length; i++) {
+    const bud = ctx._wonderBuds[i];
+    if (!bud.bloomed) {
+      const idleBob = 1 + Math.sin(t * 3.4 + bud.phase) * 0.055;
+      bud.node.scale.set(idleBob, 1 / Math.sqrt(idleBob), idleBob);
+      bud.node.rotation.z = Math.sin(t * 2.1 + bud.phase) * 0.06;
+    } else if (bud.bloomProgress < 1 && dt > 0) {
+      bud.bloomProgress = Math.min(1, bud.bloomProgress + dt * 3.8);
+      const p = bud.bloomProgress;
+      const overshoot = 1 + Math.sin(p * Math.PI) * 0.42;
+      bud.node.scale.set(overshoot, overshoot, overshoot);
+      const crown = bud.node.getObjectByName('WonderBudCrown');
+      if (crown) {
+        crown.scale.setScalar(0.55 + p * 0.85);
+        crown.rotation.y = p * Math.PI * 1.5;
+      }
+    } else if (bud.bloomed) {
+      const glowPulse = 1.0 + Math.sin(t * 4.2 + bud.phase) * 0.04;
+      bud.node.scale.setScalar(glowPulse);
+    }
+  }
+
+  // 3. Wonder Flower
+  const wf = ctx._wonderFlower;
+  if (wf) {
+    if (wf.active) {
+      if (!wf.hasClip) {
+        wf.node.position.set(wf.basePos.x, wf.basePos.y + Math.sin(t * 3.2) * 0.08, wf.basePos.z);
+        wf.node.rotation.y = t * 1.9;
+        wf.node.rotation.z = Math.sin(t * 2.6) * 0.12;
+      } else {
+        wf.node.rotation.y = Math.sin(t * 1.5) * 0.28;
+      }
+      const sc = 1 + Math.sin(t * 5.0) * 0.07;
+      wf.node.scale.setScalar(sc);
+      if (dt > 0 && wf.node.visible) {
+        wf.glintTimer -= dt;
+        if (wf.glintTimer <= 0) {
+          wf.glintTimer = 0.28;
+          ctx.particles?.emitGlint?.(wf.node.position.x, wf.node.position.y, wf.node.position.z, 0x7ef6ff, 0.24);
+        }
+      }
+    } else if (wf.popTimer > 0 && dt > 0) {
+      wf.popTimer = Math.max(0, wf.popTimer - dt);
+      const p = 1 - wf.popTimer / 0.26;
+      const sc = 1 + p * 0.9;
+      wf.node.scale.setScalar(Math.max(0, sc * (1 - p)));
+      wf.node.rotation.y += dt * 20;
+      if (wf.light) wf.light.intensity = 2.4 * (1 - p);
+      if (wf.popTimer === 0) wf.node.visible = false;
+    }
+  }
+
+  // 4. Wonder Seed
+  const ws = ctx._wonderSeed;
+  if (ws) {
+    if (ws.active) {
+      if (!ws.hasClip) {
+        ws.node.position.set(ws.basePos.x, ws.basePos.y + Math.sin(t * 3.0 + 0.8) * 0.085, ws.basePos.z);
+      }
+      ws.node.rotation.y = t * 2.0;
+      const sc = (ctx._wonderActive ? 1.12 : 1.0) + Math.sin(t * 4.8) * 0.06;
+      ws.node.scale.setScalar(sc);
+      if (ws.light) ws.light.intensity = ctx._wonderActive ? 2.6 : 1.6;
+      if (dt > 0 && ws.node.visible) {
+        ws.glintTimer -= dt;
+        if (ws.glintTimer <= 0) {
+          ws.glintTimer = 0.26;
+          ctx.particles?.emitGlint?.(ws.node.position.x, ws.node.position.y, ws.node.position.z, 0x80ffd8, 0.22);
+        }
+      }
+    } else if (ws.popTimer > 0 && dt > 0) {
+      ws.popTimer = Math.max(0, ws.popTimer - dt);
+      const p = 1 - ws.popTimer / 0.26;
+      ws.node.scale.setScalar(Math.max(0, (1 + p * 0.9) * (1 - p)));
+      ws.node.rotation.y += dt * 18;
+      if (ws.light) ws.light.intensity = 2.8 * (1 - p);
+      if (ws.popTimer === 0) ws.node.visible = false;
+    }
+  }
+}
+
+export function checkWonderCollisions(ctx, player, phit) {
+  // 1. Big Wonder Coins (3 per course)
+  for (let i = 0; i < ctx._wonderCoins.length; i++) {
+    const wc = ctx._wonderCoins[i];
+    if (!wc.active) continue;
+    if (rectsIntersect(phit, { x: wc.x, y: wc.y, w: WONDER_COIN_W, h: WONDER_COIN_H })) {
+      wc.active = false;
+      wc.popTimer = 0.22;
+      wc.node.visible = true;
+      const pos = wc.node.position;
+      const collected = ctx.getCollectedWonderCoinsCount();
+      const total = ctx._wonderCoins.length;
+      ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 18);
+      ctx.particles?.emitSparkle?.(pos.x, pos.y, pos.z, 14, 0xffd94a);
+      ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y, pos.z, 8, 0xc996ff, 1.05);
+      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.22, pos.z, `WONDER ${collected}/${total}!`, '#ffe66e', 1.14);
+      ctx.audio?.playStar?.(ctx._audioPan(pos.x));
+      ctx.callbacks.onWonderCoinCollected?.(wc.id, collected, total, pos);
+    }
+  }
+
+  // 2. Pop-Up Wonder Buds
+  for (let i = 0; i < ctx._wonderBuds.length; i++) {
+    const bud = ctx._wonderBuds[i];
+    if (bud.bloomed) continue;
+    if (rectsIntersect(phit, { x: bud.x - 4, y: bud.y - 6, w: WONDER_BUD_W + 8, h: WONDER_BUD_H + 8 })) {
+      bud.bloomed = true;
+      bud.bloomProgress = 0.01;
+      if (bud.bloomAction) {
+        bud.bloomAction.reset().play();
+      }
+      const pos = bud.node.position;
+      ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y + 0.24, pos.z, 16);
+      ctx.particles?.emitSparkle?.(pos.x, pos.y + 0.24, pos.z, 12, 0xff9ef0);
+      ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y + 0.26, pos.z, 6, 0xffe878, 0.95);
+
+      if (bud.reward === 'coins') {
+        for (let k = 0; k < 5; k++) {
+          ctx.particles?.emitSparkle?.(pos.x + (k - 2) * 0.18, pos.y + 0.35 + (k % 2) * 0.14, pos.z, 4, 0xffd848);
+        }
+        ctx.particles?.emitPopup?.(pos.x, pos.y + 0.45, pos.z, '+500 BLOSSOM!', '#ffe866', 1.08);
+        ctx.audio?.playCoin?.(4, ctx._audioPan(pos.x));
+      } else if (bud.reward === 'bounce') {
+        if (player) {
+          player.vy = -425;
+          player.onGround = false;
+          player.onVine = false;
+          player._jumpTrailBoost = true;
+          player._jumpTrailColor = 0x7affeb;
+        }
+        ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, 'BLOOM HOP!', '#78ffdf', 1.08);
+        ctx.audio?.playBounce?.('medium', ctx._audioPan(pos.x));
+      } else {
+        ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y + 0.3, pos.z);
+        ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, '+300 SPARKLE!', '#ff9cf6', 1.08);
+        ctx.audio?.playStar?.(ctx._audioPan(pos.x));
+      }
+      ctx.callbacks.onWonderBudTriggered?.(bud.reward, pos);
+    }
+  }
+
+  // 3. Wonder Flower -> activates Wonder Mode!
+  const wf = ctx._wonderFlower;
+  if (wf && wf.active) {
+    if (rectsIntersect(phit, { x: wf.x - 4, y: wf.y - 4, w: WONDER_FLOWER_W + 8, h: WONDER_FLOWER_H + 8 })) {
+      wf.active = false;
+      wf.popTimer = 0.26;
+      ctx._wonderActive = true;
+      const pos = wf.node.position;
+      ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 26);
+      ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y, pos.z);
+      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.36, pos.z, 'WONDER TIME!', '#78f5ff', 1.24);
+      ctx.audio?.playStar?.(ctx._audioPan(pos.x));
+      ctx.callbacks.onWonderFlowerCollected?.(pos);
+    }
+  }
+
+  // 4. Wonder Seed -> restores daylight + +1000 celebration!
+  const ws = ctx._wonderSeed;
+  if (ws && ws.active) {
+    if (rectsIntersect(phit, { x: ws.x - 4, y: ws.y - 4, w: WONDER_SEED_W + 8, h: WONDER_SEED_H + 8 })) {
+      ws.active = false;
+      ws.popTimer = 0.26;
+      ctx._wonderActive = false;
+      ctx._wonderSeedCollected = true;
+      const pos = ws.node.position;
+      ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 28);
+      ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y, pos.z);
+      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.38, pos.z, 'WONDER SEED! +1000', '#7effcf', 1.24);
+      ctx.audio?.playCheckpoint?.(ctx._audioPan(pos.x));
+      ctx.callbacks.onWonderSeedCollected?.(pos);
+    }
+  }
+}
+
+export function resetWonderInPlace(ctx) {
+  ctx._wonderActive = false;
+  if (ctx._wonderFlower && !ctx._wonderSeedCollected) {
+    ctx._wonderFlower.active = true;
+    ctx._wonderFlower.popTimer = 0;
+    ctx._wonderFlower.node.visible = true;
+    ctx._wonderFlower.node.scale.setScalar(1);
+    if (ctx._wonderFlower.light) ctx._wonderFlower.light.intensity = 1.8;
+  }
+}
+
+export function makeFallbackWonderCoin() {
+  const g = new THREE.Group();
+  g.name = 'WonderCoinFallback';
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.28, 0.065, 14, 28),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xffd23f,
+      emissive: 0xd98a12,
+      emissiveIntensity: 0.28,
+      metalness: 0.52,
+      roughness: 0.2,
+      clearcoat: 0.7,
+    })
+  );
+  g.add(rim);
+
+  const disc = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.24, 0.24, 0.075, 22),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xb968ff,
+      emissive: 0x7038d8,
+      emissiveIntensity: 0.34,
+      metalness: 0.35,
+      roughness: 0.22,
+      clearcoat: 0.8,
+    })
+  );
+  disc.rotation.x = Math.PI / 2;
+  g.add(disc);
+
+  const gem = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.14, 0),
+    new THREE.MeshStandardMaterial({
+      color: 0xfff094,
+      emissive: 0xffc838,
+      emissiveIntensity: 0.55,
+      roughness: 0.16,
+      metalness: 0.25,
+    })
+  );
+  g.add(gem);
+  return g;
+}
+
+export function makeFallbackWonderBud(reward: 'coins' | 'bounce' | 'sparkle') {
+  const g = new THREE.Group();
+  g.name = 'WonderBudFallback';
+  const petalHex = reward === 'coins' ? 0xffc842 : reward === 'bounce' ? 0x3ef0c6 : 0xff7ae2;
+
+  const stem = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.045, 0.06, 0.28, 10),
+    new THREE.MeshStandardMaterial({ color: 0x45bd4b, roughness: 0.45 })
+  );
+  stem.position.y = 0.14;
+  g.add(stem);
+
+  const crown = new THREE.Group();
+  crown.name = 'WonderBudCrown';
+  crown.position.y = 0.32;
+  const petalMat = new THREE.MeshPhysicalMaterial({
+    color: petalHex,
+    emissive: petalHex,
+    emissiveIntensity: 0.22,
+    roughness: 0.24,
+    clearcoat: 0.65,
+  });
+  for (let k = 0; k < 5; k++) {
+    const a = (k / 5) * Math.PI * 2;
+    const p = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), petalMat);
+    p.scale.set(1.0, 0.72, 1.15);
+    p.position.set(Math.cos(a) * 0.12, 0.04, Math.sin(a) * 0.12);
+    crown.add(p);
+  }
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(0.095, 12, 10),
+    new THREE.MeshStandardMaterial({ color: 0xfff8c2, emissive: 0xffe26a, emissiveIntensity: 0.45, roughness: 0.2 })
+  );
+  core.position.y = 0.06;
+  crown.add(core);
+  crown.scale.setScalar(0.68);
+  g.add(crown);
+  return g;
+}
+
+export function makeFallbackWonderFlower() {
+  const g = new THREE.Group();
+  g.name = 'WonderFlowerFallback';
+  const petalMat = new THREE.MeshPhysicalMaterial({
+    color: 0x4ae8ff,
+    emissive: 0x2688ff,
+    emissiveIntensity: 0.48,
+    roughness: 0.18,
+    clearcoat: 0.85,
+  });
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2;
+    const p = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 10), petalMat);
+    p.scale.set(1.25, 0.82, 0.55);
+    p.position.set(Math.cos(a) * 0.21, Math.sin(a) * 0.21, 0);
+    p.rotation.z = a;
+    g.add(p);
+  }
+  const center = new THREE.Mesh(
+    new THREE.SphereGeometry(0.15, 16, 12),
+    new THREE.MeshStandardMaterial({
+      color: 0xfff59e,
+      emissive: 0xffce3b,
+      emissiveIntensity: 0.65,
+      roughness: 0.16,
+    })
+  );
+  g.add(center);
+  return g;
+}
+
+export function makeFallbackWonderSeed() {
+  const g = new THREE.Group();
+  g.name = 'WonderSeedFallback';
+  const crystal = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.28, 1),
+    new THREE.MeshPhysicalMaterial({
+      color: 0x4effc8,
+      emissive: 0x16b892,
+      emissiveIntensity: 0.52,
+      roughness: 0.14,
+      metalness: 0.18,
+      clearcoat: 0.9,
+    })
+  );
+  crystal.scale.set(0.86, 1.18, 0.86);
+  g.add(crystal);
+
+  const halo = new THREE.Mesh(
+    new THREE.TorusGeometry(0.32, 0.032, 10, 24),
+    new THREE.MeshStandardMaterial({
+      color: 0xfff094,
+      emissive: 0xffd24a,
+      emissiveIntensity: 0.65,
+      roughness: 0.2,
+    })
+  );
+  halo.rotation.x = Math.PI * 0.38;
+  g.add(halo);
+  return g;
+}

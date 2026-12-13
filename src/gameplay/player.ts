@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isTerracePlatform } from '../physics/physicsWorld';
 import {
   TILE_SIZE,
   GAME_H,
@@ -53,7 +54,16 @@ const LEFT_YAW = -Math.PI + 0.86; // -2.2816 rad, swings through -PI/2 front-fac
 const ONE_VEC = new THREE.Vector3(1, 1, 1);
 const APEX_POISE_VEC = new THREE.Vector3(1.045, 0.965, 1.045);
 const FALL_STRETCH_VEC = new THREE.Vector3(0.95, 1.065, 0.95);
-const MORPH_KEYS = ['EyeHappyArc', 'EyeSurprised', 'MouthSmile', 'MouthOoh', 'BodyCheekSquash'] as const;
+const MORPH_KEYS = [
+  'EyeHappyArc',
+  'EyeSurprised',
+  'EyeBlink',
+  'MouthSmile',
+  'MouthOoh',
+  'BodyCheekSquash',
+  'BrowDetermined',
+  'BrowRaised',
+] as const;
 
 const DEFAULT_PHYSICS = {
   walk_max_speed: 200,
@@ -276,9 +286,12 @@ export class MangoPlayer {
     this._morphTargets = {
       EyeHappyArc: 0,
       EyeSurprised: 0,
+      EyeBlink: 0,
       MouthSmile: 0,
       MouthOoh: 0,
       BodyCheekSquash: 0,
+      BrowDetermined: 0,
+      BrowRaised: 0,
     };
     this._morphCurrent = { ...this._morphTargets };
     this._landAnimTimer = 0;
@@ -421,6 +434,7 @@ export class MangoPlayer {
         y: py,
         w: tw * TILE_SIZE,
         h: th * TILE_SIZE,
+        isTerrace: isTerracePlatform(p),
       };
     });
 
@@ -563,10 +577,11 @@ export class MangoPlayer {
       this.vy = 0;
     }
 
-    // Play expressive Victory dance clip + happy beaming morph targets facing the camera!
+    // Play expressive Victory dance clip + happy beaming morph targets with gentle 3/4 camera bias!
     if (this.onGround) {
       this._playClip(this._findAction('victory') ? 'victory' : 'idle', 0.10);
-      this._currentYaw += (-Math.PI * 0.5 - this._currentYaw) * Math.min(1, dt * 8);
+      const victoryYaw = -Math.PI * 0.5 + Math.sin(this._animTime * 2.4) * 0.12;
+      this._currentYaw += (victoryYaw - this._currentYaw) * Math.min(1, dt * 8);
     } else {
       this._playClip('jump', 0.08);
     }
@@ -575,7 +590,10 @@ export class MangoPlayer {
     this._morphTargets.EyeHappyArc = 1.0;
     this._morphTargets.MouthSmile = 1.0;
     this._morphTargets.EyeSurprised = 0;
+    this._morphTargets.EyeBlink = 0;
     this._morphTargets.MouthOoh = 0;
+    this._morphTargets.BrowDetermined = 0;
+    this._morphTargets.BrowRaised = 0.80;
     this._morphTargets.BodyCheekSquash = 0.28 + 0.14 * Math.sin(this._animTime * 6.0);
     this._updateMorphTargets(dt);
     this._sync3DTransform(dt, entities);
@@ -1150,9 +1168,15 @@ export class MangoPlayer {
       desired = 'land';
       timeScale = 1.25;
     } else if (Math.abs(this.vx) > 10) {
-      desired = 'run';
-      const speedNorm = Math.min(1.5, Math.abs(this.vx) / this.physics.walk_max_speed);
-      timeScale = 0.58 + speedNorm * 0.68;
+      const absVx = Math.abs(this.vx);
+      const speedNorm = Math.min(1.5, absVx / this.physics.walk_max_speed);
+      if (absVx < 175 && !this.isRunning && this._findAction('walk')) {
+        desired = 'walk';
+        timeScale = 0.72 + speedNorm * 0.52;
+      } else {
+        desired = 'run';
+        timeScale = 0.58 + speedNorm * 0.68;
+      }
     } else if (this._fidgetPlaying && this._findAction('idlefidget')) {
       desired = 'idlefidget';
       timeScale = 1.0;
@@ -1161,24 +1185,41 @@ export class MangoPlayer {
       timeScale = 1.0;
     }
 
-    // Drive expressive facial shape keys cleanly (keep Basis 0.0 in Idle/Run/Jump for concept purity!)
+    // Drive expressive Wonder facial shape keys defensively (keep Basis 0.0 in Idle for concept purity!)
     const mt = this._morphTargets;
     mt.EyeHappyArc = 0;
     mt.EyeSurprised = 0;
+    mt.EyeBlink = 0;
     mt.MouthSmile = 0;
     mt.MouthOoh = 0;
     mt.BodyCheekSquash = 0;
+    mt.BrowDetermined = 0;
+    mt.BrowRaised = 0;
     if (desired === 'hurt') {
       mt.EyeSurprised = 0.95;
       mt.MouthOoh = 0.85;
+      mt.BrowRaised = 0.95;
     } else if (this.isGroundPounding) {
-      mt.EyeSurprised = 0.85;
-      mt.MouthOoh = 0.72;
-    } else if (!this.onGround && this.vy < -340) {
-      mt.EyeHappyArc = 0.50;
-      mt.MouthSmile = 0.75;
+      mt.EyeSurprised = 0.75;
+      mt.MouthOoh = 0.65;
+      mt.BrowDetermined = 0.95;
+    } else if (desired === 'skid') {
+      mt.BrowDetermined = 0.85;
+    } else if (!this.onGround && !this.onVine) {
+      if (this.vy < -320) {
+        mt.EyeHappyArc = 0.50;
+        mt.MouthSmile = 0.75;
+        mt.BrowRaised = 0.68;
+      } else if (Math.abs(this.vy) < 90) {
+        mt.MouthSmile = 0.35;
+        mt.BrowRaised = 0.74;
+      } else if (this.vy > 80) {
+        mt.BrowRaised = 0.85;
+      }
     } else if (this._landAnimTimer > 0) {
       mt.BodyCheekSquash = 0.62;
+    } else if (this.onGround && (Math.abs(this.vx) > 165 || (this.isRunning && Math.abs(this.vx) > 110))) {
+      mt.BrowDetermined = 0.78;
     }
 
     const fade = desired === 'jump' || desired === 'hurt' || desired === 'groundpound' ? 0.06 : 0.10;
@@ -1249,11 +1290,12 @@ export class MangoPlayer {
 
     // Smooth camera-friendly 3/4 yaw slerp (-0.86 right / -2.28 left through front-facing -PI/2!)
     // When climbing, face INTO the ladder/rope/vine (+PI/2 maps local +X face/arms into -Z rungs/rope!)
+    // During Idle, add subtle Wonder ±0.12 rad lens-turn bias toward camera (-PI/2)!
+    const isIdleCameraBias = this.onGround && !this.onVine && Math.abs(this.vx) < 8;
+    const idleBias = isIdleCameraBias ? (this.facingLeft ? 0.12 : -0.12) : 0;
     const targetYaw = this.onVine
       ? Math.PI * 0.5 + (this.facingLeft ? 0.18 : -0.18)
-      : this.facingLeft
-        ? LEFT_YAW
-        : RIGHT_YAW;
+      : (this.facingLeft ? LEFT_YAW : RIGHT_YAW) + idleBias;
     const yawLerp = Math.min(1, dt * 13);
     const dYaw = ((targetYaw - this._currentYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
     this._currentYaw += dYaw * yawLerp;
@@ -1993,6 +2035,7 @@ export class MangoPlayer {
     const pRight = cx + (PLAYER_FRAME_W * 0.5 - PLAYER_PHYS_PAD_X);
     for (let i = 0; i < this._platforms.length; i++) {
       const p = this._platforms[i];
+      if (p.isTerrace) continue;
       if (pRight > p.x && pLeft < p.x + p.w && feetY <= p.y + tol && p.y < FLOOR_Y - 8) {
         return true;
       }

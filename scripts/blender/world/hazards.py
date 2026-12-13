@@ -30,6 +30,7 @@ from .common import (
     ensure_uv_box,
     export_glb,
     g2b,
+    hex_to_linear,
     join_objects,
     lerp_rgb,
     link_mesh,
@@ -161,13 +162,12 @@ def build_bridge_post() -> Dict[str, object]:
 def build_float_platform() -> Dict[str, object]:
     """
     1.0 x 0.36 x 1.08, top flush at Y = 0:
-    Warm beveled 4-beam cedar timber outer frame (#AA6334) + 2x2 deeply recessed honey-sandstone clay pavers
-    (#E6C999) over a shadowed mortar bed + tapered beveled clay-masonry underside (#9E7C58), zero clearcoat!
+    Consolidated 3 -> 2 materials (`FloatTimberStone` + `FloatSandstoneTop`, matte, Draco level 6)!
+    COLOR_0 cleanly tints cedar rim (#AA6334), dark recessed mortar bed, and tapered masonry underside (#9E7C58)!
     """
     reset_scene()
-    mat_rim = make_material("FloatWoodRim", "#AA6334", roughness=0.70)
+    mat_frame = make_material("FloatTimberStone", "#E2C8B0", roughness=0.76)
     mat_sand = make_material("FloatSandstoneTop", "#E6C999", roughness=0.74)
-    mat_under = make_material("FloatStoneUnder", "#9E7C58", roughness=0.82)
 
     parts: List[bpy.types.Object] = []
 
@@ -179,7 +179,7 @@ def build_float_platform() -> Dict[str, object]:
     ]):
         bm_b = bmesh.new()
         bmesh.ops.create_cube(bm_b, size=1.0, matrix=Matrix.Translation(g2b(cx, gy_c, cz)) @ Matrix.Diagonal((sx, sz, sy, 1.0)))
-        o_b = link_mesh(f"FloatRim_{idx}", bm_b, material=mat_rim, smooth=True)
+        o_b = link_mesh(f"FloatRim_{idx}", bm_b, materials=[mat_frame, mat_sand], smooth=True)
         bev = o_b.modifiers.new("Bevel", "BEVEL")
         bev.width = 0.025
         bev.segments = 2
@@ -189,7 +189,7 @@ def build_float_platform() -> Dict[str, object]:
 
     bm_bed = bmesh.new()
     bmesh.ops.create_cube(bm_bed, size=1.0, matrix=Matrix.Translation(g2b(0.0, -0.085, 0.0)) @ Matrix.Diagonal((0.79, 0.87, 0.08, 1.0)))
-    o_bed = link_mesh("FloatMortarBed", bm_bed, material=mat_under, smooth=False)
+    o_bed = link_mesh("FloatMortarBed", bm_bed, materials=[mat_frame, mat_sand], smooth=False)
     parts.append(o_bed)
 
     for ix, px in enumerate((-0.198, 0.198)):
@@ -197,7 +197,9 @@ def build_float_platform() -> Dict[str, object]:
             bm_p = bmesh.new()
             m_p = Matrix.Translation(g2b(px, -0.062, pz)) @ Matrix.Diagonal((0.362, 0.402, 0.112, 1.0))
             bmesh.ops.create_cube(bm_p, size=1.0, matrix=m_p)
-            o_p = link_mesh(f"Paver_{ix}_{iz}", bm_p, material=mat_sand, smooth=True)
+            for f in bm_p.faces:
+                f.material_index = 1
+            o_p = link_mesh(f"Paver_{ix}_{iz}", bm_p, materials=[mat_frame, mat_sand], smooth=True)
             bev = o_p.modifiers.new("Bevel", "BEVEL")
             bev.width = 0.028
             bev.segments = 2
@@ -213,7 +215,7 @@ def build_float_platform() -> Dict[str, object]:
     for i in range(4):
         ni = (i + 1) % 4
         bm_u.faces.new((vb[i], vt[i], vt[ni], vb[ni]))
-    o_u = link_mesh("FloatUnder", bm_u, material=mat_under, smooth=True)
+    o_u = link_mesh("FloatUnder", bm_u, materials=[mat_frame, mat_sand], smooth=True)
     bev = o_u.modifiers.new("Bevel", "BEVEL")
     bev.width = 0.045
     bev.segments = 2
@@ -223,6 +225,10 @@ def build_float_platform() -> Dict[str, object]:
 
     obj = join_objects(parts, "FloatPlatform")
     ensure_uv_box(obj, scale=1.0)
+
+    c_rim_hi, c_rim_lo = hex_to_linear("#B46838")[:3], hex_to_linear("#64381C")[:3]
+    c_und_hi, c_und_lo = hex_to_linear("#A6825C")[:3], hex_to_linear("#56402C")[:3]
+    c_mortar = hex_to_linear("#3E2818")
 
     def float_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 1:
@@ -234,35 +240,40 @@ def build_float_platform() -> Dict[str, object]:
                 smoothstep(-0.012, -0.052, gy),
             )
             return lerp_rgb((1.0, 1.0, 0.96), (0.36, 0.27, 0.19), seam * 0.88)
-        if midx == 2:
-            if gy > -0.10:
-                return (0.28, 0.20, 0.14, 1.0)
-            top_sh = (1.0 - smoothstep(-0.11, -0.23, gy)) * 0.65
-            bot_sh = smoothstep(-0.27, -0.36, gy) * 0.42
-            return lerp_rgb((1.0, 0.98, 0.94), (0.42, 0.32, 0.24), min(1.0, top_sh + bot_sh))
-        return lerp_rgb((1.0, 0.98, 0.95), (0.50, 0.36, 0.24), smoothstep(0.0, -0.14, gy) * 0.52)
+        is_rim = (gy > -0.142) and (abs(gx) > 0.385 or abs(gz) > 0.425)
+        if is_rim:
+            return lerp_rgb(c_rim_hi, c_rim_lo, smoothstep(0.0, -0.14, gy) * 0.56)
+        if gy > -0.105:
+            return c_mortar
+        top_sh = (1.0 - smoothstep(-0.11, -0.23, gy)) * 0.65
+        bot_sh = smoothstep(-0.27, -0.36, gy) * 0.42
+        return lerp_rgb(c_und_hi, c_und_lo, min(1.0, top_sh + bot_sh))
 
     bake_vertex_ao(obj, float_ao)
     return export_glb("float_platform.glb", has_vertex_color=True)
 
 
 # ---------------------------------------------------------------------------
-# 2. Rigged Bouncepad (bouncepad.glb)
+# 2. Rigged Bouncepad (bouncepad.glb — Wonder Candy-Enamel Bevel Polish!)
 # ---------------------------------------------------------------------------
 
 def build_bouncepad() -> Dict[str, object]:
     """
     Base at Y = 0, height 0.50:
-    Metallic beveled `Base`, real 3D helical metallic `Spring`, plump glossy neutral-white vinyl `Cap`
-    + real Blender Armature (`BounceRig`) with baked `Idle` and `Bounce` spring-squash/rebound NLA clips!
+    Metallic beveled `Base` with spring collar flange, real 3D helical chrome `Spring`,
+    plump double-beveled candy-enamel neutral-white `Cap` (r=0.14, cc=0.82 so Three.js tints pop like Wonder!)
+    + real Blender Armature (`BounceRig`) with baked `Idle` and snappy Wonder overshoot `Bounce` clips!
     """
     reset_scene()
-    mat_base = make_material("BounceBaseSteel", "#647080", roughness=0.36, metallic=0.68)
-    mat_spring = make_material("BounceSpringCoil", "#DCE5F0", roughness=0.22, metallic=0.84)
-    mat_cap = make_material("BounceCapVinyl", "#FFFFFF", roughness=0.20, metallic=0.0, coat_weight=0.58, coat_roughness=0.08)
+    mat_base = make_material("BounceBaseSteel", "#566478", roughness=0.32, metallic=0.74)
+    mat_spring = make_material("BounceSpringCoil", "#E4EDF8", roughness=0.18, metallic=0.88)
+    mat_cap = make_material("BounceCapVinyl", "#FFFFFF", roughness=0.14, metallic=0.0, coat_weight=0.82, coat_roughness=0.05)
 
     bm_base = bmesh.new()
-    base_prof = [(0.245, 0.000), (0.268, 0.012), (0.272, 0.032), (0.258, 0.050), (0.215, 0.056), (0.205, 0.068), (0.155, 0.068), (0.145, 0.052)]
+    base_prof = [
+        (0.245, 0.000), (0.272, 0.012), (0.276, 0.032), (0.260, 0.052),
+        (0.218, 0.058), (0.208, 0.072), (0.186, 0.076), (0.155, 0.070), (0.145, 0.052),
+    ]
     add_lathe_profile(bm_base, base_prof, segs=24, mat_idx=0)
     obj_base = link_mesh("Base", bm_base, material=mat_base, smooth=True)
     ensure_uv_box(obj_base, scale=1.5)
@@ -288,10 +299,11 @@ def build_bouncepad() -> Dict[str, object]:
     obj_spring.location = g2b(0.0, spring_y0, 0.0)
     ensure_uv_box(obj_spring, scale=1.5)
 
+    # Plump candy-enamel cushion cap with crisp lower bumper skirt & glossy top dome bevel!
     bm_cap = bmesh.new()
     cap_prof = [
-        (0.185, 0.000), (0.240, 0.008), (0.292, 0.028), (0.308, 0.062),
-        (0.300, 0.098), (0.270, 0.124), (0.212, 0.135), (0.105, 0.140),
+        (0.185, 0.000), (0.246, 0.006), (0.298, 0.022), (0.312, 0.048),
+        (0.310, 0.076), (0.296, 0.104), (0.264, 0.126), (0.208, 0.136), (0.105, 0.140),
     ]
     add_lathe_profile(bm_cap, cap_prof, segs=28, mat_idx=0)
     obj_cap = link_mesh("Cap", bm_cap, material=mat_cap, smooth=True)
@@ -368,11 +380,11 @@ def build_bouncepad() -> Dict[str, object]:
     ])
     bake_rig_clip("Bounce", [
         ( 1, 1.00, (1.00, 1.00, 1.00)),
-        ( 4, 0.42, (1.18, 0.76, 1.18)),
-        ( 9, 1.30, (0.88, 1.16, 0.88)),
-        (14, 0.82, (1.08, 0.90, 1.08)),
-        (19, 1.10, (0.96, 1.06, 0.96)),
-        (23, 0.96, (1.02, 0.98, 1.02)),
+        ( 4, 0.36, (1.22, 0.72, 1.22)),  # deep Wonder spring squash!
+        ( 9, 1.38, (0.86, 1.20, 0.86)),  # joyful high-energy overshoot!
+        (14, 0.78, (1.10, 0.88, 1.10)),
+        (19, 1.12, (0.95, 1.08, 0.95)),
+        (24, 0.95, (1.03, 0.97, 1.03)),
         (28, 1.00, (1.00, 1.00, 1.00)),
     ])
 

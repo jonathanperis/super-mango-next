@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TILE_SIZE, platformTopY } from '../../level/coordinates';
+import { isTerracePlatform } from '../../physics/physicsWorld';
 import { ACTOR_Z, PILLAR_TOP_Z, FLOAT_Z } from '../player';
 import { to3D, rectsIntersect, posMod, cloneMaterialsUnique, findAction } from './platforms';
 
@@ -11,13 +12,13 @@ export const LAST_STAR_W = 24;
 export const LAST_STAR_H = 24;
 export const MAX_HEARTS = 3;
 
-function resolveCollectibleZ(ctx, cxPx: number, cyPx: number): number {
+export function resolveCollectibleZ(ctx, cxPx: number, cyPx: number): number {
   const level = ctx._levelCache;
   for (const fp of level?.float_platforms || []) {
     const x0 = Number(fp.x ?? 0);
     const x1 = x0 + Math.max(1, Number(fp.tile_count ?? 1)) * 16;
     const fy = Number(fp.y ?? 200);
-    if (cxPx >= x0 - 12 && cxPx <= x1 + 12 && cyPx <= fy + 8 && cyPx >= fy - 72) {
+    if (cxPx >= x0 - 12 && cxPx <= x1 + 12 && cyPx <= fy + 8 && cyPx >= fy - 88) {
       return FLOAT_Z;
     }
   }
@@ -26,7 +27,7 @@ function resolveCollectibleZ(ctx, cxPx: number, cyPx: number): number {
     const x1 = x0 + Math.max(1, Number(p.tile_width ?? 1)) * TILE_SIZE;
     const pyTop = platformTopY(Math.max(1, Number(p.tile_height ?? 2)));
     if (cxPx >= x0 - 16 && cxPx <= x1 + 16 && cyPx <= pyTop + 12) {
-      return PILLAR_TOP_Z;
+      return isTerracePlatform(p) ? ACTOR_Z : PILLAR_TOP_Z;
     }
   }
   for (const br of level?.bridges || []) {
@@ -85,6 +86,7 @@ export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
       x: cx,
       y: cy,
       active,
+      popTimer: 0,
       basePos,
       phase,
       node,
@@ -138,6 +140,7 @@ export function spawnHealthStars(ctx, level) {
         x: sx,
         y: sy,
         active: true,
+        popTimer: 0,
         colorHex,
         basePos,
         phase: sx * 0.03,
@@ -268,9 +271,24 @@ export function updateLastStarHalo(ctx, t) {
 }
 
 export function updateCollectiblesVisuals(ctx, dt = 0) {
+  const POP_DUR = 0.14;
   for (let i = 0; i < ctx._coins.length; i++) {
     const c = ctx._coins[i];
-    if (!c.active) continue;
+    if (!c.active) {
+      if (c.popTimer > 0 && dt > 0) {
+        c.popTimer = Math.max(0, c.popTimer - dt);
+        const p = 1 - c.popTimer / POP_DUR;
+        const sc = p < 0.35 ? 1 + (p / 0.35) * 0.48 : Math.max(0, 1.48 * (1 - (p - 0.35) / 0.65));
+        c.node.scale.setScalar(sc);
+        c.node.position.set(c.basePos.x, c.basePos.y + 0.34 * Math.sin(p * Math.PI), c.basePos.z);
+        c.node.rotation.y += dt * 18;
+        if (c.popTimer === 0) {
+          c.node.visible = false;
+          c.node.scale.setScalar(1);
+        }
+      }
+      continue;
+    }
     if (!c.hasSpinClip) {
       const bob = 0.045 * (0.5 + 0.5 * Math.sin(ctx._time * 3.1 + c.phase));
       c.node.position.set(c.basePos.x, c.basePos.y + bob, c.basePos.z);
@@ -288,7 +306,21 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
 
   for (let i = 0; i < ctx._healthStars.length; i++) {
     const st = ctx._healthStars[i];
-    if (!st.active) continue;
+    if (!st.active) {
+      if (st.popTimer > 0 && dt > 0) {
+        st.popTimer = Math.max(0, st.popTimer - dt);
+        const p = 1 - st.popTimer / POP_DUR;
+        const sc = p < 0.38 ? 1 + (p / 0.38) * 0.56 : Math.max(0, 1.56 * (1 - (p - 0.38) / 0.62));
+        st.node.scale.setScalar(sc);
+        st.node.position.set(st.basePos.x, st.basePos.y + 0.42 * Math.sin(p * Math.PI), st.basePos.z);
+        st.node.rotation.y += dt * 16;
+        if (st.popTimer === 0) {
+          st.node.visible = false;
+          st.node.scale.setScalar(1);
+        }
+      }
+      continue;
+    }
     if (!st.hasFloatClip) {
       st.node.position.set(
         st.basePos.x,
@@ -331,10 +363,12 @@ export function checkCollectibleCollisions(ctx, phit, playerHearts) {
     if (!c.active) continue;
     if (rectsIntersect(phit, { x: c.x, y: c.y, w: COIN_W, h: COIN_H })) {
       c.active = false;
-      c.node.visible = false;
+      c.popTimer = 0.14;
+      c.node.visible = true;
+      c.node.scale.setScalar(1.32);
       const pos = c.node.position;
-      ctx.particles?.emitSparkle(pos.x, pos.y, pos.z, 9, 0xffd645);
-      ctx.particles?.emitStarBurstGlints(pos.x, pos.y, pos.z, 4, 0xfff0a0, 0.72);
+      ctx.particles?.emitSparkle(pos.x, pos.y, pos.z, 10, 0xffd645);
+      ctx.particles?.emitStarBurstGlints(pos.x, pos.y, pos.z, 5, 0xfff0a0, 0.78);
       ctx.particles?.emitPopup(pos.x, pos.y + 0.12, pos.z, `+${ctx._coinScore}`, '#ffe252', 0.92);
       ctx.audio?.playCoin(ctx._coinStreak, ctx._audioPan(pos.x));
       ctx._coinStreak = Math.min(8, ctx._coinStreak + 1);
@@ -350,10 +384,13 @@ export function checkCollectibleCollisions(ctx, phit, playerHearts) {
       if (!st.active) continue;
       if (rectsIntersect(phit, { x: st.x, y: st.y, w: STAR_W, h: STAR_H })) {
         st.active = false;
-        st.node.visible = false;
+        st.popTimer = 0.14;
+        st.node.visible = true;
+        st.node.scale.setScalar(1.38);
         curHearts++;
         const pos = st.node.position;
         ctx.particles?.emitSparkle(pos.x, pos.y, pos.z, 14, st.colorHex);
+        ctx.particles?.emitStarBurstGlints(pos.x, pos.y, pos.z, 6, st.colorHex, 0.92);
         ctx.particles?.emitPopup(pos.x, pos.y + 0.16, pos.z, 'HEAL!', '#6eff9a', 1.08);
         ctx.audio?.playStar(ctx._audioPan(pos.x));
         ctx.callbacks.onHealthStarCollected?.(pos);
@@ -371,6 +408,7 @@ export function checkCollectibleCollisions(ctx, phit, playerHearts) {
       if (ls.haloGroup) ls.haloGroup.visible = false;
       const pos = ls.node.position;
       ctx.particles?.emitCelebrationBurst(pos.x, pos.y, pos.z);
+      ctx.particles?.emitStarBurstGlints(pos.x, pos.y, pos.z, 10, 0xfff29a, 1.25);
       ctx.audio?.playWin();
       ctx.callbacks.onLastStarCollected?.(pos);
     }

@@ -17,6 +17,7 @@ from .common import (
     bake_vertex_ao,
     export_glb,
     g2b,
+    hex_to_linear,
     lerp_rgb,
     link_mesh,
     make_material,
@@ -69,14 +70,15 @@ def _front_biased_z(n: int) -> List[float]:
 def build_grass_cap(variant: str) -> Dict[str, object]:
     """
     Plush sculpted meadow-emerald clay grass cushion (Y in [-0.295, +0.039], playable top flush ~+0.017):
-      * 3 plump rounded U-shaped hand-molded clay droplets per tile (C2-periodic across flush X=±0.5 joins).
-      * Pronounced convex rolled upper pillow shoulder catching warm sunlit highlights.
-      * Edge-clustered grid (nx=28, nz=12, ny=8 -> ~3,200 tris vs 9,968 prior, -68% tris!).
-      * Zero unnecessary clearcoat + Draco level 6 compression + clean COLOR_0 meadow-to-forest AO.
+      * Variants: `single`, `left`, `mid`, `right`, plus `mid_b` (asymmetric 2-wide/1-narrow organic drip!).
+      * 3 plump rounded U-shaped hand-molded clay droplets per tile (C2-periodic across flush X=±0.5 joins,
+        with `mid` and `mid_b` matching identically at X = ±0.5 so mixed ledges tile with ZERO step!).
+      * Edge-clustered grid (nx=28, nz=12, ny=8 -> ~2,624 tris, Draco level 6, zero clearcoat, COLOR_0 AO).
     """
     reset_scene()
     mat_grass = make_material("GrassCapClay", "#74C236", roughness=0.56, metallic=0.0, coat_weight=0.0)
 
+    is_mid_b = (variant == "mid_b")
     open_left = variant in ("single", "left")
     open_right = variant in ("single", "right")
 
@@ -103,8 +105,17 @@ def build_grass_cap(variant: str) -> Dict[str, object]:
                     best = max(best, depth * u_shape)
         return best
 
-    FRONT_LOBES = [(0.14, 0.175, 1.04), (0.48, 0.190, 0.84), (0.83, 0.180, 1.08)]
-    BACK_LOBES = [(0.18, 0.20, 0.90), (0.55, 0.19, 0.78), (0.86, 0.18, 0.94)]
+    # Note: mid_b keeps the exact same X=±0.5 boundary crossing value as mid while varying interior lobes!
+    FRONT_LOBES = (
+        [(0.14, 0.175, 1.04), (0.44, 0.235, 1.12), (0.83, 0.180, 0.88)]
+        if is_mid_b
+        else [(0.14, 0.175, 1.04), (0.48, 0.190, 0.84), (0.83, 0.180, 1.08)]
+    )
+    BACK_LOBES = (
+        [(0.18, 0.20, 0.90), (0.50, 0.22, 0.96), (0.86, 0.18, 0.94)]
+        if is_mid_b
+        else [(0.18, 0.20, 0.90), (0.55, 0.19, 0.78), (0.86, 0.18, 0.94)]
+    )
     SIDE_LOBES = [(0.12, 0.15, 0.92), (0.37, 0.16, 1.04), (0.63, 0.15, 0.82), (0.88, 0.15, 0.98)]
 
     def front_scallop_y(gx: float) -> float:
@@ -154,6 +165,7 @@ def build_grass_cap(variant: str) -> Dict[str, object]:
 
         clay_wave = (
             0.0055 * math.cos(2.0 * math.pi * (gx + 0.5)) * math.cos(2.0 * math.pi * gz / 1.56)
+            + (0.0038 * math.sin(math.pi * (gx + 0.5)) * math.cos(2.0 * math.pi * gz / 1.56) if is_mid_b else 0.0)
             + 0.0025 * math.cos(4.0 * math.pi * (gx + 0.5)) * math.sin(3.0 * math.pi * gz / 1.56)
         ) * (1.0 - edge_t * 0.65)
 
@@ -609,3 +621,195 @@ def build_dirt_slab_wide() -> Dict[str, object]:
         ripple_seed=3.3,
         edge_cluster_xy=0.42,
     )
+
+
+def build_dirt_stone_inlay() -> Dict[str, object]:
+    """
+    NEW P0 cliff break-up block (`dirt_stone_inlay.glb`, 1 material, matte, Draco level 6):
+    Exact 1.0 x 1.0 x 1.42 rounded terracotta clay block with 3 sculpted protruding rounded river
+    cobbles & a hand-carved warm strata crack (tinted warm-slate vs terracotta via COLOR_0!).
+    """
+    # Embedded rounded cobbles on +Z front face: (u_center, v_center, rx, ry, bulge)
+    COBBLES_Z = [
+        (0.28, 0.34, 0.175, 0.140, 0.044),
+        (0.70, 0.48, 0.195, 0.155, 0.048),
+        (0.42, 0.75, 0.150, 0.125, 0.038),
+    ]
+    COBBLES_SIDE = [
+        (0.52, 0.44, 0.185, 0.145, 0.036),
+    ]
+
+    def stone_mask_and_disp(u: float, v: float, tag: str) -> Tuple[float, float, float]:
+        """Return (disp, carve_ao, cobble_blend)."""
+        cobbles = COBBLES_Z if tag == "+Z" else (COBBLES_SIDE if tag in ("+X", "-X") else [])
+        best_c = 0.0
+        pocket = 0.0
+        bulge = 0.0
+        for cu, cv, rx, ry, h in cobbles:
+            d = math.hypot((u - cu) / rx, (v - cv) / ry)
+            if d < 1.0:
+                dome = math.sqrt(max(0.0, 1.0 - d * d))
+                bulge = max(bulge, h * (dome ** 0.72))
+                best_c = max(best_c, smoothstep(1.0, 0.76, d))
+            # Tucked clay socket ring around each stone!
+            ring = math.exp(-((d - 1.04) / 0.16) ** 2)
+            pocket = max(pocket, ring)
+
+        # Subtle diagonal hand-carved geological strata hairline crack
+        crack_dist = abs((v - 0.56) + 0.24 * (u - 0.50) + 0.045 * math.sin(u * 10.5))
+        crack = (1.0 - smoothstep(0.014, 0.046, crack_dist)) * (1.0 - best_c)
+        edge_taper = smoothstep(0.05, 0.15, u) * smoothstep(0.05, 0.15, 1.0 - u) * smoothstep(0.05, 0.15, v) * smoothstep(0.05, 0.15, 1.0 - v)
+
+        # Keep base clay slightly recessed (-0.022) so protruding cobbles stay cleanly within Z <= 0.71!
+        disp = (-0.018 + bulge - 0.022 * pocket - 0.018 * crack) * edge_taper
+        ao = min(1.0, (0.78 * pocket + 0.72 * crack) * edge_taper)
+        return disp, ao, best_c * edge_taper
+
+    def inlay_relief(u: float, v: float, tag: str) -> Tuple[float, float]:
+        d, ao, _ = stone_mask_and_disp(u, v, tag)
+        return d, ao
+
+    # Build standard lean clay block first, then re-bake COLOR_0 to tint cobbles warm river-slate!
+    reset_scene()
+    mat = make_material("DirtStoneInlay", "#EFE5D8", roughness=0.76, metallic=0.0, coat_weight=0.0)
+
+    hx, hy, hz = 0.50, 0.50, 0.71
+    bevel_r = 0.082
+    pillow = 0.012
+    sx_h, sy_h, sz_h = hx - pillow, hy - pillow, hz - pillow
+    inner_x, inner_y, inner_z = sx_h - bevel_r, sy_h - bevel_r, sz_h - bevel_r
+
+    nx, ny, nz = 22, 22, 10
+    us = _edge_clustered_1d(nx, edge_focus=0.22)
+    vs = _edge_clustered_1d(ny, edge_focus=0.22)
+    ws = _front_biased_z(nz)
+
+    bm = bmesh.new()
+    vmap: Dict[Tuple[int, int, int], bmesh.types.BMVert] = {}
+    ao_map: Dict[bmesh.types.BMVert, float] = {}
+    cobble_map: Dict[bmesh.types.BMVert, float] = {}
+
+    def eval_shell(su: float, sv: float, sw: float) -> Tuple[Vector, float, float]:
+        px, py, pz = su * sx_h, sv * sy_h, sw * sz_h
+        cx = max(-inner_x, min(inner_x, px))
+        cy = max(-inner_y, min(inner_y, py))
+        cz = max(-inner_z, min(inner_z, pz))
+        dx, dy, dz = px - cx, py - cy, pz - cz
+        d_len = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if d_len > 1e-7:
+            nx_s, ny_s, nz_s = dx / d_len, dy / d_len, dz / d_len
+            rx, ry, rz = cx + nx_s * bevel_r, cy + ny_s * bevel_r, cz + nz_s * bevel_r
+            ax_b = max(0.0, (abs(px) - inner_x) / bevel_r)
+            ay_b = max(0.0, (abs(py) - inner_y) / bevel_r)
+            az_b = max(0.0, (abs(pz) - inner_z) / bevel_r)
+            s_sorted = sorted([ax_b, ay_b, az_b])
+            edge_seam_t = min(1.0, s_sorted[1] * 1.15 + s_sorted[0] * 0.45)
+        else:
+            rx, ry, rz = px, py, pz
+            nx_s, ny_s, nz_s = 0.0, 1.0, 0.0
+            edge_seam_t = 0.0
+
+        tag = ""
+        u_f = v_f = 0.5
+        if sw >= 0.999:
+            tag, u_f, v_f = "+Z", 0.5 * (su + 1.0), 0.5 * (1.0 - sv)
+        elif sw <= -0.999:
+            tag, u_f, v_f = "-Z", 0.5 * (1.0 - su), 0.5 * (1.0 - sv)
+        elif su >= 0.999:
+            tag, u_f, v_f = "+X", 0.5 * (1.0 - sw), 0.5 * (1.0 - sv)
+        elif su <= -0.999:
+            tag, u_f, v_f = "-X", 0.5 * (sw + 1.0), 0.5 * (1.0 - sv)
+
+        carve_ao = 0.0
+        cobble_t = 0.0
+        if tag:
+            disp, carve_ao, cobble_t = stone_mask_and_disp(u_f, v_f, tag)
+            if tag == "+Z":
+                rz = min(hz, rz + pillow + disp)
+            elif tag == "-Z":
+                rz -= pillow * 0.6
+            elif tag == "+X":
+                rx = min(hx, rx + pillow + disp * 0.8)
+            elif tag == "-X":
+                rx = max(-hx, rx - pillow - disp * 0.8)
+
+        # Ensure exact outer dimensions cleanly clamped to [-hx..hx], [-1..0], [-hz..hz]
+        gy = max(-1.0, min(0.0, ry - 0.50))
+        gx = max(-hx, min(hx, rx))
+        gz = max(-hz, min(hz, rz))
+        seam_ao = max(0.0, edge_seam_t - 0.32) * 0.82
+        return g2b(gx, gy, gz), min(1.0, max(seam_ao, carve_ao)), cobble_t
+
+    def get_v(ix: int, iy: int, iz: int) -> bmesh.types.BMVert:
+        key = (ix, iy, iz)
+        v = vmap.get(key)
+        if v is None:
+            pos, ao, cob = eval_shell(us[ix], vs[iy], ws[iz])
+            v = bm.verts.new(pos)
+            vmap[key] = v
+            ao_map[v] = ao
+            cobble_map[v] = cob
+        return v
+
+    for ix in range(nx):
+        for iy in range(ny):
+            bm.faces.new((get_v(ix, iy, nz), get_v(ix + 1, iy, nz), get_v(ix + 1, iy + 1, nz), get_v(ix, iy + 1, nz))).smooth = True
+            bm.faces.new((get_v(ix, iy, 0), get_v(ix, iy + 1, 0), get_v(ix + 1, iy + 1, 0), get_v(ix + 1, iy, 0))).smooth = True
+    for iz in range(nz):
+        for iy in range(ny):
+            bm.faces.new((get_v(nx, iy, iz + 1), get_v(nx, iy, iz), get_v(nx, iy + 1, iz), get_v(nx, iy + 1, iz + 1))).smooth = True
+            bm.faces.new((get_v(0, iy, iz), get_v(0, iy, iz + 1), get_v(0, iy + 1, iz + 1), get_v(0, iy + 1, iz))).smooth = True
+    for ix in range(nx):
+        for iz in range(nz):
+            bm.faces.new((get_v(ix, ny, iz), get_v(ix, ny, iz + 1), get_v(ix + 1, ny, iz + 1), get_v(ix + 1, ny, iz))).smooth = True
+            bm.faces.new((get_v(ix, 0, iz), get_v(ix + 1, 0, iz), get_v(ix + 1, 0, iz + 1), get_v(ix, 0, iz + 1))).smooth = True
+
+    bm.normal_update()
+    # Snap outer AABB precisely to (-0.5..0.5, -1.0..0.0, -0.71..0.71)
+    xs = [b2g(v.co)[0] for v in bm.verts]
+    ys = [b2g(v.co)[1] for v in bm.verts]
+    zs = [b2g(v.co)[2] for v in bm.verts]
+    sx_n = 1.0 / max(max(xs) - min(xs), 1e-6)
+    sy_n = 1.0 / max(max(ys) - min(ys), 1e-6)
+    sz_n = 1.42 / max(max(zs) - min(zs), 1e-6)
+    cx_n = 0.5 * (min(xs) + max(xs))
+    cz_n = 0.5 * (min(zs) + max(zs))
+    ymax_n = max(ys)
+    for v in bm.verts:
+        gx, gy, gz = b2g(v.co)
+        v.co = g2b((gx - cx_n) * sx_n, (gy - ymax_n) * sy_n, (gz - cz_n) * sz_n)
+
+    uv_layer = bm.loops.layers.uv.verify()
+    col_layer = bm.loops.layers.float_color.verify()
+    bm.normal_update()
+    # Gamma-accurate linear RGB ratios against #EFE5D8 base so terracotta matches dirt_deep_block (#D0844E) cleanly!
+    clay_hi = hex_to_linear("#D8884E")[:3]
+    clay_lo = hex_to_linear("#5E341C")[:3]
+    stone_hi = hex_to_linear("#8C9CAA")[:3]
+    stone_lo = hex_to_linear("#4B5764")[:3]
+    for face in bm.faces:
+        gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if az >= ax and az >= ay:
+                u_gl = (gx + 0.5) if gnz >= 0 else (0.5 - gx)
+                v_gl = -gy
+            elif ax >= ay:
+                u_gl = (-gz + 0.71) / 1.42 if gnx >= 0 else (gz + 0.71) / 1.42
+                v_gl = -gy
+            else:
+                u_gl = gx + 0.5
+                v_gl = (gz + 0.71) / 1.42
+            loop[uv_layer].uv = (u_gl, 1.0 - v_gl)
+
+            ao = ao_map.get(loop.vert, 0.0)
+            cob = cobble_map.get(loop.vert, 0.0)
+            v_grad = smoothstep(-0.15, -0.95, gy) * 0.16
+            c_clay = lerp_rgb(clay_hi, clay_lo, min(1.0, ao + v_grad))
+            c_stone = lerp_rgb(stone_hi, stone_lo, min(1.0, ao * 0.65 + smoothstep(0.3, -0.6, gny) * 0.35))
+            loop[col_layer] = lerp_rgb(c_clay[:3], c_stone[:3], cob)
+
+    obj = link_mesh("DirtStoneInlay", bm, material=mat, smooth=True)
+    triangulate_for_tangents(obj)
+    return export_glb("dirt_stone_inlay.glb", export_tangents=True, has_vertex_color=True)

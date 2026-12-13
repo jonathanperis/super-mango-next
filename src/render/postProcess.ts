@@ -190,6 +190,9 @@ const DioramaBokehShader = {
     uCameraFar: { value: 90.0 },
     uFocusDist: { value: 13.4 },
     uDeadZone: { value: 2.2 },
+    uNearDeadZone: { value: 1.9 },
+    uNearMaxDist: { value: 6.2 },
+    uNearBlurScale: { value: 0.78 },
     uMaxBlurDist: { value: 24.0 },
     uMaxBlurPx: { value: 3.8 },
     uTapCount: { value: 8 },
@@ -216,6 +219,9 @@ const DioramaBokehShader = {
     uniform float uCameraFar;
     uniform float uFocusDist;
     uniform float uDeadZone;
+    uniform float uNearDeadZone;
+    uniform float uNearMaxDist;
+    uniform float uNearBlurScale;
     uniform float uMaxBlurDist;
     uniform float uMaxBlurPx;
     uniform int uTapCount;
@@ -234,16 +240,23 @@ const DioramaBokehShader = {
         (uCameraFar + uCameraNear - zNdc * (uCameraFar - uCameraNear));
     }
 
+    // Bilateral macro-lens CoC: tack-sharp playable focus zone [focus - 1.9 .. focus + 2.2],
+    // creamy bokeh for foreground framing props (Z > +1.8) AND far valley/alpine peaks!
     float computeCoC(float rawDepth, float zEye) {
       if (rawDepth >= 0.9999) {
         return 0.85;
       }
       float behind = zEye - uFocusDist;
-      if (behind <= uDeadZone) {
-        return 0.0;
+      if (behind > uDeadZone) {
+        float tFar = clamp((behind - uDeadZone) / max(0.001, uMaxBlurDist - uDeadZone), 0.0, 1.0);
+        return smoothstep(0.0, 1.0, tFar);
       }
-      float t = clamp((behind - uDeadZone) / max(0.001, uMaxBlurDist - uDeadZone), 0.0, 1.0);
-      return smoothstep(0.0, 1.0, t);
+      float front = uFocusDist - zEye;
+      if (front > uNearDeadZone) {
+        float tNear = clamp((front - uNearDeadZone) / max(0.001, uNearMaxDist - uNearDeadZone), 0.0, 1.0);
+        return smoothstep(0.0, 1.0, tNear) * uNearBlurScale;
+      }
+      return 0.0;
     }
 
     vec3 applyValleyAerialHaze(vec3 col, float rawDepth, float zEye, vec2 uv) {
@@ -318,6 +331,7 @@ const DioramaBokehShader = {
       disc[15] = vec2( 0.648063,  0.718007);
 
       vec2 blurRadiusUv = (centerCoc * uMaxBlurPx * uPixelRatio) / max(uResolution, vec2(1.0));
+      float centerIsNear = step(centerZ, uFocusDist - uNearDeadZone);
 
       vec3 accum = centerColor;
       float totalWeight = 1.0;
@@ -329,7 +343,8 @@ const DioramaBokehShader = {
         float tapZ = linearizeDepth(tapRaw);
         float tapCoc = computeCoC(tapRaw, tapZ);
 
-        float fgGuard = smoothstep(0.02, 0.22, tapCoc);
+        // Guard background bokeh from bleeding onto sharp playable plane; allow near-plane macro softness!
+        float fgGuard = mix(smoothstep(0.02, 0.22, tapCoc), 1.0, centerIsNear);
         if (fgGuard <= 0.001) continue;
 
         vec3 tapCol = texture2D(tDiffuse, tapUv).rgb;
@@ -358,10 +373,14 @@ const FusedOutputGradeShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     uExposure: { value: 1.04 },
-    uShadowTint: { value: new THREE.Vector3(0.955, 0.985, 1.045) },
-    uHighlightTint: { value: new THREE.Vector3(1.032, 1.008, 0.962) },
-    uSaturation: { value: 1.05 },
-    uVignetteStrength: { value: 0.14 },
+    uShadowTint: { value: new THREE.Vector3(0.96, 0.99, 1.065) },
+    uHighlightTint: { value: new THREE.Vector3(1.045, 1.015, 0.955) },
+    uShadowLift: { value: new THREE.Vector3(0.010, 0.015, 0.030) },
+    uSaturation: { value: 1.09 },
+    uVignetteStrength: { value: 0.12 },
+    uSparkleRush: { value: 0.0 },
+    uWonderMode: { value: 0.0 },
+    uTime: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -375,8 +394,12 @@ const FusedOutputGradeShader = {
     uniform float uExposure;
     uniform vec3 uShadowTint;
     uniform vec3 uHighlightTint;
+    uniform vec3 uShadowLift;
     uniform float uSaturation;
     uniform float uVignetteStrength;
+    uniform float uSparkleRush;
+    uniform float uWonderMode;
+    uniform float uTime;
     varying vec2 vUv;
 
     // Exact Three.js ACESFilmicToneMapping (Stephen Hill RRT + ODT fit)
@@ -386,7 +409,7 @@ const FusedOutputGradeShader = {
       return a / b;
     }
 
-    vec3 dioramaAcesFilmic(vec3 color) {
+    vec3 dioramaAcesFilmic(vec3 color, float exposureVal) {
       const mat3 ACESInputMat = mat3(
         vec3(0.59719, 0.07600, 0.02840),
         vec3(0.35458, 0.90834, 0.13383),
@@ -397,7 +420,7 @@ const FusedOutputGradeShader = {
         vec3(-0.53108,  1.10813, -0.07276),
         vec3(-0.07367, -0.00605,  1.07602)
       );
-      color *= uExposure / 0.6;
+      color *= exposureVal / 0.6;
       color = ACESInputMat * color;
       color = dioramaRrtOdtFit(color);
       color = ACESOutputMat * color;
@@ -412,23 +435,43 @@ const FusedOutputGradeShader = {
 
     void main() {
       vec4 texel = texture2D(tDiffuse, vUv);
-      vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(max(texel.rgb, vec3(0.0))));
+      float rush = clamp(uSparkleRush, 0.0, 1.6);
+      float wonder = clamp(uWonderMode, 0.0, 1.0);
+      vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(max(texel.rgb, vec3(0.0)), uExposure + rush * 0.085 + wonder * 0.04));
 
       // Gentle filmic S-curve micro-contrast
       vec3 sCurve = col * col * (3.0 - 2.0 * col);
-      col = mix(col, sCurve, 0.11);
+      col = mix(col, sCurve, 0.09);
 
-      // Mood-aware warm-highlight / cool-shadow split-tone
+      // Luminous Wonder pastel sky-lavender shadow lift + warm-gold highlight kiss
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col *= mix(uShadowTint, uHighlightTint, smoothstep(0.18, 0.82, luma));
+      float shadowMask = 1.0 - smoothstep(0.04, 0.44, luma);
+      vec3 wonderLift = mix(uShadowLift, vec3(0.024, 0.018, 0.052), wonder);
+      col += wonderLift * shadowMask;
+      vec3 wShadow = mix(uShadowTint, vec3(0.95, 0.94, 1.10), wonder * 0.65);
+      vec3 wHigh = mix(uHighlightTint, vec3(1.08, 1.02, 0.94), wonder * 0.55);
+      col *= mix(wShadow, wHigh, smoothstep(0.18, 0.82, luma));
 
-      // Subtle saturation polish
+      // Joyful iridescent Wonder Bloom shimmer wave + Sparkle Rush golden highlight kiss
+      if (wonder > 0.001) {
+        float waveA = 0.5 + 0.5 * sin(vUv.x * 8.0 + uTime * 2.2 + sin(vUv.y * 5.0 - uTime * 1.5));
+        float edgeGlow = smoothstep(0.32, 0.92, length((vUv - 0.5) * vec2(1.15, 1.05)));
+        vec3 irid = mix(vec3(0.38, 0.92, 1.0), vec3(1.0, 0.58, 0.88), waveA);
+        col += irid * (wonder * edgeGlow * 0.055);
+        col += vec3(1.0, 0.92, 0.72) * (wonder * smoothstep(0.55, 0.98, luma) * 0.045);
+      }
+      if (rush > 0.001) {
+        float hiMask = smoothstep(0.32, 0.94, luma);
+        col += vec3(1.0, 0.94, 0.74) * (rush * 0.055 * hiMask);
+      }
+
+      // Vivid Switch-OLED Wonder saturation polish
       float lumaAfter = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(lumaAfter), col, uSaturation);
+      col = mix(vec3(lumaAfter), col, uSaturation + rush * 0.11 + wonder * 0.12);
 
       // Delicate miniature macro-lens vignette
       vec2 centered = (vUv - 0.5) * vec2(1.12, 1.0);
-      float vig = 1.0 - smoothstep(0.46, 0.98, length(centered)) * uVignetteStrength;
+      float vig = 1.0 - smoothstep(0.48, 0.99, length(centered)) * uVignetteStrength;
       col *= vig;
 
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), texel.a);
@@ -528,6 +571,8 @@ class DioramaGTAOPass extends GTAOPass {
   }
 }
 
+const _wonderHazeCol = new THREE.Color('#C894FF');
+
 class DioramaBokehPass extends ShaderPass {
   private _camera: THREE.PerspectiveCamera;
   private _scenePass: DioramaScenePass;
@@ -554,8 +599,15 @@ class DioramaBokehPass extends ShaderPass {
     this.uniforms.uCameraFar.value = this._camera.far;
 
     const preset = this._scene?.userData?.lightingPreset;
+    const wonderW = typeof this._scene?.userData?.getWonderMode === 'function'
+      ? Number(this._scene.userData.getWonderMode()) || 0
+      : 0;
     if (preset?.hazeColor) {
       this.uniforms.uHazeColor.value.set(preset.hazeColor);
+      if (wonderW > 0.001) {
+        _wonderHazeCol.set('#C894FF');
+        this.uniforms.uHazeColor.value.lerp(_wonderHazeCol, wonderW);
+      }
     }
 
     super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
@@ -579,6 +631,15 @@ class FusedOutputGradePass extends ShaderPass {
     maskActive: boolean
   ): void {
     this.uniforms.uExposure.value = renderer.toneMappingExposure;
+    const rushVal = typeof this._scene?.userData?.getSparkleRush === 'function'
+      ? Number(this._scene.userData.getSparkleRush()) || 0
+      : 0;
+    const wonderVal = typeof this._scene?.userData?.getWonderMode === 'function'
+      ? Number(this._scene.userData.getWonderMode()) || 0
+      : 0;
+    this.uniforms.uSparkleRush.value = rushVal;
+    this.uniforms.uWonderMode.value = wonderVal;
+    this.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
     const grade = this._scene?.userData?.lightingPreset?.grade;
     if (grade) {
       this.uniforms.uShadowTint.value.set(...grade.shadowTint);
@@ -670,15 +731,17 @@ export function createDioramaComposer(
   bokehPass.uniforms.uMaxBlurPx.value = qCfg.maxBlurPx;
   composer.addPass(bokehPass);
 
-  // Pass 4: Delicate sunlit highlight bloom (half-res on High, off on Balanced)
+  // Pass 4: Selective warm sunlit highlight bloom (half-res on High, off on Balanced)
+  const BASE_BLOOM_STRENGTH = 0.24;
+  const BASE_BLOOM_THRESHOLD = 0.86;
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(
       Math.max(1, Math.floor(lastW * dpr * qCfg.bloomScale)),
       Math.max(1, Math.floor(lastH * dpr * qCfg.bloomScale))
     ),
-    0.20,
-    0.45,
-    0.90
+    BASE_BLOOM_STRENGTH,
+    0.48,
+    BASE_BLOOM_THRESHOLD
   );
   composer.addPass(bloomPass);
 
@@ -761,6 +824,14 @@ export function createDioramaComposer(
   }
 
   function render(): void {
+    const rushVal = typeof scene?.userData?.getSparkleRush === 'function'
+      ? Number(scene.userData.getSparkleRush()) || 0
+      : 0;
+    const wonderVal = typeof scene?.userData?.getWonderMode === 'function'
+      ? Number(scene.userData.getWonderMode()) || 0
+      : 0;
+    bloomPass.strength = BASE_BLOOM_STRENGTH + wonderVal * 0.14 + rushVal * 0.16;
+    bloomPass.threshold = BASE_BLOOM_THRESHOLD - wonderVal * 0.06;
     composer.render();
   }
 

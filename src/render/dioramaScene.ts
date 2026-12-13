@@ -82,6 +82,161 @@ export interface DioramaSceneOptions {
   onContextRestored?: ((event: Event) => void) | null;
 }
 
+export interface WonderShadingOptions {
+  wrap?: number;
+  shadowTint?: THREE.ColorRepresentation;
+  shadowTintStrength?: number;
+  rimColor?: THREE.ColorRepresentation;
+  coolRimColor?: THREE.ColorRepresentation;
+  rimStrength?: number;
+  rimPower?: number;
+  bottomBounceColor?: THREE.ColorRepresentation;
+  bottomBounceStrength?: number;
+}
+
+const _wonderSharedUniforms = {
+  uWonderSunDir: { value: new THREE.Vector3(-11, 13, 8.5).normalize() },
+  uWonderMoodShadowTint: { value: new THREE.Color('#58B8F2') },
+  uWonderMoodWarmRim: { value: new THREE.Color('#FFF3C4') },
+};
+
+/**
+ * Shared Super Mario Bros. Wonder stylized shading patch (`onBeforeCompile`):
+ * - Soft wrap-diffuse (`0.28–0.38`) + luminous pastel sky/turquoise shadow bounce
+ * - Crisp sunlit warm-gold / shadow-side pastel-sky Fresnel rim highlights
+ * - Subtle upward warm-turf / terracotta floor bounce on undersides
+ * - Safely chains with any existing `onBeforeCompile` (grass variation, foliage wind sway)
+ * - Compatible with `InstancedMesh`, `SkinnedMesh`, morph targets, `COLOR_0`, PBR maps & Metal/ANGLE GLSL
+ */
+export function applyWonderStylizedShading<T extends THREE.Material>(
+  mat: T | null | undefined,
+  opts: WonderShadingOptions = {}
+): T | null | undefined {
+  if (!mat) return mat;
+  const anyMat = mat as any;
+  if (!anyMat.isMeshStandardMaterial && !anyMat.isMeshPhysicalMaterial) return mat;
+  if (anyMat.userData?.__wonderShadingApplied) return mat;
+
+  const {
+    wrap = 0.33,
+    shadowTint = '#58B8F2',
+    shadowTintStrength = 0.17,
+    rimColor = '#FFF3C4',
+    coolRimColor = '#8AD8FF',
+    rimStrength = 0.24,
+    rimPower = 2.8,
+    bottomBounceColor = '#74CE52',
+    bottomBounceStrength = 0.055,
+  } = opts;
+
+  const prevCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+  const wonderKey = `wonder-style-v1-${wrap.toFixed(2)}-${shadowTintStrength.toFixed(2)}-${rimStrength.toFixed(2)}-${rimPower.toFixed(1)}`;
+
+  const shadowTintCol = new THREE.Color(shadowTint);
+  const warmRimCol = new THREE.Color(rimColor);
+  const coolRimCol = new THREE.Color(coolRimColor);
+  const bounceCol = new THREE.Color(bottomBounceColor);
+
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (typeof prevCompile === 'function') {
+      prevCompile.call(mat, shader, renderer);
+    }
+
+    shader.uniforms.uWonderSunDir = _wonderSharedUniforms.uWonderSunDir;
+    shader.uniforms.uWonderMoodShadowTint = _wonderSharedUniforms.uWonderMoodShadowTint;
+    shader.uniforms.uWonderMoodWarmRim = _wonderSharedUniforms.uWonderMoodWarmRim;
+    shader.uniforms.uWonderWrap = { value: wrap };
+    shader.uniforms.uWonderShadowTint = { value: shadowTintCol };
+    shader.uniforms.uWonderShadowStrength = { value: shadowTintStrength };
+    shader.uniforms.uWonderWarmRim = { value: warmRimCol };
+    shader.uniforms.uWonderCoolRim = { value: coolRimCol };
+    shader.uniforms.uWonderRimStrength = { value: rimStrength };
+    shader.uniforms.uWonderRimPower = { value: rimPower };
+    shader.uniforms.uWonderBounceColor = { value: bounceCol };
+    shader.uniforms.uWonderBounceStrength = { value: bottomBounceStrength };
+
+    if (!shader.vertexShader.includes('vWonderSunDirView')) {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          [
+            '#include <common>',
+            'uniform vec3 uWonderSunDir;',
+            'varying vec3 vWonderSunDirView;',
+            'varying vec3 vWonderUpView;',
+          ].join('\n')
+        )
+        .replace(
+          '#include <project_vertex>',
+          [
+            '#include <project_vertex>',
+            'vWonderSunDirView = normalize( ( viewMatrix * vec4( uWonderSunDir, 0.0 ) ).xyz );',
+            'vWonderUpView = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );',
+          ].join('\n')
+        );
+    }
+
+    if (!shader.fragmentShader.includes('vWonderSunDirView')) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          [
+            '#include <common>',
+            'uniform vec3 uWonderMoodShadowTint;',
+            'uniform vec3 uWonderMoodWarmRim;',
+            'uniform float uWonderWrap;',
+            'uniform vec3 uWonderShadowTint;',
+            'uniform float uWonderShadowStrength;',
+            'uniform vec3 uWonderWarmRim;',
+            'uniform vec3 uWonderCoolRim;',
+            'uniform float uWonderRimStrength;',
+            'uniform float uWonderRimPower;',
+            'uniform vec3 uWonderBounceColor;',
+            'uniform float uWonderBounceStrength;',
+            'varying vec3 vWonderSunDirView;',
+            'varying vec3 vWonderUpView;',
+          ].join('\n')
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          [
+            '{',
+            '  vec3 wN = normalize( normal );',
+            '  vec3 wV = normalize( vViewPosition );',
+            '  vec3 wL = normalize( vWonderSunDirView );',
+            '  vec3 wUp = normalize( vWonderUpView );',
+            '  float wNdotL = dot( wN, wL );',
+            '  float wWrap = clamp( ( wNdotL + uWonderWrap ) / ( 1.0 + uWonderWrap ), 0.0, 1.0 );',
+            '  float wTerminator = max( 0.0, wWrap - max( wNdotL, 0.0 ) );',
+            '  float wShade = smoothstep( 0.25, -0.65, wNdotL );',
+            '  vec3 wShadowCol = mix( uWonderShadowTint, uWonderMoodShadowTint, 0.45 );',
+            '  outgoingLight += diffuseColor.rgb * wShadowCol * ( wTerminator * 0.42 + wShade * uWonderShadowStrength );',
+            '  float wFresnel = pow( clamp( 1.0 - max( dot( wN, wV ), 0.0 ), 0.0, 1.0 ), uWonderRimPower );',
+            '  float wSunMask = smoothstep( -0.35, 0.55, wNdotL );',
+            '  vec3 wWarmCol = mix( uWonderWarmRim, uWonderMoodWarmRim, 0.40 );',
+            '  vec3 wRimCol = mix( uWonderCoolRim, wWarmCol, wSunMask );',
+            '  float wUpBias = smoothstep( -0.45, 0.35, dot( wN, wUp ) );',
+            '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * ( 0.42 + 0.58 * wUpBias );',
+            '  float wDownMask = smoothstep( 0.15, -0.85, dot( wN, wUp ) );',
+            '  outgoingLight += diffuseColor.rgb * uWonderBounceColor * wDownMask * uWonderBounceStrength;',
+            '}',
+            '#include <opaque_fragment>',
+          ].join('\n')
+        );
+    }
+  };
+
+  mat.customProgramCacheKey = () => {
+    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
+    return base ? `${base}|${wonderKey}` : wonderKey;
+  };
+  anyMat.userData = anyMat.userData || {};
+  anyMat.userData.__wonderShadingApplied = true;
+  mat.needsUpdate = true;
+  return mat;
+}
+
 export interface DioramaSceneHandle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -94,6 +249,10 @@ export interface DioramaSceneHandle {
   updateShadowFocus: (focusX: number, focusY?: number) => void;
   setLightingPreset: (presetName: LightingPreset | string) => LightingPresetConfig;
   getLightingPreset: () => LightingPreset;
+  setWonderMode: (active: boolean, intensity?: number) => void;
+  getWonderMode: () => number;
+  triggerSparkleRush: (intensity?: number) => void;
+  getSparkleRush: () => number;
   setQuality: (tier: QualityTier | string) => QualityTier;
   getQuality: () => QualityTier;
   isContextLost: () => boolean;
@@ -142,8 +301,8 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
     mistNear: '#C2EBFF',
     mistFar: '#B2E2FF',
     sunShaftColor: '#FFF4CE',
-    sunShaftOpacity: 0.065,
-    grade: { shadowTint: [0.955, 0.985, 1.045], highlightTint: [1.032, 1.008, 0.962], saturation: 1.05 },
+    sunShaftOpacity: 0.105,
+    grade: { shadowTint: [0.96, 0.99, 1.065], highlightTint: [1.045, 1.015, 0.955], saturation: 1.09 },
   },
   golden_hour: {
     id: 'golden_hour',
@@ -587,8 +746,187 @@ export function createDioramaScene(
   scene.add(warmRimLight);
   scene.add(warmRimLight.target);
 
-  // Publish active lighting metadata onto scene.userData for postProcess/worldBuilder harmony
+  // Publish active lighting metadata + Sparkle Rush hook onto scene.userData for postProcess/worldBuilder
+  const sparkleRushState = { peak: 0, startMs: -10000, durationMs: 380 };
+  const getSparkleRush = (): number => {
+    if (sparkleRushState.peak <= 0.001) return 0;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = now - sparkleRushState.startMs;
+    if (elapsed < 0 || elapsed >= sparkleRushState.durationMs) {
+      sparkleRushState.peak = 0;
+      return 0;
+    }
+    const t = elapsed / sparkleRushState.durationMs;
+    // Fast joyful attack (0..0.18), silky spring ease-out tail (0.18..1.0)
+    const env = t < 0.18 ? t / 0.18 : Math.pow(1 - (t - 0.18) / 0.82, 1.75);
+    return sparkleRushState.peak * Math.max(0, Math.min(1, env));
+  };
+
+  function triggerSparkleRush(intensity = 1.0): void {
+    const clamped = Number.isFinite(intensity) ? Math.max(0.15, Math.min(1.6, intensity)) : 1.0;
+    const cur = getSparkleRush();
+    sparkleRushState.peak = Math.max(cur, clamped);
+    sparkleRushState.startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
+
+  const syncWonderMoodUniforms = (p: LightingPresetConfig): void => {
+    _wonderSharedUniforms.uWonderSunDir.value.set(...p.sun.offset).normalize();
+    _wonderSharedUniforms.uWonderMoodShadowTint.value.set(p.hemi.sky);
+    _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color);
+  };
+  syncWonderMoodUniforms(initPreset);
+
+  // ---- Wonder Mode Smooth Visual Transformation (~0.8s spring transition) ----
+  const wonderState = {
+    active: false,
+    target: 0,
+    startVal: 0,
+    current: 0,
+    lastApplied: -1,
+    startMs: -10000,
+    durationMs: 800,
+  };
+  const wonderPalette = {
+    bg: new THREE.Color('#422082'),
+    zenith: new THREE.Color('#1B1666'),
+    mid: new THREE.Color('#7A2EA8'),
+    horizon: new THREE.Color('#FF78BE'),
+    valley: new THREE.Color('#FFD68A'),
+    sunGlow: new THREE.Color('#FFE878'),
+    sunLight: new THREE.Color('#FFE69A'),
+    hemiSky: new THREE.Color('#86EAFF'),
+    hemiGround: new THREE.Color('#C868B8'),
+    rim: new THREE.Color('#58F4FF'),
+    warmRim: new THREE.Color('#FFD854'),
+    haze: new THREE.Color('#C894FF'),
+    mistNear: new THREE.Color('#E8B8FF'),
+    mistFar: new THREE.Color('#CE9CFF'),
+    sunShaft: new THREE.Color('#FFE682'),
+    moodShadow: new THREE.Color('#70DCFF'),
+    moodWarmRim: new THREE.Color('#FFE066'),
+  };
+  const _wBaseColor = new THREE.Color();
+  const _wBaseColor2 = new THREE.Color();
+  let cachedSceneFxRefs: {
+    mistNear: THREE.ShaderMaterial[];
+    mistFar: THREE.ShaderMaterial[];
+    sunShafts: THREE.ShaderMaterial[];
+    valleyFloors: THREE.ShaderMaterial[];
+    childCount: number;
+  } | null = null;
+
+  const refreshSceneFxRefs = (): NonNullable<typeof cachedSceneFxRefs> => {
+    if (cachedSceneFxRefs && cachedSceneFxRefs.childCount === scene.children.length) {
+      return cachedSceneFxRefs;
+    }
+    const refs = {
+      mistNear: [] as THREE.ShaderMaterial[],
+      mistFar: [] as THREE.ShaderMaterial[],
+      sunShafts: [] as THREE.ShaderMaterial[],
+      valleyFloors: [] as THREE.ShaderMaterial[],
+      childCount: scene.children.length,
+    };
+    scene.traverse((obj: any) => {
+      if (obj.userData?.mistTier === 'near' && obj.material?.uniforms?.uColor) {
+        refs.mistNear.push(obj.material);
+      } else if (obj.userData?.mistTier === 'far' && obj.material?.uniforms?.uColor) {
+        refs.mistFar.push(obj.material);
+      } else if (obj.userData?.isSunShaft && obj.material?.uniforms?.uColor) {
+        refs.sunShafts.push(obj.material);
+      } else if (obj.userData?.isValleyFloor && obj.material?.uniforms?.uHazeColor) {
+        refs.valleyFloors.push(obj.material);
+      }
+    });
+    cachedSceneFxRefs = refs;
+    return refs;
+  };
+
+  const applyWonderBlend = (w: number): void => {
+    const p = LIGHTING_PRESETS[activePresetName];
+    const su = skyDome.material.uniforms;
+
+    if (scene.background instanceof THREE.Color) {
+      scene.background.set(p.bgHex).lerp(wonderPalette.bg, w);
+    }
+    su.uZenithColor.value.set(p.sky.zenith).lerp(wonderPalette.zenith, w);
+    su.uMidColor.value.set(p.sky.mid).lerp(wonderPalette.mid, w);
+    su.uHorizonColor.value.set(p.sky.horizon).lerp(wonderPalette.horizon, w);
+    su.uValleyColor.value.set(p.sky.valley).lerp(wonderPalette.valley, w);
+    su.uSunGlowColor.value.set(p.sky.sunGlow).lerp(wonderPalette.sunGlow, w);
+    su.uSunGlowStrength.value = p.sky.sunGlowStrength + (0.24 - p.sky.sunGlowStrength) * w;
+
+    sunLight.color.set(p.sun.color).lerp(wonderPalette.sunLight, w);
+    sunLight.intensity = p.sun.intensity + 0.35 * w;
+
+    hemiLight.color.set(p.hemi.sky).lerp(wonderPalette.hemiSky, w);
+    hemiLight.groundColor.set(p.hemi.ground).lerp(wonderPalette.hemiGround, w);
+    hemiLight.intensity = p.hemi.intensity + 0.16 * w;
+
+    rimLight.color.set(p.rim.color).lerp(wonderPalette.rim, w);
+    rimLight.intensity = p.rim.intensity + 0.85 * w;
+
+    warmRimLight.color.set(p.warmRim.color).lerp(wonderPalette.warmRim, w);
+    warmRimLight.intensity = p.warmRim.intensity + 0.75 * w;
+
+    _wonderSharedUniforms.uWonderMoodShadowTint.value.set(p.hemi.sky).lerp(wonderPalette.moodShadow, w);
+    _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color).lerp(wonderPalette.moodWarmRim, w);
+
+    const refs = refreshSceneFxRefs();
+    _wBaseColor.set(p.mistNear).lerp(wonderPalette.mistNear, w);
+    for (let i = 0; i < refs.mistNear.length; i++) refs.mistNear[i].uniforms.uColor.value.copy(_wBaseColor);
+    _wBaseColor.set(p.mistFar).lerp(wonderPalette.mistFar, w);
+    for (let i = 0; i < refs.mistFar.length; i++) refs.mistFar[i].uniforms.uColor.value.copy(_wBaseColor);
+    _wBaseColor.set(p.sunShaftColor).lerp(wonderPalette.sunShaft, w);
+    const shaftOp = p.sunShaftOpacity + 0.075 * w;
+    for (let i = 0; i < refs.sunShafts.length; i++) {
+      refs.sunShafts[i].uniforms.uColor.value.copy(_wBaseColor);
+      refs.sunShafts[i].uniforms.uOpacity.value = shaftOp;
+    }
+    _wBaseColor.set(p.hazeColor).lerp(wonderPalette.haze, w);
+    _wBaseColor2.set(p.sky.horizon).lerp(wonderPalette.horizon, w);
+    for (let i = 0; i < refs.valleyFloors.length; i++) {
+      refs.valleyFloors[i].uniforms.uHazeColor.value.copy(_wBaseColor);
+      if (refs.valleyFloors[i].uniforms.uSkyColor) {
+        refs.valleyFloors[i].uniforms.uSkyColor.value.copy(_wBaseColor2);
+      }
+    }
+  };
+
+  const getWonderMode = (forceApply = false): number => {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = now - wonderState.startMs;
+    let nextW = wonderState.target;
+    if (elapsed >= 0 && elapsed < wonderState.durationMs) {
+      const t = elapsed / wonderState.durationMs;
+      const smooth = t * t * (3 - 2 * t);
+      nextW = wonderState.startVal + (wonderState.target - wonderState.startVal) * smooth;
+    }
+    wonderState.current = nextW;
+    if (forceApply || Math.abs(nextW - wonderState.lastApplied) > 0.0005) {
+      wonderState.lastApplied = nextW;
+      applyWonderBlend(nextW);
+    }
+    return nextW;
+  };
+
+  function setWonderMode(active: boolean, intensity = 1.0): void {
+    const cur = getWonderMode();
+    const clampedIntensity = Number.isFinite(intensity) ? Math.max(0, Math.min(1.25, intensity)) : 1.0;
+    const nextTarget = active ? Math.max(0.15, Math.min(1.0, clampedIntensity)) : 0;
+    wonderState.active = Boolean(active && nextTarget > 0.001);
+    wonderState.startVal = cur;
+    wonderState.target = nextTarget;
+    wonderState.startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    scene.userData.isWonderModeActive = wonderState.active;
+    getWonderMode(true);
+  }
+
   scene.userData.lightingPreset = initPreset;
+  scene.userData.getSparkleRush = getSparkleRush;
+  scene.userData.triggerSparkleRush = triggerSparkleRush;
+  scene.userData.setWonderMode = setWonderMode;
+  scene.userData.getWonderMode = () => getWonderMode(false);
+  scene.userData.isWonderModeActive = false;
 
   const camera = new THREE.PerspectiveCamera(26, lastW / lastH, 0.2, 90);
   camera.position.set(4.5, 5.4, 13.0);
@@ -622,6 +960,7 @@ export function createDioramaScene(
     warmRimLight.target.updateMatrixWorld();
 
     skyDome.position.x = rawX;
+    getWonderMode(false);
   }
 
   function setLightingPreset(presetName: LightingPreset | string): LightingPresetConfig {
@@ -664,6 +1003,7 @@ export function createDioramaScene(
     warmRimLight.color.set(p.warmRim.color);
     warmRimLight.intensity = p.warmRim.intensity;
     warmRimOffset.set(...p.warmRim.offset);
+    syncWonderMoodUniforms(p);
 
     // Notify any attached valley mist / sun-shaft / valley-floor materials in scene
     scene.traverse((obj: any) => {
@@ -682,7 +1022,9 @@ export function createDioramaScene(
       }
     });
 
+    cachedSceneFxRefs = null;
     updateShadowFocus(lastFocusX, lastFocusY);
+    getWonderMode(true);
     return p;
   }
 
@@ -702,6 +1044,13 @@ export function createDioramaScene(
       }
     }
     sunLight.shadow.radius = prof.shadowRadius;
+    // Auto-disable foreground framing parallax ferns on 'balanced' quality for maximum GPU headroom
+    const showFg = key !== 'balanced' && lastW > 640;
+    scene.traverse((obj: any) => {
+      if (obj.userData?.isForegroundFraming) {
+        obj.visible = showFg;
+      }
+    });
     renderer.setPixelRatio(getEffectiveDpr());
     renderer.setSize(lastW, lastH, false);
     updateShadowFocus(lastFocusX, lastFocusY);
@@ -713,6 +1062,12 @@ export function createDioramaScene(
     lastH = Math.max(1, Math.floor(h || window.innerHeight || 720));
     camera.aspect = lastW / lastH;
     camera.updateProjectionMatrix();
+    const showFg = activeQuality !== 'balanced' && lastW > 640;
+    scene.traverse((obj: any) => {
+      if (obj.userData?.isForegroundFraming) {
+        obj.visible = showFg;
+      }
+    });
     renderer.setPixelRatio(getEffectiveDpr());
     renderer.setSize(lastW, lastH, false);
   }
@@ -769,6 +1124,10 @@ export function createDioramaScene(
     updateShadowFocus,
     setLightingPreset,
     getLightingPreset: () => activePresetName,
+    setWonderMode,
+    getWonderMode: () => getWonderMode(false),
+    triggerSparkleRush,
+    getSparkleRush,
     setQuality,
     getQuality: () => activeQuality,
     isContextLost: () => contextLost,

@@ -19,8 +19,8 @@ const _zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
 const _tmpColor = new THREE.Color();
 
 /**
- * Generates a soft multi-lobe translucent warm-cream clay puff canvas texture
- * (feathered radial alpha falloff, zero harsh pearl edges!).
+ * Generates a Super Mario Bros. Wonder crisp-edged puffy toon cloud texture
+ * (warm sunlit cream highlight, soft cel-shaded lower crescent, crisp warm rim outline).
  */
 function createSoftPuffTexture() {
   const size = 128;
@@ -31,23 +31,44 @@ function createSoftPuffTexture() {
   ctx.clearRect(0, 0, size, size);
 
   const lobes = [
-    { x: 64, y: 62, r: 44, a: 0.92 },
-    { x: 46, y: 66, r: 32, a: 0.72 },
-    { x: 82, y: 66, r: 32, a: 0.72 },
-    { x: 56, y: 48, r: 30, a: 0.78 },
-    { x: 74, y: 50, r: 28, a: 0.72 },
+    { x: 64, y: 62, r: 36 },
+    { x: 42, y: 68, r: 24 },
+    { x: 86, y: 68, r: 24 },
+    { x: 52, y: 46, r: 23 },
+    { x: 76, y: 48, r: 22 },
   ];
+
+  // 1. Crisp warm cream-caramel outer silhouette rim
+  ctx.fillStyle = 'rgba(222, 198, 168, 0.96)';
   for (const l of lobes) {
-    const grad = ctx.createRadialGradient(l.x - l.r * 0.16, l.y - l.r * 0.18, 2, l.x, l.y, l.r);
-    grad.addColorStop(0.0, `rgba(255, 250, 238, ${l.a})`);
-    grad.addColorStop(0.45, `rgba(246, 234, 210, ${l.a * 0.76})`);
-    grad.addColorStop(0.78, `rgba(229, 206, 174, ${l.a * 0.28})`);
-    grad.addColorStop(1.0, 'rgba(220, 194, 160, 0.0)');
-    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(l.x, l.y, l.r + 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 2. Soft cel-shaded warm-peach lower crescent body
+  ctx.fillStyle = 'rgba(247, 232, 208, 0.98)';
+  for (const l of lobes) {
     ctx.beginPath();
     ctx.arc(l.x, l.y, l.r, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  // 3. Sunlit bright ivory-cream upper puff crown (clean toon highlight!)
+  ctx.fillStyle = 'rgba(255, 253, 246, 1.0)';
+  for (const l of lobes) {
+    ctx.beginPath();
+    ctx.arc(l.x - l.r * 0.12, l.y - l.r * 0.16, l.r * 0.84, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 4. Delicate feathered rim kiss so scaling stays smooth at every distance
+  const rimGrad = ctx.createRadialGradient(60, 56, 26, 64, 62, 58);
+  rimGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  rimGrad.addColorStop(0.84, 'rgba(255, 252, 242, 0.08)');
+  rimGrad.addColorStop(1.0, 'rgba(255, 252, 242, 0.0)');
+  ctx.fillStyle = rimGrad;
+  ctx.fillRect(0, 0, size, size);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -438,6 +459,7 @@ export class ParticleSystem {
         r: 1,
         g: 0.96,
         b: 0.88,
+        isMist: false,
       };
     }
     return pool;
@@ -454,6 +476,8 @@ export class ParticleSystem {
         vx: 0,
         vy: 0,
         vz: 0,
+        ax: 0,
+        ay: 0,
         rot: 0,
         spin: 0,
         drag: 1.6,
@@ -712,6 +736,40 @@ export class ParticleSystem {
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
+      p.isMist = false;
+    }
+  }
+
+  /**
+   * Soft billowing aqua-white mist cloud drifting gently off waterfall spillover lips
+   * (reuses existing preallocated `InstancedClayDust` pool -> 0 extra draw calls!).
+   */
+  emitWaterfallMist(x3, y3, z3, width = 1.0, count = 2) {
+    const n = Math.max(1, count | 0);
+    const halfW = Math.max(0.12, width * 0.42);
+    for (let i = 0; i < n; i++) {
+      const idx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
+      const p = this._dustPool[idx];
+      p.active = true;
+      p.age = 0;
+      p.life = this._randRange(0.75, 1.20);
+      p.size = this._randRange(0.34, 0.56);
+      p.maxOpacity = this._randRange(0.24, 0.36);
+      p.rot = this._randRange(0, Math.PI * 2);
+      p.spin = this._randRange(-0.9, 0.9);
+      p.drag = 1.4;
+      p.buoyancy = 0.22;
+      p.x = x3 + this._randRange(-halfW, halfW);
+      p.y = y3 + this._randRange(-0.08, 0.08);
+      p.z = z3 + this._randRange(0.55, 0.88);
+      p.vx = this._randRange(-0.18, 0.18);
+      p.vy = this._randRange(0.14, 0.34);
+      p.vz = this._randRange(0.06, 0.20);
+      _tmpColor.setHex(i % 2 === 0 ? 0xeefcff : 0xcaf4ff);
+      p.r = _tmpColor.r;
+      p.g = _tmpColor.g;
+      p.b = _tmpColor.b;
+      p.isMist = true;
     }
   }
 
@@ -741,6 +799,7 @@ export class ParticleSystem {
     p.r = _tmpColor.r;
     p.g = _tmpColor.g;
     p.b = _tmpColor.b;
+    p.isMist = false;
   }
 
   /**
@@ -770,6 +829,7 @@ export class ParticleSystem {
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
+      p.isMist = false;
     }
   }
 
@@ -811,6 +871,58 @@ export class ParticleSystem {
   }
 
   /**
+   * Alias for `emitSparkle` so callers using plural naming work seamlessly.
+   */
+  emitSparkles(x3, y3, z3, count = 10, color = 0xffd23f) {
+    this.emitSparkle(x3, y3, z3, count, color);
+  }
+
+  /**
+   * Alias for `emitStarBurstGlints` so callers using concise naming work seamlessly.
+   */
+  emitStarGlints(x3, y3, z3, count = 6, color = 0xfff0a0, speedScale = 1.0) {
+    this.emitStarBurstGlints(x3, y3, z3, count, color, speedScale);
+  }
+
+  /**
+   * Curved glittering pickup arc trail zipping upward/toward Mango on coin & star collection!
+   * Reuses preallocated `InstancedStarGlints` + `InstancedSparkles` pools (0 extra draw calls).
+   */
+  emitPickupArc(x3, y3, z3, targetX = x3 + 0.65, targetY = y3 + 1.15, color = 0xffe45e) {
+    const dx = targetX - x3;
+    const dy = targetY - y3;
+    const count = 6;
+    for (let i = 0; i < count; i++) {
+      const idx = this._acquire(this._glintPool, '_glintCursor', GLINT_POOL_SIZE);
+      const p = this._glintPool[idx];
+      const frac = i / (count - 1);
+      const spread = (frac - 0.5) * 0.9;
+      p.active = true;
+      p.age = 0;
+      p.life = 0.34 + frac * 0.22;
+      p.size = 0.28 - frac * 0.08;
+      p.maxOpacity = 0.98;
+      p.drag = 0.7;
+      p.rot = frac * 1.4;
+      p.spin = (i % 2 === 0 ? 1 : -1) * 3.8;
+      p.x = x3 + spread * 0.14;
+      p.y = y3 + frac * 0.08;
+      p.z = z3 + 0.14;
+      // Launch sideways in a playful curve then bend smoothly toward targetX/targetY
+      p.vx = dx * (1.2 + frac * 0.65) + spread * 1.15;
+      p.vy = dy * (1.1 + frac * 0.55) + 0.75;
+      p.vz = 0.15;
+      p.ax = -spread * 2.8 + dx * 0.9;
+      p.ay = 1.35;
+      _tmpColor.set(i % 2 === 0 ? color : 0xffffff);
+      p.r = _tmpColor.r;
+      p.g = _tmpColor.g;
+      p.b = _tmpColor.b;
+    }
+    this.emitSparkle(x3, y3, z3, 6, color);
+  }
+
+  /**
    * Crisp 4-point additive diamond star-glint sprite popping off coins, Last Star & jumps.
    */
   emitGlint(x3, y3, z3, color = 0xfff5b0, size = null) {
@@ -822,6 +934,8 @@ export class ParticleSystem {
     p.size = size != null ? size : this._randRange(0.18, 0.28);
     p.maxOpacity = 0.92;
     p.drag = 1.8;
+    p.ax = 0;
+    p.ay = 0;
     p.rot = this._randRange(-0.22, 0.22);
     p.spin = this._randRange(-1.4, 1.4);
     p.x = x3 + this._randRange(-0.14, 0.14);
@@ -852,6 +966,8 @@ export class ParticleSystem {
       p.size = this._randRange(0.24, 0.40) * (0.85 + 0.2 * speedScale);
       p.maxOpacity = 0.98;
       p.drag = 2.6;
+      p.ax = 0;
+      p.ay = 0;
       p.rot = this._randRange(0, Math.PI * 0.5);
       p.spin = this._randRange(-2.4, 2.4);
       p.x = x3 + Math.cos(ang) * 0.08;
@@ -865,6 +981,47 @@ export class ParticleSystem {
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
     }
+  }
+
+  /**
+   * Iridescent Wonder Flower / Pop-Up Bud / Wonder Seed petal & star-glint burst!
+   * Reuses existing preallocated `InstancedSparkles` + `InstancedStarGlints` pools (0 extra draw calls).
+   */
+  emitWonderPetalBurst(x3, y3, z3, count = 18) {
+    const n = Math.max(6, Math.min(32, count | 0));
+    const glintCount = Math.max(5, Math.min(12, Math.round(n * 0.45)));
+    this.emitStarBurstGlints(x3, y3 + 0.12, z3, glintCount, 0x86f6ff, 1.18);
+    this.emitShockwave(x3, y3 - 0.05, z3, 0xff7ae0, 0.92, 0.25);
+
+    const wonderPalette = [0x5cf2ff, 0xff78d4, 0xffe458, 0xb886ff, 0x72f6a8, 0xffffff];
+    for (let i = 0; i < n; i++) {
+      const idx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
+      const p = this._sparklePool[idx];
+      const ang = (i / n) * Math.PI * 2 + this._randRange(-0.15, 0.15);
+      const speed = this._randRange(1.25, 2.85);
+      p.active = true;
+      p.age = 0;
+      p.life = this._randRange(0.62, 1.05);
+      p.size = this._randRange(0.054, 0.088);
+      p.gravity = 1.45;
+      p.drag = 1.65;
+      p.x = x3 + Math.cos(ang) * 0.06;
+      p.y = y3 + 0.08;
+      p.z = z3 + 0.10;
+      p.vx = Math.cos(ang) * speed;
+      p.vy = Math.sin(ang) * speed * 0.72 + 1.05;
+      p.vz = this._randRange(-0.42, 0.56);
+      p.rotX = this._randRange(0, 3);
+      p.rotY = this._randRange(0, 3);
+      p.rx = this._randRange(6.5, 13.0);
+      p.ry = this._randRange(7.5, 14.0);
+      p.curlFreq = this._randRange(5.8, 9.8);
+      p.curlAmp = this._randRange(0.36, 0.72);
+      p.phase = this._randRange(0, Math.PI * 2);
+      p.isConfetti = true;
+      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(wonderPalette[i % wonderPalette.length]));
+    }
+    if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
   }
 
   /**
@@ -942,13 +1099,44 @@ export class ParticleSystem {
   }
 
   /**
-   * Crisp Mario-style comic star-pop & clay ring on enemy stomp!
+   * Crisp Super Mario Bros. Wonder comic multi-hue star-burst & toon puff ring on enemy stomp!
    */
   emitStompPop(x3, y3, z3, combo = 1) {
     const col = combo >= 3 ? 0xff7ae0 : combo === 2 ? 0x5beeff : 0xffe86b;
-    this.emitDust(x3, y3, z3, 6, 0.92);
-    this.emitStarBurstGlints(x3, y3 + 0.15, z3, 6 + Math.min(4, combo), col, 1.0 + combo * 0.08);
-    this.emitShockwave(x3, y3 - 0.14, z3, col, 0.68);
+    this.emitDust(x3, y3, z3, 7, 1.02);
+    this.emitStarBurstGlints(x3, y3 + 0.16, z3, 7 + Math.min(4, combo), col, 1.08 + combo * 0.08);
+    this.emitShockwave(x3, y3 - 0.14, z3, col, 0.76);
+
+    // Comic multi-hue sparkle pop gems (gold, coral-pink, aqua, mint)
+    const stompPalette = [0xffe44d, 0xff6b8b, 0x56e8ff, 0x6ef08c];
+    for (let i = 0; i < 8; i++) {
+      const idx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
+      const p = this._sparklePool[idx];
+      const ang = (i / 8) * Math.PI * 2 + this._randRange(-0.16, 0.16);
+      const speed = this._randRange(1.45, 2.45);
+      p.active = true;
+      p.age = 0;
+      p.life = this._randRange(0.34, 0.52);
+      p.size = this._randRange(0.056, 0.088);
+      p.gravity = 2.4;
+      p.drag = 1.2;
+      p.x = x3;
+      p.y = y3 + 0.12;
+      p.z = z3 + 0.08;
+      p.vx = Math.cos(ang) * speed;
+      p.vy = Math.sin(ang) * speed * 0.65 + 0.95;
+      p.vz = this._randRange(-0.25, 0.35);
+      p.rotX = this._randRange(0, 3);
+      p.rotY = this._randRange(0, 3);
+      p.rx = this._randRange(6, 12);
+      p.ry = this._randRange(6, 12);
+      p.curlFreq = 0;
+      p.curlAmp = 0;
+      p.phase = 0;
+      p.isConfetti = false;
+      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(stompPalette[i % stompPalette.length]));
+    }
+    if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
   }
 
   /**
@@ -1067,6 +1255,8 @@ export class ParticleSystem {
     p.size = this._randRange(0.18, 0.27);
     p.maxOpacity = 0.86;
     p.drag = 2.2;
+    p.ax = 0;
+    p.ay = 0;
     p.rot = this._randRange(-0.35, 0.35);
     p.spin = this._randRange(-2.5, 2.5);
     p.x = x3 + this._randRange(-0.08, 0.08);
@@ -1251,9 +1441,15 @@ export class ParticleSystem {
       p.rot += p.spin * dt;
 
       const t = p.age / p.life;
-      const expand = 0.62 + 0.70 * Math.sqrt(t);
-      const fadeIn = t < 0.12 ? t / 0.12 : 1.0;
-      const fadeOut = (1 - t) * (1 - t);
+      // Snappy Wonder toon puff pop-in overshoot (0.44 -> 1.16) + breezy shrink-out;
+      // gentle continuous billow for waterfall mist puffs!
+      const expand = p.isMist
+        ? 0.68 + 0.78 * Math.sqrt(t)
+        : t < 0.16
+          ? 0.44 + 0.72 * (t / 0.16)
+          : 1.16 - 0.56 * ((t - 0.16) / 0.84);
+      const fadeIn = p.isMist ? (t < 0.24 ? t / 0.24 : 1.0) : t < 0.08 ? t / 0.08 : 1.0;
+      const fadeOut = p.isMist ? (1 - t) * (1 - t) : t > 0.58 ? 1 - (t - 0.58) / 0.42 : 1.0;
       dPos[o] = p.x;
       dPos[o + 1] = p.y;
       dPos[o + 2] = p.z;
@@ -1261,7 +1457,7 @@ export class ParticleSystem {
       dCol[o] = p.r;
       dCol[o + 1] = p.g;
       dCol[o + 2] = p.b;
-      dCol[o + 3] = p.maxOpacity * fadeIn * fadeOut;
+      dCol[o + 3] = p.maxOpacity * fadeIn * Math.max(0, fadeOut);
       dRot[i] = p.rot;
     }
     this._dustGeo.posScaleAttr.needsUpdate = true;
@@ -1288,8 +1484,8 @@ export class ParticleSystem {
         continue;
       }
       const damp = Math.max(0, 1 - p.drag * dt);
-      p.vx *= damp;
-      p.vy *= damp;
+      p.vx = (p.vx + (p.ax || 0) * dt) * damp;
+      p.vy = (p.vy + (p.ay || 0) * dt) * damp;
       p.vz *= damp;
       p.x += p.vx * dt;
       p.y += p.vy * dt;

@@ -645,7 +645,7 @@ try {
   assertCheck(failures, settingsMoodCheck?.preset === 'golden_hour', `Lighting preset switch failed: ${JSON.stringify(settingsMoodCheck)}`);
   assertCheck(failures, !settingsMoodCheck?.options?.includes('volcanic'), 'Unexpected volcanic option still present in lighting preset dropdown');
   assertCheck(failures, resumedCheck?.paused === false, 'Drawer did not resume game');
-  assertCheck(failures, perf720.perFrameDraw.totalCalls < 320, `Draw calls too high: ${perf720.perFrameDraw.totalCalls} (budget < 320)`);
+  assertCheck(failures, perf720.perFrameDraw.totalCalls < 300, `Draw calls too high: ${perf720.perFrameDraw.totalCalls} (budget < 300)`);
   assertCheck(failures, perf720.perFrameDraw.totalTris < 1600000, `Triangles too high: ${perf720.perFrameDraw.totalTris} (budget < 1.6M)`);
   assertCheck(failures, perf720.fpsMedian >= 55, `1280x720 FPS below target: ${perf720.fpsMedian} (budget >= 55 FPS)`);
   assertCheck(failures, firstInputPerf.maxDeltaMs < 200, `First-keypress frame hitch detected: maxDeltaMs=${firstInputPerf.maxDeltaMs}ms (budget < 200ms)`);
@@ -755,6 +755,7 @@ try {
       { query: 'bridge',         file: 'three_sandbox_bridge.png' },
       { query: 'mood_golden',    file: 'three_mood_golden.png' },
       { query: 'photo_angle',    file: 'three_photo_angle.png' },
+      { query: 'wonder',         file: 'three_wonder_mode.png' },
       { query: 'anim_frame&f=0', file: 'scratch/mega_anim_f0.png' },
       { query: 'anim_frame&f=1', file: 'scratch/mega_anim_f1.png' },
       { query: 'anim_frame&f=2', file: 'scratch/mega_anim_f2.png' },

@@ -34,6 +34,15 @@ import {
   checkCollectibleCollisions,
 } from './collectibles';
 import {
+  spawnWonderCoins,
+  spawnWonderBuds,
+  spawnWonderFlower,
+  spawnWonderSeed,
+  updateWonderEntities,
+  checkWonderCollisions,
+  resetWonderInPlace,
+} from './wonder';
+import {
   spawnSpiders,
   updateSpiders,
   spawnJumpingSpiders,
@@ -69,6 +78,17 @@ import {
   stageBridgeActionShot,
 } from './staging';
 
+const NO_SHADOW_ASSETS = new Set([
+  'coin',
+  'star',
+  'last_star',
+  'wonder_coin',
+  'wonder_flower',
+  'wonder_seed',
+  'fish',
+  'faster_fish',
+]);
+
 /**
  * Modular dynamic 3D entity runtime for Super Mango Next campaigns & sandbox stages:
  * bridges, float platforms, bouncepads, interactive checkpoints, coins, stars,
@@ -102,6 +122,12 @@ export class SandboxEntities {
   _coins: any[];
   _healthStars: any[];
   _lastStar: any;
+  _wonderCoins: any[];
+  _wonderBuds: any[];
+  _wonderFlower: any;
+  _wonderSeed: any;
+  _wonderActive: boolean;
+  _wonderSeedCollected: boolean;
   _spiders: any[];
   _jumpingSpiders: any[];
   _birds: any[];
@@ -139,7 +165,10 @@ export class SandboxEntities {
     this._assets = {};
     this._loadedClips = {};
     this._ropeTex = createBraidedRopeTexture();
-    this._glintTex = createStarGlintTexture();
+    this._glintTex =
+      typeof document !== 'undefined'
+        ? createStarGlintTexture()
+        : (new THREE.DataTexture(new Uint8Array([255, 250, 214, 255]), 1, 1) as unknown as THREE.CanvasTexture);
     this._floatTopMaps = {};
 
     this._shadowTex = createContactShadowTexture();
@@ -168,6 +197,12 @@ export class SandboxEntities {
     this._coins = [];
     this._healthStars = [];
     this._lastStar = null;
+    this._wonderCoins = [];
+    this._wonderBuds = [];
+    this._wonderFlower = null;
+    this._wonderSeed = null;
+    this._wonderActive = false;
+    this._wonderSeedCollected = false;
 
     this._spiders = [];
     this._jumpingSpiders = [];
@@ -260,6 +295,30 @@ export class SandboxEntities {
     return n;
   }
 
+  getTotalWonderCoins() {
+    return this._wonderCoins.length;
+  }
+
+  getCollectedWonderCoinsCount() {
+    let n = 0;
+    for (let i = 0; i < this._wonderCoins.length; i++) {
+      if (!this._wonderCoins[i].active) n++;
+    }
+    return n;
+  }
+
+  isWonderActive() {
+    return this._wonderActive;
+  }
+
+  hasWonderSeed() {
+    return this._wonderSeedCollected;
+  }
+
+  setWonderActive(active: boolean) {
+    this._wonderActive = Boolean(active);
+  }
+
   getSummary() {
     return {
       bridges: this._bridges.length,
@@ -267,6 +326,10 @@ export class SandboxEntities {
       bouncepads: this._bouncepads.length,
       checkpoints: this._checkpoints.length,
       coins: this._coins.length,
+      wonderCoins: this._wonderCoins.length,
+      wonderBuds: this._wonderBuds.length,
+      hasWonderFlower: Boolean(this._wonderFlower),
+      hasWonderSeed: Boolean(this._wonderSeed),
       healthStars: this._healthStars.length,
       hasLastStar: Boolean(this._lastStar),
       spiders: this._spiders.length,
@@ -293,6 +356,10 @@ export class SandboxEntities {
       coin: './models/characters/coin.glb',
       star: './models/characters/star.glb',
       last_star: './models/characters/last_star.glb',
+      wonder_flower: './models/characters/wonder_flower.glb',
+      wonder_seed: './models/characters/wonder_seed.glb',
+      wonder_coin: './models/characters/wonder_coin.glb',
+      wonder_bud: './models/characters/wonder_bud.glb',
       bridge_plank: './models/world/bridge_plank.glb',
       bridge_post: './models/world/bridge_post.glb',
       float_platform: './models/world/float_platform.glb',
@@ -352,6 +419,11 @@ export class SandboxEntities {
       });
       const cloned = hasSkinned ? SkeletonUtils.clone(gltf.scene) : gltf.scene.clone(true);
       enableShadowsAndSkinSafety(cloned);
+      if (NO_SHADOW_ASSETS.has(key)) {
+        cloned.traverse((o: any) => {
+          if (o.isMesh || o.isSkinnedMesh) o.castShadow = false;
+        });
+      }
       const { mixer, actions, clipNames } = bindMixer(cloned, gltf.animations);
       if (mixer) {
         this._mixers.push(mixer);
@@ -361,14 +433,24 @@ export class SandboxEntities {
     }
     const fallback = fallbackFactory ? fallbackFactory() : new THREE.Group();
     enableShadowsAndSkinSafety(fallback);
+    if (NO_SHADOW_ASSETS.has(key)) {
+      fallback.traverse((o: any) => {
+        if (o.isMesh || o.isSkinnedMesh) o.castShadow = false;
+      });
+    }
     return { node: fallback, mixer: null, actions: {}, clipNames: [], isFallback: true };
   }
 
   buildLevel(level, { keepCollectedCoins = false, keepCheckpoints = false } = {}) {
     const collectedCoinIdx = new Set();
+    const collectedWonderIds = new Set<number>();
+    const prevWonderSeed = keepCollectedCoins ? this._wonderSeedCollected : false;
     if (keepCollectedCoins) {
       for (let i = 0; i < this._coins.length; i++) {
         if (!this._coins[i].active) collectedCoinIdx.add(i);
+      }
+      for (let i = 0; i < this._wonderCoins.length; i++) {
+        if (!this._wonderCoins[i].active) collectedWonderIds.add(this._wonderCoins[i].id);
       }
     }
     const activatedCps = new Set();
@@ -382,6 +464,8 @@ export class SandboxEntities {
     this._clearEntities();
     this._levelCache = level;
     this._activeCheckpoint = prevActiveCp;
+    this._wonderSeedCollected = prevWonderSeed;
+    this._wonderActive = false;
     this._time = 0;
     this._rngState = 9001337;
     this._coinStreak = 0;
@@ -400,6 +484,10 @@ export class SandboxEntities {
     spawnCoins(this, level?.coins || [], collectedCoinIdx, collectStarRects(level));
     spawnHealthStars(this, level);
     spawnLastStar(this, level?.last_star || null);
+    spawnWonderCoins(this, level?.wonder_coins || [], collectedWonderIds);
+    spawnWonderBuds(this, level?.wonder_buds || []);
+    spawnWonderFlower(this, level?.wonder_flower || null);
+    spawnWonderSeed(this, level?.wonder_seed || null);
     spawnSpiders(this, level?.spiders || []);
     spawnJumpingSpiders(this, level?.jumping_spiders || []);
     spawnBirds(this, level?.birds || [], false);
@@ -422,6 +510,7 @@ export class SandboxEntities {
    */
   resetToCheckpoint() {
     this._stompCombo = 0;
+    resetWonderInPlace(this);
     resetBridgesInPlace(this);
     resetFloatPlatformsInPlace(this);
     resetEnemiesInPlace(this);
@@ -464,6 +553,11 @@ export class SandboxEntities {
       for (const h of this._lastStar.haloStars) h.mat?.dispose();
     }
     this._lastStar = null;
+    this._wonderCoins = [];
+    this._wonderBuds = [];
+    this._wonderFlower = null;
+    this._wonderSeed = null;
+    this._wonderActive = false;
     this._spiders = [];
     this._jumpingSpiders = [];
     this._birds = [];
@@ -503,7 +597,7 @@ export class SandboxEntities {
     this._cullingEnabled = Boolean(enabled);
   }
 
-  _applyOffscreenCulling(camX: number, maxDist = 15.0) {
+  _applyOffscreenCulling(camX: number, maxDist = 12.8) {
     const cull = this._cullingEnabled;
     for (let i = 0; i < this._coins.length; i++) {
       const c = this._coins[i];
@@ -517,6 +611,20 @@ export class SandboxEntities {
       const vis = !cull || Math.abs(this._lastStar.basePos.x - camX) <= maxDist;
       this._lastStar.node.visible = vis;
       if (this._lastStar.haloGroup) this._lastStar.haloGroup.visible = vis;
+    }
+    for (let i = 0; i < this._wonderCoins.length; i++) {
+      const wc = this._wonderCoins[i];
+      if (wc.active) wc.node.visible = !cull || Math.abs(wc.basePos.x - camX) <= maxDist;
+    }
+    for (let i = 0; i < this._wonderBuds.length; i++) {
+      const bud = this._wonderBuds[i];
+      bud.node.visible = !cull || Math.abs(bud.basePos.x - camX) <= maxDist;
+    }
+    if (this._wonderFlower && this._wonderFlower.active) {
+      this._wonderFlower.node.visible = !cull || Math.abs(this._wonderFlower.basePos.x - camX) <= maxDist;
+    }
+    if (this._wonderSeed && this._wonderSeed.active) {
+      this._wonderSeed.node.visible = !cull || Math.abs(this._wonderSeed.basePos.x - camX) <= maxDist;
     }
     for (let i = 0; i < this._spiders.length; i++) {
       const s = this._spiders[i];
@@ -571,7 +679,13 @@ export class SandboxEntities {
     for (let i = 0; i < this._bridges.length; i++) {
       const b = this._bridges[i];
       const midX = (b.x + b.brickCount * 8) / 48;
-      b.root.visible = !cull || Math.abs(midX - camX) <= maxDist + 3.0;
+      b.root.visible = !cull || Math.abs(midX - camX) <= maxDist + 2.5;
+    }
+    for (let i = 0; i < this._floatPlatforms.length; i++) {
+      const fp = this._floatPlatforms[i];
+      if (!fp.active) continue;
+      const midX = (fp.x + fp.w * 0.5) / 48;
+      fp.node.visible = !cull || Math.abs(midX - camX) <= maxDist + 1.5;
     }
   }
 
@@ -603,8 +717,9 @@ export class SandboxEntities {
     updateFlames(this, dt);
     updateBouncepads(this, dt);
     updateCollectiblesVisuals(this, dt);
+    updateWonderEntities(this, dt);
 
-    this._applyOffscreenCulling(this._camFocusX, 15.0);
+    this._applyOffscreenCulling(this._camFocusX, 12.8);
 
     // Only step AnimationMixers for visible near-camera entities (~65% CPU skinning savings!)
     for (let i = 0; i < this._mixerEntries.length; i++) {
@@ -623,6 +738,7 @@ export class SandboxEntities {
         }
       }
       checkCollectibleCollisions(this, phit, playerHearts);
+      checkWonderCollisions(this, player, phit);
     }
   }
 
@@ -635,6 +751,7 @@ export class SandboxEntities {
   advanceVisualsOnly(dt) {
     this._time += dt;
     updateCollectiblesVisuals(this, dt);
+    updateWonderEntities(this, dt);
     for (let i = 0; i < this._mixers.length; i++) {
       this._mixers[i].update(dt);
     }

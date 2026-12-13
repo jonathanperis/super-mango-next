@@ -183,12 +183,17 @@ def _finalize_mountain(bm: bmesh.types.BMesh, name: str, filename: str, target_r
 
     def mtn_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 1:
-            lip_t = smoothstep(0.15, -0.35, gny) * 0.45
-            cool_s = smoothstep(-0.20, 0.70, gnx) * 0.16
-            return lerp_rgb((1.0, 1.0, 1.0), (0.76, 0.85, 0.96), min(1.0, lip_t + cool_s))
-        base_t = (1.0 - smoothstep(0.0, 0.32, gy)) * 0.34
+            # Warm sunlit cream-snow summit kiss fading to crisp sky-blue ridge shadow!
+            lip_t = smoothstep(0.15, -0.35, gny) * 0.42
+            cool_s = smoothstep(-0.20, 0.70, gnx) * 0.18
+            sun_warm = smoothstep(0.78, 1.00, gy) * 0.18
+            base = lerp_rgb((0.98, 0.99, 1.00), (1.00, 0.98, 0.92), sun_warm)[:3]
+            return lerp_rgb(base, (0.72, 0.82, 0.96), min(1.0, lip_t + cool_s))
+        # Subtle pastel-indigo valley-mist fade toward mountain base + cool shaded facets
+        base_t = (1.0 - smoothstep(0.0, 0.38, gy)) * 0.42
         cool_t = smoothstep(-0.35, 0.65, gnx) * 0.24
-        return lerp_rgb((1.0, 1.0, 1.0), (0.58, 0.68, 0.82), min(1.0, base_t + cool_t))
+        col = lerp_rgb((1.0, 1.0, 1.0), (0.60, 0.68, 0.86), min(1.0, cool_t))[:3]
+        return lerp_rgb(col, (0.70, 0.78, 0.94), base_t)
 
     bake_vertex_ao(obj, mtn_ao)
     return export_glb(filename, has_vertex_color=True)
@@ -198,14 +203,15 @@ def build_mountain_alpine() -> Dict[str, object]:
     """Primary broad low-poly flat-faceted alpine peak (base Y=0, apex Y=1.0, top ~22-26% snow cap)."""
     reset_scene()
     bm = bmesh.new()
-    ridge_r_var = [1.15, 0.83, 1.09, 0.87, 1.18, 0.81, 1.11, 0.85, 1.16, 0.84,
-                   1.07, 0.86, 1.15, 0.82, 1.12, 0.85, 1.10, 0.84, 1.13, 0.86]
+    # Soften cone-tip symmetry slightly with an organic rounded summit cap & gentle snow-drift wind swell
+    ridge_r_var = [1.16, 0.82, 1.06, 0.88, 1.20, 0.80, 1.12, 0.84, 1.14, 0.86,
+                   1.05, 0.88, 1.18, 0.81, 1.10, 0.86, 1.13, 0.83, 1.09, 0.87]
     _build_mountain_peak_bm(
         bm, (0.0, 0.0), height=1.0, r_scale=1.0, n_ridges=10,
-        ridge_r_var=ridge_r_var, buttress_angles=[(-0.45, 0.28), (1.85, 0.26), (3.85, 0.30)],
-        seed=0.9, has_snow=True, summit_lean=(0.03, -0.02),
+        ridge_r_var=ridge_r_var, buttress_angles=[(-0.45, 0.30), (1.85, 0.28), (3.85, 0.32)],
+        seed=0.9, has_snow=True, summit_lean=(0.06, -0.03),
     )
-    return _finalize_mountain(bm, "MountainAlpine", "mountain_alpine.glb", target_r=1.12)
+    return _finalize_mountain(bm, "MountainAlpine", "mountain_alpine.glb", target_r=1.14)
 
 
 def build_mountain_alpine_b() -> Dict[str, object]:
@@ -351,39 +357,35 @@ def build_pine_tree() -> Dict[str, object]:
 
 
 # ---------------------------------------------------------------------------
-# 3. Lean 9-Lobe Cumulus Cloud (cloud_puff.glb)
+# 3. Painterly Cumulus Cloud Variants (cloud_puff, cloud_puff_wide, cloud_puff_tall)
 # ---------------------------------------------------------------------------
 
-def build_cloud_puff() -> Dict[str, object]:
-    """Centered 2.35 x 1.00 x 0.96 plush 9-lobe cumulus clay cloud (lean ~2.2K tris + Draco!)."""
+def _build_cloud_variant(
+    name: str,
+    filename: str,
+    puffs: Sequence[Tuple[float, float, float, float, float, float]],
+    dims: Tuple[float, float, float],
+    flatten_y: float = -0.36,
+    decimate_ratio: float = 0.20,
+) -> Dict[str, object]:
+    """Centered plush cumulus clay cloud with warm cream-lit top & pastel periwinkle-lavender underside COLOR_0!"""
     reset_scene()
     mat_cloud = make_material("ClayCloud", "#FFFFFF", roughness=0.90, metallic=0.0)
 
     bm = bmesh.new()
-    puffs = [
-        ( 0.00,  0.22,  0.00, 0.50, 0.50, 0.44),
-        ( 0.32,  0.28, -0.12, 0.32, 0.32, 0.32),
-        (-0.46,  0.06,  0.04, 0.40, 0.38, 0.38),
-        ( 0.48,  0.07, -0.02, 0.40, 0.38, 0.38),
-        (-0.88, -0.11,  0.02, 0.32, 0.26, 0.30),
-        ( 0.89, -0.10,  0.02, 0.32, 0.27, 0.30),
-        ( 0.20, -0.11,  0.26, 0.37, 0.27, 0.30),
-        (-0.30, -0.10,  0.24, 0.35, 0.26, 0.29),
-        (-0.12, -0.05, -0.25, 0.38, 0.30, 0.30),
-    ]
     for cx, cy, cz, rx, ry, rz in puffs:
-        add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=16, v_rings=10, flatten_bottom_y=-0.36)
+        add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=14, v_rings=9, flatten_bottom_y=flatten_y)
 
-    obj = link_mesh("CloudPuff", bm, material=mat_cloud, smooth=True)
+    obj = link_mesh(name, bm, material=mat_cloud, smooth=True)
     rem = obj.modifiers.new("VoxelRemesh", "REMESH")
     rem.mode = "VOXEL"
-    rem.voxel_size = 0.042
+    rem.voxel_size = 0.044
     rem.use_smooth_shade = True
     sm = obj.modifiers.new("ClaySmooth", "SMOOTH")
     sm.factor = 0.5
     sm.iterations = 5
     dec = obj.modifiers.new("Decimate", "DECIMATE")
-    dec.ratio = 0.22
+    dec.ratio = decimate_ratio
     apply_modifiers(obj)
 
     bm2 = bmesh.new()
@@ -392,7 +394,7 @@ def build_cloud_puff() -> Dict[str, object]:
     ys = [b2g(v.co)[1] for v in bm2.verts]
     zs = [b2g(v.co)[2] for v in bm2.verts]
     cx0, cy0, cz0 = 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys)), 0.5 * (min(zs) + max(zs))
-    sx, sy, sz = 2.35 / (max(xs) - min(xs)), 1.00 / (max(ys) - min(ys)), 0.96 / (max(zs) - min(zs))
+    sx, sy, sz = dims[0] / (max(xs) - min(xs)), dims[1] / (max(ys) - min(ys)), dims[2] / (max(zs) - min(zs))
     for v in bm2.verts:
         gx, gy, gz = b2g(v.co)
         v.co = g2b((gx - cx0) * sx, (gy - cy0) * sy, (gz - cz0) * sz)
@@ -402,41 +404,322 @@ def build_cloud_puff() -> Dict[str, object]:
     set_smooth(obj, True)
     ensure_uv_box(obj, scale=0.5)
 
+    hy = dims[1] * 0.5
     def cloud_ao(gx, gy, gz, gnx, gny, gnz, _m):
-        t = smoothstep(0.10, -0.80, gny) * 0.75 + (1.0 - smoothstep(-0.50, -0.20, gy)) * 0.15
-        return lerp_rgb((1.0, 1.0, 1.0), (0.80, 0.86, 1.0), min(1.0, t))
+        # Warm cream-sunlit crown fading to dreamy Wonder periwinkle-lavender underside!
+        top_t = smoothstep(0.15, 0.85, gny) * 0.45
+        bot_t = smoothstep(0.12, -0.78, gny) * 0.72 + (1.0 - smoothstep(-hy, -hy * 0.35, gy)) * 0.22
+        crown = lerp_rgb((1.0, 1.0, 1.0), (1.0, 0.985, 0.93), top_t)[:3]
+        return lerp_rgb(crown, (0.76, 0.82, 1.00), min(1.0, bot_t))
 
     bake_vertex_ao(obj, cloud_ao)
-    return export_glb("cloud_puff.glb", has_vertex_color=True)
+    return export_glb(filename, has_vertex_color=True)
+
+
+def build_cloud_puff() -> Dict[str, object]:
+    """Centered 2.35 x 1.00 x 0.96 plush 9-lobe cumulus clay cloud."""
+    return _build_cloud_variant(
+        "CloudPuff",
+        "cloud_puff.glb",
+        [
+            ( 0.00,  0.22,  0.00, 0.50, 0.50, 0.44),
+            ( 0.32,  0.28, -0.12, 0.32, 0.32, 0.32),
+            (-0.46,  0.06,  0.04, 0.40, 0.38, 0.38),
+            ( 0.48,  0.07, -0.02, 0.40, 0.38, 0.38),
+            (-0.88, -0.11,  0.02, 0.32, 0.26, 0.30),
+            ( 0.89, -0.10,  0.02, 0.32, 0.27, 0.30),
+            ( 0.20, -0.11,  0.26, 0.37, 0.27, 0.30),
+            (-0.30, -0.10,  0.24, 0.35, 0.26, 0.29),
+            (-0.12, -0.05, -0.25, 0.38, 0.30, 0.30),
+        ],
+        dims=(2.35, 1.00, 0.96),
+        decimate_ratio=0.20,
+    )
+
+
+def build_cloud_puff_wide() -> Dict[str, object]:
+    """NEW P1 asymmetric sweeping wide horizon cumulus bank (3.10 x 0.88 x 0.92)."""
+    return _build_cloud_variant(
+        "CloudPuffWide",
+        "cloud_puff_wide.glb",
+        [
+            (-0.35,  0.18,  0.00, 0.48, 0.42, 0.42),
+            ( 0.22,  0.10,  0.05, 0.44, 0.35, 0.38),
+            (-0.92,  0.00, -0.03, 0.42, 0.32, 0.36),
+            ( 0.78, -0.04,  0.02, 0.40, 0.29, 0.35),
+            (-1.38, -0.12,  0.00, 0.30, 0.22, 0.28),
+            ( 1.24, -0.13, -0.02, 0.28, 0.21, 0.27),
+            (-0.10, -0.08,  0.22, 0.42, 0.26, 0.28),
+            (-0.62, -0.08, -0.20, 0.40, 0.26, 0.28),
+        ],
+        dims=(3.10, 0.88, 0.92),
+        flatten_y=-0.32,
+        decimate_ratio=0.17,
+    )
+
+
+def build_cloud_puff_tall() -> Dict[str, object]:
+    """NEW P1 storybook towering puffy cumulus crown (1.88 x 1.28 x 0.98)."""
+    return _build_cloud_variant(
+        "CloudPuffTall",
+        "cloud_puff_tall.glb",
+        [
+            ( 0.08,  0.42,  0.00, 0.46, 0.48, 0.42),
+            (-0.34,  0.18,  0.06, 0.42, 0.40, 0.38),
+            ( 0.44,  0.08, -0.04, 0.40, 0.36, 0.36),
+            (-0.68, -0.14,  0.02, 0.34, 0.28, 0.32),
+            ( 0.70, -0.16,  0.02, 0.32, 0.26, 0.30),
+            ( 0.02, -0.14,  0.24, 0.40, 0.30, 0.30),
+            (-0.08, -0.06, -0.24, 0.42, 0.34, 0.32),
+        ],
+        dims=(1.88, 1.28, 0.98),
+        flatten_y=-0.38,
+        decimate_ratio=0.18,
+    )
 
 
 # ---------------------------------------------------------------------------
-# 4. NEW Living Setpieces: waterwheel.glb (`Spin`), butterfly.glb (`Flutter`), lilypad.glb
+# 4. Wonder Broadleaf Tree, Striped Hill Mound & Mossy Stone Arch (NEW P0/P1!)
+# ---------------------------------------------------------------------------
+
+def build_tree_round_canopy() -> Dict[str, object]:
+    """
+    NEW P0 Mario Wonder broadleaf storybook tree (base Y = 0, H = 1.44, 2 mats, matte, COLOR_0):
+    Curved warm-bark cedar trunk with side bough stub + lush 7-lobe swirling sunlit-lime-to-emerald canopy!
+    """
+    reset_scene()
+    mat_trunk = make_material("RoundTreeTrunk", "#8B5230", roughness=0.78)
+    mat_canopy = make_material("RoundTreeCanopy", "#64CA48", roughness=0.64)
+
+    bm = bmesh.new()
+    # 1. Organic curved tapered trunk + cute side stub bough
+    trunk_pts = [
+        Vector((0.00, 0.00, 0.00)),
+        Vector((0.01, 0.16, 0.00)),
+        Vector((-0.02, 0.36, 0.01)),
+        Vector((0.01, 0.58, 0.00)),
+        Vector((0.02, 0.74, 0.00)),
+    ]
+    add_tube_along_points(bm, trunk_pts, [0.135, 0.105, 0.088, 0.076, 0.064], ring_segs=10, cap_ends=True, mat_idx=0)
+    # Cute forked side stub at Y ~ 0.42
+    stub_pts = [Vector((-0.01, 0.40, 0.00)), Vector((-0.11, 0.48, 0.03)), Vector((-0.17, 0.55, 0.04))]
+    add_tube_along_points(bm, stub_pts, [0.056, 0.044, 0.034], ring_segs=8, cap_ends=True, mat_idx=0)
+
+    # 2. Lush 7-lobe swirling pillowy broadleaf canopy (lean ellipsoid cluster, ~1.5K tris!)
+    canopy_lobes = [
+        ( 0.02, 1.06,  0.00, 0.38, 0.36, 0.35),  # grand sunlit crown center
+        (-0.28, 0.90,  0.10, 0.31, 0.27, 0.28),  # front-left cheek puff
+        ( 0.30, 0.92,  0.08, 0.30, 0.27, 0.28),  # front-right cheek puff
+        ( 0.00, 0.84,  0.26, 0.29, 0.24, 0.24),  # cozy front belly puff
+        (-0.22, 0.94, -0.18, 0.28, 0.26, 0.26),  # rear-left shoulder
+        ( 0.24, 0.96, -0.16, 0.28, 0.26, 0.26),  # rear-right shoulder
+        (-0.08, 1.24,  0.04, 0.24, 0.20, 0.22),  # playful top sprout puff!
+    ]
+    for cx, cy, cz, rx, ry, rz in canopy_lobes:
+        add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=14, v_rings=9, mat_idx=1)
+
+    obj = link_mesh("TreeRoundCanopy", bm, materials=[mat_trunk, mat_canopy], smooth=True)
+    ensure_uv_box(obj, scale=0.9)
+
+    def tree_ao(gx, gy, gz, gnx, gny, gnz, midx):
+        if midx == 0:
+            # Ground anchor + under-canopy trunk shade
+            g_sh = (1.0 - smoothstep(0.0, 0.14, gy)) * 0.42
+            top_sh = smoothstep(0.46, 0.72, gy) * 0.65
+            return lerp_rgb((1.0, 0.98, 0.94), (0.38, 0.24, 0.16), min(1.0, g_sh + top_sh))
+        # Sunlit warm yellow-lime crown -> rich Wonder teal-emerald under-shadow!
+        crown_t = smoothstep(0.92, 1.38, gy) * 0.55 + smoothstep(0.20, 0.90, gny) * 0.45
+        under_t = smoothstep(0.22, -0.68, gny) * 0.78 + (1.0 - smoothstep(0.62, 0.96, gy)) * 0.35
+        hi = lerp_rgb((0.92, 1.00, 0.86), (1.00, 1.00, 0.72), min(1.0, crown_t))[:3]
+        return lerp_rgb(hi, (0.24, 0.56, 0.36), min(1.0, under_t))
+
+    bake_vertex_ao(obj, tree_ao)
+    return export_glb("tree_round_canopy.glb", has_vertex_color=True)
+
+
+def build_hill_mound_striped() -> Dict[str, object]:
+    """
+    NEW P1 iconic Mario Wonder rounded striped pastel-mint hillside mound (base Y = 0, H = 1.25, W = 1.76):
+    1 material, matte, subtle vertical scalloped flutes & alternating pastel-mint/sage stripes in COLOR_0!
+    """
+    reset_scene()
+    mat_hill = make_material("WonderHillMound", "#78D26E", roughness=0.72)
+
+    bm = bmesh.new()
+    n_stripes = 12
+    segs = n_stripes * 3  # 36 cols around dome -> crisp smooth vertical flutes!
+    rings_t = [0.00, 0.08, 0.22, 0.40, 0.58, 0.74, 0.86, 0.95, 0.99]
+    rings: List[List[bmesh.types.BMVert]] = []
+
+    for t in rings_t:
+        # Plump rounded Mario Wonder parabola-dome profile with subtle soft shoulder
+        r_base = math.sqrt(max(0.0, 1.0 - (t ** 2.15)))
+        gy = 1.25 * (t ** 0.92)
+        flute_env = math.sin(math.pi * t) * (1.0 - 0.35 * t)
+        ring: List[bmesh.types.BMVert] = []
+        for i in range(segs):
+            ang = 2.0 * math.pi * i / segs
+            flute = 0.032 * math.cos(n_stripes * ang) * flute_env
+            rx = (0.88 + flute) * r_base
+            rz = (0.62 + flute * 0.8) * r_base
+            ring.append(bm.verts.new(g2b(rx * math.cos(ang), gy, rz * math.sin(ang))))
+        rings.append(ring)
+
+    for j in range(len(rings) - 1):
+        r0, r1 = rings[j], rings[j + 1]
+        for i in range(segs):
+            ni = (i + 1) % segs
+            f = bm.faces.new((r0[i], r1[i], r1[ni], r0[ni]))
+            f.material_index = 0
+            f.smooth = True
+
+    apex = bm.verts.new(g2b(0.0, 1.25, 0.0))
+    for i in range(segs):
+        ni = (i + 1) % segs
+        f = bm.faces.new((apex, rings[-1][ni], rings[-1][i]))
+        f.material_index = 0
+        f.smooth = True
+
+    bot_c = bm.verts.new(g2b(0.0, 0.0, 0.0))
+    for i in range(segs):
+        ni = (i + 1) % segs
+        f = bm.faces.new((bot_c, rings[0][i], rings[0][ni]))
+        f.material_index = 0
+        f.smooth = False
+
+    obj = link_mesh("HillMoundStriped", bm, material=mat_hill, smooth=True)
+    ensure_uv_box(obj, scale=0.6)
+
+    def hill_ao(gx, gy, gz, gnx, gny, gnz, _m):
+        ang = math.atan2(gz, gx)
+        # Soft alternating Wonder vertical pastel-mint vs sage-emerald stripes (fading smoothly at crown!)
+        stripe_env = smoothstep(1.22, 0.85, gy)
+        stripe = (0.5 + 0.5 * math.cos(n_stripes * ang)) * stripe_env
+        col = lerp_rgb((0.74, 0.90, 0.74), (1.00, 1.00, 0.86), stripe)[:3]
+        # Soft cool alpine valley-mist base fade
+        base_f = (1.0 - smoothstep(0.0, 0.42, gy)) * 0.36
+        return lerp_rgb(col, (0.52, 0.78, 0.76), base_f)
+
+    bake_vertex_ao(obj, hill_ao)
+    return export_glb("hill_mound_striped.glb", has_vertex_color=True)
+
+
+def build_stone_arch() -> Dict[str, object]:
+    """
+    NEW P1 mossy carved limestone storybook viaduct arch (base Y = 0, H = 1.48, span X in [-0.88, +0.88]):
+    1 material (`MossyArchStone`), matte, beveled voussoirs + proud keystone + sculpted moss pillows in COLOR_0!
+    """
+    reset_scene()
+    mat_stone = make_material("MossyArchStone", "#EFE8D6", roughness=0.80)
+    parts: List[bpy.types.Object] = []
+
+    def add_bevel_box(name: str, center_g: Tuple[float, float, float], size_g: Tuple[float, float, float], rot_z_g: float = 0.0, bw: float = 0.024) -> None:
+        bm_b = bmesh.new()
+        sx, sy, sz = size_g
+        bmesh.ops.create_cube(bm_b, size=1.0, matrix=Matrix.Diagonal((sx, sz, sy, 1.0)))
+        o = link_mesh(name, bm_b, material=mat_stone, smooth=True)
+        bev = o.modifiers.new("Bevel", "BEVEL")
+        bev.width = bw
+        bev.segments = 2
+        apply_modifiers(o)
+        o.location = g2b(*center_g)
+        # glTF Z rotation == Blender -Y rotation
+        o.rotation_euler = (0.0, -rot_z_g, 0.0)
+        bpy.context.view_layer.objects.active = o
+        o.select_set(True)
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        o.select_set(False)
+        set_smooth(o, True)
+        parts.append(o)
+
+    # 1. Left & right stepped limestone piers (Y in [0.0, 0.78])
+    for side in (-1.0, 1.0):
+        px = side * 0.68
+        add_bevel_box(f"Plinth_{side}", (px, 0.09, 0.0), (0.40, 0.18, 0.56), bw=0.026)
+        add_bevel_box(f"Pier_{side}",   (px, 0.46, 0.0), (0.31, 0.60, 0.46), bw=0.024)
+        add_bevel_box(f"Cap_{side}",    (px, 0.79, 0.0), (0.38, 0.11, 0.54), bw=0.022)
+
+    # 2. 9 sculpted beveled stone voussoirs forming a classic rounded arch (center Y = 0.78, R = 0.68)
+    n_v = 9
+    for i in range(n_v):
+        u = i / (n_v - 1)
+        ang = lerp(math.radians(168.0), math.radians(12.0), u)  # left to right across top!
+        is_key = (i == n_v // 2)
+        r_mid = 0.69 if not is_key else 0.72
+        vx = r_mid * math.cos(ang)
+        vy = 0.74 + r_mid * math.sin(ang)
+        w_blk = 0.23 if is_key else 0.21
+        h_blk = 0.30 if is_key else 0.24
+        d_blk = 0.50 if is_key else 0.44
+        add_bevel_box(f"Voussoir_{i}", (vx, vy, 0.0), (w_blk, h_blk, d_blk), rot_z_g=(ang - math.pi * 0.5), bw=0.024)
+
+    # 3. Three chunky mossy cushion puffs perched on arch shoulders & keystone crown!
+    bm_m = bmesh.new()
+    for mx, my, mz, rx, ry, rz in [
+        (-0.56, 1.18,  0.04, 0.18, 0.11, 0.22),
+        (-0.36, 1.32, -0.02, 0.15, 0.09, 0.19),
+        ( 0.48, 1.24,  0.05, 0.16, 0.10, 0.21),
+    ]:
+        add_ellipsoid(bm_m, (mx, my, mz), (rx, ry, rz), u_segs=10, v_rings=6, mat_idx=0)
+    parts.append(link_mesh("ArchMoss", bm_m, material=mat_stone, smooth=True))
+
+    obj = join_objects(parts, "StoneArch")
+    # Clamp strictly grounded at Y = 0
+    bm_fix = bmesh.new()
+    bm_fix.from_mesh(obj.data)
+    min_y = min(b2g(v.co)[1] for v in bm_fix.verts)
+    if abs(min_y) > 1e-4:
+        for v in bm_fix.verts:
+            gx, gy, gz = b2g(v.co)
+            v.co = g2b(gx, gy - min_y, gz)
+        bm_fix.to_mesh(obj.data)
+    bm_fix.free()
+    ensure_uv_box(obj, scale=0.8)
+
+    def arch_ao(gx, gy, gz, gnx, gny, gnz, _m):
+        # Detect top mossy cushions & moss-kissed upper stone ledges via height + upward normal
+        moss_blobs = max(
+            1.0 - smoothstep(0.10, 0.24, math.hypot(gx + 0.56, gy - 1.18)),
+            1.0 - smoothstep(0.08, 0.20, math.hypot(gx + 0.36, gy - 1.32)),
+            1.0 - smoothstep(0.08, 0.22, math.hypot(gx - 0.48, gy - 1.24)),
+        )
+        moss_t = min(1.0, max(moss_blobs, smoothstep(1.22, 1.44, gy) * smoothstep(0.35, 0.85, gny) * 0.65))
+        # Warm sunlit limestone vs soft cool under-arch vault shadow + ground base moss
+        under_arch = smoothstep(0.15, -0.75, gny) * 0.52
+        base_sh = (1.0 - smoothstep(0.0, 0.22, gy)) * 0.38
+        stone_col = lerp_rgb((0.98, 0.96, 0.90), (0.58, 0.56, 0.52), min(1.0, under_arch + base_sh))[:3]
+        moss_col = lerp_rgb((0.46, 0.78, 0.34), (0.26, 0.54, 0.22), smoothstep(0.4, -0.4, gny))[:3]
+        return lerp_rgb(stone_col, moss_col, moss_t)
+
+    bake_vertex_ao(obj, arch_ao)
+    return export_glb("stone_arch.glb", has_vertex_color=True)
+
+
+# ---------------------------------------------------------------------------
+# 5. Living Setpieces: waterwheel.glb (3->2 mats, `Spin`), butterfly.glb, lilypad.glb
 # ---------------------------------------------------------------------------
 
 def build_waterwheel() -> Dict[str, object]:
     """
-    NEW iconic Nintendo diorama rustic timber & iron waterwheel (centered at axle (0,0,0),
-    diameter 1.80, depth 0.52, XY plane rotating around Z) with baked `Spin` NLA clip!
+    Rustic timber & iron waterwheel (centered at axle (0,0,0), diameter 1.69, depth 0.72, XY plane)
+    with baked `Spin` NLA clip! Consolidated 3 -> 2 materials (`WaterwheelWood` + `WaterwheelIron`)
+    via COLOR_0 tinting darker chestnut spokes/rim vs golden-honey cedar paddles!
     """
     reset_scene()
-    mat_timber = make_material("WaterwheelTimber", "#8F5431", roughness=0.68)
-    mat_paddle = make_material("WaterwheelPaddle", "#B86E3E", roughness=0.64)
+    mat_wood = make_material("WaterwheelWood", "#DFBA92", roughness=0.66)
     mat_iron = make_material("WaterwheelIron", "#4A5668", roughness=0.36, metallic=0.78)
 
     parts: List[bpy.types.Object] = []
     bm = bmesh.new()
 
-    # 1. Central thick timber hub + iron axle rings & end caps (along Z axis)
     hub_prof = [(0.18, -0.30), (0.21, -0.27), (0.21, 0.27), (0.18, 0.30)]
     add_lathe_profile(bm, hub_prof, segs=18, rot_euler_gltf=(math.pi * 0.5, 0.0, 0.0), mat_idx=0)
     for rz in (-0.23, 0.23):
         ring_p = [(0.218, rz - 0.025), (0.228, rz - 0.02), (0.228, rz + 0.02), (0.218, rz + 0.025)]
-        add_lathe_profile(bm, ring_p, segs=18, rot_euler_gltf=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+        add_lathe_profile(bm, ring_p, segs=18, rot_euler_gltf=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
     axle_p = [(0.08, -0.36), (0.095, -0.34), (0.095, 0.34), (0.08, 0.36)]
-    add_lathe_profile(bm, axle_p, segs=14, rot_euler_gltf=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+    add_lathe_profile(bm, axle_p, segs=14, rot_euler_gltf=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
 
-    # 2. Double wooden outer rims (front Z = +0.20 & back Z = -0.20, radius 0.72)
     for rim_z in (-0.20, 0.20):
         pts, rads = [], []
         for k in range(32):
@@ -445,7 +728,6 @@ def build_waterwheel() -> Dict[str, object]:
             rads.append(0.056)
         add_tube_along_points(bm, pts, rads, ring_segs=8, closed_loop=True, cap_ends=False, mat_idx=0, scale_x_z=(1.15, 0.75))
 
-    # 3. 8 paired radial timber spokes (front & back)
     for k in range(8):
         th = 2.0 * math.pi * k / 8
         c, s = math.cos(th), math.sin(th)
@@ -453,25 +735,21 @@ def build_waterwheel() -> Dict[str, object]:
             pts = [Vector((0.18 * c, 0.18 * s, sz)), Vector((0.72 * c, 0.72 * s, sz))]
             add_tube_along_points(bm, pts, [0.040, 0.036], ring_segs=6, mat_idx=0)
 
-    obj_frame = link_mesh("WheelFrame", bm, materials=[mat_timber, mat_paddle, mat_iron], smooth=True)
+    obj_frame = link_mesh("WheelFrame", bm, materials=[mat_wood, mat_iron], smooth=True)
     parts.append(obj_frame)
 
-    # 4. 8 chunky beveled cedar paddle buckets spanning between front & back rims (outer radius 0.90!)
     for k in range(8):
         th = 2.0 * math.pi * k / 8 + math.pi / 8
         bm_p = bmesh.new()
-        # Local paddle: radial length 0.32 (X), thickness 0.065 (Y), width 0.50 (Z)
         bmesh.ops.create_cube(bm_p, size=1.0, matrix=Matrix.Diagonal((0.32, 0.50, 0.065, 1.0)))
-        o_p = link_mesh(f"Paddle_{k}", bm_p, material=mat_paddle, smooth=True)
+        o_p = link_mesh(f"Paddle_{k}", bm_p, materials=[mat_wood, mat_iron], smooth=True)
         bev = o_p.modifiers.new("Bevel", "BEVEL")
         bev.width = 0.014
         bev.segments = 2
         apply_modifiers(o_p)
         set_smooth(o_p, True)
-        # Position paddle radially at r = 0.74 tilted slightly to scoop water!
         c, s = math.cos(th), math.sin(th)
         o_p.location = g2b(0.74 * c, 0.74 * s, 0.0)
-        # Rotate around glTF Z (= Blender -Y axis -> rotation_euler.y = -th - 0.20)
         o_p.rotation_euler = (0.0, -(th + 0.18), 0.0)
         bpy.context.view_layer.objects.active = o_p
         o_p.select_set(True)
@@ -483,14 +761,18 @@ def build_waterwheel() -> Dict[str, object]:
     ensure_uv_box(obj, scale=0.9)
 
     def wheel_ao(gx, gy, gz, gnx, gny, gnz, midx):
+        if midx == 1:
+            return (1.0, 1.0, 1.0, 1.0)
         r = math.hypot(gx, gy)
+        # Paddles span mid-Z (|gz| < 0.16) and outer rim (r > 0.76); frame sits near |gz| ~ 0.20 & inner hub
+        is_paddle = smoothstep(0.60, 0.77, r) * (1.0 - smoothstep(0.14, 0.26, abs(gz)) * smoothstep(0.76, 0.68, r))
+        base_col = lerp_rgb((0.64, 0.44, 0.30), (0.86, 0.60, 0.38), is_paddle)[:3]
         hub_sh = (1.0 - smoothstep(0.18, 0.38, r)) * 0.42
-        rim_sh = math.exp(-((r - 0.72) / 0.10) ** 2) * 0.24
-        return lerp_rgb((1.0, 0.98, 0.94), (0.44, 0.30, 0.20), min(1.0, hub_sh + rim_sh))
+        rim_sh = math.exp(-((r - 0.72) / 0.10) ** 2) * 0.22
+        return lerp_rgb(base_col, (0.30, 0.20, 0.13), min(1.0, hub_sh + rim_sh))
 
     bake_vertex_ao(obj, wheel_ao)
 
-    # Smooth continuous 360 deg Z-spin over 90 frames (3.0s per stately waterwheel revolution, linear!)
     push_object_nla_clip(
         obj,
         "Spin",
