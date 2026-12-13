@@ -633,7 +633,9 @@ try {
   assertCheck(failures, settingsMoodCheck?.preset === 'golden_hour', `Lighting preset switch failed: ${JSON.stringify(settingsMoodCheck)}`);
   assertCheck(failures, !settingsMoodCheck?.options?.includes('volcanic'), 'Unexpected volcanic option still present in lighting preset dropdown');
   assertCheck(failures, resumedCheck?.paused === false, 'Drawer did not resume game');
-  assertCheck(failures, perf720.perFrameDraw.totalCalls < 650, `Draw calls too high: ${perf720.perFrameDraw.totalCalls} (budget < 650)`);
+  assertCheck(failures, perf720.perFrameDraw.totalCalls < 320, `Draw calls too high: ${perf720.perFrameDraw.totalCalls} (budget < 320)`);
+  assertCheck(failures, perf720.perFrameDraw.totalTris < 1600000, `Triangles too high: ${perf720.perFrameDraw.totalTris} (budget < 1.6M)`);
+  assertCheck(failures, perf720.fpsMedian >= 55, `1280x720 FPS below target: ${perf720.fpsMedian} (budget >= 55 FPS)`);
   assertCheck(failures, perf720.contextAttrs?.antialias === false, `Backbuffer antialias should be false (got ${perf720.contextAttrs?.antialias})`);
   assertCheck(failures, perf720.contextAttrs?.powerPreference === 'high-performance', `WebGL powerPreference should be high-performance (got ${perf720.contextAttrs?.powerPreference})`);
 
@@ -663,6 +665,8 @@ try {
     await sleep(1800);
     report.perf['1920x1080_2x'] = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
     assertCheck(failures, errors.length === 0, `1080p perf errors: ${errors.join(' | ')}`);
+    assertCheck(failures, report.perf['1920x1080_1x'].fpsMedian >= 52, `1920x1080@1x FPS below target: ${report.perf['1920x1080_1x'].fpsMedian} (budget >= 52 FPS)`);
+    assertCheck(failures, report.perf['1920x1080_2x'].fpsMedian >= 48, `1920x1080@2x FPS below target: ${report.perf['1920x1080_2x'].fpsMedian} (budget >= 48 FPS)`);
   }
 
   // =========================================================================

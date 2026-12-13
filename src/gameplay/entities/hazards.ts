@@ -18,6 +18,8 @@ import {
   SAW_Z,
   AXE_Z,
   to3D,
+  to3DInto,
+  _tmpPos3,
   rectsIntersect,
   posMod,
   cloneMaterialsUnique,
@@ -205,9 +207,8 @@ export function updateSpikeBlocks(ctx, dt, revealX) {
       }
     }
 
-    const pos3 = to3D(sb.x + SPIKE_DISPLAY_W * 0.5, sb.y + SPIKE_DISPLAY_H * 0.5, HAZARD_Z);
-    sb.currPos3.copy(pos3);
-    sb.node.position.copy(pos3);
+    to3DInto(sb.x + SPIKE_DISPLAY_W * 0.5, sb.y + SPIKE_DISPLAY_H * 0.5, HAZARD_Z, sb.currPos3);
+    sb.node.position.copy(sb.currPos3);
     if (!sb.hasSpinClip) {
       sb.node.rotation.z = -THREE.MathUtils.degToRad(sb.spinAngle);
     }
@@ -318,18 +319,17 @@ export function updateCircularSaws(ctx, dt) {
       s.x = s.patrolX0;
       s.direction = 1;
     }
-    const pos3 = to3D(s.x + SAW_DISPLAY_W * 0.5, s.y + SAW_DISPLAY_H * 0.5, SAW_Z);
-    s.currPos3.copy(pos3);
-    s.node.position.copy(pos3);
+    to3DInto(s.x + SAW_DISPLAY_W * 0.5, s.y + SAW_DISPLAY_H * 0.5, SAW_Z, s.currPos3);
+    s.node.position.copy(s.currPos3);
     if (!s.hasSpinClip) {
       s.node.rotation.z = -THREE.MathUtils.degToRad(s.spinAngle);
     }
-    const dist = Math.abs(pos3.x - ctx._camFocusX);
+    const dist = Math.abs(s.currPos3.x - ctx._camFocusX);
     if (dist < 6.4) {
       const intensity = Math.pow(1 - dist / 6.4, 1.5);
       if (intensity > bestIntensity) {
         bestIntensity = intensity;
-        bestPan = ctx._audioPan(pos3.x);
+        bestPan = ctx._audioPan(s.currPos3.x);
       }
     }
   }
@@ -426,7 +426,7 @@ export function updateFlames(ctx, dt) {
         f.telegraphTick -= dt;
         if (f.telegraphTick <= 0) {
           f.telegraphTick = 0.14;
-          const surfPos = to3D(f.x + FLAME_DISPLAY_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z);
+          const surfPos = to3DInto(f.x + FLAME_DISPLAY_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z, _tmpPos3);
           if (ctx._isNearCamera(surfPos.x, 8.5)) {
             ctx.particles?.emitFlameVortex(surfPos.x, surfPos.y, surfPos.z, f.isFire);
           }
@@ -473,13 +473,12 @@ export function updateFlames(ctx, dt) {
       }
     }
 
-    const visible = f.state !== 0;
+    const visible = f.state !== 0 && (!ctx._cullingEnabled || Math.abs((f.x + FLAME_DISPLAY_W * 0.5) / TILE_SIZE - ctx._camFocusX) <= 15.0);
     f.node.visible = visible;
     f.light.intensity = visible ? (f.isFire ? 2.4 : 2.0) : 0;
     if (visible) {
-      const pos3 = to3D(f.x + FLAME_DISPLAY_W * 0.5, f.y + FLAME_DISPLAY_H * 0.5, HAZARD_Z);
-      f.currPos3.copy(pos3);
-      f.node.position.copy(pos3);
+      to3DInto(f.x + FLAME_DISPLAY_W * 0.5, f.y + FLAME_DISPLAY_H * 0.5, HAZARD_Z, f.currPos3);
+      f.node.position.copy(f.currPos3);
       f.node.rotation.z = -THREE.MathUtils.degToRad(f.angle);
       if (!f.hasFlickerClip) {
         const flick = 1 + Math.sin(ctx._time * 28 + f.gapX) * 0.08;
@@ -489,7 +488,7 @@ export function updateFlames(ctx, dt) {
       f.sparkTimer = (f.sparkTimer ?? 0.04) - dt;
       if (f.sparkTimer <= 0) {
         f.sparkTimer = 0.075;
-        ctx.particles?.emitFlameSpark(pos3.x, pos3.y, pos3.z, f.isFire);
+        ctx.particles?.emitFlameSpark(f.currPos3.x, f.currPos3.y, f.currPos3.z, f.isFire);
       }
     }
   }

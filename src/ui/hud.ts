@@ -554,7 +554,7 @@ export class HudUI {
       ],
       'sunny'
     );
-    addToggle('gtao', 'Ambient Occlusion (GTAO)', true);
+    addToggle('gtao', 'Ambient Occlusion (GTAO)', false);
     addToggle('dof', 'Miniature Bokeh DoF', true);
     addToggle('bloom', 'Soft Bloom Glow', true);
     addToggle('ghost', 'PB Ghost Mango Racer', true);

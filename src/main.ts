@@ -172,7 +172,7 @@ async function boot(): Promise<void> {
     : {
         quality: savedSettings.quality || 'high',
         lightingPreset: savedPreset,
-        gtao: savedSettings.gtao !== false,
+        gtao: savedSettings.gtao === true,
         dof: savedSettings.dof !== false,
         bloom: savedSettings.bloom !== false,
         ghost: savedSettings.ghost !== false,
@@ -291,6 +291,14 @@ async function boot(): Promise<void> {
       qualityManuallySet = true;
       diorama.setQuality?.(value as QualityTier);
       composer.setQuality?.(value as QualityTier);
+      // Sync GTAO toggle automatically with quality tier (Ultra enables GTAO; High/Balanced default off for 60 FPS)
+      settings.gtao = value === 'ultra';
+      composer.setEffectToggles?.({
+        gtao: settings.gtao,
+        dof: settings.dof,
+        bloom: settings.bloom,
+      });
+      hud.syncSettingsUi(settings);
     } else if (key === 'lightingPreset') {
       diorama.setLightingPreset?.(value as LightingPreset);
     } else if (key === 'gtao' || key === 'dof' || key === 'bloom') {
@@ -336,10 +344,12 @@ async function boot(): Promise<void> {
       photoCam.dist = 11.8 * mobileDistScale;
       hud.dismissWelcome();
       hud.setPhotoModeBadge(true);
+      entities.setCullingEnabled(false);
       hud.showToast('Photo Mode · Drag Orbit · Scroll Zoom · F2 Snap', 1900);
     } else {
       hud.setPhotoModeBadge(false);
       hud.setHudVisible(true);
+      entities.setCullingEnabled(true);
       hud.showToast('Follow Camera', 1200);
     }
   }
@@ -585,6 +595,7 @@ async function boot(): Promise<void> {
   ]);
 
   entities.buildLevel(level);
+  entities.setCullingEnabled(!shotMode);
   player.configureLevel(level);
   syncHud();
 
@@ -646,14 +657,25 @@ async function boot(): Promise<void> {
   window.addEventListener('resize', handleResize);
   snapCameraToPlayer();
 
-  // Pre-compile WebGL2 shaders during loading splash to eliminate 1st-frame hitch
+  // Pre-warm ALL particle shader pipelines & compile WebGL2 shaders during loading splash
+  // so first jump, coin pickup, splash, or bouncepad has ZERO mid-game shader compile hitch!
   if (!shotMode) {
-    setSplashProgress(86, 'Compiling miniature shaders…');
+    setSplashProgress(86, 'Pre-warming miniature shaders…');
+    particles.emitDust(4.35, -12, ACTOR_Z, 1, 0.8);
+    particles.emitSparkle(4.35, -12, ACTOR_Z, 1, 0xffd23f);
+    particles.emitSplash(4.35, -12, ACTOR_Z, 1);
+    particles.emitGlint(4.35, -12, ACTOR_Z, 0xfff5b0, 0.2);
+    particles.emitShockwave(4.35, -12, ACTOR_Z, 0xfff099, 0.5);
+    particles.emitWaterRipple(4.35, -12, ACTOR_Z, 1, 0.4);
+    particles.emitWoodDust(4.35, -12, ACTOR_Z, 1);
+    particles.emitPopup(4.35, -12, ACTOR_Z, '+100', '#ffe252', 0.9);
+    particles.update(FIXED_DT, 4.35);
     try {
       await renderer.compileAsync?.(scene, camera);
     } catch {
       // safe fallback
     }
+    particles.clearDynamic();
     setSplashProgress(100, 'Ready!');
     hideSplash(false);
   }
@@ -1211,14 +1233,21 @@ async function boot(): Promise<void> {
     if (!state.paused && !qualityManuallySet && rawDt < 0.25) {
       govFrames++;
       govTimeAccum += rawDt;
-      if (govFrames >= 90) {
+      if (govFrames >= 45) {
         const avgMs = (govTimeAccum / govFrames) * 1000;
         govFrames = 0;
         govTimeAccum = 0;
-        if (avgMs > 24.5 && settings.quality === 'high') {
-          settings.quality = 'balanced';
-          diorama.setQuality?.('balanced');
-          composer.setQuality?.('balanced');
+        if (avgMs > 19.5 && settings.quality !== 'balanced') {
+          const nextTier: QualityTier = settings.quality === 'ultra' ? 'high' : 'balanced';
+          settings.quality = nextTier;
+          settings.gtao = false;
+          diorama.setQuality?.(nextTier);
+          composer.setQuality?.(nextTier);
+          composer.setEffectToggles?.({
+            gtao: false,
+            dof: settings.dof,
+            bloom: settings.bloom,
+          });
           hud.syncSettingsUi(settings);
         }
       }

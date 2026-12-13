@@ -51,6 +51,7 @@ const LEFT_YAW = -Math.PI + 0.86; // -2.2816 rad, swings through -PI/2 front-fac
 const ONE_VEC = new THREE.Vector3(1, 1, 1);
 const APEX_POISE_VEC = new THREE.Vector3(1.045, 0.965, 1.045);
 const FALL_STRETCH_VEC = new THREE.Vector3(0.95, 1.065, 0.95);
+const MORPH_KEYS = ['EyeHappyArc', 'EyeSurprised', 'MouthSmile', 'MouthOoh', 'BodyCheekSquash'] as const;
 
 const DEFAULT_PHYSICS = {
   walk_max_speed: 200,
@@ -171,6 +172,9 @@ export class MangoPlayer {
   _shadowGeo: THREE.CircleGeometry;
   _shadowMat: THREE.MeshBasicMaterial;
   _shadowMesh: THREE.Mesh;
+  _hitboxOut: { x: number; y: number; w: number; h: number };
+  _feet3DOut: { x: number; y: number; z: number };
+  _center3DOut: { x: number; y: number; z: number };
 
   constructor(scene: THREE.Scene, { particles = null, audio = null, callbacks = {} }: any = {}) {
     this.scene = scene;
@@ -290,6 +294,10 @@ export class MangoPlayer {
     this._shadowMesh.renderOrder = 2;
     this._shadowMesh.userData.excludeFromAO = true;
     scene.add(this._shadowMesh);
+
+    this._hitboxOut = { x: 0, y: 0, w: 0, h: 0 };
+    this._feet3DOut = { x: 0, y: 0, z: ACTOR_Z };
+    this._center3DOut = { x: 0, y: 0, z: ACTOR_Z };
   }
 
   async loadModel(gltfLoader, url = './models/characters/mango.glb') {
@@ -550,12 +558,11 @@ export class MangoPlayer {
   }
 
   getHitbox() {
-    return {
-      x: this.wx + PLAYER_PHYS_PAD_X,
-      y: this.wy + PLAYER_PHYS_PAD_TOP,
-      w: PLAYER_FRAME_W - 2 * PLAYER_PHYS_PAD_X,
-      h: PLAYER_FRAME_H - PLAYER_PHYS_PAD_TOP - PLAYER_FLOOR_SINK,
-    };
+    this._hitboxOut.x = this.wx + PLAYER_PHYS_PAD_X;
+    this._hitboxOut.y = this.wy + PLAYER_PHYS_PAD_TOP;
+    this._hitboxOut.w = PLAYER_FRAME_W - 2 * PLAYER_PHYS_PAD_X;
+    this._hitboxOut.h = PLAYER_FRAME_H - PLAYER_PHYS_PAD_TOP - PLAYER_FLOOR_SINK;
+    return this._hitboxOut;
   }
 
   getCenterX() {
@@ -567,16 +574,18 @@ export class MangoPlayer {
   }
 
   getFeet3D() {
-    return {
-      x: (this.wx + PLAYER_FRAME_W * 0.5) / TILE_SIZE,
-      y: (GAME_H - (this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK)) / TILE_SIZE,
-      z: ACTOR_Z,
-    };
+    this._feet3DOut.x = (this.wx + PLAYER_FRAME_W * 0.5) / TILE_SIZE;
+    this._feet3DOut.y = (GAME_H - (this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK)) / TILE_SIZE;
+    this._feet3DOut.z = ACTOR_Z;
+    return this._feet3DOut;
   }
 
   getCenter3D() {
     const feet = this.getFeet3D();
-    return { x: feet.x, y: feet.y + 0.36, z: feet.z };
+    this._center3DOut.x = feet.x;
+    this._center3DOut.y = feet.y + 0.36;
+    this._center3DOut.z = feet.z;
+    return this._center3DOut;
   }
 
   carryBy(dx, dy) {
@@ -1058,14 +1067,16 @@ export class MangoPlayer {
   _updateMorphTargets(dt) {
     if (this._morphMeshes.length === 0) return;
     const rate = Math.min(1, dt * 14);
-    for (const key of Object.keys(this._morphCurrent)) {
+    for (let k = 0; k < MORPH_KEYS.length; k++) {
+      const key = MORPH_KEYS[k];
       this._morphCurrent[key] += (this._morphTargets[key] - this._morphCurrent[key]) * rate;
     }
     for (let i = 0; i < this._morphMeshes.length; i++) {
       const m = this._morphMeshes[i];
       const dict = m.morphTargetDictionary;
       const infl = m.morphTargetInfluences;
-      for (const key of Object.keys(this._morphCurrent)) {
+      for (let k = 0; k < MORPH_KEYS.length; k++) {
+        const key = MORPH_KEYS[k];
         const idx = dict[key];
         if (idx !== undefined) infl[idx] = this._morphCurrent[key];
       }

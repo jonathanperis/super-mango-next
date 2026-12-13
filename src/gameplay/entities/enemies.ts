@@ -9,7 +9,7 @@ import {
   fishSwimY,
 } from '../../level/coordinates';
 import { ACTOR_Z, GRAVITY } from '../player';
-import { to3D, rectsIntersect, findAction } from './platforms';
+import { to3D, to3DInto, _tmpPos3, rectsIntersect, findAction } from './platforms';
 
 export const SPIDER_FRAME_W = 64;
 export const SPIDER_ART_X = 20;
@@ -152,11 +152,10 @@ export function updateSpiders(ctx, dt) {
     const targetYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
     s.yaw += (targetYaw - s.yaw) * Math.min(1, dt * 12);
 
-    const pos3 = to3D(sx + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
-    s.currPos3.copy(pos3);
-    s.node.position.copy(pos3);
+    to3DInto(sx + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z, s.currPos3);
+    s.node.position.copy(s.currPos3);
     s.node.rotation.y = s.yaw;
-    placeShadow(s.shadow, pos3.x, pos3.y, pos3.z);
+    placeShadow(s.shadow, s.currPos3.x, s.currPos3.y, s.currPos3.z);
   }
 }
 
@@ -315,11 +314,10 @@ export function updateJumpingSpiders(ctx, dt) {
     const targetYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
     s.yaw += (targetYaw - s.yaw) * Math.min(1, dt * 12);
 
-    const pos3 = to3D(sx + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y + s.y, ACTOR_Z);
-    s.currPos3.copy(pos3);
-    s.node.position.copy(pos3);
+    to3DInto(sx + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y + s.y, ACTOR_Z, s.currPos3);
+    s.node.position.copy(s.currPos3);
     s.node.rotation.y = s.yaw;
-    placeShadow(s.shadow, pos3.x, (GAME_H - FLOOR_Y) / TILE_SIZE, pos3.z, -s.y);
+    placeShadow(s.shadow, s.currPos3.x, (GAME_H - FLOOR_Y) / TILE_SIZE, s.currPos3.z, -s.y);
 
     if (s.telegraphTimer > 0) {
       s.node.scale.set(1.16, 0.78, 1.16);
@@ -428,16 +426,15 @@ export function updateBirds(ctx, arr, isFaster, dt) {
 
     const dyDx = Math.cos(bx * waveFreq) * waveAmp * waveFreq;
     const pitch = Math.max(-0.32, Math.min(0.32, -dyDx * Math.sign(bvx) * 0.6));
-    const pos3 = to3D(bx + BIRD_ART_X + BIRD_ART_W * 0.5, by + BIRD_ART_H * 0.5, ACTOR_Z);
-    b.currPos3.copy(pos3);
-    b.node.position.copy(pos3);
+    to3DInto(bx + BIRD_ART_X + BIRD_ART_W * 0.5, by + BIRD_ART_H * 0.5, ACTOR_Z, b.currPos3);
+    b.node.position.copy(b.currPos3);
     b.node.rotation.set(0, b.yaw, pitch);
 
     b.chirpTimer = (b.chirpTimer ?? ctx._randRange(1.8, 4.8)) - dt;
     if (b.chirpTimer <= 0) {
       b.chirpTimer = ctx._randRange(3.6, 6.8);
-      if (ctx._isNearCamera(pos3.x, 5.8)) {
-        ctx.audio?.playBirdChirp(ctx._audioPan(pos3.x));
+      if (ctx._isNearCamera(b.currPos3.x, 5.8)) {
+        ctx.audio?.playBirdChirp(ctx._audioPan(b.currPos3.x));
         if (b.chirpAction) {
           b.chirpAction.reset().setEffectiveWeight(0.85).play();
         }
@@ -512,7 +509,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
       // 0.35s pre-breach water surface bubble telegraph!
       if (f.jumpTimer <= 0.35 && f.jumpTimer > 0 && !f.telegraphSent) {
         f.telegraphSent = true;
-        const surfPos = to3D(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z);
+        const surfPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z, _tmpPos3);
         if (ctx._isNearCamera(surfPos.x, 8.5)) {
           ctx.particles?.emitWaterBubbles(surfPos.x, surfPos.y, surfPos.z, 5);
         }
@@ -521,9 +518,11 @@ export function updateFish(ctx, arr, isFaster, dt) {
         f.vy = jVy;
         f.jumpTimer = ctx._randRange(jMin, jMax);
         f.telegraphSent = false;
-        const splashPos = to3D(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z);
-        ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 9);
-        ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.62);
+        const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z, _tmpPos3);
+        if (ctx._isNearCamera(splashPos.x, 12)) {
+          ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 9);
+          ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.62);
+        }
         if (f.breachAction) f.breachAction.reset().setEffectiveWeight(0.9).play();
         if (ctx._isNearCamera(splashPos.x)) {
           ctx.audio?.playFishBreach(ctx._audioPan(splashPos.x));
@@ -554,9 +553,11 @@ export function updateFish(ctx, arr, isFaster, dt) {
       if (f.y >= f.waterY) {
         f.y = f.waterY;
         f.vy = 0;
-        const splashPos = to3D(fx + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z);
-        ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 9);
-        ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.68);
+        const splashPos = to3DInto(fx + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z, _tmpPos3);
+        if (ctx._isNearCamera(splashPos.x, 12)) {
+          ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 9);
+          ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.68);
+        }
         if (ctx._isNearCamera(splashPos.x)) {
           ctx.audio?.playSplash(0.8, ctx._audioPan(splashPos.x));
         }
@@ -568,10 +569,9 @@ export function updateFish(ctx, arr, isFaster, dt) {
     const targetYaw = fvx > 0 ? Math.PI - 0.32 : 0.32;
     f.yaw += (targetYaw - f.yaw) * Math.min(1, dt * 10);
 
-    const pos3 = to3D(fx + FISH_RENDER_W * 0.5, f.y + 22.5, ACTOR_Z);
+    to3DInto(fx + FISH_RENDER_W * 0.5, f.y + 22.5, ACTOR_Z, f.currPos3);
     const arcPitch = Math.max(-0.75, Math.min(0.75, f.vy / 340));
-    f.currPos3.copy(pos3);
-    f.node.position.copy(pos3);
+    f.node.position.copy(f.currPos3);
     f.node.rotation.set(0, f.yaw, arcPitch);
   }
 }

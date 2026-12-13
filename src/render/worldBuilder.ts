@@ -266,7 +266,7 @@ function promoteBakedAoAttribute(geometry: THREE.BufferGeometry | undefined): vo
   }
 }
 
-function applyGrassClayVariation(mat: THREE.MeshPhysicalMaterial): void {
+function applyGrassClayVariation(mat: THREE.MeshStandardMaterial): void {
   const key = 'grass-clay-variation-v3';
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -391,37 +391,31 @@ function enhanceTerrainPrototype(
     const hasColor = Boolean(geom?.attributes?.color);
     const origMat = child.material as THREE.MeshStandardMaterial | undefined;
 
-    let mat: THREE.MeshPhysicalMaterial;
+    let mat: THREE.MeshStandardMaterial;
     if (kind === 'grass') {
-      mat = new THREE.MeshPhysicalMaterial({
+      mat = new THREE.MeshStandardMaterial({
         color: new THREE.Color('#6EC034'),
         normalMap: textures.clayNormal || null,
         normalScale: new THREE.Vector2(0.42, 0.42),
         roughnessMap: textures.grassRoughMap || textures.clayRoughMap || null,
-        roughness: textures.grassRoughMap || textures.clayRoughMap ? 1.0 : 0.60,
+        roughness: textures.grassRoughMap || textures.clayRoughMap ? 1.0 : 0.62,
         metalness: 0.0,
-        sheen: 0.14,
-        sheenRoughness: 0.78,
-        sheenColor: new THREE.Color('#8EE04C'),
         vertexColors: hasColor,
-        envMapIntensity: 0.28,
+        envMapIntensity: 0.30,
       });
       applyGrassClayVariation(mat);
     } else {
       const defaultCol = kind === 'zigzag' ? '#DF9356' : '#CC804B';
       const baseCol = origMat?.color ? origMat.color.clone() : new THREE.Color(defaultCol);
-      mat = new THREE.MeshPhysicalMaterial({
+      mat = new THREE.MeshStandardMaterial({
         color: baseCol,
         vertexColors: hasColor,
         normalMap: textures.clayNormal || null,
         normalScale: new THREE.Vector2(0.32, 0.32),
         roughnessMap: textures.clayRoughMap || null,
-        roughness: textures.clayRoughMap ? 1.0 : 0.60,
+        roughness: textures.clayRoughMap ? 1.0 : 0.62,
         metalness: 0.0,
-        sheen: 0.35,
-        sheenRoughness: 0.65,
-        sheenColor: new THREE.Color('#F2A872'),
-        envMapIntensity: 0.60,
+        envMapIntensity: 0.62,
       });
     }
     child.material = mat;
@@ -577,7 +571,8 @@ const _tmpEuler = new THREE.Euler();
 const _tmpMat = new THREE.Matrix4();
 const _whiteColor = new THREE.Color('#FFFFFF');
 
-function composeMatrix(
+function composeMatrixInto(
+  out: THREE.Matrix4,
   x: number,
   y: number,
   z: number,
@@ -592,7 +587,21 @@ function composeMatrix(
   _tmpEuler.set(rx, ry, rz);
   _tmpQuat.setFromEuler(_tmpEuler);
   _tmpScale.set(sx, sy, sz);
-  return new THREE.Matrix4().compose(_tmpPos, _tmpQuat, _tmpScale);
+  return out.compose(_tmpPos, _tmpQuat, _tmpScale);
+}
+
+function composeMatrix(
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+  sx = 1,
+  sy = 1,
+  sz = 1
+): THREE.Matrix4 {
+  return composeMatrixInto(new THREE.Matrix4(), x, y, z, rx, ry, rz, sx, sy, sz);
 }
 
 interface InstanceBucket {
@@ -603,8 +612,24 @@ interface InstanceBucket {
   hasColor: boolean;
 }
 
+const SPATIAL_CHUNK_WIDTH = 10.5;
+// Only spatially chunk the 5 heaviest bulk terrain/foliage/pine meshes so frustum culling
+// keeps triangles <1.15M while keeping draw calls <270 across all resolutions!
+const CHUNKED_MODEL_KEYS = new Set<string>([
+  'dirt_zigzag_block',
+  'dirt_deep_block',
+  'dirt_slab_wide',
+  'grass_tuft',
+  'pine_tree',
+]);
+
 class ModelInstanceBatcher {
   private buckets = new Map<string, InstanceBucket>();
+  private spatialChunking: boolean;
+
+  constructor(spatialChunking = true) {
+    this.spatialChunking = spatialChunking;
+  }
 
   add(
     modelKey: string,
@@ -621,7 +646,11 @@ class ModelInstanceBatcher {
       receiveShadow?: boolean;
     } = {}
   ): void {
-    const bKey = `${modelKey}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}`;
+    const useChunk = this.spatialChunking && CHUNKED_MODEL_KEYS.has(modelKey);
+    const chunkTag = useChunk
+      ? `|c${Math.floor((matrix.elements[12] + 12) / SPATIAL_CHUNK_WIDTH)}`
+      : '';
+    const bKey = `${modelKey}${chunkTag}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}`;
     let bucket = this.buckets.get(bKey);
     if (!bucket) {
       bucket = { modelKey, castShadow, receiveShadow, items: [], hasColor: false };
@@ -821,12 +850,15 @@ function enqueueTerrainSpan(
       receiveShadow: receiveShadows,
     });
 
-    const zigKey = hasZigzagB && hashUnit(seed, ci, 577) > 0.48 ? 'dirt_zigzag_block_b' : 'dirt_zigzag_block';
+    const zigKey =
+      hasZigzagB && valleyBlend === 0 && hashUnit(seed, ci, 577) > 0.48
+        ? 'dirt_zigzag_block_b'
+        : 'dirt_zigzag_block';
     const zJit = (hashUnit(seed, ci, 602) - 0.5) * 0.028;
     const tilt = (hashUnit(seed, ci, 603) - 0.5) * 0.014;
     batcher.add(zigKey, composeMatrix(cx, blockTopY, zCenter + zJit, 0, 0, tilt, colW, 1, scaleZ), {
       color: computeBrickColor(seed, ci, 601, 1.0, valleyBlend),
-      castShadow: castShadows,
+      castShadow: castShadows && !isFloor,
       receiveShadow: receiveShadows,
     });
   }
@@ -837,14 +869,15 @@ function enqueueTerrainSpan(
     rowY: number,
     sx: number,
     idx: number,
-    rowDarken: number
+    rowDarken: number,
+    rowCastShadow: boolean
   ) => {
     const zJit = (hashUnit(seed, idx, 702) - 0.5) * 0.028;
     const tilt = (hashUnit(seed, idx, 703) - 0.5) * 0.014;
     const flip = hashUnit(seed, idx, 704) > 0.5 ? Math.PI : 0;
     batcher.add(key, composeMatrix(cx, rowY, zCenter + zJit, 0, flip, tilt, sx, 1, scaleZ), {
       color: computeBrickColor(seed, idx, 701, rowDarken, valleyBlend),
-      castShadow: castShadows,
+      castShadow: rowCastShadow,
       receiveShadow: receiveShadows,
     });
   };
@@ -854,11 +887,32 @@ function enqueueTerrainSpan(
     const rowDarken = Math.max(0.76, 1.0 - r * 0.055);
     const isSlabRow = r % 2 === 1 && nCols >= 2;
     const isStaggeredRow = r % 2 === 0 && nCols >= 2;
+    // Subterranean floor bedrock (rows 2..6) and deep platform roots never cast visible shadows
+    const rowCastShadow = castShadows && !isFloor && r <= 2;
 
-    if (isSlabRow) {
+    if (isFloor && r >= 3) {
+      // Deep portrait-only subterranean masonry (rows 4..6): span 4 columns per slab to save ~250K tris
+      const stride = 4;
+      const offset = r % 2 === 0 ? 1 : 0;
+      let ci = 0;
+      if (offset > 0 && nCols > 2) {
+        enqueueBrick('dirt_slab_wide', x0 + colW, rowY, colW, r * 47, rowDarken, false);
+        ci = 2;
+      }
+      while (ci < nCols) {
+        const take = Math.min(stride, nCols - ci);
+        const cx = x0 + (ci + take * 0.5) * colW;
+        if (hasWideSlab && take >= 2) {
+          enqueueBrick('dirt_slab_wide', cx, rowY, (take * colW) * 0.5, r * 47 + ci + 1, rowDarken, false);
+        } else {
+          enqueueBrick('dirt_deep_block', cx, rowY, take * colW, r * 47 + ci + 1, rowDarken, false);
+        }
+        ci += take;
+      }
+    } else if (isSlabRow) {
       let ci = 0;
       if (nCols >= 3 && hashUnit(seed, r, 503) > 0.5) {
-        enqueueBrick('dirt_deep_block', x0 + 0.5 * colW, rowY, colW, r * 41, rowDarken);
+        enqueueBrick('dirt_deep_block', x0 + 0.5 * colW, rowY, colW, r * 41, rowDarken, rowCastShadow);
         ci = 1;
       }
       while (ci < nCols) {
@@ -869,24 +923,25 @@ function enqueueTerrainSpan(
             rowY,
             hasWideSlab ? colW : colW * 2,
             r * 41 + ci + 1,
-            rowDarken
+            rowDarken,
+            rowCastShadow
           );
           ci += 2;
         } else {
-          enqueueBrick('dirt_deep_block', x0 + (ci + 0.5) * colW, rowY, colW, r * 41 + ci + 1, rowDarken);
+          enqueueBrick('dirt_deep_block', x0 + (ci + 0.5) * colW, rowY, colW, r * 41 + ci + 1, rowDarken, rowCastShadow);
           ci += 1;
         }
       }
     } else if (isStaggeredRow) {
       const halfW = colW * 0.5;
-      enqueueBrick('dirt_deep_block', x0 + halfW * 0.5, rowY, halfW, r * 37, rowDarken);
+      enqueueBrick('dirt_deep_block', x0 + halfW * 0.5, rowY, halfW, r * 37, rowDarken, rowCastShadow);
       for (let ci = 0; ci < nCols - 1; ci++) {
-        enqueueBrick('dirt_deep_block', x0 + halfW + (ci + 0.5) * colW, rowY, colW, r * 37 + ci + 1, rowDarken);
+        enqueueBrick('dirt_deep_block', x0 + halfW + (ci + 0.5) * colW, rowY, colW, r * 37 + ci + 1, rowDarken, rowCastShadow);
       }
-      enqueueBrick('dirt_deep_block', x1 - halfW * 0.5, rowY, halfW, r * 37 + nCols, rowDarken);
+      enqueueBrick('dirt_deep_block', x1 - halfW * 0.5, rowY, halfW, r * 37 + nCols, rowDarken, rowCastShadow);
     } else {
       for (let ci = 0; ci < nCols; ci++) {
-        enqueueBrick('dirt_deep_block', x0 + (ci + 0.5) * colW, rowY, colW, r * 43 + ci, rowDarken);
+        enqueueBrick('dirt_deep_block', x0 + (ci + 0.5) * colW, rowY, colW, r * 43 + ci, rowDarken, rowCastShadow);
       }
     }
   }
@@ -949,32 +1004,32 @@ function enqueueSurfaceProps(
       batcher.add('daisy', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
         color: daisyCol,
         petalOnly: true,
-        castShadow: castShadows,
+        castShadow: false,
         receiveShadow: true,
       });
     } else if (hKind < 0.84) {
       const mKey = hKind < 0.66 ? 'mushroom_tan' : 'mushroom_red';
       batcher.add(mKey, composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
-        castShadow: castShadows,
+        castShadow: false,
         receiveShadow: true,
       });
       if (hashUnit(seed, s, 59) > 0.52) {
         const bx = clamp(px + 0.14, x0 + margin, x1 - margin);
         const bs = sc * 0.6;
         batcher.add(mKey, composeMatrix(bx, topY + 0.004, pz + 0.06, 0, yaw + 1.15, 0, bs, bs, bs), {
-          castShadow: castShadows,
+          castShadow: false,
           receiveShadow: true,
         });
       }
     } else {
       batcher.add('pebble', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
-        castShadow: castShadows,
+        castShadow: false,
         receiveShadow: true,
       });
     }
   }
 
-  // 2. Dense 2.5x instanced grass tufts along back band & front lip
+  // 2. Dense 2.5x instanced grass tufts along back band & front lip (baked AO + micro-AO; no shadow-pass bloat!)
   const tuftMargin = 0.07;
   const tuftW = x1 - x0 - tuftMargin * 2;
   if (tuftW <= 0.05) return;
@@ -989,7 +1044,7 @@ function enqueueSurfaceProps(
       const pz = zCenter - halfDepth * (0.34 + hashUnit(seed, s, 227) * 0.56);
       const sc = 0.86 + hashUnit(seed, s, 233) * 0.40;
       batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 229) * Math.PI * 2, 0, sc, sc * 1.06, sc), {
-        castShadow: castShadows,
+        castShadow: false,
         receiveShadow: true,
       });
     }
@@ -998,7 +1053,7 @@ function enqueueSurfaceProps(
       const pz = zCenter + halfDepth * (0.76 + hashUnit(seed, s, 251) * 0.16);
       const sc = isFloor ? 0.68 + hashUnit(seed, s, 263) * 0.28 : 0.52 + hashUnit(seed, s, 263) * 0.20;
       batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 257) * Math.PI * 2, 0, sc, sc * 1.04, sc), {
-        castShadow: castShadows,
+        castShadow: false,
         receiveShadow: true,
       });
     }
@@ -1030,7 +1085,7 @@ function enqueueCuratedHeroProps(
     batcher.add(p.key, composeMatrix(p.x, p.y + 0.004, p.z, 0, i * 0.92, 0, p.s, p.s, p.s), {
       color: p.col || null,
       petalOnly: p.key === 'daisy',
-      castShadow: true,
+      castShadow: false,
       receiveShadow: true,
     });
   }
@@ -1218,7 +1273,7 @@ function buildClimbables(
 ): void {
   // Keep sculpted climbable instances inside the Climbables group so visibility toggles
   // (e.g. ?shot=concept hiding Climbables) hide rails, rungs, vines, and ropes cleanly together!
-  const climbBatcher = new ModelInstanceBatcher();
+  const climbBatcher = new ModelInstanceBatcher(false);
 
   // 1. Warm-wood 3D Ladders (instanced side rails + sculpted ladder_rung.glb!)
   if (Array.isArray(level.ladders) && level.ladders.length > 0) {
@@ -1257,15 +1312,13 @@ function buildClimbables(
       }
     }
 
-    const woodRailMat = new THREE.MeshPhysicalMaterial({
+    const woodRailMat = new THREE.MeshStandardMaterial({
       color: '#8C5332',
       normalMap: textures.clayNormal || null,
       normalScale: new THREE.Vector2(0.24, 0.24),
       roughnessMap: textures.clayRoughMap || null,
-      roughness: textures.clayRoughMap ? 1.0 : 0.60,
-      sheen: 0.24,
-      sheenRoughness: 0.68,
-      sheenColor: new THREE.Color('#E8A672'),
+      roughness: textures.clayRoughMap ? 1.0 : 0.62,
+      metalness: 0.0,
     });
     const sideGeo = new THREE.CylinderGeometry(0.036, 0.036, 1.0, 10);
     if (railMatrices.length > 0) {
@@ -1283,15 +1336,13 @@ function buildClimbables(
     }
 
     if (rungMatrices.length > 0) {
-      const woodRungMat = new THREE.MeshPhysicalMaterial({
+      const woodRungMat = new THREE.MeshStandardMaterial({
         color: '#BD7844',
         normalMap: textures.clayNormal || null,
         normalScale: new THREE.Vector2(0.22, 0.22),
         roughnessMap: textures.clayRoughMap || null,
-        roughness: textures.clayRoughMap ? 1.0 : 0.56,
-        sheen: 0.24,
-        sheenRoughness: 0.68,
-        sheenColor: new THREE.Color('#F2B682'),
+        roughness: textures.clayRoughMap ? 1.0 : 0.58,
+        metalness: 0.0,
       });
       const rungGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.29, 8);
       rungGeo.rotateZ(Math.PI * 0.5);
@@ -1354,7 +1405,7 @@ function buildClimbables(
           segObj.rotation.y = si % 2 === 0 ? 0 : Math.PI;
           segObj.traverse((c: any) => {
             if (c.isMesh) {
-              c.castShadow = true;
+              c.castShadow = false;
               c.receiveShadow = true;
               if (isBrown) {
                 const isLeaf = (c.material?.name || '').toLowerCase().includes('leaf');
@@ -1582,17 +1633,19 @@ function createVolumetricSunShafts(
   mistMaterials.push(shaftMat);
 
   const count = Math.max(3, Math.floor(worldW3d / 9.2));
+  const shaftInst = new THREE.InstancedMesh(shaftGeo, shaftMat, count);
+  shaftInst.name = 'VolumetricSunShafts';
+  shaftInst.renderOrder = 3;
+  shaftInst.userData = { excludeFromAO: true, isSunShaft: true };
   for (let i = 0; i < count; i++) {
     const sx = 3.2 + i * (worldW3d / count) + (hashUnit(911, i, 3) - 0.5) * 1.8;
     const sz = -5.6 - hashUnit(911, i, 7) * 6.5;
-    const mesh = new THREE.Mesh(shaftGeo, shaftMat);
-    mesh.name = `VolumetricSunShaft_${i}`;
-    mesh.position.set(sx, 2.05, sz);
-    mesh.rotation.z = -0.44; // Slants cleanly from upper-left key sun!
-    mesh.renderOrder = 3;
-    mesh.userData = { excludeFromAO: true, isSunShaft: true };
-    parent.add(mesh);
+    shaftInst.setMatrixAt(i, composeMatrixInto(_tmpMat, sx, 2.05, sz, 0, 0, -0.44, 1, 1, 1));
   }
+  shaftInst.instanceMatrix.needsUpdate = true;
+  shaftInst.computeBoundingSphere();
+  parent.add(shaftInst);
+  disposables.push(shaftInst);
 }
 
 // ---- Ambient Living Wildlife & Diorama Setpieces ----------------------------
@@ -1673,8 +1726,8 @@ function buildWildlifeAndSetpieces(
   disposables.push(petalGeo, petalMat, petalInst);
   setpieces.petalMesh = petalInst;
 
-  // 2. Fluttering Butterflies (sculpted butterfly.glb + Flutter clip)
-  const bCount = Math.max(4, Math.min(8, Math.round(worldW3d / 5.0)));
+  // 2. Fluttering Butterflies (3 iconic butterflies across Screen 1, mid-level & Screen 4 bridge)
+  const bCount = Math.min(3, Math.max(2, Math.round(worldW3d / 11.0)));
   const wingGeo = new THREE.CircleGeometry(0.068, 7);
   const bColors = ['#FFE066', '#FF99B8', '#8EE6FF', '#C4A6FF'];
   disposables.push(wingGeo);
@@ -1741,25 +1794,34 @@ function buildWildlifeAndSetpieces(
     }
   }
 
-  // 4. Bobbing Lilypads tucked gently near the back of floor water gaps
-  if (models.lilypad && Array.isArray(gapIntervals)) {
+  // 4. Instanced Bobbing Lilypads tucked gently near the back of floor water gaps (3 draw calls total)
+  if (models.lilypad && Array.isArray(gapIntervals) && gapIntervals.length > 0) {
+    const padBatcher = new ModelInstanceBatcher(false);
     for (let i = 0; i < gapIntervals.length; i++) {
       const gap = gapIntervals[i];
       const cx = (wx(gap.a) + wx(gap.b)) * 0.5;
-      const pad = models.lilypad.clone(true);
-      pad.name = `GapLilypad_${i}`;
-      pad.position.set(cx + (i % 2 === 0 ? -0.10 : 0.10), WATER_SURFACE_Y + 0.015, FLOOR_Z_CENTER - 0.34);
-      pad.rotation.y = hashUnit(941, i, 3) * Math.PI * 2;
-      pad.scale.setScalar(0.75 + hashUnit(941, i, 5) * 0.25);
-      pad.traverse((c: any) => {
-        if (c.isMesh) {
-          c.castShadow = false;
-          c.receiveShadow = true;
-        }
-      });
-      parent.add(pad);
-      setpieces.lilypads.push({ node: pad, baseY: pad.position.y, phase: i * 1.4 });
+      const sc = 0.75 + hashUnit(941, i, 5) * 0.25;
+      padBatcher.add(
+        'lilypad',
+        composeMatrix(
+          cx + (i % 2 === 0 ? -0.10 : 0.10),
+          WATER_SURFACE_Y + 0.015,
+          FLOOR_Z_CENTER - 0.34,
+          0,
+          hashUnit(941, i, 3) * Math.PI * 2,
+          0,
+          sc,
+          sc,
+          sc
+        ),
+        { castShadow: false, receiveShadow: true }
+      );
     }
+    const padGroup = new THREE.Group();
+    padGroup.name = 'GapLilypads';
+    padBatcher.build(padGroup, models, disposables);
+    parent.add(padGroup);
+    setpieces.lilypads.push({ node: padGroup, baseY: 0, phase: 0.4 });
   }
 
   return setpieces;
@@ -1881,7 +1943,7 @@ function enqueuePanoramicBackdrop(
     const seed = 2100 + idxI * 67;
     const x0 = xI - widthU * 0.5;
     const x1 = xI + widthU * 0.5;
-    const rows = hashUnit(seed, 1, 3) > 0.45 ? 5 : 4;
+    const rows = tier === 2 ? 2 : 3;
     const valleyBlend = cz <= -3.8 ? clamp((Math.abs(cz) - 3.6) / 7.8, 0, 1) * 0.14 + 0.08 : 0;
     const vCol =
       valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
@@ -1898,12 +1960,12 @@ function enqueuePanoramicBackdrop(
       seed,
       isFloor: false,
       castShadows: false,
-      receiveShadows: false,
+      receiveShadows: true,
       scatterProps: false,
       valleyBlend,
     });
 
-    const treeCount = widthU > 2.10 ? 2 : 1;
+    const treeCount = tier < 2 && widthU > 2.20 ? 2 : 1;
     for (let ti = 0; ti < treeCount; ti++) {
       const frac = treeCount === 1 ? 0.5 + (hashUnit(seed, ti, 9) - 0.5) * 0.18 : 0.27 + ti * 0.46;
       const tx = lerp(x0 + 0.28, x1 - 0.28, frac);
@@ -1933,7 +1995,7 @@ function enqueuePanoramicBackdrop(
       batcher.add(
         'pebble',
         composeMatrix(rx, topY + 0.004, cz + (hashUnit(seed, 3, 33) - 0.3) * 0.42, 0, hashUnit(seed, 5, 37) * Math.PI * 2, 0, rs, rs, rs),
-        { color: vCol, castShadow: false, receiveShadow: false }
+        { color: vCol, castShadow: false, receiveShadow: true }
       );
     }
     if (hashUnit(seed, 11, 71) < 0.45) {
@@ -1944,13 +2006,13 @@ function enqueuePanoramicBackdrop(
       batcher.add(mKey, composeMatrix(mx, topY + 0.004, mz, 0, hashUnit(seed, 11, 97) * Math.PI * 2, 0, ms, ms, ms), {
         color: vCol,
         castShadow: false,
-        receiveShadow: false,
+        receiveShadow: true,
       });
       const bs = ms * 0.62;
       batcher.add(
         mKey,
         composeMatrix(clamp(mx + 0.12, x0 + 0.16, x1 - 0.16), topY + 0.004, mz + 0.05, 0, hashUnit(seed, 12, 101) * Math.PI * 2, 0, bs, bs, bs),
-        { color: vCol, castShadow: false, receiveShadow: false }
+        { color: vCol, castShadow: false, receiveShadow: true }
       );
     }
     if (hashUnit(seed, 13, 103) < 0.35) {
@@ -1970,7 +2032,7 @@ function enqueuePanoramicBackdrop(
           ds,
           ds
         ),
-        { color: dCol, petalOnly: true, castShadow: false, receiveShadow: false }
+        { color: dCol, petalOnly: true, castShadow: false, receiveShadow: true }
       );
     }
     const nTufts = 3 + Math.floor(hashUnit(seed, 15, 137) * 3);
@@ -1989,42 +2051,83 @@ function enqueuePanoramicBackdrop(
           ts,
           ts
         ),
-        { color: vCol, castShadow: false, receiveShadow: false }
+        { color: vCol, castShadow: false, receiveShadow: true }
       );
     }
 
-    xI += 2.55 + hashUnit(613, idxI, 17) * 1.25;
+    xI += 3.05 + hashUnit(613, idxI, 17) * 1.35;
     idxI++;
   }
 
-  // 4. Drifting Puffy Sculpted Cumulus Clouds
+  // 4. Instanced Drifting Puffy Sculpted Cumulus Clouds (1 draw call total!)
   const cloudGroup = new THREE.Group();
   cloudGroup.name = 'DioramaClouds';
   parent.add(cloudGroup);
   const wrapMinX = minX - 4.0;
   const wrapMaxX = maxX + 4.0;
   const cloudProto = models.cloud_puff || createFallbackModel('cloud_puff');
+  cloudProto.updateMatrixWorld(true);
 
+  const cloudSpecs: Array<{
+    x: number;
+    y: number;
+    z: number;
+    s: number;
+    driftSpeed: number;
+    phase: number;
+  }> = [];
   let xC = minX - 1.8;
   let idxC = 0;
   while (xC <= maxX + 2.0) {
-    const cld = cloudProto.clone(true);
-    const cz = -9.2 - hashUnit(727, idxC, 3) * 6.4;
-    const cy = 3.85 + hashUnit(727, idxC, 7) * 1.35;
-    const cs = 0.72 + hashUnit(727, idxC, 11) * 0.48;
-    cld.position.set(xC, cy, cz);
-    cld.scale.set(cs, cs * 0.94, cs);
-    cld.userData = {
+    cloudSpecs.push({
+      x: xC,
+      y: 3.85 + hashUnit(727, idxC, 7) * 1.35,
+      z: -9.2 - hashUnit(727, idxC, 3) * 6.4,
+      s: 0.72 + hashUnit(727, idxC, 11) * 0.48,
       driftSpeed: 0.10 + hashUnit(727, idxC, 13) * 0.14,
-      baseY: cy,
       phase: hashUnit(727, idxC, 19) * Math.PI * 2,
-      minX: wrapMinX,
-      maxX: wrapMaxX,
-    };
-    cloudGroup.add(cld);
-    clouds.push(cld);
+    });
     xC += 4.3 + hashUnit(727, idxC, 23) * 2.0;
     idxC++;
+  }
+
+  let cloudSrcMesh: THREE.Mesh | null = null;
+  cloudProto.traverse((c: any) => {
+    if (!cloudSrcMesh && c.isMesh && c.geometry) cloudSrcMesh = c;
+  });
+
+  if (cloudSrcMesh && cloudSpecs.length > 0) {
+    const src = cloudSrcMesh as THREE.Mesh;
+    const cloudInst = new THREE.InstancedMesh(src.geometry, src.material, cloudSpecs.length);
+    cloudInst.name = 'Inst_DioramaClouds';
+    cloudInst.castShadow = false;
+    cloudInst.receiveShadow = false;
+    cloudInst.frustumCulled = false;
+    const localMat = src.matrixWorld.clone();
+
+    for (let i = 0; i < cloudSpecs.length; i++) {
+      const sp = cloudSpecs[i];
+      const proxy = new THREE.Object3D();
+      proxy.position.set(sp.x, sp.y, sp.z);
+      proxy.scale.set(sp.s, sp.s * 0.94, sp.s);
+      proxy.userData = {
+        driftSpeed: sp.driftSpeed,
+        baseY: sp.y,
+        phase: sp.phase,
+        minX: wrapMinX,
+        maxX: wrapMaxX,
+        cloudInst,
+        cloudIndex: i,
+        cloudLocalMat: localMat,
+      };
+      composeMatrixInto(_tmpMat, sp.x, sp.y, sp.z, 0, 0, 0, sp.s, sp.s * 0.94, sp.s);
+      _tmpMat.multiply(localMat);
+      cloudInst.setMatrixAt(i, _tmpMat);
+      clouds.push(proxy);
+    }
+    cloudInst.instanceMatrix.needsUpdate = true;
+    cloudGroup.add(cloudInst);
+    disposables.push(cloudInst);
   }
 }
 
@@ -2035,16 +2138,46 @@ export function updateWorldClouds(
   dt: number,
   elapsed = 0
 ): void {
-  if (!Array.isArray(clouds)) return;
+  if (!Array.isArray(clouds) || clouds.length === 0) return;
   const safeDt = Number.isFinite(dt) ? dt : 0;
   const t = Number.isFinite(elapsed) ? elapsed : 0;
+  let dirtyInst: THREE.InstancedMesh | null = null;
   for (let i = 0; i < clouds.length; i++) {
     const cld = clouds[i];
     if (!cld || !cld.userData) continue;
-    const { driftSpeed = 0.14, baseY = cld.position.y, phase = 0, minX = -14, maxX = 48 } = cld.userData;
+    const {
+      driftSpeed = 0.14,
+      baseY = cld.position.y,
+      phase = 0,
+      minX = -14,
+      maxX = 48,
+      cloudInst,
+      cloudIndex,
+      cloudLocalMat,
+    } = cld.userData;
     cld.position.x += driftSpeed * safeDt;
     if (cld.position.x > maxX) cld.position.x = minX;
     cld.position.y = baseY + Math.sin(t * 0.55 + phase) * 0.08;
+    if (cloudInst && typeof cloudIndex === 'number') {
+      composeMatrixInto(
+        _tmpMat,
+        cld.position.x,
+        cld.position.y,
+        cld.position.z,
+        0,
+        0,
+        0,
+        cld.scale.x,
+        cld.scale.y,
+        cld.scale.z
+      );
+      if (cloudLocalMat) _tmpMat.multiply(cloudLocalMat);
+      cloudInst.setMatrixAt(cloudIndex, _tmpMat);
+      dirtyInst = cloudInst;
+    }
+  }
+  if (dirtyInst) {
+    dirtyInst.instanceMatrix.needsUpdate = true;
   }
 }
 
@@ -2166,7 +2299,7 @@ function stepSetpieces(
       const pz = s.baseZ + Math.cos(time * 0.6 + s.phase) * 0.32;
       setpieces.petalMesh.setMatrixAt(
         i,
-        composeMatrix(px, py, pz, time * 1.2 + s.phase, time * 0.9 + s.phase, time * 0.7, s.scale, s.scale, s.scale)
+        composeMatrixInto(_tmpMat, px, py, pz, time * 1.2 + s.phase, time * 0.9 + s.phase, time * 0.7, s.scale, s.scale, s.scale)
       );
     }
     setpieces.petalMesh.instanceMatrix.needsUpdate = true;

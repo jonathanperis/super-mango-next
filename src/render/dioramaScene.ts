@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import type { LightingPreset, QualityTier } from '../level/types';
 
 /**
- * Pixar / Nintendo miniature clay diorama scene with:
- * - Adaptive quality tiers ('ultra' | 'high' | 'balanced')
+ * High-performance Pixar / Nintendo miniature clay diorama scene:
+ * - Adaptive quality tiers ('ultra' | 'high' | 'balanced') with Retina-smart DPR caps
  * - 4 curated Alpine lighting mood presets ('sunny' | 'golden_hour' | 'alpenglow_sunset' | 'misty_dawn')
- * - Contact-hardening PCSS directional shadows + shadow-texel scrolling snap
+ * - Fast native hardware PCFSoftShadowMap + shadow-texel scrolling snap (zero multi-tap PCSS overhead)
  * - Lazily cached high-HDR procedural PMREM studio environments per lighting mood
  * - WebGL context-loss / restoration recovery + non-blocking WebGPU adapter info probe
  */
@@ -28,6 +28,7 @@ export interface QualityProfile {
   shadowSize: number;
   shadowRadius: number;
   dprCap: number;
+  hiResDprCap: number;
   shotDprCap: number;
 }
 
@@ -101,9 +102,9 @@ export interface DioramaSceneHandle {
 }
 
 export const QUALITY_PROFILES: Record<QualityTier, QualityProfile> = {
-  ultra: { shadowSize: 4096, shadowRadius: 2.3, dprCap: 1.5, shotDprCap: 2.0 },
-  high: { shadowSize: 2048, shadowRadius: 2.5, dprCap: 1.35, shotDprCap: 1.5 },
-  balanced: { shadowSize: 1024, shadowRadius: 2.7, dprCap: 1.0, shotDprCap: 1.0 },
+  ultra: { shadowSize: 2048, shadowRadius: 2.4, dprCap: 1.5, hiResDprCap: 1.5, shotDprCap: 2.0 },
+  high: { shadowSize: 1536, shadowRadius: 2.5, dprCap: 1.25, hiResDprCap: 1.0, shotDprCap: 1.5 },
+  balanced: { shadowSize: 1024, shadowRadius: 2.6, dprCap: 1.0, hiResDprCap: 1.0, shotDprCap: 1.0 },
 };
 
 export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
@@ -257,80 +258,6 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
   },
 };
 
-let _pcssPatched = false;
-
-/**
- * Installs lightweight contact-hardening PCSS directional shadow filtering into
- * Three.js's built-in `SHADOWMAP_TYPE_PCF_SOFT` path (idempotent).
- * Keeps contact shadows razor-crisp right beneath grass drips & Mango's feet
- * while feathering shadows cast down tall pillars creamily.
- */
-function installPCSSShadowPatch(): void {
-  if (_pcssPatched) return;
-  const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
-  const startIdx = chunk.indexOf('#elif defined( SHADOWMAP_TYPE_PCF_SOFT )');
-  const endIdx = chunk.indexOf('#elif defined( SHADOWMAP_TYPE_VSM )', startIdx);
-  if (startIdx === -1 || endIdx === -1) return;
-
-  const pcssBlock = `#elif defined( SHADOWMAP_TYPE_PCF_SOFT )
-			vec2 texelSize = vec2( 1.0 ) / shadowMapSize;
-			float ign = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
-			float ang = ign * 6.2831853;
-			float sA = sin( ang );
-			float cA = cos( ang );
-			mat2 rotM = mat2( cA, -sA, sA, cA );
-
-			// 6-tap blocker depth search for contact-hardening penumbra width
-			vec2 searchR = texelSize * max( shadowRadius * 2.2, 2.5 );
-			float blockerSum = 0.0;
-			float blockerCount = 0.0;
-			vec2 bOff[6];
-			bOff[0] = vec2( 0.41,  0.00 );
-			bOff[1] = vec2(-0.46,  0.42 );
-			bOff[2] = vec2( 0.07, -0.78 );
-			bOff[3] = vec2( 0.66,  0.58 );
-			bOff[4] = vec2(-0.88, -0.18 );
-			bOff[5] = vec2( 0.24, -0.35 );
-			for ( int i = 0; i < 6; i++ ) {
-				float sd = unpackRGBAToDepth( texture2D( shadowMap, shadowCoord.xy + ( rotM * bOff[i] ) * searchR ) );
-				if ( sd < shadowCoord.z ) {
-					blockerSum += sd;
-					blockerCount += 1.0;
-				}
-			}
-
-			if ( blockerCount < 0.5 ) {
-				shadow = 1.0;
-			} else {
-				float avgBlocker = blockerSum / blockerCount;
-				float receiverDist = max( shadowCoord.z - avgBlocker, 0.0 );
-				// Tight crisp contact shadow near occluder -> silky wide penumbra further down
-				float penumbra = clamp( 0.65 + receiverDist * 58.0, 0.65, 2.45 );
-				vec2 filterR = texelSize * shadowRadius * penumbra;
-
-				vec2 pOff[8];
-				pOff[0] = vec2( 0.25,  0.00 );
-				pOff[1] = vec2(-0.32,  0.29 );
-				pOff[2] = vec2( 0.05, -0.56 );
-				pOff[3] = vec2( 0.44,  0.50 );
-				pOff[4] = vec2(-0.74, -0.10 );
-				pOff[5] = vec2( 0.62, -0.54 );
-				pOff[6] = vec2(-0.10,  0.90 );
-				pOff[7] = vec2(-0.58, -0.76 );
-
-				float sum = 0.0;
-				for ( int i = 0; i < 8; i++ ) {
-					sum += texture2DCompare( shadowMap, shadowCoord.xy + ( rotM * pOff[i] ) * filterR, shadowCoord.z );
-				}
-				shadow = sum * ( 1.0 / 8.0 );
-			}
-		`;
-
-  THREE.ShaderChunk.shadowmap_pars_fragment =
-    chunk.slice(0, startIdx) + pcssBlock + chunk.slice(endIdx);
-  _pcssPatched = true;
-}
-
 /**
  * Non-blocking WebGPU adapter probe storing `{ supported, vendor, architecture, description }`
  * on `window.__WEBGPU_INFO__` while keeping `window.__WEBGPU_SUPPORTED__` synchronized.
@@ -482,7 +409,7 @@ function createClayStudioPMREM(
 function createSkyDome(
   skyCfg: LightingPresetConfig['sky']
 ): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
-  const skyGeo = new THREE.SphereGeometry(76, 40, 28);
+  const skyGeo = new THREE.SphereGeometry(76, 36, 24);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -559,7 +486,6 @@ export function createDioramaScene(
     onContextRestored = null,
   } = options || {};
 
-  installPCSSShadowPatch();
   probeWebGPUSupport();
 
   // Disable unused backbuffer MSAA (EffectComposer owns the offscreen HalfFloat target)
@@ -583,7 +509,11 @@ export function createDioramaScene(
 
   const getEffectiveDpr = (): number => {
     const prof = QUALITY_PROFILES[activeQuality];
-    const cap = isShotMode ? prof.shotDprCap : prof.dprCap;
+    if (isShotMode) {
+      return Math.min(window.devicePixelRatio || 1, prof.shotDprCap);
+    }
+    // On >=1440px logical displays (1080p/4K/Retina laptops), cap High to 1.0x so FBO stays crisp 1080p @ 60 FPS!
+    const cap = lastW >= 1440 ? prof.hiResDprCap : prof.dprCap;
     return Math.min(window.devicePixelRatio || 1, cap);
   };
 
@@ -623,14 +553,14 @@ export function createDioramaScene(
   sunLight.castShadow = true;
   const initQ = QUALITY_PROFILES[activeQuality];
   sunLight.shadow.mapSize.set(initQ.shadowSize, initQ.shadowSize);
-  sunLight.shadow.camera.left = -9.5;
-  sunLight.shadow.camera.right = 9.5;
-  sunLight.shadow.camera.top = 6.5;
-  sunLight.shadow.camera.bottom = -6.5;
+  sunLight.shadow.camera.left = -8.5;
+  sunLight.shadow.camera.right = 8.5;
+  sunLight.shadow.camera.top = 6.0;
+  sunLight.shadow.camera.bottom = -5.5;
   sunLight.shadow.camera.near = 2.0;
-  sunLight.shadow.camera.far = 36.0;
-  sunLight.shadow.bias = -0.00028;
-  sunLight.shadow.normalBias = 0.018;
+  sunLight.shadow.camera.far = 34.0;
+  sunLight.shadow.bias = -0.00032;
+  sunLight.shadow.normalBias = 0.02;
   sunLight.shadow.radius = initQ.shadowRadius;
   scene.add(sunLight);
   scene.add(sunLight.target);
@@ -670,8 +600,8 @@ export function createDioramaScene(
     lastFocusX = rawX;
     lastFocusY = rawY;
 
-    // Texel-snap shadow camera center to eliminate scrolling shimmer on fine foliage & grass drips!
-    const shadowRes = sunLight.shadow.mapSize.x || 2048;
+    // Texel-snap shadow camera center to eliminate scrolling shimmer on fine foliage & grass drips
+    const shadowRes = sunLight.shadow.mapSize.x || 1536;
     const frustumW = sunLight.shadow.camera.right - sunLight.shadow.camera.left;
     const frustumH = sunLight.shadow.camera.top - sunLight.shadow.camera.bottom;
     const texelX = frustumW / shadowRes;

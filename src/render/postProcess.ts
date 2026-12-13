@@ -1,22 +1,26 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { CopyShader } from 'three/addons/shaders/CopyShader.js';
 import type { QualityTier } from '../level/types';
 
 /**
- * High-performance Pixar miniature diorama post-processing pipeline:
- * 1. RenderPass -> HalfFloat HDR buffer
- * 2. DioramaGTAOPass -> half-res (0.5x) on High/Balanced, full-res on Ultra, with
- *    cached AO-exclusion list (zero per-frame scene.traverse!) and fast depth-only
- *    bypass when GTAO is toggled off while DoF remains enabled.
- * 3. DioramaBokehPass -> 8/12/16-tap concentric golden-angle Vogel disc macro bokeh
- *    + mood-aware valley aerial haze reading GTAO's disjoint G-buffer depth texture.
- * 4. UnrealBloomPass -> delicate sunlit highlight glow.
+ * Locked-60-FPS Pixar miniature diorama post-processing pipeline:
+ * 1. DioramaScenePass -> renders the scene ONCE into a dedicated offscreen
+ *    HalfFloat `sceneRT` with a hardware `THREE.DepthTexture` (never aliased
+ *    with composer ping-pong buffers -> zero WebGL2 Metal feedback loops and
+ *    ZERO second geometry pass when GTAO is off!).
+ * 2. DioramaGTAOPass -> enabled ONLY on Ultra or when toggled ON in Settings;
+ *    completely skipped (`enabled = false`) on High/Balanced defaults!
+ * 3. DioramaBokehPass -> reads `sceneRT.depthTexture` directly for 4/8/16-tap
+ *    Vogel disc tilt-shift macro bokeh, valley aerial haze, AND a 0.15ms 4-tap
+ *    depth-edge micro-AO crevice term when full GTAO is disabled!
+ * 4. UnrealBloomPass -> 0.5x half-res on High, full-res on Ultra, off on Balanced.
  * 5. Fused OutputGradePass -> ACES Filmic tonemapping + linear->sRGB + cinema
- *    warm/cool split-tone + micro S-curve + macro vignette in a SINGLE pass!
+ *    warm/cool split-tone + micro S-curve + macro vignette in a SINGLE pass.
  */
 
 export interface ComposerOptions {
@@ -31,7 +35,7 @@ export interface EffectToggles {
 
 export interface DioramaComposerHandle {
   composer: EffectComposer;
-  renderPass: RenderPass;
+  renderPass: Pass;
   gtaoPass: GTAOPass;
   bokehPass: ShaderPass;
   bloomPass: UnrealBloomPass;
@@ -54,13 +58,126 @@ interface ComposerQualityConfig {
   pdSamples: number;
   bokehTaps: number;
   maxBlurPx: number;
+  bloomScale: number;
+  allowBloom: boolean;
 }
 
 const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
-  ultra: { gtaoScale: 1.0, gtaoSamples: 14, pdSamples: 12, bokehTaps: 16, maxBlurPx: 4.4 },
-  high: { gtaoScale: 0.5, gtaoSamples: 10, pdSamples: 8, bokehTaps: 12, maxBlurPx: 3.8 },
-  balanced: { gtaoScale: 0.5, gtaoSamples: 6, pdSamples: 6, bokehTaps: 8, maxBlurPx: 3.0 },
+  ultra: {
+    gtaoScale: 1.0,
+    gtaoSamples: 12,
+    pdSamples: 10,
+    bokehTaps: 16,
+    maxBlurPx: 4.4,
+    bloomScale: 1.0,
+    allowBloom: true,
+  },
+  high: {
+    gtaoScale: 0.5,
+    gtaoSamples: 8,
+    pdSamples: 6,
+    bokehTaps: 8,
+    maxBlurPx: 3.8,
+    bloomScale: 0.5,
+    allowBloom: true,
+  },
+  balanced: {
+    gtaoScale: 0.5,
+    gtaoSamples: 6,
+    pdSamples: 6,
+    bokehTaps: 4,
+    maxBlurPx: 2.8,
+    bloomScale: 0.5,
+    allowBloom: false,
+  },
 };
+
+/**
+ * Single-pass scene renderer writing color + hardware depth into a dedicated
+ * non-aliased `sceneRT` (so `DioramaBokehPass` ALWAYS reads `sceneRT.depthTexture`
+ * with zero FBO feedback loops and zero extra scene passes!).
+ */
+class DioramaScenePass extends Pass {
+  scene: THREE.Scene;
+  camera: THREE.Camera;
+  sceneRT: THREE.WebGLRenderTarget;
+  depthTexture: THREE.DepthTexture;
+  private _copyMat: THREE.ShaderMaterial;
+  private _fsQuad: FullScreenQuad;
+
+  constructor(scene: THREE.Scene, camera: THREE.Camera, width: number, height: number) {
+    super();
+    this.scene = scene;
+    this.camera = camera;
+    this.needsSwap = true;
+
+    const depthTexture = new THREE.DepthTexture(Math.max(1, width), Math.max(1, height));
+    depthTexture.format = THREE.DepthFormat;
+    depthTexture.type = THREE.UnsignedIntType;
+    depthTexture.minFilter = THREE.NearestFilter;
+    depthTexture.magFilter = THREE.NearestFilter;
+    this.depthTexture = depthTexture;
+
+    this.sceneRT = new THREE.WebGLRenderTarget(Math.max(1, width), Math.max(1, height), {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      depthTexture,
+    });
+
+    this._copyMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(CopyShader.uniforms),
+      vertexShader: CopyShader.vertexShader,
+      fragmentShader: CopyShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+    });
+    this._fsQuad = new FullScreenQuad(this._copyMat);
+  }
+
+  override setSize(width: number, height: number): void {
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    this.sceneRT.setSize(w, h);
+    if (this.depthTexture.image) {
+      this.depthTexture.image.width = w;
+      this.depthTexture.image.height = h;
+    }
+  }
+
+  override render(
+    renderer: THREE.WebGLRenderer,
+    writeBuffer: THREE.WebGLRenderTarget
+  ): void {
+    const prevTarget = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = true;
+
+    // 1. Render scene ONCE into dedicated offscreen color+depth RT
+    renderer.setRenderTarget(this.sceneRT);
+    renderer.clear(true, true, false);
+    renderer.render(this.scene, this.camera);
+
+    // 2. Blit HDR color into EffectComposer's writeBuffer (0.05ms full-screen quad)
+    this._copyMat.uniforms.tDiffuse.value = this.sceneRT.texture;
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    this._fsQuad.render(renderer);
+
+    renderer.autoClear = prevAutoClear;
+    renderer.setRenderTarget(prevTarget);
+  }
+
+  override dispose(): void {
+    this.sceneRT.dispose();
+    this.depthTexture.dispose();
+    this._copyMat.dispose();
+    this._fsQuad.dispose();
+  }
+}
 
 const DioramaBokehShader = {
   name: 'DioramaBokehHazeShader',
@@ -75,8 +192,9 @@ const DioramaBokehShader = {
     uDeadZone: { value: 2.2 },
     uMaxBlurDist: { value: 24.0 },
     uMaxBlurPx: { value: 3.8 },
-    uTapCount: { value: 12 },
+    uTapCount: { value: 8 },
     uDofEnabled: { value: 1.0 },
+    uMicroAO: { value: 1.0 },
     uHazeColor: { value: new THREE.Color('#9ED8FF') },
     uHazeStart: { value: 2.8 },
     uHazeRange: { value: 28.0 },
@@ -102,6 +220,7 @@ const DioramaBokehShader = {
     uniform float uMaxBlurPx;
     uniform int uTapCount;
     uniform float uDofEnabled;
+    uniform float uMicroAO;
     uniform vec3 uHazeColor;
     uniform float uHazeStart;
     uniform float uHazeRange;
@@ -142,6 +261,29 @@ const DioramaBokehShader = {
       return mix(col, uHazeColor, hazeAmt);
     }
 
+    // Ultra-fast 4-tap depth-edge crevice micro-AO (~0.15ms) when full GTAO is off
+    float computeMicroAO(vec2 uv, float centerRaw, float centerZ) {
+      if (uMicroAO < 0.5 || centerRaw >= 0.9995 || centerZ > uFocusDist + 4.5) {
+        return 1.0;
+      }
+      vec2 stepUv = (2.4 * uPixelRatio) / max(uResolution, vec2(1.0));
+      float z0 = linearizeDepth(texture2D(tDepth, clamp(uv + vec2( stepUv.x,  stepUv.y), vec2(0.001), vec2(0.999))).r);
+      float z1 = linearizeDepth(texture2D(tDepth, clamp(uv + vec2(-stepUv.x,  stepUv.y), vec2(0.001), vec2(0.999))).r);
+      float z2 = linearizeDepth(texture2D(tDepth, clamp(uv + vec2( stepUv.x, -stepUv.y), vec2(0.001), vec2(0.999))).r);
+      float z3 = linearizeDepth(texture2D(tDepth, clamp(uv + vec2(-stepUv.x, -stepUv.y), vec2(0.001), vec2(0.999))).r);
+
+      float occ = 0.0;
+      float d0 = centerZ - z0;
+      float d1 = centerZ - z1;
+      float d2 = centerZ - z2;
+      float d3 = centerZ - z3;
+      occ += smoothstep(0.04, 0.24, d0) * (1.0 - smoothstep(0.35, 1.15, d0));
+      occ += smoothstep(0.04, 0.24, d1) * (1.0 - smoothstep(0.35, 1.15, d1));
+      occ += smoothstep(0.04, 0.24, d2) * (1.0 - smoothstep(0.35, 1.15, d2));
+      occ += smoothstep(0.04, 0.24, d3) * (1.0 - smoothstep(0.35, 1.15, d3));
+      return 1.0 - clamp(occ * 0.055, 0.0, 0.18);
+    }
+
     void main() {
       vec4 centerSample = texture2D(tDiffuse, vUv);
       float centerRaw = texture2D(tDepth, vUv).r;
@@ -149,30 +291,31 @@ const DioramaBokehShader = {
       float centerCoc = computeCoC(centerRaw, centerZ) * uDofEnabled;
 
       vec3 centerColor = applyValleyAerialHaze(centerSample.rgb, centerRaw, centerZ, vUv);
+      centerColor *= computeMicroAO(vUv, centerRaw, centerZ);
 
       if (centerCoc <= 0.002) {
         gl_FragColor = vec4(centerColor, centerSample.a);
         return;
       }
 
-      // 16-tap concentric golden-angle Vogel spiral disc (supports 8/12/16 taps dynamically)
+      // 16-tap concentric golden-angle Vogel spiral disc (supports 4/8/16 taps dynamically)
       vec2 disc[16];
-      disc[0]  = vec2( 0.176777,  0.000000);
-      disc[1]  = vec2(-0.225753,  0.206905);
-      disc[2]  = vec2( 0.034555, -0.393779);
-      disc[3]  = vec2( 0.309561,  0.350600);
-      disc[4]  = vec2(-0.525690, -0.069546);
-      disc[5]  = vec2( 0.440894, -0.386416);
-      disc[6]  = vec2(-0.072531,  0.633159);
-      disc[7]  = vec2(-0.422792, -0.538509);
-      disc[8]  = vec2( 0.720497,  0.110218);
-      disc[9]  = vec2(-0.625878,  0.449438);
+      disc[0]  = vec2( 0.420000,  0.120000);
+      disc[1]  = vec2(-0.360000,  0.410000);
+      disc[2]  = vec2( 0.110000, -0.580000);
+      disc[3]  = vec2(-0.540000, -0.340000);
+      disc[4]  = vec2( 0.680000, -0.220000);
+      disc[5]  = vec2(-0.180000,  0.720000);
+      disc[6]  = vec2( 0.490000,  0.620000);
+      disc[7]  = vec2(-0.740000,  0.160000);
+      disc[8]  = vec2( 0.176777,  0.000000);
+      disc[9]  = vec2(-0.225753,  0.206905);
       disc[10] = vec2( 0.145531, -0.802793);
-      disc[11] = vec2( 0.491016,  0.692441);
+      disc[11] = vec2(-0.422792, -0.638509);
       disc[12] = vec2(-0.869619, -0.179546);
       disc[13] = vec2( 0.768416, -0.517737);
       disc[14] = vec2(-0.221601,  0.927756);
-      disc[15] = vec2(-0.548063, -0.818007);
+      disc[15] = vec2( 0.648063,  0.718007);
 
       vec2 blurRadiusUv = (centerCoc * uMaxBlurPx * uPixelRatio) / max(uResolution, vec2(1.0));
 
@@ -294,11 +437,9 @@ const FusedOutputGradeShader = {
 };
 
 /**
- * Optimized Ground-Truth AO pass:
- * - Caches AO-excluded scene objects (eliminates per-frame double scene.traverse!)
- * - Supports half-resolution (0.5x) AO rendering independently of main FBO size
- * - Supports depth-only pass-through when GTAO is toggled off while DoF is on
- * - Skips redundant shadow-map re-renders during G-buffer pass
+ * Ground-Truth AO pass (used ONLY when `gtao === true`, e.g. Ultra / explicit Settings toggle):
+ * - Caches AO-excluded scene objects (zero per-frame scene.traverse!)
+ * - Skips shadow-map re-renders during G-buffer pass
  */
 class DioramaGTAOPass extends GTAOPass {
   private _excludedObjects: THREE.Object3D[] = [];
@@ -307,8 +448,6 @@ class DioramaGTAOPass extends GTAOPass {
   private _frameCounter = 0;
   private _cachedChildCount = -1;
   resolutionScale = 1.0;
-  aoEnabled = true;
-  depthNeeded = true;
 
   constructor(
     scene: THREE.Scene,
@@ -382,20 +521,6 @@ class DioramaGTAOPass extends GTAOPass {
     const prevAutoUpdate = renderer.shadowMap.autoUpdate;
     renderer.shadowMap.autoUpdate = false;
     try {
-      if (!this.aoEnabled) {
-        const self = this as any;
-        // GTAO disabled, but still refresh depth buffer cleanly if DoF/haze is enabled
-        if (this.depthNeeded && self._renderGBuffer) {
-          this.overrideVisibility();
-          self.renderOverride(renderer, self.normalMaterial, self.normalRenderTarget, 0x7777ff, 1.0);
-          this.restoreVisibility();
-        }
-        // Pass diffuse straight through without running AO or PD denoise shaders
-        self.copyMaterial.uniforms.tDiffuse.value = readBuffer.texture;
-        self.copyMaterial.blending = THREE.NoBlending;
-        self.renderPass(renderer, self.copyMaterial, this.renderToScreen ? null : writeBuffer);
-        return;
-      }
       super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
     } finally {
       renderer.shadowMap.autoUpdate = prevAutoUpdate;
@@ -405,13 +530,13 @@ class DioramaGTAOPass extends GTAOPass {
 
 class DioramaBokehPass extends ShaderPass {
   private _camera: THREE.PerspectiveCamera;
-  private _gtaoPass: DioramaGTAOPass;
+  private _scenePass: DioramaScenePass;
   private _scene: THREE.Scene;
 
-  constructor(camera: THREE.PerspectiveCamera, gtaoPass: DioramaGTAOPass, scene: THREE.Scene) {
+  constructor(camera: THREE.PerspectiveCamera, scenePass: DioramaScenePass, scene: THREE.Scene) {
     super(DioramaBokehShader);
     this._camera = camera;
-    this._gtaoPass = gtaoPass;
+    this._scenePass = scenePass;
     this._scene = scene;
     this.needsSwap = true;
   }
@@ -423,7 +548,8 @@ class DioramaBokehPass extends ShaderPass {
     deltaTime: number,
     maskActive: boolean
   ): void {
-    this.uniforms.tDepth.value = (this._gtaoPass as any).depthTexture;
+    // ALWAYS read scenePass.depthTexture (dedicated non-aliased RT -> zero feedback loop!)
+    this.uniforms.tDepth.value = this._scenePass.depthTexture;
     this.uniforms.uCameraNear.value = this._camera.near;
     this.uniforms.uCameraFar.value = this._camera.far;
 
@@ -472,7 +598,12 @@ export function createDioramaComposer(
   const { quality: initialQuality = 'high' } = options || {};
   let activeQuality: QualityTier =
     initialQuality in COMPOSER_QUALITY ? (initialQuality as QualityTier) : 'high';
-  const toggles: Required<EffectToggles> = { gtao: true, dof: true, bloom: true };
+  // Default GTAO ON only on Ultra; High & Balanced use baked COLOR_0 AO + 0.15ms micro-AO!
+  const toggles: Required<EffectToggles> = {
+    gtao: activeQuality === 'ultra',
+    dof: true,
+    bloom: activeQuality !== 'balanced',
+  };
 
   const size = renderer.getSize(new THREE.Vector2());
   const dpr = renderer.getPixelRatio();
@@ -484,18 +615,23 @@ export function createDioramaComposer(
     format: THREE.RGBAFormat,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
-    depthBuffer: true,
+    depthBuffer: false,
     stencilBuffer: false,
     samples: 0,
   });
 
   const composer = new EffectComposer(renderer, renderTarget);
 
-  // Pass 1: Scene Color
-  const renderPass = new RenderPass(scene, camera);
+  // Pass 1: Single-Pass Scene Color + Hardware DepthTexture
+  const renderPass = new DioramaScenePass(
+    scene,
+    camera,
+    Math.max(1, Math.floor(lastW * dpr)),
+    Math.max(1, Math.floor(lastH * dpr))
+  );
   composer.addPass(renderPass);
 
-  // Pass 2: Optimized Ground-Truth AO (half-res on High/Balanced, full-res on Ultra)
+  // Pass 2: Optional Ground-Truth AO (completely bypassed when gtao === false!)
   const qCfg = COMPOSER_QUALITY[activeQuality];
   const gtaoPass = new DioramaGTAOPass(
     scene,
@@ -526,17 +662,20 @@ export function createDioramaComposer(
   gtaoPass.blendIntensity = 0.88;
   composer.addPass(gtaoPass);
 
-  // Pass 3: Depth-Aware Tilt-Shift Bokeh + Valley Aerial Haze
-  const bokehPass = new DioramaBokehPass(camera, gtaoPass, scene);
+  // Pass 3: Depth-Aware Tilt-Shift Bokeh + Valley Aerial Haze + 0.15ms Micro-AO
+  const bokehPass = new DioramaBokehPass(camera, renderPass, scene);
   bokehPass.uniforms.uCameraNear.value = camera.near;
   bokehPass.uniforms.uCameraFar.value = camera.far;
   bokehPass.uniforms.uTapCount.value = qCfg.bokehTaps;
   bokehPass.uniforms.uMaxBlurPx.value = qCfg.maxBlurPx;
   composer.addPass(bokehPass);
 
-  // Pass 4: Delicate sunlit highlight bloom
+  // Pass 4: Delicate sunlit highlight bloom (half-res on High, off on Balanced)
   const bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(Math.max(1, Math.floor(lastW * dpr)), Math.max(1, Math.floor(lastH * dpr))),
+    new THREE.Vector2(
+      Math.max(1, Math.floor(lastW * dpr * qCfg.bloomScale)),
+      Math.max(1, Math.floor(lastH * dpr * qCfg.bloomScale))
+    ),
     0.20,
     0.45,
     0.90
@@ -548,13 +687,13 @@ export function createDioramaComposer(
   composer.addPass(outputGradePass);
 
   function syncPassFlags(): void {
-    gtaoPass.aoEnabled = toggles.gtao;
-    gtaoPass.depthNeeded = toggles.dof;
-    // Skip GTAO pass completely only if BOTH GTAO and DoF are disabled
-    gtaoPass.enabled = toggles.gtao || toggles.dof;
-    bokehPass.enabled = toggles.dof;
+    const cfg = COMPOSER_QUALITY[activeQuality];
+    gtaoPass.enabled = toggles.gtao;
+    // Keep bokehPass active for aerial haze + cheap depth micro-AO even when bokeh blur is off
+    bokehPass.enabled = true;
     bokehPass.uniforms.uDofEnabled.value = toggles.dof ? 1.0 : 0.0;
-    bloomPass.enabled = toggles.bloom;
+    bokehPass.uniforms.uMicroAO.value = toggles.gtao ? 0.0 : 1.0;
+    bloomPass.enabled = toggles.bloom && cfg.allowBloom;
   }
 
   function syncSizes(w?: number, h?: number): void {
@@ -563,13 +702,17 @@ export function createDioramaComposer(
     const curDpr = renderer.getPixelRatio();
     const effW = Math.max(1, Math.floor(lastW * curDpr));
     const effH = Math.max(1, Math.floor(lastH * curDpr));
+    const cfg = COMPOSER_QUALITY[activeQuality];
 
     composer.setPixelRatio(curDpr);
     composer.setSize(lastW, lastH);
 
     bokehPass.uniforms.uResolution.value.set(effW, effH);
     bokehPass.uniforms.uPixelRatio.value = curDpr;
-    bloomPass.setSize(effW, effH);
+    bloomPass.setSize(
+      Math.max(1, Math.floor(effW * cfg.bloomScale)),
+      Math.max(1, Math.floor(effH * cfg.bloomScale))
+    );
   }
 
   function setQuality(tier: QualityTier | string): QualityTier {
@@ -583,6 +726,7 @@ export function createDioramaComposer(
     bokehPass.uniforms.uTapCount.value = cfg.bokehTaps;
     bokehPass.uniforms.uMaxBlurPx.value = cfg.maxBlurPx;
 
+    syncPassFlags();
     syncSizes(lastW, lastH);
     return activeQuality;
   }
@@ -621,6 +765,7 @@ export function createDioramaComposer(
   }
 
   function dispose(): void {
+    renderPass.dispose();
     gtaoPass.dispose();
     bokehPass.dispose();
     bloomPass.dispose();

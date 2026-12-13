@@ -1,49 +1,109 @@
 # Super Mango Next
 
-Playable Pixar/Nintendo-inspired **3D clay miniature diorama** platformer (**Creator's Playground**), built with **Three.js WebGL2**, **Blender 5.3**, **TypeScript**, and **Bun**.
+[![Deploy to GitHub Pages](https://github.com/jonathanperis/super-mango-next/actions/workflows/deploy.yml/badge.svg)](https://github.com/jonathanperis/super-mango-next/actions/workflows/deploy.yml)
 
-**Play live:** https://jonathanperis.dev/super-mango-next/
+A playable Pixar/Nintendo-inspired **3D miniature clay diorama platformer** (**Creator's Playground**), handcrafted with **Three.js WebGL2**, **Blender 5.3**, **TypeScript**, **Gemini Lyria 3 & Gemini 3.8 Flash TTS**, and **Bun**.
 
-## Quick Start (Bun)
+**[▶ Play Live at jonathanperis.dev/super-mango-next](https://jonathanperis.dev/super-mango-next/)**
 
-```bash
-bun install
-bun run dev        # Local dev server (http://localhost:5173)
-bun run typecheck  # TypeScript check (tsc --noEmit)
-bun test           # Native Bun unit tests
-bun run build      # Production build -> dist/
-bun run preview    # Preview production bundle (http://localhost:4173)
-bun run test:e2e   # Live Chrome Metal WebGL2 E2E + performance verification
-```
+---
 
-## Asset Regeneration
+## Highlights
 
-```bash
-# Audio (38 studio cues -> compact Opus .ogg + .mp3; optional --use-gemini / --use-elevenlabs)
-bun run audio
+- **Hand-Sculpted Miniature Clay Diorama:** 44 Draco-compressed Blender 5.3 GLBs (`1.40 MB` total) with scalloped U-lobe clay grass overhangs, carved terracotta chevrons, baked `COLOR_0` crevice AO, faceted snow-capped alpine peaks, Beer-Lambert caustic water, spinning waterwheels, bobbing lilypads, fluttering butterflies, and player-reactive swaying foliage.
+- **Expressive Skeletal Cast & Game Feel:** 60 Hz platforming physics with 120 Hz render-alpha interpolation, Mango's 12 baked NLA clips & 5 facial morph targets, Mario-style stomp-bounce combo chains (`×1 → ×2 → ×4 → 1-UP`), mid-air ground pound, reactive rope-suspension bridges, checkpoints, 4-px ledge-mantle assist, impact hitstop, and floating popups.
+- **4 Curated Alpine Lighting Moods & Free Photo Mode:** Switch live between **Sunny Alpine**, **Golden Hour**, **Alpenglow Sunset**, and **Misty Dawn** with cached PMREM clay-studio reflections, depth-aware tilt-shift bokeh, and interactive orbit/pan/zoom Photo Mode (`C`, hide HUD `H`, PNG snapshot `F2`).
+- **Replayability & Mastery:** `localStorage` Personal Bests, **3-Star Mastery Medals** (*All 14 Coins*, *No Damage*, *Under Par*), optional speedrun timer (`T`), and a translucent **Golden Ghost Mango** racing your PB.
+- **Adaptive Studio Audio (Lyria 3 + Gemini TTS + Web Audio):** 38 compact Opus `.ogg` + `.mp3` cues (`1.01 MB` Opus total, `-91.3%` vs WAV), featuring 3 phase-locked adaptive BGM stems generated with **Lyria 3** (`lyria-3-clip-preview`), expressive Mango voice clips via **Gemini 3.8 Flash TTS**, strict pre-gesture `AudioContext` gating (zero autoplay warnings), `visibilitychange` auto-suspend, and independent Master / Music / SFX / Ambience sliders.
+- **Engineered for Locked 60 FPS & Mobile:** Horizontally chunked `InstancedMesh` frustum culling, GPU-instanced particle pools, off-screen entity culling, zero-GC hot loops, shader pre-compilation splash (`compileAsync`), adaptive quality governor (`Ultra` / `High` / `Balanced`), dynamic mobile portrait FOV (`390×844`), Gamepad API with dual-rumble haptics, multi-touch D-pad/buttons, and offline PWA caching.
 
-# Sculpted & Draco-compressed 3D GLBs (requires Blender 5.3+)
-bun run models:world
-bun run models:chars
-```
+---
 
 ## Controls
 
-| Action | Keyboard | Gamepad / Touch |
-| --- | --- | --- |
-| Move / Climb | `Arrows` / `WASD` | Left Stick / D-Pad / On-screen D-Pad |
-| Jump / Stomp Boost | `Space` / `Z` / `K` | `A` / Jump button |
-| Sprint | `Shift` | `X` / `RB` / Run button |
-| Ground Pound | `Down` (in air) | Down (in air) |
-| Pause & Settings | `Esc` / `P` | `Start` / Menu button |
-| Free Photo Mode (`H` HUD, `F2` snap) | `C` | — |
-| Speedrun Timer / Mute / Restart | `T` / `M` / `R` | — |
+| Action | Keyboard | Gamepad (w/ Rumble) | Mobile Touch |
+| --- | --- | --- | --- |
+| Move / Climb | `Arrows` / `WASD` | Left Stick / D-Pad | On-screen D-Pad (`◀ ▶ ▲ ▼`) |
+| Jump / Stomp Boost | `Space` / `Z` / `K` | `A` / `B` | `JUMP` button |
+| Sprint | `Shift` | `X` / `RB` / `RT` | `RUN` button |
+| Ground Pound | `Down` (mid-air) | `Down` (mid-air) | `▼` (mid-air) |
+| Pause / Settings | `Esc` / `P` | `Start` | Top-right menu button |
+| Photo Mode | `C` (`H` HUD · `F2` PNG) | — | — |
+| Speedrun Timer | `T` | — | Toggle in Settings |
+| Mute / Restart | `M` / `R` | — | Toggle in Settings / Pause |
 
-## Architecture
+---
 
-- `src/level/` — Typed stage schema (`types.ts`), 48px-to-3D coordinates (`coordinates.ts`), and `CREATORS_PLAYGROUND` (`creatorsPlayground.ts`)
-- `src/core/` — Offline Draco GLTF pool (`assetLoader.ts`), merged keyboard/gamepad/touch input (`input.ts`), and safe storage (`storage.ts`)
-- `src/render/` — Sunny clay-studio PMREM lighting (`dioramaScene.ts`), instanced terrain & foliage (`worldBuilder.ts`), optical alpine water (`waterShader.ts`), and GTAO + Vogel bokeh + fused ACES/grade pipeline (`postProcess.ts`)
-- `src/gameplay/` — 60 Hz Mango platformer physics & 12-clip skeletal/morph animation (`player.ts`), instanced VFX (`particles.ts`), and modular entities (`entities/`)
-- `src/audio/` — Pre-gesture-gated Web Audio engine with adaptive 3-stem BGM (`audioManager.ts`)
-- `src/ui/` — Glossy glass HUD, Pause/Settings drawer, mobile touch controls (`hud.ts`, `style.css`)
+## Tech Stack
+
+| Layer | Technology |
+| --- | --- |
+| **3D Engine & Shaders** | Three.js `0.174` (WebGL2, `InstancedMesh`, custom GLSL water/foliage/bokeh/ACES grade, optional `GTAOPass`, WebGPU capability probe) |
+| **Language & Tooling** | TypeScript `5.9` (`tsc --noEmit`), Vite `6.4` (vendor chunk splitting), **Bun** runtime & native `bun:test` |
+| **3D Sculpting & Rigging** | Blender `5.3` Python pipelines (`scripts/blender/`) exporting Draco-compressed GLBs + NLA skeletal animations + glTF morph targets |
+| **Audio & Voice** | **Lyria 3** (`lyria-3-clip-preview`) 3-stem adaptive BGM, **Gemini 3.8 Flash TTS** character voices, NumPy physical-modeling foley, `ffmpeg` Opus/MP3, Web Audio API |
+| **Textures & UI** | Nano Banana 3 seamless clay micro-bump/normal & stone PBR maps + glossy icons compressed to WebP (`236 KB` total) |
+| **Deployment & QA** | GitHub Actions (`oven-sh/setup-bun@v2`) → GitHub Pages (`dist/`), automated Chrome Metal WebGL2 E2E & FPS verifier (`scripts/verify-e2e.mjs`) |
+
+---
+
+## Quickstart (Pure Bun)
+
+```bash
+bun install
+bun run dev
+```
+
+Open `http://localhost:5173` to play locally.
+
+### Scripts
+
+| Command | Description |
+| --- | --- |
+| `bun run dev` | Start Vite dev server on port `5173` |
+| `bun run build` | Production build into `dist/` (code-split `vendor-three` + game chunk) |
+| `bun run preview` | Preview production `dist/` bundle on port `4173` |
+| `bun run typecheck` | Run TypeScript static check (`tsc --noEmit`) |
+| `bun test` | Run native Bun unit tests (`tests/sandbox.test.ts`) |
+| `bun run test:e2e` | Run headless Chrome WebGL2 E2E, mobile layout & visual checks |
+| `bun run test:perf` | Run Chrome WebGL2 FPS, draw-call, triangle & payload benchmark |
+| `bun run audio` | Regenerate all 38 `.ogg`/`.mp3` audio cues (`--use-gemini` / `--use-elevenlabs` optional) |
+| `bun run models:world` | Rebuild all 34 Draco-compressed world GLBs via Blender 5.3 (`--only <name>` supported) |
+| `bun run models:chars` | Rebuild all 10 Draco-compressed rigged character & collectible GLBs via Blender 5.3 |
+
+---
+
+## Project Structure
+
+```text
+.github/workflows/deploy.yml   # Bun CI: typecheck -> bun test -> vite build -> GitHub Pages
+index.html                     # Game entry, animated Mango splash, WebGL2 fallback, PWA hooks
+package.json / bun.lock        # Pure Bun scripts & dependencies
+tsconfig.json / vite.config.ts # TypeScript & Vite vendor-splitting configuration
+public/
+  audio/                       # 38 compact Opus .ogg + .mp3 cues (Lyria 3 + Gemini TTS + DSP)
+  draco/                       # Offline Draco WASM/JS decoders
+  models/{characters,world}/   # 44 Draco-compressed Blender 5.3 GLBs
+  textures/ & ui/              # Seamless WebP clay/stone PBR maps & HUD icons
+  manifest.webmanifest & sw.js # Installable offline PWA manifest & service worker
+src/
+  main.ts                      # 60 Hz fixed-step loop, camera, adaptive FPS governor, Photo Mode
+  core/                        # assetLoader.ts, input.ts (KB/Gamepad/Touch), storage.ts
+  level/                       # types.ts, coordinates.ts, creatorsPlayground.ts
+  render/                      # dioramaScene.ts, worldBuilder.ts, waterShader.ts, postProcess.ts
+  gameplay/                    # player.ts, particles.ts, entities/{index,platforms,collectibles,enemies,hazards,staging}.ts
+  audio/                       # audioManager.ts (3-stem adaptive BGM, pre-gesture gate)
+  ui/                          # hud.ts, style.css (responsive glass HUD, Settings drawer, touch)
+tests/
+  sandbox.test.ts              # Native bun:test unit suite
+scripts/
+  blender/                     # characters.py, world.py, world/{common,terrain,scenery,props,hazards}.py
+  audio/generate.py            # Studio DSP + Lyria 3 / Gemini TTS / ElevenLabs audio generator
+  verify-e2e.mjs               # Chrome WebGL2 E2E, mobile, live URL & performance verifier
+```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

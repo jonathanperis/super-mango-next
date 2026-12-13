@@ -26,8 +26,19 @@ export const BRIDGE_FALL_INITIAL_VY = 20;
 
 export const BOUNCEPAD_SRC_H = 18;
 
-export function to3D(wxPx, wyPx, zPlane) {
+export const _tmpPos3 = new THREE.Vector3();
+
+export function to3D(wxPx: number, wyPx: number, zPlane: number): THREE.Vector3 {
   return new THREE.Vector3(wxPx / TILE_SIZE, (GAME_H - wyPx) / TILE_SIZE, zPlane);
+}
+
+export function to3DInto(
+  wxPx: number,
+  wyPx: number,
+  zPlane: number,
+  out: THREE.Vector3 = _tmpPos3
+): THREE.Vector3 {
+  return out.set(wxPx / TILE_SIZE, (GAME_H - wyPx) / TILE_SIZE, zPlane);
 }
 
 export function rectsIntersect(a, b) {
@@ -684,7 +695,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
       }
     }
 
-    const pos3 = to3D(fp.x + fp.w * 0.5, fp.y, ACTOR_Z);
+    const pos3 = to3DInto(fp.x + fp.w * 0.5, fp.y, ACTOR_Z, _tmpPos3);
     fp.node.position.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
   }
 }
