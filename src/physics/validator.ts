@@ -19,7 +19,7 @@ import {
   VINE_H,
   VINE_STEP,
 } from '../level/coordinates';
-import type { LevelData, Point2D, SpiderData } from '../level/types';
+import type { LevelData, Point2D } from '../level/types';
 import type { PhysicsWorld, SolidBoxPx, WaterVolume } from './physicsWorld';
 
 export interface ValidationResult {
@@ -32,7 +32,6 @@ export interface ValidationResult {
 const MANGO_MAX_JUMP_PX = 66;
 const COLLECTIBLE_MIN_CLEARANCE_PX = 24;
 const COLLECTIBLE_TARGET_CLEARANCE_PX = 28;
-const SPIDER_WALL_MARGIN_PX = 16;
 
 function cloneLevel(level: LevelData): LevelData {
   return JSON.parse(JSON.stringify(level)) as LevelData;
@@ -46,46 +45,6 @@ function climbableBottomPx(y: number, tileCount: number, stepPx: number, tileHPx
 function bounceHeightPx(launchVy: number): number {
   const v = Math.abs(launchVy);
   return (v * v) / (2 * 800);
-}
-
-function clampSpiderCorridor(
-  s: SpiderData,
-  label: string,
-  pillars: SolidBoxPx[],
-  worldW: number,
-  adjustments: string[],
-): void {
-  // If start x lands inside a solid pillar, nudge to the nearest clear side
-  for (const p of pillars) {
-    if (s.x >= p.x - SPIDER_WALL_MARGIN_PX && s.x <= p.x + p.w + SPIDER_WALL_MARGIN_PX) {
-      const distLeft = Math.abs(s.x - (p.x - SPIDER_WALL_MARGIN_PX - 2));
-      const distRight = Math.abs(s.x - (p.x + p.w + SPIDER_WALL_MARGIN_PX + 2));
-      const newX = distRight <= distLeft ? p.x + p.w + SPIDER_WALL_MARGIN_PX + 4 : p.x - SPIDER_WALL_MARGIN_PX - 4;
-      adjustments.push(`${label}: nudged spawn x ${s.x.toFixed(1)} -> ${newX.toFixed(1)} outside pillar [${p.x}..${p.x + p.w}]`);
-      s.x = Math.max(36, Math.min(worldW - 24, newX));
-    }
-  }
-
-  // Find clear corridor between nearest left & right solid pillars around s.x
-  let leftBound = 36;
-  let rightBound = worldW - 20;
-  for (const p of pillars) {
-    const pRight = p.x + p.w + SPIDER_WALL_MARGIN_PX;
-    const pLeft = p.x - SPIDER_WALL_MARGIN_PX;
-    if (pRight <= s.x && pRight > leftBound) leftBound = pRight;
-    if (pLeft >= s.x && pLeft < rightBound) rightBound = pLeft;
-  }
-
-  const nextX0 = Math.max(s.patrol_x0, leftBound);
-  const nextX1 = Math.min(s.patrol_x1, rightBound);
-  if (Math.abs(nextX0 - s.patrol_x0) > 0.5 || Math.abs(nextX1 - s.patrol_x1) > 0.5) {
-    adjustments.push(
-      `${label}: clamped patrol [${s.patrol_x0.toFixed(0)}..${s.patrol_x1.toFixed(0)}] -> [${nextX0.toFixed(0)}..${nextX1.toFixed(0)}]`,
-    );
-    s.patrol_x0 = nextX0;
-    s.patrol_x1 = Math.max(nextX0 + 16, nextX1);
-    s.x = Math.max(s.patrol_x0 + 4, Math.min(s.patrol_x1 - 4, s.x));
-  }
 }
 
 function resolveCollectible(
@@ -129,7 +88,6 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
   const waters = physics.getWaterVolumes();
   const interiorWaters: WaterVolume[] = waters.filter((w) => w.x0Px > 0);
   const poolWaters = interiorWaters.length > 0 ? interiorWaters : waters;
-  const worldW = (resolved.screen_count || 4) * 400;
 
   const floatRects = (resolved.float_platforms || []).map((fp) => ({
     x0: fp.x,
@@ -177,13 +135,7 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
     }
   });
 
-  // 2. Clamp all spiders & jumping spiders outside solid pillars
-  (resolved.spiders || []).forEach((s, i) =>
-    clampSpiderCorridor(s, `spiders[${i}]`, pillars, worldW, adjustments),
-  );
-  (resolved.jumping_spiders || []).forEach((s, i) =>
-    clampSpiderCorridor(s, `jumping_spiders[${i}]`, pillars, worldW, adjustments),
-  );
+  // 2. Spiders patrol the foreground walkway lane cleanly in front of recessed pillars (no pillar X clamping)
 
   // 3. Bind ALL fish strictly to real WaterVolume floor gaps (never solid ground!)
   if (poolWaters.length > 0) {
@@ -259,11 +211,6 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
         }
       });
     }
-    [...(resolved.spiders || []), ...(resolved.jumping_spiders || [])].forEach((sp, i) => {
-      if (sp.x > p.x - 4 && sp.x < p.x + p.w + 4) {
-        overlaps.push(`spider[${i}] spawn x=${sp.x} overlaps pillar [${p.x}..${p.x + p.w}]`);
-      }
-    });
   }
 
   for (const f of [...(resolved.fish || []), ...(resolved.faster_fish || [])]) {

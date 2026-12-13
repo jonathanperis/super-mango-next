@@ -99,10 +99,18 @@ interface InternalDebris {
   disposed: boolean;
 }
 
+export const FRONT_LANE_Z = 0.44;
+export const PILLAR_TOP_Z = -0.24;
+export const PILLAR_Z_CENTER = -0.44;
+export const PILLAR_HALF_Z = 0.48;
+export const PILLAR_VISUAL_FRONT_Z = 0.07;
+export const VINE_ROPE_FRONT_Z = 0.11;
+export const LADDER_FRONT_Z = 0.36;
+
 const GRAVITY_Y = -800 / TILE_SIZE; // -16.6667 m/s²
-const PILLAR_VISUAL_FRONT_Z = 0.35;
-const VINE_ROPE_DEFAULT_Z = 0.40;
-const PLAYER_COLLIDER_HZ = 0.35;
+const FLOOR_Z_CENTER = 0.08;
+const FLOOR_HALF_Z = 0.84;
+const PLAYER_COLLIDER_HZ = 0.16;
 
 let _rapierInitPromise: Promise<void> | null = null;
 
@@ -126,6 +134,7 @@ export class PhysicsWorld {
   private _debris = new Set<InternalDebris>();
   private _waterVolumes: WaterVolume[] = [];
   private _solidPillarsPx: SolidBoxPx[] = [];
+  private _ladderBoxesPx: Array<{ x: number; y: number; w: number; h: number }> = [];
   private _queryDirty = false;
   private _disposed = false;
 
@@ -149,7 +158,7 @@ export class PhysicsWorld {
     this._scratchRay = new RAPIER.Ray(this._scratchRayOrigin, this._scratchRayDir);
 
     // Kinematic player body & cuboid collider (repositioned before each KCC solve)
-    const pBodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, 4, 0);
+    const pBodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, 4, FRONT_LANE_Z);
     this._playerBody = this._world.createRigidBody(pBodyDesc);
     const pColDesc = RAPIER.ColliderDesc.cuboid(this._playerHalfW, this._playerHalfH, PLAYER_COLLIDER_HZ)
       .setCollisionGroups(makeCollisionGroups(LAYER_PLAYER, LAYER_ALL_SOLID));
@@ -169,7 +178,7 @@ export class PhysicsWorld {
     const floorTopY = wy(FLOOR_Y); // 1.0m
     const floorHalfH = 3.0;
     const floorCenterY = floorTopY - floorHalfH;
-    const floorHalfZ = 0.88;
+    const floorHalfZ = FLOOR_HALF_Z;
 
     const gaps = [...(level.floor_gaps || [])]
       .map((g) => Number(g))
@@ -200,10 +209,10 @@ export class PhysicsWorld {
       this._waterVolumes.push(vol);
 
       const wBody = this._world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed().setTranslation(0.5 * (x0 + x1), waterCenterY, 0),
+        RAPIER.RigidBodyDesc.fixed().setTranslation(0.5 * (x0 + x1), waterCenterY, FLOOR_Z_CENTER),
       );
       const wCol = this._world.createCollider(
-        RAPIER.ColliderDesc.cuboid(0.5 * (x1 - x0), waterDepth * 0.5, 0.82)
+        RAPIER.ColliderDesc.cuboid(0.5 * (x1 - x0), waterDepth * 0.5, FLOOR_HALF_Z)
           .setSensor(true)
           .setCollisionGroups(makeCollisionGroups(LAYER_WATER_VOLUME, LAYER_ALL)),
         wBody,
@@ -219,7 +228,7 @@ export class PhysicsWorld {
       const x0 = wx(sx0Px);
       const x1 = wx(sx1Px);
       const body = this._world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed().setTranslation(0.5 * (x0 + x1), floorCenterY, 0),
+        RAPIER.RigidBodyDesc.fixed().setTranslation(0.5 * (x0 + x1), floorCenterY, FLOOR_Z_CENTER),
       );
       const col = this._world.createCollider(
         RAPIER.ColliderDesc.cuboid(0.5 * (x1 - x0), floorHalfH, floorHalfZ)
@@ -267,9 +276,11 @@ export class PhysicsWorld {
       const hx = 0.5 * (x1 - x0);
       const hy = 0.5 * (yTop - yBot);
 
-      const body = this._world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, 0));
+      const body = this._world.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, PILLAR_Z_CENTER),
+      );
       const col = this._world.createCollider(
-        RAPIER.ColliderDesc.cuboid(hx, hy, 0.72)
+        RAPIER.ColliderDesc.cuboid(hx, hy, PILLAR_HALF_Z)
           .setFriction(0.7)
           .setRestitution(0.12)
           .setCollisionGroups(makeCollisionGroups(LAYER_TERRAIN_SOLID, LAYER_ALL)),
@@ -277,6 +288,18 @@ export class PhysicsWorld {
       );
       this._colliderIds.set(col.handle, `pillar_${idx}`);
     });
+
+    // 4. Record ladder rects so getClimbableFrontZ separates free-standing ladders from pillar vines/ropes
+    for (const l of level.ladders || []) {
+      const tc = Math.max(1, Number(l.tile_count ?? 1));
+      const h = (tc - 1) * 8 + 22;
+      this._ladderBoxesPx.push({
+        x: Number(l.x ?? 0),
+        y: Number(l.y ?? 0),
+        w: 16,
+        h,
+      });
+    }
 
     // Sync Rapier's internal queryPipeline BVH immediately so movePlayer & raycastSolid work before tick 1
     this._queryDirty = true;
@@ -303,6 +326,7 @@ export class PhysicsWorld {
     dy3: number,
     halfW3: number,
     halfH3: number,
+    curZ3: number = FRONT_LANE_Z,
   ): PlayerMoveResult {
     if (this._disposed) {
       return {
@@ -332,7 +356,7 @@ export class PhysicsWorld {
 
     this._scratchPos.x = curX3;
     this._scratchPos.y = curY3;
-    this._scratchPos.z = 0;
+    this._scratchPos.z = curZ3;
     this._playerBody.setTranslation(this._scratchPos, true);
     this._world.propagateModifiedBodyPositionsToColliders();
 
@@ -374,7 +398,7 @@ export class PhysicsWorld {
 
     this._scratchPos.x = nextX3;
     this._scratchPos.y = nextY3;
-    this._scratchPos.z = 0;
+    this._scratchPos.z = curZ3;
     this._playerBody.setTranslation(this._scratchPos, true);
 
     return {
@@ -586,11 +610,17 @@ export class PhysicsWorld {
     return this._solidPillarsPx;
   }
 
-  getClimbableFrontZ(xPx: number, yPx: number, fallbackZ: number = VINE_ROPE_DEFAULT_Z): number {
+  getClimbableFrontZ(xPx: number, yPx: number, fallbackZ: number = VINE_ROPE_FRONT_Z): number {
+    for (let i = 0; i < this._ladderBoxesPx.length; i++) {
+      const l = this._ladderBoxesPx[i];
+      if (xPx >= l.x - 16 && xPx <= l.x + l.w + 16 && yPx >= l.y - 12 && yPx <= l.y + l.h + 12) {
+        return LADDER_FRONT_Z;
+      }
+    }
     for (let i = 0; i < this._solidPillarsPx.length; i++) {
       const p = this._solidPillarsPx[i];
       if (xPx >= p.x - 12 && xPx <= p.x + p.w + 12 && yPx >= p.y - 6 && yPx <= p.y + p.h + 6) {
-        return Math.max(fallbackZ, p.maxZ + 0.05);
+        return Math.max(VINE_ROPE_FRONT_Z, p.maxZ + 0.04);
       }
     }
     return fallbackZ;

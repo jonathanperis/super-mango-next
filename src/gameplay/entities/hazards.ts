@@ -15,6 +15,7 @@ import {
 import { ACTOR_Z, GRAVITY, SPIKE_PLAT_SRC_H } from '../player';
 import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
 import {
+  WATER_ACTOR_Z,
   HAZARD_Z,
   SAW_Z,
   AXE_Z,
@@ -60,7 +61,7 @@ export function spawnSpikeRows(ctx, rowsRaw) {
     ctx.group.add(rowGroup);
     for (let t = 0; t < rcount; t++) {
       const { node } = ctx._instantiateAsset('spike', () => makeFallbackSpike());
-      node.position.copy(to3D(rx + (t + 0.5) * SPIKE_TILE_W, FLOOR_Y, HAZARD_Z));
+      node.position.copy(to3D(rx + (t + 0.5) * SPIKE_TILE_W, FLOOR_Y, ACTOR_Z));
       rowGroup.add(node);
     }
     ctx._spikeRows.push({ x: rx, y: ry, count: rcount, active: true, node: rowGroup });
@@ -387,7 +388,7 @@ export function spawnFlames(ctx, flamesRaw, isFire) {
     light.position.set(0, 0.12, 0.25);
     node.add(light);
 
-    const pos3 = to3D(fx + FLAME_DISPLAY_W * 0.5, startY + FLAME_DISPLAY_H * 0.5, HAZARD_Z);
+    const pos3 = to3D(fx + FLAME_DISPLAY_W * 0.5, startY + FLAME_DISPLAY_H * 0.5, WATER_ACTOR_Z);
     node.position.copy(pos3);
     node.visible = false;
     ctx.group.add(node);
@@ -427,7 +428,7 @@ export function updateFlames(ctx, dt) {
         f.telegraphTick -= dt;
         if (f.telegraphTick <= 0) {
           f.telegraphTick = 0.14;
-          const surfPos = to3DInto(f.x + FLAME_DISPLAY_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z, _tmpPos3);
+          const surfPos = to3DInto(f.x + FLAME_DISPLAY_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
           if (ctx._isNearCamera(surfPos.x, 8.5)) {
             ctx.particles?.emitFlameVortex(surfPos.x, surfPos.y, surfPos.z, f.isFire);
           }
@@ -456,13 +457,13 @@ export function updateFlames(ctx, dt) {
       if (ctx.physics && f.vy < 0) {
         const fx3 = (f.x + FLAME_DISPLAY_W * 0.5) / TILE_SIZE;
         const fy3 = (GAME_H - (f.y + FLAME_DISPLAY_H * 0.5)) / TILE_SIZE;
-        const ray = ctx.physics.raycastSolid(fx3, fy3, 0, 0, 1, 0, 0.52, LAYER_PLATFORM_SOLID);
+        const ray = ctx.physics.raycastSolid(fx3, fy3, WATER_ACTOR_Z, 0, 1, 0, 0.52, LAYER_PLATFORM_SOLID);
         if (ray.hit) {
           const capY = GAME_H - (ray.y - 0.36) * TILE_SIZE - FLAME_DISPLAY_H * 0.5;
           f.y = Math.max(f.y, capY);
           hitCeiling = true;
-          ctx.particles?.emitFlameSpark(ray.x, ray.y - 0.06, HAZARD_Z, f.isFire);
-          ctx.particles?.emitGlint(ray.x, ray.y - 0.06, HAZARD_Z, f.isFire ? 0xffae34 : 0x5aefff, 0.24);
+          ctx.particles?.emitFlameSpark(ray.x, ray.y - 0.06, WATER_ACTOR_Z, f.isFire);
+          ctx.particles?.emitGlint(ray.x, ray.y - 0.06, WATER_ACTOR_Z, f.isFire ? 0xffae34 : 0x5aefff, 0.24);
         }
       }
 
@@ -498,7 +499,7 @@ export function updateFlames(ctx, dt) {
     f.node.visible = visible;
     f.light.intensity = visible ? (f.isFire ? 2.4 : 2.0) : 0;
     if (visible) {
-      to3DInto(f.x + FLAME_DISPLAY_W * 0.5, f.y + FLAME_DISPLAY_H * 0.5, HAZARD_Z, f.currPos3);
+      to3DInto(f.x + FLAME_DISPLAY_W * 0.5, f.y + FLAME_DISPLAY_H * 0.5, WATER_ACTOR_Z, f.currPos3);
       f.node.position.copy(f.currPos3);
       f.node.rotation.z = -THREE.MathUtils.degToRad(f.angle);
       if (!f.hasFlickerClip) {

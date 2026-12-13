@@ -26,13 +26,13 @@ import { createWaterMesh, createValleyRiverMesh } from './waterShader';
  * - Leak-free `world.dispose()`
  */
 
-const FLOOR_Z_CENTER = -0.06;
-const FLOOR_SCALE_Z = 1.0;
-const PLATFORM_Z_CENTER = -0.36;
-const PLATFORM_SCALE_Z = 0.84;
+const FLOOR_Z_CENTER = 0.08;
+const FLOOR_SCALE_Z = 1.18;
+const PLATFORM_Z_CENTER = -0.44;
+const PLATFORM_SCALE_Z = 0.64;
 const RAIL_Z = -0.22;
-const LADDER_Z = 0.055;
-const VINE_ROPE_Z = 0.40;
+const LADDER_Z = 0.36;
+const VINE_ROPE_Z = 0.11;
 const WATER_SURFACE_Y = 0.72;
 const WATER_BODY_H = 5.8;
 
@@ -1068,16 +1068,16 @@ function enqueueCuratedHeroProps(
   const floorTopY = wy(FLOOR_Y);
   const maxX = wx(worldWidthPx(level));
   const items: Array<{ key: string; x: number; y: number; z: number; s: number; col?: THREE.Color | null }> = [
-    { key: 'mushroom_tan', x: wx(114), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.16, s: 1.12 },
-    { key: 'mushroom_tan', x: wx(120), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.07, s: 0.68 },
-    { key: 'daisy', x: wx(94), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER + 0.18, s: 1.08, col: null },
+    { key: 'mushroom_tan', x: wx(114), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.16 * PLATFORM_SCALE_Z, s: 1.12 },
+    { key: 'mushroom_tan', x: wx(120), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.07 * PLATFORM_SCALE_Z, s: 0.68 },
+    { key: 'daisy', x: wx(94), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER + 0.18 * PLATFORM_SCALE_Z, s: 1.08, col: null },
     { key: 'daisy', x: wx(618), y: floorTopY, z: FLOOR_Z_CENTER + 0.42, s: 1.12, col: DAISY_CORAL },
     { key: 'daisy', x: wx(628), y: floorTopY, z: FLOOR_Z_CENTER + 0.34, s: 0.96, col: DAISY_YELLOW },
-    { key: 'mushroom_red', x: wx(714), y: wy(platformTopY(3)), z: PLATFORM_Z_CENTER - 0.15, s: 1.16 },
-    { key: 'mushroom_tan', x: wx(721), y: wy(platformTopY(3)), z: PLATFORM_Z_CENTER - 0.07, s: 0.72 },
-    { key: 'daisy', x: wx(1316), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER + 0.16, s: 1.06, col: null },
-    { key: 'mushroom_tan', x: wx(1512), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.14, s: 1.18 },
-    { key: 'mushroom_tan', x: wx(1519), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.06, s: 0.70 },
+    { key: 'mushroom_red', x: wx(714), y: wy(platformTopY(3)), z: PLATFORM_Z_CENTER - 0.15 * PLATFORM_SCALE_Z, s: 1.16 },
+    { key: 'mushroom_tan', x: wx(721), y: wy(platformTopY(3)), z: PLATFORM_Z_CENTER - 0.07 * PLATFORM_SCALE_Z, s: 0.72 },
+    { key: 'daisy', x: wx(1316), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER + 0.16 * PLATFORM_SCALE_Z, s: 1.06, col: null },
+    { key: 'mushroom_tan', x: wx(1512), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.14 * PLATFORM_SCALE_Z, s: 1.18 },
+    { key: 'mushroom_tan', x: wx(1519), y: wy(platformTopY(2)), z: PLATFORM_Z_CENTER - 0.06 * PLATFORM_SCALE_Z, s: 0.70 },
   ];
   for (let i = 0; i < items.length; i++) {
     const p = items[i];
@@ -1091,7 +1091,7 @@ function enqueueCuratedHeroProps(
   }
   // Charming wooden signpost landmark near Screen 1 meadow start
   if (hasSignpost && maxX > 4.0) {
-    batcher.add('signpost', composeMatrix(wx(148), floorTopY, FLOOR_Z_CENTER - 0.44, 0, 0.24, 0, 1.0, 1.0, 1.0), {
+    batcher.add('signpost', composeMatrix(wx(148), floorTopY, 0.46, 0, 0.24, 0, 1.0, 1.0, 1.0), {
       castShadow: true,
       receiveShadow: true,
     });
@@ -2487,17 +2487,17 @@ export async function buildSandboxWorld(
 
     // Tier A: Immediate rear grassy tabletop shelf seamlessly backing the foreground floor track
     const tierATopY = floorTopY - 0.16;
-    enqueueRearTerraceLedge(rx0 + 0.08, rx1 - 0.08, tierATopY, -1.44, 0.90, 1400 + i * 71, 0.04);
+    enqueueRearTerraceLedge(rx0 + 0.08, rx1 - 0.08, tierATopY, -1.56, 0.90, 1400 + i * 71, 0.04);
     // Solid clay-stone retaining foundation skirt anchoring Tier A down into the river gorge
     skirtMatrices.push(
-      composeMatrix((rx0 + rx1) * 0.5, -0.92, -1.36, 0, 0, 0, Math.max(0.2, rw - 0.12), 3.3, 1.38)
+      composeMatrix((rx0 + rx1) * 0.5, -0.92, -1.50, 0, 0, 0, Math.max(0.2, rw - 0.12), 3.3, 1.38)
     );
 
     // Sparse surface pebbles & tufts along Tier A terrace for lush Photo Mode close-ups
     const tSlots = Math.max(1, Math.floor(rw / 1.45));
     for (let s = 0; s < tSlots; s++) {
       const px = lerp(rx0 + 0.35, rx1 - 0.35, (s + 0.5) / tSlots);
-      const pz = -1.42 + (hashUnit(1410 + i, s, 3) - 0.5) * 0.42;
+      const pz = -1.54 + (hashUnit(1410 + i, s, 3) - 0.5) * 0.42;
       const ts = 0.80 + hashUnit(1410 + i, s, 7) * 0.38;
       batcher.add('grass_tuft', composeMatrix(px, tierATopY - 0.004, pz, 0, hashUnit(1410 + i, s, 11) * Math.PI * 2, 0, ts, ts, ts), {
         castShadow: false,
@@ -2585,9 +2585,9 @@ export async function buildSandboxWorld(
     const cx = (x0 + x1) * 0.5;
     gapCentersX.push(cx);
     const w = Math.max(0.3, x1 - x0);
-    // Extend gap water slightly backward so waterfalls visibly feed into the rear canyon gorge!
-    const liquidMesh = createWaterMesh(w, WATER_BODY_H, 1.82);
-    liquidMesh.position.set(cx, WATER_SURFACE_Y - WATER_BODY_H * 0.5, FLOOR_Z_CENTER - 0.20);
+    // Match foreground tabletop Z depth centered on FLOOR_Z_CENTER
+    const liquidMesh = createWaterMesh(w, WATER_BODY_H, 1.68);
+    liquidMesh.position.set(cx, WATER_SURFACE_Y - WATER_BODY_H * 0.5, FLOOR_Z_CENTER);
     waterGroup.add(liquidMesh);
     waterMeshes.push(liquidMesh);
     disposables.push(liquidMesh.geometry, liquidMesh.material);

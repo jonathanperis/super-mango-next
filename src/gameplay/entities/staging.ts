@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FLOOR_Y, SAW_DISPLAY_H } from '../../level/coordinates';
-import { ACTOR_Z } from '../player';
+import { ACTOR_Z, PILLAR_TOP_Z } from '../player';
 import { SAW_Z, to3D } from './platforms';
 import { updateLastStarHalo } from './collectibles';
 import { SPIDER_ART_X, SPIDER_ART_W, placeShadow } from './enemies';
@@ -17,7 +17,7 @@ export function stageConceptShowcase(ctx) {
 
   if (ctx._spiders.length > 0) {
     const heroSpider = ctx._spiders[0];
-    const pos3 = to3D(1504, 172, 0.06);
+    const pos3 = to3D(1504, 172, PILLAR_TOP_Z);
     heroSpider.node.position.copy(pos3);
     heroSpider.currPos3.copy(pos3);
     placeShadow(heroSpider.shadow, pos3.x, pos3.y, pos3.z);
@@ -43,7 +43,7 @@ export function stageConceptShowcase(ctx) {
     const t = arcTargets[i];
     c.active = true;
     c.node.visible = true;
-    c.basePos.copy(to3D(t.wx, t.wy, ACTOR_Z + 0.05));
+    c.basePos.copy(to3D(t.wx, t.wy, PILLAR_TOP_Z + 0.03));
     c.node.position.copy(c.basePos);
     if (c.spinAction && c.mixer) {
       c.spinAction.reset();

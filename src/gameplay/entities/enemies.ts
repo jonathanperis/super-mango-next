@@ -9,27 +9,7 @@ import {
   fishSwimY,
 } from '../../level/coordinates';
 import { ACTOR_Z, GRAVITY } from '../player';
-import { LAYER_TERRAIN_SOLID } from '../../physics/layers';
-import { to3D, to3DInto, _tmpPos3, rectsIntersect, findAction } from './platforms';
-
-function _clampSpiderAgainstPillars(ctx, sx, svx) {
-  const pillars = ctx.physics?.getSolidPillarBoxesPx?.();
-  if (!pillars || pillars.length === 0) return { sx, svx };
-  const artLeft = sx + SPIDER_ART_X;
-  const artRight = artLeft + SPIDER_ART_W;
-  const pad = 3;
-  for (let i = 0; i < pillars.length; i++) {
-    const p = pillars[i];
-    if (FLOOR_Y <= p.y) continue;
-    if (artRight > p.x - pad && artLeft < p.x + p.w + pad) {
-      if (svx > 0) {
-        return { sx: p.x - pad - SPIDER_ART_X - SPIDER_ART_W, svx: -Math.abs(svx) };
-      }
-      return { sx: p.x + p.w + pad - SPIDER_ART_X, svx: Math.abs(svx) };
-    }
-  }
-  return { sx, svx };
-}
+import { to3D, to3DInto, _tmpPos3, rectsIntersect, findAction, WATER_ACTOR_Z } from './platforms';
 
 export const SPIDER_FRAME_W = 64;
 export const SPIDER_ART_X = 20;
@@ -166,10 +146,6 @@ export function updateSpiders(ctx, dt) {
       }
     }
 
-    const blocked = _clampSpiderAgainstPillars(ctx, sx, svx);
-    sx = blocked.sx;
-    svx = blocked.svx;
-
     s.x = sx;
     s.vx = svx;
     s.phase += dt * 15;
@@ -287,10 +263,6 @@ export function updateJumpingSpiders(ctx, dt) {
         sx = s.patrolX0;
         svx = -svx;
       }
-
-      const blocked = _clampSpiderAgainstPillars(ctx, sx, svx);
-      sx = blocked.sx;
-      svx = blocked.svx;
 
       const artCenter = sx + SPIDER_ART_X + SPIDER_ART_W * 0.5;
       const g = onG ? ctx._findGap(artCenter) : -1;
@@ -520,7 +492,7 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       boundFx = Math.max(p0, Math.min(p1 - FISH_RENDER_W, bestW.centerXPx - FISH_RENDER_W * 0.5));
     }
 
-    const pos3 = to3D(boundFx + FISH_RENDER_W * 0.5, waterY + 22.5, ACTOR_Z);
+    const pos3 = to3D(boundFx + FISH_RENDER_W * 0.5, waterY + 22.5, WATER_ACTOR_Z);
     node.position.copy(pos3);
     node.rotation.order = 'YXZ';
     node.rotation.set(0, initYaw, 0);
@@ -562,7 +534,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
       // 0.35s pre-breach water surface bubble telegraph!
       if (f.jumpTimer <= 0.35 && f.jumpTimer > 0 && !f.telegraphSent) {
         f.telegraphSent = true;
-        const surfPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z, _tmpPos3);
+        const surfPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
         if (ctx._isNearCamera(surfPos.x, 8.5)) {
           ctx.particles?.emitWaterBubbles(surfPos.x, surfPos.y, surfPos.z, 5);
         }
@@ -571,7 +543,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
         f.vy = jVy;
         f.jumpTimer = ctx._randRange(jMin, jMax);
         f.telegraphSent = false;
-        const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z, _tmpPos3);
+        const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
         if (ctx._isNearCamera(splashPos.x, 12)) {
           ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 9);
           ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.62);
@@ -606,7 +578,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
       if (f.y >= f.waterY) {
         f.y = f.waterY;
         f.vy = 0;
-        const splashPos = to3DInto(fx + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, ACTOR_Z, _tmpPos3);
+        const splashPos = to3DInto(fx + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
         if (ctx._isNearCamera(splashPos.x, 12)) {
           ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 9);
           ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.68);
@@ -622,7 +594,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
     const targetYaw = fvx > 0 ? Math.PI - 0.32 : 0.32;
     f.yaw += (targetYaw - f.yaw) * Math.min(1, dt * 10);
 
-    to3DInto(fx + FISH_RENDER_W * 0.5, f.y + 22.5, ACTOR_Z, f.currPos3);
+    to3DInto(fx + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, f.currPos3);
     // True 3D ballistic pitch for -X-facing fish.glb:
     // ascending (-f.vy > 0) => pitchUp > 0 => local rz = -pitchUp rotates -X nose UPWARD;
     // diving (-f.vy < 0) => pitchUp < 0 => local rz = -pitchUp rotates -X nose DOWNWARD!

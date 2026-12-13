@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { ACTOR_Z } from '../player';
+import { TILE_SIZE, platformTopY } from '../../level/coordinates';
+import { ACTOR_Z, PILLAR_TOP_Z, FLOAT_Z } from '../player';
 import { to3D, rectsIntersect, posMod, cloneMaterialsUnique, findAction } from './platforms';
 
 export const COIN_W = 16;
@@ -9,6 +10,35 @@ export const STAR_H = 16;
 export const LAST_STAR_W = 24;
 export const LAST_STAR_H = 24;
 export const MAX_HEARTS = 3;
+
+function resolveCollectibleZ(ctx, cxPx: number, cyPx: number): number {
+  const level = ctx._levelCache;
+  for (const fp of level?.float_platforms || []) {
+    const x0 = Number(fp.x ?? 0);
+    const x1 = x0 + Math.max(1, Number(fp.tile_count ?? 1)) * 16;
+    const fy = Number(fp.y ?? 200);
+    if (cxPx >= x0 - 12 && cxPx <= x1 + 12 && cyPx <= fy + 8 && cyPx >= fy - 72) {
+      return FLOAT_Z;
+    }
+  }
+  for (const p of level?.platforms || []) {
+    const x0 = Number(p.x ?? 0);
+    const x1 = x0 + Math.max(1, Number(p.tile_width ?? 1)) * TILE_SIZE;
+    const pyTop = platformTopY(Math.max(1, Number(p.tile_height ?? 2)));
+    if (cxPx >= x0 - 16 && cxPx <= x1 + 16 && cyPx <= pyTop + 12) {
+      return PILLAR_TOP_Z;
+    }
+  }
+  for (const br of level?.bridges || []) {
+    const x0 = Number(br.x ?? 0);
+    const x1 = x0 + Math.max(1, Number(br.brick_count ?? 1)) * 16;
+    const by = Number(br.y ?? 172);
+    if (cxPx >= x0 - 12 && cxPx <= x1 + 12 && cyPx <= by + 12) {
+      return PILLAR_TOP_Z;
+    }
+  }
+  return ACTOR_Z;
+}
 
 export function collectStarRects(level) {
   const rects = [];
@@ -36,7 +66,8 @@ export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
     const inst = ctx._instantiateAsset('coin', () => makeFallbackCoin());
     const node = inst.node;
 
-    const basePos = to3D(cx + COIN_W * 0.5, cy + COIN_H * 0.5, ACTOR_Z);
+    const zPlane = resolveCollectibleZ(ctx, cx + COIN_W * 0.5, cy + COIN_H * 0.5);
+    const basePos = to3D(cx + COIN_W * 0.5, cy + COIN_H * 0.5, zPlane);
     basePos.y += 0.16;
     node.position.copy(basePos);
     node.visible = active;
@@ -98,7 +129,8 @@ export function spawnHealthStars(ctx, level) {
         floatAct.play();
       }
 
-      const basePos = to3D(sx + STAR_W * 0.5, sy + STAR_H * 0.5, ACTOR_Z + 0.03);
+      const zPlane = resolveCollectibleZ(ctx, sx + STAR_W * 0.5, sy + STAR_H * 0.5);
+      const basePos = to3D(sx + STAR_W * 0.5, sy + STAR_H * 0.5, zPlane);
       node.position.copy(basePos);
       ctx.group.add(node);
 
@@ -145,7 +177,8 @@ export function spawnLastStar(ctx, lsRaw) {
     floatAct.play();
   }
 
-  const basePos = to3D(lx + LAST_STAR_W * 0.5, ly + LAST_STAR_H * 0.5, ACTOR_Z);
+  const zPlane = resolveCollectibleZ(ctx, lx + LAST_STAR_W * 0.5, ly + LAST_STAR_H * 0.5);
+  const basePos = to3D(lx + LAST_STAR_W * 0.5, ly + LAST_STAR_H * 0.5, zPlane);
   node.position.copy(basePos);
   ctx.group.add(node);
 

@@ -16,6 +16,7 @@ import { ParticleSystem } from './gameplay/particles';
 import {
   MangoPlayer,
   ACTOR_Z,
+  PILLAR_TOP_Z,
   PLAYER_FRAME_W,
   PLAYER_FRAME_H,
   PLAYER_FLOOR_SINK,
@@ -874,13 +875,13 @@ async function boot(): Promise<void> {
         animFraction: 0.25,
         yawDeg: THREE.MathUtils.radToDeg(HERO_MANGO_YAW_RAD),
         rollRad: -0.08,
-        z: ACTOR_Z + 0.04,
+        z: PILLAR_TOP_Z + 0.02,
         entities,
       });
 
       particles.clearDynamic();
       particles.seed(20261213);
-      particles.emitDust(28.35, 2.74, ACTOR_Z, 5, 0.90);
+      particles.emitDust(28.35, 2.74, PILLAR_TOP_Z, 5, 0.90);
       for (let k = 0; k < 5; k++) particles.update(FIXED_DT, 29.55);
 
       applyCameraPose(29.55, 2.74, 2.55, 11.6, CONCEPT_CAM_YAW_DEG);
@@ -903,6 +904,7 @@ async function boot(): Promise<void> {
         animName: 'Idle',
         animFraction: 0.25,
         yawDeg: -50,
+        z: player._currentZ,
         entities,
       });
       entities.stageStartShot();
@@ -952,15 +954,16 @@ async function boot(): Promise<void> {
         animFraction: 0.25,
         yawDeg: THREE.MathUtils.radToDeg(HERO_MANGO_YAW_RAD),
         rollRad: -0.075,
+        z: PILLAR_TOP_Z,
         entities,
       });
 
       particles.clearDynamic();
       particles.seed(404042);
-      particles.emitDust(29.15, 2.98, ACTOR_Z, 4, 0.64);
-      particles.emitJumpTrail(29.24, 3.24, ACTOR_Z + 0.04, 0xffe87a);
-      particles.emitJumpTrail(29.52, 3.56, ACTOR_Z + 0.04, 0xfff4b0);
-      particles.emitJumpTrail(29.80, 3.74, ACTOR_Z + 0.04, 0xffe87a);
+      particles.emitDust(29.15, 2.98, PILLAR_TOP_Z, 4, 0.64);
+      particles.emitJumpTrail(29.24, 3.24, PILLAR_TOP_Z + 0.04, 0xffe87a);
+      particles.emitJumpTrail(29.52, 3.56, PILLAR_TOP_Z + 0.04, 0xfff4b0);
+      particles.emitJumpTrail(29.80, 3.74, PILLAR_TOP_Z + 0.04, 0xffe87a);
       for (let k = 0; k < 4; k++) particles.update(FIXED_DT, 29.75);
 
       state.score = 400;
@@ -987,6 +990,7 @@ async function boot(): Promise<void> {
         animFraction: 0.25,
         yawDeg: THREE.MathUtils.radToDeg(HERO_MANGO_YAW_RAD),
         rollRad: -0.075,
+        z: PILLAR_TOP_Z,
         entities,
       });
 

@@ -9,14 +9,15 @@ import {
   BRIDGE_TILE_W,
   FLOAT_PLATFORM_PIECE_W,
 } from '../../level/coordinates';
-import { ACTOR_Z, BOUNCEPAD_ART_X, BOUNCEPAD_ART_W } from '../player';
+import { ACTOR_Z, PILLAR_TOP_Z, FLOAT_Z, BOUNCEPAD_ART_X, BOUNCEPAD_ART_W } from '../player';
 import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
 
 export const _tmpQuat = new THREE.Quaternion();
 
 export const HAZARD_Z = 0.14;
-export const SAW_Z = 0.60;
-export const AXE_Z = 0.30;
+export const WATER_ACTOR_Z = 0.28;
+export const SAW_Z = 0.30;
+export const AXE_Z = 0.15;
 
 export const FLOAT_PLATFORM_H = 16;
 export const CRUMBLE_STAND_LIMIT = 0.75;
@@ -214,7 +215,7 @@ export function spawnBridges(ctx, bridgesRaw) {
     for (const endX of endXs) {
       for (const zSide of zSides) {
         const { node: post } = ctx._instantiateAsset('bridge_post', () => makeFallbackPost());
-        post.position.set(endX, yTop3 - 0.06, ACTOR_Z + zSide);
+        post.position.set(endX, yTop3 - 0.06, PILLAR_TOP_Z + zSide);
         bridgeGroup.add(post);
       }
     }
@@ -241,7 +242,7 @@ export function spawnBridges(ctx, bridgesRaw) {
         const u = s / ropeSamples;
         const rx = xLeft3 + 0.04 + (xRight3 - xLeft3 - 0.08) * u;
         const ry = yTop3 + 0.42 - Math.sin(u * Math.PI) * (sagDepth * 1.48);
-        pts.push(new THREE.Vector3(rx, ry, ACTOR_Z + zSide));
+        pts.push(new THREE.Vector3(rx, ry, PILLAR_TOP_Z + zSide));
       }
       const curve = new THREE.CatmullRomCurve3(pts);
       const tubeGeo = new THREE.TubeGeometry(curve, 28, 0.032, 8, false);
@@ -256,7 +257,7 @@ export function spawnBridges(ctx, bridgesRaw) {
         const u = s / ropeSamples;
         const rx = xLeft3 + 0.04 + (xRight3 - xLeft3 - 0.08) * u;
         const ry = yTop3 - 0.04 - Math.sin(u * Math.PI) * sagDepth;
-        lowPts.push(new THREE.Vector3(rx, ry, ACTOR_Z + zSide * 0.88));
+        lowPts.push(new THREE.Vector3(rx, ry, PILLAR_TOP_Z + zSide * 0.88));
       }
       const lowCurve = new THREE.CatmullRomCurve3(lowPts);
       const lowGeo = new THREE.TubeGeometry(lowCurve, 22, 0.018, 6, false);
@@ -277,7 +278,7 @@ export function spawnBridges(ctx, bridgesRaw) {
       const px3 = (bx + (k + 0.5) * BRIDGE_TILE_W) / TILE_SIZE;
       const baseY3 = yTop3 + sagY;
       const slopeTilt = -Math.cos(u * Math.PI) * sagDepth * 0.85;
-      plank.position.set(px3, baseY3, ACTOR_Z);
+      plank.position.set(px3, baseY3, PILLAR_TOP_Z);
       plank.rotation.set(0, 0, slopeTilt);
       bridgeGroup.add(plank);
 
@@ -286,10 +287,10 @@ export function spawnBridges(ctx, bridgesRaw) {
         colliderId,
         px3,
         yTop3 - plankHy,
-        0,
+        PILLAR_TOP_Z,
         plankHx,
         plankHy,
-        0.55,
+        0.72,
         LAYER_PLATFORM_SOLID
       );
 
@@ -342,7 +343,7 @@ export function impulseBridge(ctx, bridgeIdx, brickIdx, strength = 1.0, emitWood
   }
   const center = bricks[brickIdx];
   if (emitWood && center && center.active && !center.falling) {
-    ctx.particles?.emitWoodDust(center.baseX3, center.baseY3 + center.dipY, ACTOR_Z, 4);
+    ctx.particles?.emitWoodDust(center.baseX3, center.baseY3 + center.dipY, PILLAR_TOP_Z, 4);
   }
 }
 
@@ -356,7 +357,7 @@ function _detachBridgePlankToDebris(ctx, br, k, extraDownVy = 0) {
     br.debrisBody = ctx.physics.spawnDynamicDebris(
       br.baseX3,
       br.baseY3 + br.dipY - br.plankHy,
-      ACTOR_Z,
+      PILLAR_TOP_Z,
       br.plankHx * 0.92,
       br.plankHy,
       0.42,
@@ -404,7 +405,7 @@ export function shatterBridgeAt(ctx, bridgeIdx, wxCenter) {
     if (!br.active || br.falling) continue;
     if (offset === 0) {
       _detachBridgePlankToDebris(ctx, br, k, 70);
-      ctx.particles?.emitWoodDust(br.baseX3, br.baseY3 + br.dipY, ACTOR_Z, 9);
+      ctx.particles?.emitWoodDust(br.baseX3, br.baseY3 + br.dipY, PILLAR_TOP_Z, 9);
       ctx.audio?.playBridgeCrumble(ctx._audioPan(br.baseX3));
       brokeAny = true;
     } else if (br.fallDelay < 0) {
@@ -434,7 +435,7 @@ export function resetBridgesInPlace(ctx) {
       br.rotX = 0;
       br.rotZ = br.baseTilt;
       br.node.visible = true;
-      br.node.position.set(br.baseX3, br.baseY3, ACTOR_Z);
+      br.node.position.set(br.baseX3, br.baseY3, PILLAR_TOP_Z);
       br.node.rotation.set(0, 0, br.baseTilt);
     }
     if (b.ropeDeformers) {
@@ -534,12 +535,12 @@ export function updateBridges(ctx, dt, player) {
           rattlePitchX = Math.cos(ctx._time * 64 + k) * 0.08 * amp;
           if (br.fallDelay >= BRIDGE_FALL_DELAY) {
             _detachBridgePlankToDebris(ctx, br, k, 0);
-            ctx.particles?.emitWoodDust(br.baseX3, br.baseY3 + br.dipY, ACTOR_Z, 6);
+            ctx.particles?.emitWoodDust(br.baseX3, br.baseY3 + br.dipY, PILLAR_TOP_Z, 6);
             ctx.audio?.playBridgeCrumble(ctx._audioPan(br.baseX3));
           }
         }
 
-        plank.position.set(br.baseX3 + rattleX, br.baseY3 + br.dipY + rattleY, ACTOR_Z);
+        plank.position.set(br.baseX3 + rattleX, br.baseY3 + br.dipY + rattleY, PILLAR_TOP_Z);
         plank.rotation.set(rattlePitchX, 0, br.baseTilt + wavePitch + rattleZ);
       } else if (br.debrisBody) {
         br.debrisBody.readTransform(_tmpPos3, _tmpQuat);
@@ -547,8 +548,8 @@ export function updateBridges(ctx, dt, player) {
         plank.quaternion.copy(_tmpQuat);
         if (!br.splashedInWater && br.debrisBody.isInWater()) {
           br.splashedInWater = true;
-          ctx.particles?.emitSplash(_tmpPos3.x, _tmpPos3.y, ACTOR_Z, 6);
-          ctx.particles?.emitWaterRipple(_tmpPos3.x, _tmpPos3.y, ACTOR_Z, 1, 0.48);
+          ctx.particles?.emitSplash(_tmpPos3.x, _tmpPos3.y, PILLAR_TOP_Z, 6);
+          ctx.particles?.emitWaterRipple(_tmpPos3.x, _tmpPos3.y, PILLAR_TOP_Z, 1, 0.48);
         }
         if (_tmpPos3.y < -3.0) {
           br.active = false;
@@ -664,7 +665,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       fpGroup.add(trim);
     }
 
-    const initPos3 = to3D(xPx + wPx * 0.5, yPx, ACTOR_Z);
+    const initPos3 = to3D(xPx + wPx * 0.5, yPx, FLOAT_Z);
     fpGroup.position.copy(initPos3);
     ctx.group.add(fpGroup);
 
@@ -674,10 +675,10 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       colliderId,
       initPos3.x,
       initPos3.y - h3 * 0.5,
-      0,
+      FLOAT_Z,
       w3 * 0.5,
       h3 * 0.5,
-      0.55,
+      0.54,
       LAYER_PLATFORM_SOLID
     );
 
@@ -725,10 +726,10 @@ export function resetFloatPlatformsInPlace(ctx) {
     fp.falling = false;
     fp.fallVy = 0;
     fp.node.visible = true;
-    const pos3 = to3D(fp.x + fp.w * 0.5, fp.y, ACTOR_Z);
+    const pos3 = to3D(fp.x + fp.w * 0.5, fp.y, FLOAT_Z);
     fp.node.position.copy(pos3);
     fp.node.rotation.set(0, 0, 0);
-    ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, 0);
+    ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
     ctx.physics?.setColliderEnabled(fp.colliderId, true);
   }
 }
@@ -763,7 +764,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
               const hw3 = (fp.w / TILE_SIZE) * 0.5;
               const hh3 = (fp.h / TILE_SIZE) * 0.5;
               fp.debrisBody?.dispose?.();
-              fp.debrisBody = ctx.physics.spawnDynamicDebris(fpx3, fy3 - hh3, ACTOR_Z, hw3 * 0.9, hh3, 0.48, {
+              fp.debrisBody = ctx.physics.spawnDynamicDebris(fpx3, fy3 - hh3, FLOAT_Z, hw3 * 0.9, hh3, 0.48, {
                 vx: 0.15,
                 vy: -0.7,
                 vz: 0.12,
@@ -774,7 +775,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
               });
             }
             ctx.audio?.playFloatCrumble(ctx._audioPan(fpx3));
-            ctx.particles?.emitWoodDust(fpx3, (GAME_H - fp.y) / TILE_SIZE, ACTOR_Z, 6);
+            ctx.particles?.emitWoodDust(fpx3, (GAME_H - fp.y) / TILE_SIZE, FLOAT_Z, 6);
           }
         } else {
           fp.standTimer = 0;
@@ -785,8 +786,8 @@ export function updateFloatPlatforms(ctx, dt, player) {
         fp.node.quaternion.copy(_tmpQuat);
         if (!fp.splashedInWater && fp.debrisBody.isInWater()) {
           fp.splashedInWater = true;
-          ctx.particles?.emitSplash(_tmpPos3.x, _tmpPos3.y, ACTOR_Z, 8);
-          ctx.particles?.emitWaterRipple(_tmpPos3.x, _tmpPos3.y, ACTOR_Z, 2, 0.62);
+          ctx.particles?.emitSplash(_tmpPos3.x, _tmpPos3.y, FLOAT_Z, 8);
+          ctx.particles?.emitWaterRipple(_tmpPos3.x, _tmpPos3.y, FLOAT_Z, 2, 0.62);
         }
         if (_tmpPos3.y < -3.0) {
           fp.active = false;
@@ -834,10 +835,10 @@ export function updateFloatPlatforms(ctx, dt, player) {
       }
     }
 
-    const pos3 = to3DInto(fp.x + fp.w * 0.5, fp.y, ACTOR_Z, _tmpPos3);
+    const pos3 = to3DInto(fp.x + fp.w * 0.5, fp.y, FLOAT_Z, _tmpPos3);
     fp.node.position.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
     if (fp.mode === 'RAIL' && ctx.physics) {
-      ctx.physics.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, 0);
+      ctx.physics.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
     }
   }
 }
@@ -1019,8 +1020,8 @@ export function spawnCheckpoints(ctx, level, activatedSet = new Set()) {
       idleAct.play();
     }
 
-    // Place slightly behind Mango's Z lane so he runs cleanly in front of the flagpole
-    const pos3 = to3D(sp.x, sp.y, ACTOR_Z - 0.24);
+    // Place checkpoint right along the front grass walkway just behind Mango (+0.44) and clear of pillars
+    const pos3 = to3D(sp.x, sp.y, ACTOR_Z - 0.14);
     node.position.copy(pos3);
     ctx.group.add(node);
 
