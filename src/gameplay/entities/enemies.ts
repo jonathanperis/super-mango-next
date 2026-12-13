@@ -8,15 +8,19 @@ import {
   FISH_RENDER_H,
   fishSwimY,
 } from '../../level/coordinates';
-import { ACTOR_Z, GRAVITY } from '../player';
+import { ACTOR_Z, BOUNCEPAD_ART_W, BOUNCEPAD_ART_X, GRAVITY } from '../player';
+import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
 import { to3D, to3DInto, _tmpPos3, rectsIntersect, findAction, WATER_ACTOR_Z } from './platforms';
 
 export const SPIDER_FRAME_W = 64;
-export const SPIDER_ART_X = 20;
-export const SPIDER_ART_W = 25;
-export const SPIDER_ART_H = 10;
-export const JSPIDER_JUMP_VY = -200;
+export const SPIDER_ART_X = 16;
+export const SPIDER_ART_W = 32;
+export const SPIDER_ART_H = 22;
+export const JSPIDER_JUMP_VY = -235;
 export const JSPIDER_GRAVITY = 600;
+const SPIDER_GAP_MARGIN = 14;
+const SPIDER_BOUNCEPAD_PAD = 18;
+const ENEMY_Z_TOLERANCE = 0.48;
 
 export const BIRD_FRAME_W = 48;
 export const BIRD_ART_X = 17;
@@ -28,16 +32,32 @@ export const FBIRD_WAVE_AMP = 15;
 export const FBIRD_WAVE_FREQ = 0.025;
 
 export const FISH_RENDER_W = 48;
-export const FISH_HITBOX_PAD_X = 16;
+export const FISH_HITBOX_PAD_X = 12;
 export const FISH_HITBOX_PAD_Y = 13;
-export const FISH_JUMP_VY = -280;
-export const FISH_JUMP_MIN = 1.4;
-export const FISH_JUMP_MAX = 3.0;
-export const FFISH_JUMP_VY = -420;
-export const FFISH_JUMP_MIN = 1.0;
+export const FISH_JUMP_VY = -430;
+export const FISH_JUMP_MIN = 1.6;
+export const FISH_JUMP_MAX = 2.8;
+export const FFISH_JUMP_VY = -520;
+export const FFISH_JUMP_MIN = 1.2;
 export const FFISH_JUMP_MAX = 2.2;
+const FISH_TELEGRAPH_LEAD = 0.55;
 
 const DEFEAT_DURATION = 0.42;
+
+function lerpAngle(current: number, target: number, t: number): number {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * t;
+}
+
+function _findGapWithMargin(ctx, cx: number, margin: number): number {
+  const gaps = ctx._floorGaps || [];
+  for (let i = 0; i < gaps.length; i++) {
+    const gx = gaps[i];
+    if (cx + margin >= gx && cx - margin <= gx + FLOOR_GAP_W) return i;
+  }
+  return -1;
+}
 
 function _makeSpiderShadow(ctx) {
   const m = new THREE.Mesh(ctx._shadowGeo, ctx._shadowMat);
@@ -133,16 +153,35 @@ export function updateSpiders(ctx, dt) {
       svx = -svx;
     }
 
-    const artCenter = sx + SPIDER_ART_X + SPIDER_ART_W * 0.5;
-    const g = ctx._findGap(artCenter);
+    const centerOff = SPIDER_ART_X + SPIDER_ART_W * 0.5;
+    let artCenter = sx + centerOff;
+    const g = _findGapWithMargin(ctx, artCenter, SPIDER_GAP_MARGIN);
     if (g >= 0) {
       const gx = ctx._floorGaps[g];
       if (svx > 0) {
-        sx = gx - SPIDER_ART_X - SPIDER_ART_W * 0.5 - 1;
+        sx = gx - SPIDER_GAP_MARGIN - centerOff - 0.5;
         svx = -Math.abs(svx);
       } else {
-        sx = gx + FLOOR_GAP_W - SPIDER_ART_X - SPIDER_ART_W * 0.5 + 1;
+        sx = gx + FLOOR_GAP_W + SPIDER_GAP_MARGIN - centerOff + 0.5;
         svx = Math.abs(svx);
+      }
+      artCenter = sx + centerOff;
+    }
+
+    // Turn cleanly outside bouncepad bases so regular spiders never walk through springs
+    const bps = ctx._bouncepads || [];
+    for (let bi = 0; bi < bps.length; bi++) {
+      const bp = bps[bi];
+      const bpLeft = bp.x + BOUNCEPAD_ART_X;
+      const bpRight = bpLeft + BOUNCEPAD_ART_W;
+      if (svx > 0 && artCenter + SPIDER_BOUNCEPAD_PAD >= bpLeft && artCenter < bpRight) {
+        sx = bpLeft - SPIDER_BOUNCEPAD_PAD - centerOff - 0.5;
+        svx = -Math.abs(svx);
+        break;
+      } else if (svx < 0 && artCenter - SPIDER_BOUNCEPAD_PAD <= bpRight && artCenter > bpLeft) {
+        sx = bpRight + SPIDER_BOUNCEPAD_PAD - centerOff + 0.5;
+        svx = Math.abs(svx);
+        break;
       }
     }
 
@@ -150,9 +189,9 @@ export function updateSpiders(ctx, dt) {
     s.vx = svx;
     s.phase += dt * 15;
     const targetYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
-    s.yaw += (targetYaw - s.yaw) * Math.min(1, dt * 12);
+    s.yaw = lerpAngle(s.yaw, targetYaw, Math.min(1, dt * 12));
 
-    to3DInto(sx + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z, s.currPos3);
+    to3DInto(sx + centerOff, FLOOR_Y, ACTOR_Z, s.currPos3);
     s.node.position.copy(s.currPos3);
     s.node.rotation.y = s.yaw;
     placeShadow(s.shadow, s.currPos3.x, s.currPos3.y, s.currPos3.z);
@@ -241,21 +280,23 @@ export function updateJumpingSpiders(ctx, dt) {
     let svx = s.vx;
     let onG = s.onGround;
 
-    // 0.22s anticipation crouch telegraph right at gap edge before leaping!
+    // 0.20s anticipation crouch telegraph right before leaping over gaps or bouncepads!
+    const centerOff = SPIDER_ART_X + SPIDER_ART_W * 0.5;
     if (s.telegraphTimer > 0) {
       s.telegraphTimer -= dt;
       if (s.telegraphTimer <= 0) {
         s.telegraphTimer = 0;
         s.vy = JSPIDER_JUMP_VY;
         onG = false;
-        const jx3 = (sx + SPIDER_ART_X + SPIDER_ART_W * 0.5) / TILE_SIZE;
+        const jx3 = (sx + centerOff) / TILE_SIZE;
         ctx.particles?.emitDust(jx3, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 3, 0.58);
         if (ctx._isNearCamera(jx3)) {
           ctx.audio?.playSpiderHop(ctx._audioPan(jx3));
         }
       }
     } else {
-      sx = s.x + s.vx * dt;
+      const stepVx = !onG ? Math.sign(svx || 1) * Math.max(Math.abs(svx), 76) : svx;
+      sx = s.x + stepVx * dt;
       if (svx > 0 && sx + SPIDER_FRAME_W >= s.patrolX1) {
         sx = s.patrolX1 - SPIDER_FRAME_W;
         svx = -svx;
@@ -264,13 +305,32 @@ export function updateJumpingSpiders(ctx, dt) {
         svx = -svx;
       }
 
-      const artCenter = sx + SPIDER_ART_X + SPIDER_ART_W * 0.5;
-      const g = onG ? ctx._findGap(artCenter) : -1;
-      if (g >= 0) {
-        const gx = ctx._floorGaps[g];
-        if (svx > 0) sx = gx - SPIDER_ART_X - SPIDER_ART_W * 0.5;
-        else sx = gx + FLOOR_GAP_W - SPIDER_ART_X - SPIDER_ART_W * 0.5;
-        s.telegraphTimer = 0.20;
+      if (onG) {
+        const artCenter = sx + centerOff;
+        const g = _findGapWithMargin(ctx, artCenter, SPIDER_GAP_MARGIN);
+        if (g >= 0) {
+          const gx = ctx._floorGaps[g];
+          if (svx > 0) sx = gx - SPIDER_GAP_MARGIN - centerOff;
+          else sx = gx + FLOOR_GAP_W + SPIDER_GAP_MARGIN - centerOff;
+          s.telegraphTimer = 0.20;
+        } else {
+          // Smoothly telegraph & leap cleanly over bouncepads on the walkway
+          const bps = ctx._bouncepads || [];
+          for (let bi = 0; bi < bps.length; bi++) {
+            const bp = bps[bi];
+            const bpLeft = bp.x + BOUNCEPAD_ART_X;
+            const bpRight = bpLeft + BOUNCEPAD_ART_W;
+            if (svx > 0 && artCenter + SPIDER_BOUNCEPAD_PAD >= bpLeft && artCenter < bpLeft) {
+              sx = bpLeft - SPIDER_BOUNCEPAD_PAD - centerOff;
+              s.telegraphTimer = 0.18;
+              break;
+            } else if (svx < 0 && artCenter - SPIDER_BOUNCEPAD_PAD <= bpRight && artCenter > bpRight) {
+              sx = bpRight + SPIDER_BOUNCEPAD_PAD - centerOff;
+              s.telegraphTimer = 0.18;
+              break;
+            }
+          }
+        }
       }
     }
 
@@ -281,6 +341,8 @@ export function updateJumpingSpiders(ctx, dt) {
         s.y = 0;
         s.vy = 0;
         onG = true;
+        const lx3 = (sx + centerOff) / TILE_SIZE;
+        ctx.particles?.emitDust(lx3, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 3, 0.52);
       }
     }
 
@@ -312,9 +374,9 @@ export function updateJumpingSpiders(ctx, dt) {
     s.onGround = onG;
     s.phase += dt * 16;
     const targetYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
-    s.yaw += (targetYaw - s.yaw) * Math.min(1, dt * 12);
+    s.yaw = lerpAngle(s.yaw, targetYaw, Math.min(1, dt * 12));
 
-    to3DInto(sx + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y + s.y, ACTOR_Z, s.currPos3);
+    to3DInto(sx + centerOff, FLOOR_Y + s.y, ACTOR_Z, s.currPos3);
     s.node.position.copy(s.currPos3);
     s.node.rotation.y = s.yaw;
     placeShadow(s.shadow, s.currPos3.x, (GAME_H - FLOOR_Y) / TILE_SIZE, s.currPos3.z, -s.y);
@@ -447,12 +509,11 @@ export function spawnFish(ctx, fishRaw, isFaster) {
   const assetKey = isFaster ? 'faster_fish' : 'fish';
   const targetArr = isFaster ? ctx._fasterFish : ctx._fish;
   const waterY = fishSwimY();
-  const jMin = isFaster ? FFISH_JUMP_MIN : FISH_JUMP_MIN;
-  const jMax = isFaster ? FFISH_JUMP_MAX : FISH_JUMP_MAX;
+  if (!ctx._fishUsedGaps) ctx._fishUsedGaps = new Set<number>();
 
   for (const fItem of fishRaw) {
     const fx = Number(fItem.x ?? 600);
-    const fvx = Number(fItem.vx ?? (isFaster ? 120 : 70));
+    const fvx = Number(fItem.vx ?? (isFaster ? 48 : 38));
     const inst = ctx._instantiateAsset(assetKey, () =>
       makeFallbackFish(isFaster ? 0x2672e0 : 0x7a3cc9)
     );
@@ -460,38 +521,46 @@ export function spawnFish(ctx, fishRaw, isFaster) {
 
     const swimAct = findAction(inst.actions, 'swim') || Object.values(inst.actions)[0];
     const breachAct = findAction(inst.actions, 'breach');
+    const apexFlipAct = findAction(inst.actions, 'apexflip') || findAction(inst.actions, 'apex_flip');
     if (swimAct) {
       swimAct.setLoop(THREE.LoopRepeat, Infinity);
       swimAct.setEffectiveTimeScale(isFaster ? 1.35 : 1.0);
       swimAct.play();
     }
     if (breachAct) breachAct.setLoop(THREE.LoopOnce, 1);
+    if (apexFlipAct) apexFlipAct.setLoop(THREE.LoopOnce, 1);
 
     const initYaw = fvx > 0 ? Math.PI - 0.32 : 0.32;
     const waters = ctx.physics?.getWaterVolumes?.() || [];
     let p0 = Number(fItem.patrol_x0 ?? 400);
     let p1 = Number(fItem.patrol_x1 ?? 900);
-    let boundFx = fx;
+    let boundFx = fx - FISH_RENDER_W * 0.5;
+    const gapOrder = ctx._fishUsedGaps.size;
+
     if (waters.length > 0) {
-      // Bind fish strictly inside its assigned WaterVolume floor gap (zero solid-ground clipping!)
-      let bestW = waters[0];
+      // Bind each fish strictly 1-to-1 inside its own interior WaterVolume floor gap!
+      const interior = waters.filter((w) => w.x0Px > 0);
+      const pool = interior.length > 0 ? interior : waters;
+      let bestW = pool[0];
       let bestDist = Infinity;
-      for (let wi = 0; wi < waters.length; wi++) {
-        const w = waters[wi];
-        if (w.x0Px <= 0 && waters.length > 1) continue;
-        const d = Math.abs(w.centerXPx - (fx + FISH_RENDER_W * 0.5));
+      for (let wi = 0; wi < pool.length; wi++) {
+        const w = pool[wi];
+        const penalty = ctx._fishUsedGaps.has(w.index) ? 10000 : 0;
+        const d = Math.abs(w.centerXPx - fx) + penalty;
         if (d < bestDist) {
           bestDist = d;
           bestW = w;
         }
       }
-      const centerMin = bestW.x0Px + 8;
-      const centerMax = bestW.x1Px - 8;
-      p0 = centerMin - FISH_RENDER_W * 0.5;
-      p1 = centerMax + FISH_RENDER_W * 0.5;
-      boundFx = Math.max(p0, Math.min(p1 - FISH_RENDER_W, bestW.centerXPx - FISH_RENDER_W * 0.5));
+      ctx._fishUsedGaps.add(bestW.index);
+      const halfSpan = 6;
+      p0 = bestW.centerXPx - halfSpan - FISH_RENDER_W * 0.5;
+      p1 = bestW.centerXPx + halfSpan + FISH_RENDER_W * 0.5;
+      boundFx = bestW.centerXPx - FISH_RENDER_W * 0.5;
     }
 
+    // Stagger initial breach timers cleanly across the 4 interior water gaps
+    const initTimer = 0.65 + gapOrder * 0.58;
     const pos3 = to3D(boundFx + FISH_RENDER_W * 0.5, waterY + 22.5, WATER_ACTOR_Z);
     node.position.copy(pos3);
     node.rotation.order = 'YXZ';
@@ -501,6 +570,7 @@ export function spawnFish(ctx, fishRaw, isFaster) {
     targetArr.push({
       initX: boundFx,
       initVx: fvx,
+      initTimer,
       x: boundFx,
       y: waterY,
       waterY,
@@ -508,14 +578,16 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       vy: 0,
       patrolX0: p0,
       patrolX1: p1,
-      jumpTimer: ctx._randRange(jMin, jMax),
+      jumpTimer: initTimer,
       telegraphSent: false,
+      apexFlipped: false,
       yaw: initYaw,
       prevPos3: pos3.clone(),
       currPos3: pos3.clone(),
       node,
       mixer: inst.mixer,
       breachAction: breachAct,
+      apexFlipAction: apexFlipAct,
     });
   }
 }
@@ -531,24 +603,26 @@ export function updateFish(ctx, arr, isFaster, dt) {
     const wasInWater = f.y >= f.waterY && f.vy === 0;
     if (wasInWater) {
       f.jumpTimer -= dt;
-      // 0.35s pre-breach water surface bubble telegraph!
-      if (f.jumpTimer <= 0.35 && f.jumpTimer > 0 && !f.telegraphSent) {
+      // 0.55s pre-breach surface bubble + ripple telegraph at WATER_ACTOR_Z!
+      if (f.jumpTimer <= FISH_TELEGRAPH_LEAD && f.jumpTimer > 0 && !f.telegraphSent) {
         f.telegraphSent = true;
         const surfPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
-        if (ctx._isNearCamera(surfPos.x, 8.5)) {
-          ctx.particles?.emitWaterBubbles(surfPos.x, surfPos.y, surfPos.z, 5);
+        if (ctx._isNearCamera(surfPos.x, 9.5)) {
+          ctx.particles?.emitWaterBubbles(surfPos.x, surfPos.y, surfPos.z, 6);
+          ctx.particles?.emitWaterRipple(surfPos.x, surfPos.y, surfPos.z, 2, 0.48);
         }
       }
       if (f.jumpTimer <= 0) {
         f.vy = jVy;
         f.jumpTimer = ctx._randRange(jMin, jMax);
         f.telegraphSent = false;
+        f.apexFlipped = false;
         const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
         if (ctx._isNearCamera(splashPos.x, 12)) {
-          ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 9);
-          ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.62);
+          ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 10);
+          ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.66);
         }
-        if (f.breachAction) f.breachAction.reset().setEffectiveWeight(0.9).play();
+        if (f.breachAction) f.breachAction.reset().setEffectiveWeight(0.95).play();
         if (ctx._isNearCamera(splashPos.x)) {
           ctx.audio?.playFishBreach(ctx._audioPan(splashPos.x));
         }
@@ -573,18 +647,47 @@ export function updateFish(ctx, arr, isFaster, dt) {
     }
 
     if (f.y < f.waterY || f.vy !== 0) {
+      const prevVy = f.vy;
       f.vy += GRAVITY * dt;
       f.y += f.vy * dt;
+
+      // Real Rapier upward raycast ceiling check: smoothly deflect below intact overhead float platforms!
+      if (f.vy < 0 && ctx.physics?.raycastSolid) {
+        const fx3 = (fx + FISH_RENDER_W * 0.5) / TILE_SIZE;
+        const fy3 = (GAME_H - (f.y + 22.5)) / TILE_SIZE;
+        const ray = ctx.physics.raycastSolid(fx3, fy3, WATER_ACTOR_Z, 0, 1, 0, 0.52, LAYER_PLATFORM_SOLID);
+        if (ray.hit) {
+          const maxCenterY3 = ray.y - 0.36;
+          const minFishY = GAME_H - maxCenterY3 * TILE_SIZE - 22.5;
+          if (f.y < minFishY) {
+            f.y = minFishY;
+          }
+          f.vy = Math.max(48, Math.abs(f.vy) * 0.25);
+          f.apexFlipped = true;
+          if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.95).play();
+          if (ctx._isNearCamera(fx3, 12)) {
+            ctx.particles?.emitSplash(fx3, ray.y - 0.06, WATER_ACTOR_Z, 6);
+            ctx.particles?.emitSparkle?.(fx3, ray.y - 0.06, WATER_ACTOR_Z, 5, 0x8ef4ff);
+          }
+        }
+      }
+
+      // Natural apex turn clip
+      if (!f.apexFlipped && prevVy < 0 && f.vy >= 0) {
+        f.apexFlipped = true;
+        if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.9).play();
+      }
+
       if (f.y >= f.waterY) {
         f.y = f.waterY;
         f.vy = 0;
         const splashPos = to3DInto(fx + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
         if (ctx._isNearCamera(splashPos.x, 12)) {
-          ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 9);
-          ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.68);
+          ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 10);
+          ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.72);
         }
         if (ctx._isNearCamera(splashPos.x)) {
-          ctx.audio?.playSplash(0.8, ctx._audioPan(splashPos.x));
+          ctx.audio?.playSplash(0.85, ctx._audioPan(splashPos.x));
         }
       }
     }
@@ -592,7 +695,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
     f.x = fx;
     f.vx = fvx;
     const targetYaw = fvx > 0 ? Math.PI - 0.32 : 0.32;
-    f.yaw += (targetYaw - f.yaw) * Math.min(1, dt * 10);
+    f.yaw = lerpAngle(f.yaw, targetYaw, Math.min(1, dt * 10));
 
     to3DInto(fx + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, f.currPos3);
     // True 3D ballistic pitch for -X-facing fish.glb:
@@ -600,7 +703,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
     // diving (-f.vy < 0) => pitchUp < 0 => local rz = -pitchUp rotates -X nose DOWNWARD!
     const isAirborne = f.y < f.waterY - 0.5 || Math.abs(f.vy) > 1;
     const pitchUp = isAirborne
-      ? Math.max(-1.12, Math.min(1.12, Math.atan2(-f.vy, Math.max(58, Math.abs(f.vx)))))
+      ? Math.max(-1.18, Math.min(1.18, Math.atan2(-f.vy, Math.max(58, Math.abs(f.vx)))))
       : 0;
     f.node.position.copy(f.currPos3);
     f.node.rotation.set(0, f.yaw, -pitchUp);
@@ -652,6 +755,15 @@ export function resetEnemiesInPlace(ctx) {
       b.flyAction.reset().play();
     }
   }
+  for (const f of [...ctx._fish, ...ctx._fasterFish]) {
+    f.x = f.initX;
+    f.y = f.waterY;
+    f.vx = f.initVx;
+    f.vy = 0;
+    f.jumpTimer = f.initTimer ?? 1.0;
+    f.telegraphSent = false;
+    f.apexFlipped = false;
+  }
 }
 
 function _defeatEnemy(ctx, enemy, player, kind, box) {
@@ -686,75 +798,82 @@ function _defeatEnemy(ctx, enemy, player, kind, box) {
  */
 export function testEnemyCollisions(ctx, player, phit) {
   const feetY = player.getFeetY();
-  const isStomping = !player.onGround && (player.vy > 25 || player.isGroundPounding);
+  const playerZ = player._currentZ ?? ACTOR_Z;
+  const isStomping = !player.onGround && (player.vy > -15 || player.isGroundPounding);
+  const inActorLane = Math.abs(playerZ - ACTOR_Z) <= ENEMY_Z_TOLERANCE;
+  const inWaterLane = Math.abs(playerZ - WATER_ACTOR_Z) <= ENEMY_Z_TOLERANCE;
 
-  // 1. Spiders (stompable!)
-  for (let i = 0; i < ctx._spiders.length; i++) {
-    const s = ctx._spiders[i];
-    if (!s.alive) continue;
-    const box = {
-      x: s.x + SPIDER_ART_X,
-      y: FLOOR_Y - SPIDER_ART_H,
-      w: SPIDER_ART_W,
-      h: SPIDER_ART_H,
-    };
-    const stompBox = { x: box.x - 4, y: box.y - 10, w: box.w + 8, h: box.h + 10 };
-    if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.85 || player.isGroundPounding)) {
-      _defeatEnemy(ctx, s, player, 'spider', box);
-      return true;
-    }
-    if (player.hurtTimer <= 0 && rectsIntersect(phit, box)) {
-      ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'spider');
-      return true;
-    }
-  }
-
-  // 2. Jumping Spiders (stompable!)
-  for (let i = 0; i < ctx._jumpingSpiders.length; i++) {
-    const js = ctx._jumpingSpiders[i];
-    if (!js.alive) continue;
-    const box = {
-      x: js.x + SPIDER_ART_X,
-      y: FLOOR_Y - SPIDER_ART_H + js.y,
-      w: SPIDER_ART_W,
-      h: SPIDER_ART_H,
-    };
-    const stompBox = { x: box.x - 4, y: box.y - 10, w: box.w + 8, h: box.h + 10 };
-    if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.85 || player.isGroundPounding)) {
-      _defeatEnemy(ctx, js, player, 'spider', box);
-      return true;
-    }
-    if (player.hurtTimer <= 0 && rectsIntersect(phit, box)) {
-      ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'jumping_spider');
-      return true;
-    }
-  }
-
-  // 3. Birds & Faster Birds (stompable!)
-  const birdGroups = [
-    [ctx._birds, BIRD_WAVE_FREQ, BIRD_WAVE_AMP, 'bird'],
-    [ctx._fasterBirds, FBIRD_WAVE_FREQ, FBIRD_WAVE_AMP, 'faster_bird'],
-  ];
-  for (const [arr, freq, amp, tag] of birdGroups) {
-    for (let i = 0; i < arr.length; i++) {
-      const b = arr[i];
-      if (!b.alive) continue;
-      const by = b.baseY + Math.sin(b.x * freq) * amp;
-      const box = { x: b.x + BIRD_ART_X, y: by, w: BIRD_ART_W, h: BIRD_ART_H };
-      const stompBox = { x: box.x - 4, y: box.y - 8, w: box.w + 8, h: box.h + 8 };
-      if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.82 || player.isGroundPounding)) {
-        _defeatEnemy(ctx, b, player, 'bird', box);
+  // 1. Spiders (stompable! 3D-matched bounds + Z-lane gated!)
+  if (inActorLane) {
+    for (let i = 0; i < ctx._spiders.length; i++) {
+      const s = ctx._spiders[i];
+      if (!s.alive) continue;
+      const box = {
+        x: s.x + SPIDER_ART_X,
+        y: FLOOR_Y - SPIDER_ART_H,
+        w: SPIDER_ART_W,
+        h: SPIDER_ART_H,
+      };
+      const stompBox = { x: box.x - 5, y: box.y - 10, w: box.w + 10, h: box.h + 10 };
+      if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.92 || player.isGroundPounding)) {
+        _defeatEnemy(ctx, s, player, 'spider', box);
         return true;
       }
-      if (player.hurtTimer <= 0 && rectsIntersect(phit, box)) {
-        ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, tag);
+      const hurtBox = { x: box.x + 3, y: box.y + 4, w: box.w - 6, h: box.h - 4 };
+      if (player.hurtTimer <= 0 && rectsIntersect(phit, hurtBox)) {
+        ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'spider');
         return true;
       }
     }
+
+    // 2. Jumping Spiders (stompable! 3D-matched bounds + Z-lane gated!)
+    for (let i = 0; i < ctx._jumpingSpiders.length; i++) {
+      const js = ctx._jumpingSpiders[i];
+      if (!js.alive) continue;
+      const box = {
+        x: js.x + SPIDER_ART_X,
+        y: FLOOR_Y - SPIDER_ART_H + js.y,
+        w: SPIDER_ART_W,
+        h: SPIDER_ART_H,
+      };
+      const stompBox = { x: box.x - 5, y: box.y - 10, w: box.w + 10, h: box.h + 10 };
+      if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.92 || player.isGroundPounding)) {
+        _defeatEnemy(ctx, js, player, 'spider', box);
+        return true;
+      }
+      const hurtBox = { x: box.x + 3, y: box.y + 4, w: box.w - 6, h: box.h - 4 };
+      if (player.hurtTimer <= 0 && rectsIntersect(phit, hurtBox)) {
+        ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'jumping_spider');
+        return true;
+      }
+    }
+
+    // 3. Birds & Faster Birds (stompable!)
+    const birdGroups = [
+      [ctx._birds, BIRD_WAVE_FREQ, BIRD_WAVE_AMP, 'bird'],
+      [ctx._fasterBirds, FBIRD_WAVE_FREQ, FBIRD_WAVE_AMP, 'faster_bird'],
+    ];
+    for (const [arr, freq, amp, tag] of birdGroups) {
+      for (let i = 0; i < arr.length; i++) {
+        const b = arr[i];
+        if (!b.alive) continue;
+        const by = b.baseY + Math.sin(b.x * freq) * amp;
+        const box = { x: b.x + BIRD_ART_X, y: by, w: BIRD_ART_W, h: BIRD_ART_H };
+        const stompBox = { x: box.x - 4, y: box.y - 8, w: box.w + 8, h: box.h + 8 };
+        if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.85 || player.isGroundPounding)) {
+          _defeatEnemy(ctx, b, player, 'bird', box);
+          return true;
+        }
+        if (player.hurtTimer <= 0 && rectsIntersect(phit, box)) {
+          ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, tag);
+          return true;
+        }
+      }
+    }
   }
 
-  // 4. Fish & Faster Fish (contact damage)
-  if (player.hurtTimer <= 0) {
+  // 4. Fish & Faster Fish (contact damage, Z-lane gated!)
+  if (inWaterLane && player.hurtTimer <= 0) {
     for (const arr of [ctx._fish, ctx._fasterFish]) {
       for (let i = 0; i < arr.length; i++) {
         const f = arr[i];

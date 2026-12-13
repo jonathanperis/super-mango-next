@@ -383,8 +383,24 @@ export function syncBridgePassThrough(ctx, playerFeetY, playerVy) {
     const allowPassUp = playerVy < 0 && playerFeetY > b.baseY + 4;
     for (let k = 0; k < b.bricks.length; k++) {
       const br = b.bricks[k];
-      const solid = br.active && !br.falling && !allowPassUp;
-      ctx.physics.setColliderEnabled(br.colliderId, solid);
+      const intact = br.active && !br.falling;
+      ctx.physics.setColliderEnabled(br.colliderId, intact);
+      if (intact) {
+        ctx.physics.setKinematicPlayerSolid(br.colliderId, !allowPassUp);
+      }
+    }
+  }
+}
+
+export function syncFloatPassThrough(ctx, playerFeetY, playerVy) {
+  if (!ctx.physics) return;
+  for (let i = 0; i < ctx._floatPlatforms.length; i++) {
+    const fp = ctx._floatPlatforms[i];
+    const intact = fp.active && !fp.falling;
+    ctx.physics.setColliderEnabled(fp.colliderId, intact);
+    if (intact) {
+      const playerSolid = playerFeetY <= fp.y + 4 && playerVy >= -10;
+      ctx.physics.setKinematicPlayerSolid(fp.colliderId, playerSolid);
     }
   }
 }
@@ -425,6 +441,7 @@ export function resetBridgesInPlace(ctx) {
       br.debrisBody = null;
       br.splashedInWater = false;
       ctx.physics?.setColliderEnabled(br.colliderId, true);
+      ctx.physics?.setKinematicPlayerSolid?.(br.colliderId, true);
       br.yOffset = 0;
       br.fallVy = 0;
       br.falling = false;
@@ -731,6 +748,7 @@ export function resetFloatPlatformsInPlace(ctx) {
     fp.node.rotation.set(0, 0, 0);
     ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
     ctx.physics?.setColliderEnabled(fp.colliderId, true);
+    ctx.physics?.setKinematicPlayerSolid?.(fp.colliderId, true);
   }
 }
 

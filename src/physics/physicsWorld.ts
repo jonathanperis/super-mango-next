@@ -151,7 +151,6 @@ export class PhysicsWorld {
 
     this._kcc = this._world.createCharacterController(0.008);
     this._kcc.setSlideEnabled(true);
-    this._kcc.enableAutostep(0.14, 0.08, true);
     this._kcc.setApplyImpulsesToDynamicBodies(false);
     this._kcc.setMaxSlopeClimbAngle(Math.PI * 0.35);
 
@@ -460,6 +459,19 @@ export class PhysicsWorld {
     const entry = this._kinematics.get(id);
     if (!entry) return;
     entry.collider.setEnabled(Boolean(enabled));
+    this._queryDirty = true;
+  }
+
+  /**
+   * Toggle whether a kinematic platform collider blocks the player KCC while
+   * keeping LAYER_PLATFORM_SOLID active for fish upward raycasts and debris.
+   */
+  setKinematicPlayerSolid(id: string, playerSolid: boolean): void {
+    if (this._disposed) return;
+    const entry = this._kinematics.get(id);
+    if (!entry) return;
+    const filter = playerSolid ? LAYER_ALL : LAYER_ALL & ~LAYER_PLAYER;
+    entry.collider.setCollisionGroups(makeCollisionGroups(LAYER_PLATFORM_SOLID, filter));
     this._queryDirty = true;
   }
 

@@ -1122,6 +1122,7 @@ export function sampleRailPx(
 function buildSteelRailsInstanced(
   parent: THREE.Object3D,
   rawRails: RailData[] | undefined,
+  textures: ClayTextures,
   disposables: Disposable[]
 ): BuiltRail[] {
   const railsData: BuiltRail[] = [];
@@ -1246,8 +1247,21 @@ function buildSteelRailsInstanced(
     railsData.push(railInfo);
   }
 
-  const steelMat = new THREE.MeshStandardMaterial({ color: '#4A596C', metalness: 0.80, roughness: 0.28 });
-  const rivetMat = new THREE.MeshStandardMaterial({ color: '#DCE8F4', metalness: 0.90, roughness: 0.20 });
+  // Warm sculpted Pixar satin cast-iron rails + burnished brass rivets (0 extra draw calls)
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: '#46566A',
+    metalness: 0.42,
+    roughness: 0.36,
+    normalMap: textures.clayNormal || null,
+    normalScale: new THREE.Vector2(0.14, 0.14),
+    envMapIntensity: 1.05,
+  });
+  const rivetMat = new THREE.MeshStandardMaterial({
+    color: '#E6B96E',
+    metalness: 0.72,
+    roughness: 0.26,
+    envMapIntensity: 1.15,
+  });
   disposables.push(steelMat, rivetMat);
 
   const addInst = (
@@ -1323,7 +1337,8 @@ function buildClimbables(
       if (span.bottom <= span.top + 1) continue;
       const cx = wx(lx + LADDER_W * 0.5);
       const topY = wy(span.top);
-      const botY = wy(span.bottom);
+      // Rest ladder rails strictly flush atop FLOOR_Y grass cap (never poking below floorTopY)
+      const botY = Math.max(wy(FLOOR_Y), wy(span.bottom));
       const totalH = Math.max(0.25, topY - botY);
       const midY = (topY + botY) * 0.5;
 
@@ -1334,7 +1349,7 @@ function buildClimbables(
 
       const nRungs = Math.max(2, Math.floor(totalH / 0.24));
       for (let ri = 0; ri < nRungs; ri++) {
-        const ry = botY + 0.12 + ri * ((totalH - 0.24) / Math.max(1, nRungs - 1));
+        const ry = botY + 0.14 + ri * ((totalH - 0.26) / Math.max(1, nRungs - 1));
         if (hasSculptedRung) {
           climbBatcher.add('ladder_rung', composeMatrix(cx, ry, LADDER_Z, 0, 0, 0, 1, 1, 1), {
             castShadow: true,
@@ -2631,7 +2646,7 @@ export async function buildSandboxWorld(
   const railsGroup = new THREE.Group();
   railsGroup.name = 'SteelRails';
   worldGroup.add(railsGroup);
-  const railsData = buildSteelRailsInstanced(railsGroup, level?.rails, disposables);
+  const railsData = buildSteelRailsInstanced(railsGroup, level?.rails, textures, disposables);
 
   // ---- 5. Sculpted & Instanced 3D Climbables --------------------------------
   const climbGroup = new THREE.Group();

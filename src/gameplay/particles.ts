@@ -267,7 +267,7 @@ export class ParticleSystem {
     this._quadGeo = new THREE.PlaneGeometry(1, 1);
     this._sparkleGeo = new THREE.OctahedronGeometry(1, 0);
     this._splashGeo = new THREE.SphereGeometry(1, 8, 6);
-    this._rippleGeo = new THREE.RingGeometry(0.72, 1.0, 28);
+    this._rippleGeo = new THREE.RingGeometry(0.66, 1.0, 28);
     this._rippleGeo.rotateX(-Math.PI / 2);
     this._woodGeo = new THREE.BoxGeometry(1, 0.55, 0.55);
     this._shockGeo = new THREE.TorusGeometry(1, 0.11, 8, 28);
@@ -1002,29 +1002,29 @@ export class ParticleSystem {
   }
 
   /**
-   * Rising turquoise/foam bubbles on water surface 0.35s before a fish breaches!
+   * Rising turquoise/foam bubbles on water surface before a fish breaches (zero-alloc instanced pool).
    */
-  emitWaterBubbles(x3, y3, z3, count = 4) {
+  emitWaterBubbles(x3, y3, z3, count = 5) {
     const n = Math.max(1, count | 0);
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._splashPool, '_splashCursor', SPLASH_POOL_SIZE);
       const p = this._splashPool[idx];
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.24, 0.40);
-      p.size = this._randRange(0.032, 0.056);
-      p.gravity = -1.2;
+      p.life = this._randRange(0.28, 0.48);
+      p.size = this._randRange(0.036, 0.064);
+      p.gravity = -1.45;
       p.isBubble = true;
-      p.x = x3 + this._randRange(-0.22, 0.22);
+      p.x = x3 + this._randRange(-0.24, 0.24);
       p.y = y3 + 0.02;
-      p.z = z3 + this._randRange(-0.10, 0.10);
-      p.vx = this._randRange(-0.18, 0.18);
-      p.vy = this._randRange(0.35, 0.72);
-      p.vz = this._randRange(-0.08, 0.08);
-      this._splashMesh.setColorAt(idx, _tmpColor.setHex(0xd8fbff));
+      p.z = z3 + this._randRange(-0.12, 0.12);
+      p.vx = this._randRange(-0.22, 0.22);
+      p.vy = this._randRange(0.42, 0.88);
+      p.vz = this._randRange(-0.10, 0.10);
+      this._splashMesh.setColorAt(idx, _tmpColor.setHex(i % 2 === 0 ? 0xebfeff : 0x8ef2ff));
     }
     if (this._splashMesh.instanceColor) this._splashMesh.instanceColor.needsUpdate = true;
-    this.emitWaterRipple(x3, y3, z3, 1, 0.42);
+    this.emitWaterRipple(x3, y3, z3, 2, 0.48);
   }
 
   /**
@@ -1103,46 +1103,49 @@ export class ParticleSystem {
   /**
    * Expanding concentric turquoise/seafoam water surface ripple rings on fish breach & entry!
    */
-  emitWaterRipple(x3, y3, z3, count = 2, maxRadius = 0.62, tintHex = null) {
+  emitWaterRipple(x3, y3, z3, count = 2, maxRadius = 0.68, tintHex = null) {
     const n = Math.max(1, Math.min(3, count | 0));
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._ripplePool, '_rippleCursor', RIPPLE_POOL_SIZE);
       const p = this._ripplePool[idx];
       p.active = true;
-      p.delay = i * 0.095;
+      p.delay = i * 0.085;
       p.age = 0;
-      p.life = 0.50 + i * 0.10;
-      p.maxRadius = maxRadius * (0.86 + i * 0.24);
-      p.baseOpacity = i === 0 ? 0.84 : 0.62;
-      p.mat.color.setHex(tintHex != null ? tintHex : i === 0 ? 0xdbfbff : 0x5ee9ff);
+      p.life = 0.54 + i * 0.11;
+      p.maxRadius = maxRadius * (0.86 + i * 0.26);
+      p.baseOpacity = i === 0 ? 0.90 : 0.68;
+      p.mat.color.setHex(tintHex != null ? tintHex : i === 0 ? 0xecfeff : 0x62edff);
       p.mat.opacity = 0;
-      p.mesh.position.set(x3, y3 + 0.025, z3);
-      p.mesh.scale.set(0.10, 1.0, 0.10);
+      p.mesh.position.set(x3, y3 + 0.028, z3);
+      p.mesh.scale.set(0.11, 1.0, 0.11);
       p.mesh.visible = i === 0;
     }
   }
 
   /**
-   * Glossy turquoise water droplets popping out of water gaps.
+   * Glossy fan-arcing turquoise & seafoam water droplets erupting out of waterfalls.
    */
-  emitSplash(x3, y3, z3, count = 8) {
+  emitSplash(x3, y3, z3, count = 10) {
     const n = Math.max(1, count | 0);
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._splashPool, '_splashCursor', SPLASH_POOL_SIZE);
       const p = this._splashPool[idx];
+      const fanFrac = n > 1 ? (i / (n - 1)) * 2 - 1 : 0;
+      const isCrown = i % 3 === 0;
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.30, 0.48);
-      p.size = this._randRange(0.036, 0.064);
-      p.gravity = 5.0;
+      p.life = this._randRange(0.34, 0.56);
+      p.size = isCrown ? this._randRange(0.048, 0.076) : this._randRange(0.032, 0.056);
+      p.gravity = 5.4;
       p.isBubble = false;
-      p.x = x3 + this._randRange(-0.14, 0.14);
-      p.y = y3;
-      p.z = z3 + this._randRange(-0.08, 0.08);
-      p.vx = this._randRange(-0.85, 0.85);
-      p.vy = this._randRange(1.05, 2.15);
-      p.vz = this._randRange(-0.36, 0.36);
-      this._splashMesh.setColorAt(idx, _tmpColor.setHex(0x6be8ff));
+      p.x = x3 + fanFrac * 0.14 + this._randRange(-0.06, 0.06);
+      p.y = y3 + 0.02;
+      p.z = z3 + this._randRange(-0.10, 0.12);
+      p.vx = fanFrac * this._randRange(0.75, 1.25) + this._randRange(-0.22, 0.22);
+      p.vy = isCrown ? this._randRange(1.75, 2.75) : this._randRange(1.20, 2.15);
+      p.vz = this._randRange(-0.34, 0.42);
+      const colHex = i % 3 === 0 ? 0xe8fdff : i % 3 === 1 ? 0x6cecff : 0x26c6f8;
+      this._splashMesh.setColorAt(idx, _tmpColor.setHex(colHex));
     }
     if (this._splashMesh.instanceColor) this._splashMesh.instanceColor.needsUpdate = true;
   }
@@ -1367,16 +1370,28 @@ export class ParticleSystem {
         continue;
       }
       p.vy -= p.gravity * dt;
-      p.x += p.vx * dt;
+      if (p.isBubble) {
+        // Gentle buoyant bubble wobble as fish telegraphs beneath the waterfall
+        p.x += (p.vx + Math.sin(this._time * 14.0 + i * 2.1) * 0.18) * dt;
+      } else {
+        p.x += p.vx * dt;
+      }
       p.y += p.vy * dt;
       p.z += p.vz * dt;
 
       const t = p.age / p.life;
-      const s = Math.max(0.002, p.size * (p.isBubble ? 0.65 + 0.55 * (1 - t) : 1 - t * 0.82));
-      const stretch = p.isBubble ? 1.0 : 1 + Math.min(0.65, Math.abs(p.vy) * 0.25);
+      const bubblePop = t > 0.82 ? Math.max(0.05, (1 - t) / 0.18) : 0.72 + 0.48 * t;
+      const s = Math.max(0.002, p.size * (p.isBubble ? bubblePop : 1 - t * 0.78));
+      const stretch = p.isBubble ? 1.0 : 1 + Math.min(0.85, Math.abs(p.vy) * 0.28);
       _dummyPos.set(p.x, p.y, p.z);
-      _dummyQuat.identity();
-      _dummyScale.set(s * 0.85, s * stretch, s * 0.85);
+      if (p.isBubble) {
+        _dummyQuat.identity();
+      } else {
+        // Tilt glossy droplet cleanly along its ballistic splash arc (zero allocs)
+        _dummyEuler.set(0, 0, Math.atan2(-p.vx, Math.max(0.25, Math.abs(p.vy))) * (p.vy >= 0 ? 1 : -1));
+        _dummyQuat.setFromEuler(_dummyEuler);
+      }
+      _dummyScale.set(s * 0.82, s * stretch, s * 0.82);
       _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
       this._splashMesh.setMatrixAt(i, _dummyMat);
     }
@@ -1429,10 +1444,11 @@ export class ParticleSystem {
         continue;
       }
       const t = p.age / p.life;
-      const easeOut = 1 - (1 - t) * (1 - t);
-      const r = 0.10 + p.maxRadius * easeOut;
-      p.mesh.scale.set(r, 1.0, r * 0.72);
-      p.mat.opacity = p.baseOpacity * (1 - t) * (1 - t);
+      const invT = 1 - t;
+      const easeOut = 1 - invT * invT * invT;
+      const r = 0.11 + p.maxRadius * easeOut;
+      p.mesh.scale.set(r, 1.0, r * 0.76);
+      p.mat.opacity = p.baseOpacity * invT * invT;
     }
 
     // 7. Expanding Bouncepad / Ground-Pound Shockwave Rings

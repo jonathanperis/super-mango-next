@@ -894,6 +894,7 @@ def inspect_glb_file(filepath: Path) -> dict:
         "attrs": sorted(attrs_all),
         "morphs": target_names,
         "min_gltf": tuple(round(v, 4) for v in min_g),
+        "max_gltf": tuple(round(v, 4) for v in max_g),
         "size_gltf": tuple(round(max_g[i] - min_g[i], 4) for i in range(3)),
         "animations": anims,
     }
@@ -1359,19 +1360,72 @@ def build_mango() -> dict:
     def morph_fall(w: dict[str, float], _p: float, _f: int) -> None:
         w["EyeSurprised"] = 0.35
 
-    # 5. Climb (24f / 0.80s)
+    # 5. Climb (24f / 0.80s) — Lively Pixar hand-over-hand & foot-over-foot climb cycle!
     def anim_climb(arm: bpy.types.Object, p: float, _f: int) -> None:
         th = 2.0 * math.pi * p
         s, c = math.sin(th), math.cos(th)
+        heave = math.sin(2.0 * th - 0.55)
+        sy = 1.0 + 0.052 * math.sin(2.0 * th - 0.35)
+        sxz = 1.0 / math.sqrt(sy)
         pb = arm.pose.bones
-        pb["Body"].location = Vector((0.0, 0.026 * abs(s), 0.0))
-        pb["Body"].rotation_euler = Euler((math.radians(9.0 * s), math.radians(12.0 * s), math.radians(5.0 + 3.0 * c)), "XYZ")
-        pb["Body"].scale = Vector((1.0 - 0.025 * abs(s), 1.0 + 0.035 * abs(s), 1.0 - 0.025 * abs(s)))
-        pb["ArmL"].rotation_euler = aim_bone_euler(arm_rest_dirs["ArmL"], Vector((0.46 + 0.22 * s, 0.45, 0.65 + 0.30 * s)), twist_deg=-15.0)
-        pb["ArmR"].rotation_euler = aim_bone_euler(arm_rest_dirs["ArmR"], Vector((0.46 - 0.22 * s, -0.45, 0.65 - 0.30 * s)), twist_deg=15.0)
-        pb["LegL"].rotation_euler = Euler((math.radians(8.0 * s), 0.0, math.radians(16.0 - 44.0 * s)), "XYZ")
-        pb["LegR"].rotation_euler = Euler((math.radians(-8.0 * s), 0.0, math.radians(16.0 + 44.0 * s)), "XYZ")
-        set_stem(pb, -8.0 * c, -4.0 * s, -12.0 * math.cos(th - 0.6), -6.0 * math.sin(th - 0.6))
+
+        # Energetic torso heave, weight shift, shoulder hike/twist & upward rung-gaze nod
+        pb["Body"].location = Vector((
+            0.014 * math.cos(2.0 * th),
+            0.018 + 0.036 * heave,
+            0.022 * math.sin(th - 0.25),
+        ))
+        pb["Body"].rotation_euler = Euler((
+            math.radians(10.5 * math.sin(th - 0.12)),
+            math.radians(-15.5 * math.sin(th - 0.08)),
+            math.radians(9.5 + 5.5 * math.sin(2.0 * th - 0.50)),
+        ), "XYZ")
+        pb["Body"].scale = Vector((sxz, sy, sxz))
+
+        # Alternating hand-over-hand reach high (+Z) -> power pull down past chest (-Z)
+        for arm_name, sign_y, phase_off in (("ArmL", 1.0, 0.0), ("ArmR", -1.0, math.pi)):
+            a = th + phase_off
+            reach = math.sin(a)                # +1 = top rung grasp, -1 = bottom power pull
+            swing_out = max(0.0, math.cos(a))  # arcs outward while swinging UP around rungs
+            target_dir = Vector((
+                0.56 + 0.16 * reach + 0.12 * swing_out,
+                sign_y * (0.28 + 0.24 * swing_out - 0.06 * max(0.0, reach)),
+                0.14 + 0.86 * reach,
+            ))
+            pb[arm_name].location = Vector((0.016 * reach, 0.022 * reach, 0.0))
+            pb[arm_name].rotation_euler = aim_bone_euler(
+                arm_rest_dirs[arm_name],
+                target_dir,
+                twist_deg=-sign_y * (22.0 + 14.0 * reach),
+            )
+
+        # Contralateral foot-over-foot knee lift (high plant on next rung) & firm push-off
+        for leg_name, sign_y, phase_off in (("LegL", 1.0, math.pi), ("LegR", -1.0, 0.0)):
+            la = th + phase_off
+            lift = math.sin(la)                # +1 = high knee lift, -1 = downward rung push
+            step_out = max(0.0, math.cos(la))
+            up_lift = max(0.0, lift)
+            down_push = max(0.0, -lift)
+            pb[leg_name].location = Vector((
+                0.020 * up_lift,
+                0.044 * up_lift - 0.014 * down_push,
+                0.0,
+            ))
+            pb[leg_name].rotation_euler = Euler((
+                math.radians(sign_y * (14.0 * up_lift + 10.0 * step_out)),
+                math.radians(-sign_y * 12.0 * up_lift),
+                math.radians(18.0 + 50.0 * lift),
+            ), "XYZ")
+
+        # Lively lagged 2-bone stem follow-through + alert upward eyes
+        set_stem(
+            pb,
+            9.0 * math.sin(th - 0.45),
+            -8.0 + 7.0 * math.sin(2.0 * th - 0.65),
+            14.0 * math.sin(th - 1.15),
+            -10.0 + 11.0 * math.sin(2.0 * th - 1.35),
+        )
+        set_eyes(pb, 1.03 + 0.04 * abs(s), 1.02)
 
     # 6. Hurt (20f / 0.67s)
     def anim_hurt(arm: bpy.types.Object, p: float, _f: int) -> None:
@@ -1862,21 +1916,33 @@ def build_spider(
             pb[f"LegR{n}"].rotation_euler = Euler((math.radians(16.0 * rise), 0.0, 0.0), "XYZ")
             pb[f"LegR{n}Shin"].rotation_euler = Euler((math.radians(-22.0 * rise), 0.0, 0.0), "XYZ")
 
-    # 5. Defeat (24f / 0.80s — NEW!) Mario stomp pancake squash + splayed curling legs!
+    # 5. Defeat (24f / 0.80s) — Clean flat Mario-stomp pancake resting flush on y = 0.0!
     def anim_defeat(arm: bpy.types.Object, p: float, _f: int) -> None:
         pb = arm.pose.bones
-        sq = smoothstep(0.0, 0.25, p)
-        wob = math.sin(4.0 * math.pi * p) * (1.0 - 0.6 * p)
-        pb["Body"].location = Vector((0.0, S * -0.115 * sq, 0.0))
-        pb["Body"].scale = Vector((1.0 + 0.36 * sq, 1.0 - 0.72 * sq + 0.05 * wob, 1.0 + 0.36 * sq))
-        pb["Body"].rotation_euler = Euler((math.radians(6.0 * wob), 0.0, 0.0), "XYZ")
-        pb["Head"].rotation_euler = Euler((0.0, 0.0, math.radians(18.0 * sq)), "XYZ")
-        set_mandibles(pb, 24.0 * sq, 14.0 * sq)
-        for n in ("1", "2", "3"):
-            pb[f"LegL{n}"].rotation_euler = Euler((math.radians(-48.0 * sq), math.radians(10.0 * wob), 0.0), "XYZ")
-            pb[f"LegL{n}Shin"].rotation_euler = Euler((math.radians(-52.0 * sq), 0.0, 0.0), "XYZ")
-            pb[f"LegR{n}"].rotation_euler = Euler((math.radians(48.0 * sq), math.radians(-10.0 * wob), 0.0), "XYZ")
-            pb[f"LegR{n}Shin"].rotation_euler = Euler((math.radians(52.0 * sq), 0.0, 0.0), "XYZ")
+        sq = smoothstep(0.0, 0.22, p)
+        # Damped jelly settle bounce after stomp impact (clamped so mesh never inverts!)
+        wob = math.sin(4.0 * math.pi * max(0.0, p - 0.16) / 0.84) * math.exp(-3.0 * max(0.0, p - 0.16)) if p > 0.16 else 0.0
+        sy = max(0.24, 1.0 - 0.72 * sq + 0.055 * wob)
+        sxz = 1.0 + 0.34 * sq - 0.028 * wob
+
+        # Analytically keep the squashed body/face underside flush on y = 0.0 (no float, no sink!):
+        # Rest Body pivot = 0.180 * S; face/shell underside rests at ~0.048 * S, leg tips at 0.0.
+        rest_pivot_z = 0.180 * S
+        rest_bottom_z = (0.048 * S) * sq
+        body_drop_y = (0.004 * sq) - rest_pivot_z + sy * (rest_pivot_z - rest_bottom_z)
+
+        pb["Body"].location = Vector((0.0, body_drop_y, 0.0))
+        pb["Body"].scale = Vector((sxz, sy, sxz))
+        # Subtle horizontal wiggle only (no X/Z tilt that would poke one side into the floor!)
+        pb["Body"].rotation_euler = Euler((0.0, math.radians(5.0 * wob), 0.0), "XYZ")
+        pb["Head"].rotation_euler = Euler((0.0, 0.0, math.radians(6.0 * sq)), "XYZ")
+        set_mandibles(pb, 22.0 * sq, 6.0 * sq)
+        # Splay legs flat outward on the ground without folding under or inverting!
+        for n, yaw_splay in (("1", 12.0), ("2", 0.0), ("3", -12.0)):
+            pb[f"LegL{n}"].rotation_euler = Euler((math.radians(-30.0 * sq), math.radians((yaw_splay + 6.0 * wob) * sq), 0.0), "XYZ")
+            pb[f"LegL{n}Shin"].rotation_euler = Euler((math.radians(-18.0 * sq), 0.0, 0.0), "XYZ")
+            pb[f"LegR{n}"].rotation_euler = Euler((math.radians(30.0 * sq), math.radians((-yaw_splay - 6.0 * wob) * sq), 0.0), "XYZ")
+            pb[f"LegR{n}Shin"].rotation_euler = Euler((math.radians(18.0 * sq), 0.0, 0.0), "XYZ")
 
     bake_nla_clip(arm_obj, "Idle", 36, anim_idle)
     bake_nla_clip(arm_obj, "Walk", 20, anim_walk)
@@ -2221,55 +2287,104 @@ def build_fish(
             ("FinR", "Body", tuple(fin_pivots["FinR"]), 0.08),
         ],
     )
+    # Smooth organic S-curve weight blend from rear peduncle -> Tail -> TailTip!
+    def body_tail_weight(co: Vector) -> list[tuple[str, float]]:
+        w_tail = smoothstep(0.095, 0.205, co.x) * 0.62
+        return [("Body", 1.0 - w_tail), ("Tail", w_tail)]
+
+    def tail_ray_weight(co: Vector) -> list[tuple[str, float]]:
+        w_tip = smoothstep(0.185, 0.305, co.x)
+        return [("Tail", 1.0 - w_tip), ("TailTip", w_tip)]
+
     merge_and_rig_parts(
         f"{prefix}Mesh",
         arm_obj,
         [
-            ("Body", body_parts),
+            (body_tail_weight, body_parts),
             ("Tail", tail_base_parts),
-            ("TailTip", tail_tip_parts),
+            (tail_ray_weight, tail_tip_parts),
             ("FinL", fin_parts_map["FinL"]),
             ("FinR", fin_parts_map["FinR"]),
         ],
         preserve_vertex_color=False,
     )
 
-    # 1. Swim (18f / 0.60s)
+    # 1. Swim (18f / 0.60s) — Clean neutral horizontal S-curve swim loop
     def anim_swim(arm: bpy.types.Object, p: float, _f: int) -> None:
         th = 2.0 * math.pi * p
         s, c = math.sin(th), math.cos(th)
         pb = arm.pose.bones
-        pb["Body"].location = Vector((0.0, 0.020 * math.sin(2.0 * th), 0.0))
-        pb["Body"].rotation_euler = Euler((math.radians(6.0 * s), math.radians(-11.0 * s), math.radians(4.5 * c)), "XYZ")
-        pb["Tail"].rotation_euler = Euler((0.0, math.radians(32.0 * math.sin(th - 0.55)), 0.0), "XYZ")
-        pb["TailTip"].rotation_euler = Euler((0.0, math.radians(34.0 * math.sin(th - 1.45)), 0.0), "XYZ")
-        pb["FinL"].rotation_euler = Euler((math.radians(20.0 * math.cos(th - 0.3)), math.radians(26.0 * s), 0.0), "XYZ")
-        pb["FinR"].rotation_euler = Euler((math.radians(-20.0 * math.cos(th - 0.3)), math.radians(26.0 * s), 0.0), "XYZ")
+        pb["Body"].location = Vector((0.0, 0.018 * math.sin(2.0 * th), 0.0))
+        pb["Body"].rotation_euler = Euler((math.radians(5.5 * s), math.radians(-10.5 * s), math.radians(3.5 * c)), "XYZ")
+        pb["Tail"].rotation_euler = Euler((0.0, math.radians(34.0 * math.sin(th - 0.50)), 0.0), "XYZ")
+        pb["TailTip"].rotation_euler = Euler((0.0, math.radians(38.0 * math.sin(th - 1.30)), 0.0), "XYZ")
+        pb["FinL"].rotation_euler = Euler((math.radians(22.0 * math.cos(th - 0.3)), math.radians(24.0 * s), 0.0), "XYZ")
+        pb["FinR"].rotation_euler = Euler((math.radians(-22.0 * math.cos(th - 0.3)), math.radians(24.0 * s), 0.0), "XYZ")
 
-    # 2. Breach (20f / 0.67s — NEW!) Explosive upward water-breach leap + rapid tail thruster!
+    # 2. Breach (20f / 0.67s) — Crisp bouncy breach burst, vigorous S-curve tail whip & flared fins!
+    # Designed to complement ballistic node pitch in-game (modest dynamic body arch, never over-pitched!)
     def anim_breach(arm: bpy.types.Object, p: float, _f: int) -> None:
-        th = 4.0 * math.pi * p  # fast double tail-kick
+        th = 4.0 * math.pi * p  # vigorous double-beat S-curve thruster
         s = math.sin(th)
+        arch = math.sin(p * math.pi)
+        burst = math.exp(-2.8 * p)
+        stretch = 1.0 + 0.11 * burst - 0.04 * math.sin(2.0 * math.pi * p)
+        s_yz = 1.0 / math.sqrt(stretch)
+        flare = smoothstep(0.08, 0.38, p) * (1.0 - 0.25 * smoothstep(0.75, 1.0, p))
         pb = arm.pose.bones
-        pb["Body"].rotation_euler = Euler((math.radians(7.0 * s), math.radians(-9.0 * s), math.radians(-46.0 + 6.0 * math.sin(2.0 * math.pi * p))), "XYZ")
-        pb["Body"].scale = Vector((1.07, 0.96, 0.96))
-        pb["Tail"].rotation_euler = Euler((0.0, math.radians(38.0 * math.sin(th - 0.45)), 0.0), "XYZ")
-        pb["TailTip"].rotation_euler = Euler((0.0, math.radians(42.0 * math.sin(th - 1.25)), 0.0), "XYZ")
-        pb["FinL"].rotation_euler = Euler((math.radians(-14.0), math.radians(-28.0), 0.0), "XYZ")
-        pb["FinR"].rotation_euler = Euler((math.radians(14.0), math.radians(28.0), 0.0), "XYZ")
 
-    # 3. ApexFlip (24f / 0.80s — NEW!) Dramatic mid-air arch & nose-over flip at jump apex!
+        pb["Body"].location = Vector((0.0, 0.026 * arch, 0.0))
+        pb["Body"].rotation_euler = Euler((
+            math.radians(10.0 * s + 8.0 * arch),
+            math.radians(-14.0 * s),
+            math.radians(-14.0 * arch + 5.0 * math.sin(2.0 * math.pi * p)),
+        ), "XYZ")
+        pb["Body"].scale = Vector((stretch, s_yz, s_yz))
+        # Vigorous S-curve horizontal whip + joyful upward crescent tail arch!
+        pb["Tail"].rotation_euler = Euler((
+            0.0,
+            math.radians(46.0 * math.sin(th - 0.42)),
+            math.radians(18.0 * arch),
+        ), "XYZ")
+        pb["TailTip"].rotation_euler = Euler((
+            0.0,
+            math.radians(52.0 * math.sin(th - 1.15)),
+            math.radians(20.0 * arch),
+        ), "XYZ")
+        # Pectoral fins flare wide & flutter proudly during breach!
+        fin_flutter = 10.0 * math.sin(th - 0.25)
+        pb["FinL"].rotation_euler = Euler((math.radians(36.0 * flare + fin_flutter), math.radians(-28.0 * flare), 0.0), "XYZ")
+        pb["FinR"].rotation_euler = Euler((math.radians(-36.0 * flare - fin_flutter), math.radians(28.0 * flare), 0.0), "XYZ")
+
+    # 3. ApexFlip (24f / 0.80s) — Joyful mid-air crescent arch, S-whip flourish & wide gliding fins!
     def anim_apex_flip(arm: bpy.types.Object, p: float, _f: int) -> None:
         th = 2.0 * math.pi * p
-        pitch = -40.0 + 88.0 * smoothstep(0.0, 1.0, p)  # arcs smoothly -40 deg up -> +48 deg nose down!
         arch = math.sin(p * math.pi)
+        pitch_accent = -14.0 + 32.0 * smoothstep(0.0, 1.0, p)  # smooth -14 deg -> +18 deg nose-over accent
+        sy = 1.0 + 0.065 * arch
+        sxz = 1.0 / math.sqrt(sy)
         pb = arm.pose.bones
-        pb["Body"].location = Vector((0.0, 0.045 * arch, 0.0))
-        pb["Body"].rotation_euler = Euler((math.radians(18.0 * arch), math.radians(14.0 * math.sin(th)), math.radians(pitch)), "XYZ")
-        pb["Tail"].rotation_euler = Euler((0.0, math.radians(34.0 * math.sin(2.0 * th)), math.radians(-22.0 * arch)), "XYZ")
-        pb["TailTip"].rotation_euler = Euler((0.0, math.radians(36.0 * math.sin(2.0 * th - 0.8)), math.radians(-18.0 * arch)), "XYZ")
-        pb["FinL"].rotation_euler = Euler((math.radians(32.0 * arch), math.radians(-12.0), 0.0), "XYZ")
-        pb["FinR"].rotation_euler = Euler((math.radians(-32.0 * arch), math.radians(12.0), 0.0), "XYZ")
+
+        pb["Body"].location = Vector((0.0, 0.044 * arch, 0.0))
+        pb["Body"].rotation_euler = Euler((
+            math.radians(22.0 * arch),
+            math.radians(18.0 * math.sin(th)),
+            math.radians(pitch_accent),
+        ), "XYZ")
+        pb["Body"].scale = Vector((sxz, sy, sxz))
+        # Expressive banana-curve dorsal arch + snappy mid-air S-whip
+        pb["Tail"].rotation_euler = Euler((
+            0.0,
+            math.radians(40.0 * math.sin(2.0 * th - 0.35)),
+            math.radians(-26.0 * arch),
+        ), "XYZ")
+        pb["TailTip"].rotation_euler = Euler((
+            0.0,
+            math.radians(46.0 * math.sin(2.0 * th - 1.10)),
+            math.radians(-28.0 * arch),
+        ), "XYZ")
+        pb["FinL"].rotation_euler = Euler((math.radians(42.0 * arch + 8.0 * math.cos(2.0 * th)), math.radians(-22.0 * arch), 0.0), "XYZ")
+        pb["FinR"].rotation_euler = Euler((math.radians(-42.0 * arch - 8.0 * math.cos(2.0 * th)), math.radians(22.0 * arch), 0.0), "XYZ")
 
     bake_nla_clip(arm_obj, "Swim", 18, anim_swim)
     bake_nla_clip(arm_obj, "Breach", 20, anim_breach)
@@ -2692,9 +2807,19 @@ def main() -> None:
         if idx + 1 < len(extra):
             qa_render_path = Path(extra[idx + 1]).resolve()
 
+    only_targets: set[str] | None = None
+    if "--only" in extra:
+        idx = extra.index("--only")
+        if idx + 1 < len(extra):
+            only_targets = {
+                tok.strip().removesuffix(".glb")
+                for tok in extra[idx + 1].split(",")
+                if tok.strip()
+            }
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    builders = [
+    all_builders = [
         ("mango.glb", lambda: build_mango()),
         ("spider.glb", lambda: build_spider("spider.glb", "Spider", "#26993D", "#92E352", "#DE2B26")),
         ("jumping_spider.glb", lambda: build_spider("jumping_spider.glb", "JumpingSpider", "#2F4568", "#9AD8FF", "#FF7A1A")),
@@ -2706,6 +2831,12 @@ def main() -> None:
         ("star.glb", lambda: build_star()),
         ("last_star.glb", lambda: build_last_star()),
     ]
+    builders = [
+        (fname, fn)
+        for fname, fn in all_builders
+        if only_targets is None or fname.removesuffix(".glb") in only_targets
+    ]
+    assert builders, f"No matching character targets for --only {only_targets}"
 
     print("=" * 116)
     print(f"Building {len(builders)} Draco-compressed character & collectible GLBs -> {OUT_DIR}")
@@ -2723,10 +2854,17 @@ def main() -> None:
         assert "COLOR_1" not in st["attrs"], f"Stray COLOR_1 in {fname}!"
         clip_names = [c[0] for c in st["animations"]]
         morph_str = f" morphs={st['morphs']}" if st["morphs"] else ""
+        mn, mx, sz = st["min_gltf"], st["max_gltf"], st["size_gltf"]
         print(
             f"  {fname:<20} | {st['bytes']/1024:6.1f} KB | "
             f"v={st['verts']:5d} t={st['tris']:5d} | skins={st['skins']} j={st['joints']:2d} | "
-            f"minY={st['min_gltf'][1]:+.4f} | clips({len(clip_names)})={clip_names}{morph_str}"
+            f"clips({len(clip_names)})={clip_names}{morph_str}"
+        )
+        print(
+            f"    bounds(glTF m = 48px tiles): "
+            f"X=[{mn[0]:+.4f}..{mx[0]:+.4f}] (W={sz[0]:.4f}m / {sz[0]*48:.1f}px) | "
+            f"Y=[{mn[1]:+.4f}..{mx[1]:+.4f}] (H={sz[1]:.4f}m / {sz[1]*48:.1f}px) | "
+            f"Z=[{mn[2]:+.4f}..{mx[2]:+.4f}] (D={sz[2]:.4f}m / {sz[2]*48:.1f}px)"
         )
 
     print("=" * 116)

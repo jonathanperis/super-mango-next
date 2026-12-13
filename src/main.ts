@@ -611,16 +611,29 @@ async function boot(): Promise<void> {
   player.configureLevel(level);
   syncHud();
 
-  // 6. Camera State, Dynamic Mobile FOV & Smooth Follow Helpers
+  // 6. Camera State, Dynamic Mobile FOV & 120 Hz Interpolated Smooth Follow Helpers
   const camTarget = new THREE.Vector3(4.35, BASE_TARGET_Y, 0);
   const camPos = new THREE.Vector3(4.35, BASE_TARGET_Y + BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z);
+  const prevCamPos = camPos.clone();
+  const currCamPos = camPos.clone();
+  const prevCamTarget = camTarget.clone();
+  const currCamTarget = camTarget.clone();
+  const _interpCamTarget = new THREE.Vector3();
   let camPx = 0;
+  let camLookaheadPx = 0;
+  let camVertAnchorY = 1.35;
   let camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
 
-  function computeFollowTargetPx(): number {
+  function computeFollowTargetPx(dt = 0): number {
     const pcx = player.getCenterX();
-    const lookahead = clamp(player.vx * CAM_LOOKAHEAD_VX_FACTOR, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX);
-    return clamp(pcx + lookahead - GAME_W * 0.5, 0, Math.max(0, worldWPx - GAME_W));
+    const rawLookahead = clamp(player.vx * CAM_LOOKAHEAD_VX_FACTOR, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX);
+    if (dt > 0) {
+      const lookAlpha = 1 - Math.exp(-5.0 * dt);
+      camLookaheadPx += (rawLookahead - camLookaheadPx) * lookAlpha;
+    } else {
+      camLookaheadPx = rawLookahead;
+    }
+    return clamp(pcx + camLookaheadPx - GAME_W * 0.5, 0, Math.max(0, worldWPx - GAME_W));
   }
 
   function applyCameraPose(targetX: number, targetY: number, offsetY: number, offsetZ: number, yawDeg = 0): void {
@@ -632,6 +645,10 @@ async function boot(): Promise<void> {
       targetY + offsetY * (0.85 + 0.15 * mobileDistScale),
       Math.cos(yaw) * scaledZ
     );
+    prevCamPos.copy(camPos);
+    currCamPos.copy(camPos);
+    prevCamTarget.copy(camTarget);
+    currCamTarget.copy(camTarget);
     camera.position.copy(camPos);
     camera.lookAt(camTarget);
     diorama.updateShadowFocus(targetX, 2.0);
@@ -639,7 +656,9 @@ async function boot(): Promise<void> {
   }
 
   function snapCameraToPlayer(): void {
-    camPx = computeFollowTargetPx();
+    camLookaheadPx = 0;
+    camVertAnchorY = 1.35;
+    camPx = computeFollowTargetPx(0);
     const tx = (camPx + GAME_W * 0.5) / TILE_SIZE;
     camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
     applyCameraPose(tx, BASE_TARGET_Y, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
@@ -1209,11 +1228,14 @@ async function boot(): Promise<void> {
     const shakeX = camFx.shake > 0 ? Math.sin(camFx.shakePhase * 1.15) * camFx.shake * 0.42 * shakeMul : 0;
     const shakeY = camFx.shake > 0 ? Math.cos(camFx.shakePhase * 1.45) * camFx.shake * 0.34 * shakeMul : 0;
 
+    prevCamPos.copy(currCamPos);
+    prevCamTarget.copy(currCamTarget);
+
     if (state.phase === 'clear') {
       const hero3 = player.getCenter3D();
       const desiredOffsetZ = 9.4 * mobileDistScale;
       const desiredOffsetY = 2.05;
-      const alpha = Math.min(1, dt * 3.0);
+      const alpha = 1 - Math.exp(-3.0 * dt);
       camTarget.x += (hero3.x - camTarget.x) * alpha;
       camTarget.y += (Math.max(2.1, hero3.y) - camTarget.y) * alpha;
       const orbitYaw = THREE.MathUtils.degToRad(CONCEPT_CAM_YAW_DEG + Math.sin(state.clearTime * 0.65) * 9.5);
@@ -1221,12 +1243,10 @@ async function boot(): Promise<void> {
       camPos.x = camTarget.x + Math.sin(camYawRad) * desiredOffsetZ;
       camPos.y += (camTarget.y + desiredOffsetY - camPos.y) * alpha;
       camPos.z += (Math.cos(camYawRad) * desiredOffsetZ - camPos.z) * alpha;
-      camera.position.copy(camPos);
-      camera.lookAt(camTarget);
-      diorama.updateShadowFocus(camTarget.x, 2.0);
-      composer.setFocusDistance(camPos.distanceTo(camTarget));
+      currCamPos.copy(camPos);
+      currCamTarget.copy(camTarget);
     } else if (state.photoMode) {
-      const alpha = Math.min(1, dt * 8.0);
+      const alpha = 1 - Math.exp(-8.0 * dt);
       camTarget.x += (photoCam.targetX - camTarget.x) * alpha;
       camTarget.y += (photoCam.targetY - camTarget.y) * alpha;
       const yaw = THREE.MathUtils.degToRad(photoCam.yawDeg);
@@ -1238,39 +1258,49 @@ async function boot(): Promise<void> {
       camPos.x += (desiredPosX - camPos.x) * alpha;
       camPos.y += (desiredPosY - camPos.y) * alpha;
       camPos.z += (desiredPosZ - camPos.z) * alpha;
-      camera.position.copy(camPos);
-      camera.lookAt(camTarget);
-      diorama.updateShadowFocus(camTarget.x, 2.0);
-      composer.setFocusDistance(camPos.distanceTo(camTarget));
+      currCamPos.copy(camPos);
+      currCamTarget.copy(camTarget);
     } else {
-      const targetCamPx = computeFollowTargetPx();
+      // Smooth exponential horizontal lookahead & follow damping (zero sudden direction snaps)
+      const targetCamPx = computeFollowTargetPx(dt);
       const gap = targetCamPx - camPx;
-      camPx = Math.abs(gap) < 0.5 ? targetCamPx : camPx + gap * Math.min(1, CAM_SMOOTHING * dt);
+      const followAlphaX = 1 - Math.exp(-CAM_SMOOTHING * dt);
+      camPx = Math.abs(gap) < 0.25 ? targetCamPx : camPx + gap * followAlphaX;
 
       const targetX3 = (camPx + GAME_W * 0.5) / TILE_SIZE;
       const playerY3 = player.getFeet3D().y;
+      // Gentle vertical deadzone around anchor so small hops stay steady while climbing/bouncing tracks smoothly
+      const vertDeadzone = player.onVine ? 0.12 : 0.30;
+      const dyAnchor = playerY3 - camVertAnchorY;
+      if (Math.abs(dyAnchor) > vertDeadzone) {
+        const pullTarget = playerY3 - Math.sign(dyAnchor) * vertDeadzone;
+        const anchorRate = player.onVine ? 5.2 : player.onGround ? 5.8 : 2.6;
+        camVertAnchorY += (pullTarget - camVertAnchorY) * (1 - Math.exp(-anchorRate * dt));
+      } else if (player.onGround && Math.abs(playerY3 - 1.35) < 0.35) {
+        camVertAnchorY += (1.35 - camVertAnchorY) * (1 - Math.exp(-2.8 * dt));
+      }
+
+      const climbWeight = player.onVine ? 0.24 : 0.16;
       const desiredTargetY =
         BASE_TARGET_Y +
-        clamp((playerY3 - 1.35) * 0.14, -0.12, 0.52) +
-        Math.sin(elapsed * 1.1) * 0.015;
+        clamp((camVertAnchorY - 1.35) * climbWeight, -0.10, 0.72) +
+        Math.sin(elapsed * 1.1) * 0.012;
 
-      const alphaY = Math.min(1, dt * 5.0);
+      const alphaY = 1 - Math.exp(-4.6 * dt);
       camTarget.x = targetX3 + shakeX;
       camTarget.y += (desiredTargetY - camTarget.y) * alphaY;
 
       const liveYaw = THREE.MathUtils.degToRad(
         LIVE_CAM_YAW_DEG + clamp(player.vx / 250, -1, 1) * LIVE_CAM_YAW_VX_DEG
       );
-      camYawRad += (liveYaw - camYawRad) * Math.min(1, dt * 2.5);
+      camYawRad += (liveYaw - camYawRad) * (1 - Math.exp(-3.0 * dt));
       const effOffsetZ = (BASE_CAM_OFFSET_Z + camFx.punchZ) * mobileDistScale;
       camPos.x = targetX3 + Math.sin(camYawRad) * effOffsetZ + shakeX;
-      camPos.y += (camTarget.y + BASE_CAM_OFFSET_Y + camFx.dipY - camPos.y) * Math.min(1, dt * 7.5);
+      camPos.y += (camTarget.y + BASE_CAM_OFFSET_Y + camFx.dipY - camPos.y) * (1 - Math.exp(-7.2 * dt));
       camPos.y += shakeY * 0.35;
-      camPos.z += (Math.cos(camYawRad) * effOffsetZ - camPos.z) * Math.min(1, dt * 6.0);
-      camera.position.copy(camPos);
-      camera.lookAt(camTarget.x, camTarget.y + camFx.dipY * 0.5 + shakeY * 0.5, 0);
-      diorama.updateShadowFocus(targetX3, 2.0);
-      composer.setFocusDistance(camPos.distanceTo(camTarget));
+      camPos.z += (Math.cos(camYawRad) * effOffsetZ - camPos.z) * (1 - Math.exp(-6.2 * dt));
+      currCamPos.copy(camPos);
+      currCamTarget.set(camTarget.x, camTarget.y + camFx.dipY * 0.5 + shakeY * 0.5, 0);
     }
 
     const feet = player.getFeet3D();
@@ -1322,6 +1352,12 @@ async function boot(): Promise<void> {
         player.applyRenderAlpha(alpha);
         entities.applyRenderAlpha(alpha);
       }
+      // Interpolate camera at full display refresh rate (120 Hz ProMotion) to eliminate 60 Hz scrolling stutter
+      camera.position.lerpVectors(prevCamPos, currCamPos, alpha);
+      _interpCamTarget.lerpVectors(prevCamTarget, currCamTarget, alpha);
+      camera.lookAt(_interpCamTarget);
+      diorama.updateShadowFocus(_interpCamTarget.x, 2.0);
+      composer.setFocusDistance(camera.position.distanceTo(_interpCamTarget));
     }
 
     composer.render();

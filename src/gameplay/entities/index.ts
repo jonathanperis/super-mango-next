@@ -12,6 +12,7 @@ import {
   spawnBridges,
   impulseBridge,
   syncBridgePassThrough,
+  syncFloatPassThrough,
   shatterBridgeAt,
   resetBridgesInPlace,
   updateBridges,
@@ -107,6 +108,7 @@ export class SandboxEntities {
   _fasterBirds: any[];
   _fish: any[];
   _fasterFish: any[];
+  _fishUsedGaps: Set<number>;
   _spikeRows: any[];
   _spikePlatforms: any[];
   _spikeBlocks: any[];
@@ -173,6 +175,7 @@ export class SandboxEntities {
     this._fasterBirds = [];
     this._fish = [];
     this._fasterFish = [];
+    this._fishUsedGaps = new Set<number>();
 
     this._spikeRows = [];
     this._spikePlatforms = [];
@@ -401,6 +404,7 @@ export class SandboxEntities {
     spawnJumpingSpiders(this, level?.jumping_spiders || []);
     spawnBirds(this, level?.birds || [], false);
     spawnBirds(this, level?.faster_birds || [], true);
+    this._fishUsedGaps.clear();
     spawnFish(this, level?.fish || [], false);
     spawnFish(this, level?.faster_fish || [], true);
     spawnSpikeRows(this, level?.spike_rows || []);
@@ -466,6 +470,7 @@ export class SandboxEntities {
     this._fasterBirds = [];
     this._fish = [];
     this._fasterFish = [];
+    this._fishUsedGaps.clear();
     this._spikeRows = [];
     this._spikePlatforms = [];
     this._spikeBlocks = [];
@@ -480,6 +485,10 @@ export class SandboxEntities {
 
   syncBridgePassThrough(playerFeetY: number, playerVy: number) {
     syncBridgePassThrough(this, playerFeetY, playerVy);
+  }
+
+  syncFloatPassThrough(playerFeetY: number, playerVy: number) {
+    syncFloatPassThrough(this, playerFeetY, playerVy);
   }
 
   shatterBridgeAt(bridgeIdx, wxCenter) {

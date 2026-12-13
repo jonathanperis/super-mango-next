@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import * as THREE from 'three';
 
 import { CREATORS_PLAYGROUND } from '../src/level/creatorsPlayground';
-import { FLOOR_Y, platformTopY, wx, wy } from '../src/level/coordinates';
+import { FLOOR_Y, GAME_H, TILE_SIZE, fishSwimY, platformTopY, wx, wy } from '../src/level/coordinates';
 import { LAYER_PLATFORM_SOLID, LAYER_TERRAIN_SOLID } from '../src/physics/layers';
 import {
   FRONT_LANE_Z,
@@ -13,6 +14,19 @@ import {
   VINE_ROPE_FRONT_Z,
 } from '../src/physics/physicsWorld';
 import { validateAndResolveWorldVolumes } from '../src/physics/validator';
+import { ACTOR_Z, MangoPlayer, PLAYER_FRAME_H, PLAYER_FRAME_W, PLAYER_FLOOR_SINK } from '../src/gameplay/player';
+import {
+  FISH_RENDER_W,
+  SPIDER_ART_H,
+  SPIDER_ART_W,
+  SPIDER_ART_X,
+  testEnemyCollisions,
+  updateFish,
+} from '../src/gameplay/entities/enemies';
+import {
+  WATER_ACTOR_Z,
+  syncFloatPassThrough,
+} from '../src/gameplay/entities/platforms';
 
 describe('Rapier3D PhysicsWorld & Volume Validator', () => {
   test('Mango KCC passes freely in front of recessed pillars on the front walkway (FRONT_LANE_Z) while pillars block & support when elevated (PILLAR_TOP_Z)', async () => {
@@ -86,14 +100,21 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(result.overlaps).toEqual([]);
       expect(result.reachabilityIssues).toEqual([]);
 
-      // Every fish & faster_fish must lie strictly inside a real WaterVolume gap
+      // Every fish & faster_fish must lie strictly inside a unique interior WaterVolume gap (0 flames!)
+      expect(result.level.blue_flames.length).toBe(0);
+      expect(result.level.fire_flames.length).toBe(0);
       const allFish = [...result.level.fish, ...result.level.faster_fish];
-      expect(allFish.length).toBe(3);
+      expect(allFish.length).toBe(4);
+      const fishGapXs = new Set<number>();
       for (const f of allFish) {
         expect(physics.isInWaterGapPx(f.x, 0)).toBe(true);
         expect(physics.isInWaterGapPx(f.patrol_x0, 0)).toBe(true);
         expect(physics.isInWaterGapPx(f.patrol_x1, 0)).toBe(true);
+        const w = physics.getWaterVolumes().find((wv) => f.x >= wv.x0Px && f.x <= wv.x1Px);
+        expect(w).toBeDefined();
+        if (w) fishGapXs.add(w.gapX);
       }
+      expect(Array.from(fishGapXs).sort((a, b) => a - b)).toEqual([192, 560, 928, 1152]);
 
       // Health star #1 above float platform #0 (y=200) must have generous clearance (no clipping!)
       expect(result.level.star_yellows[1].y).toBeLessThanOrEqual(176);
@@ -146,6 +167,230 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(pos.y).toBeGreaterThan(0.95);
       expect(debris.isInWater()).toBe(false);
       debris.dispose();
+    } finally {
+      physics.dispose();
+    }
+  });
+
+  test('ladder climb clamps strictly to FLOOR_Y with clean floor dismount and top clamp', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const dustCalls: number[] = [];
+    const player = new MangoPlayer(scene, {
+      physics,
+      particles: { emitDust: (...args: any[]) => dustCalls.push(args.length) },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+      // Place Mango climbing near the bottom of the ladder (x=1552, y=0, tile_count=30 -> raw bottom 254 > FLOOR_Y=252)
+      player.onVine = true;
+      player.climbSource = 1;
+      player.vineIndex = 0;
+      player.onGround = false;
+      player.wx = 1552 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 6 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+
+      for (let i = 0; i < 15; i++) {
+        player.step(1 / 60, { down: true }, null);
+      }
+      // Must NEVER sink below FLOOR_Y and must cleanly dismount onto solid ground
+      expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.001);
+      expect(player.onVine).toBe(false);
+      expect(player.onGround).toBe(true);
+      expect(dustCalls.length).toBeGreaterThan(0);
+
+      // Climbing upward clamps cleanly at top >= 16px
+      player.onVine = true;
+      player.climbSource = 1;
+      player.vineIndex = 0;
+      player.onGround = false;
+      player.wy = 10;
+      for (let i = 0; i < 10; i++) {
+        player.step(1 / 60, { up: true }, null);
+      }
+      expect(player.getHitbox().y).toBeGreaterThanOrEqual(16);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('spider stomp is forgiving at ACTOR_Z and Z-lane gated so elevated Mango at PILLAR_TOP_Z is never phantom-hit', () => {
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene);
+    player.configureLevel(CREATORS_PLAYGROUND);
+
+    const makeMockCtx = () => {
+      const stomps: number[] = [];
+      const damages: string[] = [];
+      const spiderNode = new THREE.Group();
+      const shadow = new THREE.Group();
+      const spider = {
+        x: 600,
+        vx: 50,
+        alive: true,
+        defeatTimer: 0,
+        node: spiderNode,
+        shadow,
+        currPos3: new THREE.Vector3(wx(600 + SPIDER_ART_X + SPIDER_ART_W * 0.5), wy(FLOOR_Y), ACTOR_Z),
+      };
+      return {
+        stomps,
+        damages,
+        spider,
+        ctx: {
+          _spiders: [spider],
+          _jumpingSpiders: [],
+          _birds: [],
+          _fasterBirds: [],
+          _fish: [],
+          _fasterFish: [],
+          _stompCombo: 0,
+          _audioPan: () => 0,
+          particles: { emitStompPop() {}, emitPopup() {} },
+          audio: { playStomp() {} },
+          callbacks: {
+            onEnemyStomped: (combo: number) => stomps.push(combo),
+            onPlayerDamaged: (_x: number, _y: number, tag: string) => damages.push(tag),
+          },
+        },
+      };
+    };
+
+    try {
+      // (a) Elevated Mango at PILLAR_TOP_Z (-0.24) overlapping spider X/Y -> ZERO phantom hit!
+      const m1 = makeMockCtx();
+      player.onGround = true;
+      player.vy = 0;
+      player.hurtTimer = 0;
+      player._currentZ = PILLAR_TOP_Z;
+      player.wx = 600 + SPIDER_ART_X + SPIDER_ART_W * 0.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      const hitElevated = testEnemyCollisions(m1.ctx, player, player.getHitbox());
+      expect(hitElevated).toBe(false);
+      expect(m1.damages.length).toBe(0);
+      expect(m1.stomps.length).toBe(0);
+
+      // (b) Airborne descending Mango at ACTOR_Z (+0.44) landing on 3D-tall spider (SPIDER_ART_H=22) -> clean stomp!
+      const m2 = makeMockCtx();
+      player.onGround = false;
+      player.vy = 10; // gentle descent above -15 threshold
+      player.hurtTimer = 0;
+      player._currentZ = ACTOR_Z;
+      player.wx = 600 + SPIDER_ART_X + SPIDER_ART_W * 0.5 - PLAYER_FRAME_W * 0.5;
+      const targetFeetY = FLOOR_Y - SPIDER_ART_H + 8;
+      player.wy = targetFeetY - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      const hitStomp = testEnemyCollisions(m2.ctx, player, player.getHitbox());
+      expect(hitStomp).toBe(true);
+      expect(m2.stomps.length).toBe(1);
+      expect(m2.damages.length).toBe(0);
+      expect(m2.spider.alive).toBe(false);
+    } finally {
+      player.dispose();
+    }
+  });
+
+  test('leaping fish raycasts against kinematic float platform ceiling and deflects downward without clipping through', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    try {
+      // Register kinematic Float Platform 0 at x=172..236 (center 204), y=200px (wy(200)=2.083m), FLOAT_Z=+0.12
+      physics.registerKinematicBox('fp_0', wx(204), wy(208), 0.12, 0.67, 0.17, 0.54, LAYER_PLATFORM_SOLID);
+      const waterY = fishSwimY();
+      const fishNode = new THREE.Group();
+      const splashes: number[] = [];
+      const fish = {
+        x: 208 - FISH_RENDER_W * 0.5,
+        y: waterY - 2,
+        waterY,
+        vx: 20,
+        vy: -430,
+        patrolX0: 202 - FISH_RENDER_W * 0.5,
+        patrolX1: 214 + FISH_RENDER_W * 0.5,
+        jumpTimer: 2.0,
+        telegraphSent: false,
+        apexFlipped: false,
+        yaw: 0.32,
+        prevPos3: new THREE.Vector3(),
+        currPos3: new THREE.Vector3(),
+        node: fishNode,
+      };
+      const ctx = {
+        physics,
+        _worldW: 1600,
+        _randRange: (a: number) => a,
+        _isNearCamera: () => true,
+        _audioPan: () => 0,
+        particles: {
+          emitSplash: () => splashes.push(1),
+          emitSparkle: () => {},
+          emitWaterBubbles: () => {},
+          emitWaterRipple: () => {},
+        },
+        audio: { playSplash() {}, playFishBreach() {} },
+      };
+
+      let deflected = false;
+      let minCenterY3Seen = Infinity;
+      let maxCenterY3Seen = -Infinity;
+      for (let i = 0; i < 30; i++) {
+        const prevVy = fish.vy;
+        updateFish(ctx, [fish], false, 1 / 60);
+        const centerY3 = (GAME_H - (fish.y + 22.5)) / TILE_SIZE;
+        minCenterY3Seen = Math.min(minCenterY3Seen, centerY3);
+        maxCenterY3Seen = Math.max(maxCenterY3Seen, centerY3);
+        if (prevVy < 0 && fish.vy > 0 && fish.apexFlipped) {
+          deflected = true;
+          break;
+        }
+      }
+
+      // Fish must deflect cleanly below the float platform slab top (wy(200) = 2.083m) and emit splash
+      expect(deflected).toBe(true);
+      expect(maxCenterY3Seen).toBeLessThan(wy(200));
+      expect(splashes.length).toBeGreaterThan(0);
+    } finally {
+      physics.dispose();
+    }
+  });
+
+  test('float platforms are one-way solid-top for Mango while remaining solid to fish raycasts', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    try {
+      // Register fp_0 at x=172..236 (center 204), top y=200px, h=16px, FLOAT_Z=+0.12
+      const fpTopPx = 200;
+      physics.registerKinematicBox('fp_0', wx(204), wy(fpTopPx + 8), 0.12, 0.67, 0.17, 0.54, LAYER_PLATFORM_SOLID);
+      const mockCtx = {
+        physics,
+        _floatPlatforms: [{ colliderId: 'fp_0', y: fpTopPx, active: true, falling: false }],
+      };
+
+      const halfW = 0.19;
+      const halfH = 0.28;
+
+      // (a1) Rising from beneath fp_0 (vy < 0, feet below top) passes cleanly UP through without head-bonk
+      syncFloatPassThrough(mockCtx, fpTopPx + 24, -260);
+      const riseRes = physics.movePlayer(wx(204), wy(fpTopPx + 24) + halfH, 0, 0.45, halfW, halfH, FRONT_LANE_Z);
+      expect(riseRes.hitCeiling).toBe(false);
+      expect(riseRes.hitWallLeft).toBe(false);
+      expect(riseRes.hitWallRight).toBe(false);
+
+      // (a2) Side-approaching fp_0 right corner (x=236) while below top passes cleanly with zero mid-air wedging!
+      syncFloatPassThrough(mockCtx, fpTopPx + 14, 15);
+      const sideRes = physics.movePlayer(wx(242), wy(fpTopPx + 14) + halfH, -0.35, -0.04, halfW, halfH, FRONT_LANE_Z);
+      expect(sideRes.hitWallLeft).toBe(false);
+      expect(sideRes.hitWallRight).toBe(false);
+      expect(sideRes.hitCeiling).toBe(false);
+
+      // Fish upward raycast (LAYER_PLATFORM_SOLID) STILL hits fp_0 even while Mango passes through!
+      const fishRay = physics.raycastSolid(wx(204), wy(248), WATER_ACTOR_Z, 0, 1, 0, 3.0, LAYER_PLATFORM_SOLID);
+      expect(fishRay.hit).toBe(true);
+      expect(fishRay.id).toBe('fp_0');
+
+      // (b) Descending onto fp_0 top (feet <= fpTopPx + 4, vy >= 0) lands 100% solidly!
+      syncFloatPassThrough(mockCtx, fpTopPx - 2, 120);
+      const landRes = physics.movePlayer(wx(204), wy(fpTopPx - 2) + halfH, 0, -0.25, halfW, halfH, FRONT_LANE_Z);
+      expect(landRes.grounded).toBe(true);
+      expect(landRes.y3 - halfH).toBeGreaterThanOrEqual(wy(fpTopPx) - 0.03);
     } finally {
       physics.dispose();
     }

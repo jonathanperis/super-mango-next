@@ -58,12 +58,13 @@ describe("Creator's Playground Level & Coordinates", () => {
     expect(lvl.birds.length).toBe(2);
     expect(lvl.faster_birds.length).toBe(2);
     expect(lvl.fish.length).toBe(2);
-    expect(lvl.faster_fish.length).toBe(1);
+    expect(lvl.faster_fish.length).toBe(2);
     expect(lvl.axe_traps.length).toBe(2);
     expect(lvl.circular_saws.length).toBe(1);
     expect(lvl.rails.length).toBe(3);
     expect(lvl.spike_blocks.length).toBe(3);
-    expect(lvl.blue_flames.length).toBe(4);
+    expect(lvl.blue_flames.length).toBe(0);
+    expect(lvl.fire_flames.length).toBe(0);
     expect(lvl.float_platforms.length).toBe(2);
     expect(lvl.bridges.length).toBe(1);
     expect(

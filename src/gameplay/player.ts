@@ -77,6 +77,11 @@ function rectsIntersect(a, b) {
 }
 
 export function createContactShadowTexture() {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([18, 28, 16, 100]), 1, 1);
+    tex.needsUpdate = true;
+    return tex as unknown as THREE.CanvasTexture;
+  }
   const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -580,6 +585,10 @@ export class MangoPlayer {
     if (this._heroPoseOverride) return;
     const a = Math.max(0, Math.min(1, alpha));
     this.root.position.lerpVectors(this._prevPos3, this._currPos3, a);
+    if (this._shadowMesh.visible) {
+      this._shadowMesh.position.x = this.root.position.x;
+      this._shadowMesh.position.z = this.root.position.z;
+    }
   }
 
   getHitbox() {
@@ -704,7 +713,13 @@ export class MangoPlayer {
         this._climbSfxTimer -= dt;
         if (this._climbSfxTimer <= 0) {
           this._climbSfxTimer = 0.24;
-          this.audio?.playClimb(this._pan());
+          const feet = this.getFeet3D();
+          this.audio?.playClimb(this._pan(feet.x));
+          if (this.climbSource === 0) {
+            this.particles?.emitSparkle?.(feet.x, feet.y + 0.30, feet.z, 2, 0x52c84a);
+          } else {
+            this.particles?.emitDust?.(feet.x, feet.y + 0.16, feet.z, 2, 0.45);
+          }
         }
       } else {
         this._climbSfxTimer = 0.05;
@@ -753,9 +768,10 @@ export class MangoPlayer {
 
     const landingOnPillarTop = this.vy >= 0 && this._isAbovePillarTop(prevCenterX, prevBottom, 6);
     if (this.physicsWorld) {
-      // Allow jumping / bouncepad launching cleanly UP from beneath bridge planks while keeping
-      // intact planks 100% solid when standing, running, or landing on top!
+      // Allow jumping / bouncepad launching cleanly UP through bridge planks & float platforms
+      // while keeping intact tops 100% solid when standing, running, or landing on top!
       entities?.syncBridgePassThrough?.(prevBottom, this.vy);
+      entities?.syncFloatPassThrough?.(prevBottom, this.vy);
 
       const halfW3 = ((PLAYER_FRAME_W - 2 * PLAYER_PHYS_PAD_X) * 0.5) / TILE_SIZE;
       const halfH3 = ((PLAYER_FRAME_H - PLAYER_FLOOR_SINK - PLAYER_PHYS_PAD_TOP) * 0.5) / TILE_SIZE;
@@ -1112,8 +1128,15 @@ export class MangoPlayer {
       timeScale = 1.1;
     } else if (this.onVine) {
       desired = 'climb';
-      const movingClimb = Math.abs(this.vx) > 2 || Math.abs(this.vy) > 2;
-      timeScale = movingClimb ? 1.15 : 0.0;
+      if (this.vy < -2) {
+        timeScale = 1.25;
+      } else if (this.vy > 2) {
+        timeScale = -1.05;
+      } else if (Math.abs(this.vx) > 2) {
+        timeScale = 0.85;
+      } else {
+        timeScale = 0.0;
+      }
     } else if (this.isGroundPounding) {
       desired = this._findAction('groundpound') ? 'groundpound' : 'fall';
       timeScale = 1.15;
@@ -1163,6 +1186,10 @@ export class MangoPlayer {
 
     const activeAction = this.currentClipName ? this.actions[this.currentClipName] : null;
     if (activeAction) {
+      if (timeScale < 0 && activeAction.time <= 0.001) {
+        const dur = activeAction.getClip().duration || 1;
+        activeAction.time = Math.max(0.01, dur - 0.01);
+      }
       activeAction.setEffectiveTimeScale(timeScale);
     }
     this.mixer.update(dt);
@@ -1204,12 +1231,12 @@ export class MangoPlayer {
       }
     }
     // Smoothly align Mango to the active 3D lane:
-    //  - Climbing pillar vine/rope: +0.31 | Free-standing ladder: +0.56
+    //  - Climbing pillar vine/rope: +0.25 (0.11 + 0.14) | Free-standing ladder: +0.48 (hands gripping rungs!)
     //  - Float platform: +0.12 | Pillar top / bridge: -0.24 | Front grass walkway: +0.44
     const targetZ = this.onVine
       ? this.climbSource === 1
-        ? 0.56
-        : 0.31
+        ? 0.48
+        : 0.25
       : this.landedFpIdx >= 0
         ? FLOAT_Z
         : this.landedBridgeIdx >= 0 || this._onElevatedSurface
@@ -1221,13 +1248,21 @@ export class MangoPlayer {
     this.root.position.copy(this._currPos3);
 
     // Smooth camera-friendly 3/4 yaw slerp (-0.86 right / -2.28 left through front-facing -PI/2!)
-    const targetYaw = this.facingLeft ? LEFT_YAW : RIGHT_YAW;
+    // When climbing, turn Mango gently toward the climbable (yaw ~ -PI/2, 3/4 inward)
+    const targetYaw = this.onVine
+      ? -Math.PI * 0.5 + (this.facingLeft ? -0.18 : 0.18)
+      : this.facingLeft
+        ? LEFT_YAW
+        : RIGHT_YAW;
     const yawLerp = Math.min(1, dt * 13);
     this._currentYaw += (targetYaw - this._currentYaw) * yawLerp;
 
-    // Subtle sprint lean, turnaround skid back-lean, or airborne arc poise
+    // Subtle sprint lean, turnaround skid back-lean, climb torso sway, or airborne arc poise
     let targetLean = 0;
-    if (!this.onVine) {
+    if (this.onVine) {
+      const movingClimb = Math.abs(this.vx) > 2 || Math.abs(this.vy) > 2;
+      targetLean = movingClimb ? Math.sin(this._animTime * 11.5) * 0.085 : 0;
+    } else {
       const isSkidding =
         this.onGround &&
         this.moveDir !== 0 &&
@@ -1841,6 +1876,12 @@ export class MangoPlayer {
   }
 
   _tryGrabClimbable(descending = false) {
+    if (descending) {
+      const pcx = this.getCenterX();
+      if (this._findFloorGap(pcx) < 0 && this.getFeetY() >= FLOOR_Y - 1) {
+        return false;
+      }
+    }
     const phit = this.getHitbox();
     const probe = descending
       ? { x: phit.x, y: phit.y + 8, w: phit.w, h: phit.h + 14 }
@@ -1881,10 +1922,17 @@ export class MangoPlayer {
     }
 
     const grab = this._climbGrabRect(this.climbSource, entry);
-    const climbTop = grab.y;
-    const climbBottom = grab.y + grab.h;
-    const phit = this.getHitbox();
+    const climbTop = Math.max(grab.y, 16);
+    const climbBottom = Math.min(grab.y + grab.h, FLOOR_Y);
 
+    // Gently center Mango horizontally onto the climbable while climbing vertically,
+    // while preserving effortless Left/Right lateral dismount.
+    if (Math.abs(this.vy) > 2 && Math.abs(this.vx) < 2) {
+      const targetWx = grab.x + grab.w * 0.5 - PLAYER_FRAME_W * 0.5;
+      this.wx += (targetWx - this.wx) * Math.min(1, dt * 10);
+    }
+
+    const phit = this.getHitbox();
     const feetYNow = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
     const xOverlap = phit.x < grab.x + grab.w && phit.x + phit.w > grab.x;
     if (!xOverlap) {
@@ -1901,7 +1949,27 @@ export class MangoPlayer {
       this.vy = 0;
     }
 
-    const feetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+    const pcx = this.wx + PLAYER_FRAME_W * 0.5;
+    const overSolidFloor = this._findFloorGap(pcx) < 0;
+    let feetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+
+    // Strictly prevent sinking below FLOOR_Y when climbing over solid ground;
+    // dismount cleanly onto the grass floor when descending to the bottom.
+    if (overSolidFloor && feetY >= FLOOR_Y - 0.5) {
+      this.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      feetY = FLOOR_Y;
+      if (this.vy > 0) {
+        this.onVine = false;
+        this.onGround = true;
+        this.vy = 0;
+        this._onElevatedSurface = false;
+        const feet = this.getFeet3D();
+        this.particles?.emitDust?.(feet.x, feet.y, feet.z, 4, 0.65);
+        this._clampWorldX();
+        return;
+      }
+    }
+
     if (this.vy >= 0 && feetY > climbBottom) {
       this.onVine = false;
       this.vy = 0;

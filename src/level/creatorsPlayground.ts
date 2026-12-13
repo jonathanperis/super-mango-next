@@ -87,10 +87,13 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 1200.0, base_y: 40.0, vx: 80.0, patrol_x0: 900.0, patrol_x1: 1600.0, frame_index: 2 },
   ],
   fish: [
-    { x: 700.0, vx: 70.0, patrol_x0: 500.0, patrol_x1: 950.0 },
-    { x: 1200.0, vx: -70.0, patrol_x0: 1000.0, patrol_x1: 1500.0 },
+    { x: 208.0, vx: 38.0, patrol_x0: 196.0, patrol_x1: 220.0 },
+    { x: 576.0, vx: -38.0, patrol_x0: 564.0, patrol_x1: 588.0 },
   ],
-  faster_fish: [{ x: 1100.0, vx: 120.0, patrol_x0: 900.0, patrol_x1: 1400.0 }],
+  faster_fish: [
+    { x: 944.0, vx: 48.0, patrol_x0: 932.0, patrol_x1: 956.0 },
+    { x: 1168.0, vx: -48.0, patrol_x0: 1156.0, patrol_x1: 1180.0 },
+  ],
   axe_traps: [
     { pillar_x: 256.0, y: 0.0, mode: 'PENDULUM' },
     { pillar_x: 680.0, y: 0.0, mode: 'SPIN' },
@@ -103,7 +106,7 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { rail_index: 1, t_offset: 11.0, speed: 3.0 },
     { rail_index: 2, t_offset: 0.0, speed: 6.0 },
   ],
-  blue_flames: [{ x: 192.0 }, { x: 560.0 }, { x: 928.0 }, { x: 1152.0 }],
+  blue_flames: [],
   fire_flames: [],
   float_platforms: [
     { mode: 'STATIC', x: 172.0, y: 200.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
