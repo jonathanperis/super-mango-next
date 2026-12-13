@@ -1,0 +1,1719 @@
+import * as THREE from 'three';
+import {
+  TILE_SIZE,
+  GAME_H,
+  FLOOR_Y,
+  FLOOR_GAP_W,
+  BRIDGE_TILE_W,
+  VINE_W,
+  VINE_H,
+  VINE_STEP,
+  LADDER_W,
+  LADDER_H,
+  LADDER_STEP,
+  ROPE_W,
+  ROPE_H,
+  ROPE_STEP,
+  WATER_ART_H,
+  platformTopY,
+  effectiveSpawn,
+  worldWidthPx,
+} from '../level/coordinates';
+
+export const PLAYER_FRAME_W = 48;
+export const PLAYER_FRAME_H = 48;
+export const PLAYER_PHYS_PAD_X = 15;
+export const PLAYER_PHYS_PAD_TOP = 18;
+export const PLAYER_FLOOR_SINK = 16;
+
+export const GRAVITY = 800;
+export const JUMP_VY = -325;
+export const JUMP_CUT_FACTOR = 0.45;
+export const COYOTE_TIME = 0.08;
+export const JUMP_BUFFER_TIME = 0.10;
+export const FLOAT_PLATFORM_STICK_TOL = 16;
+
+export const HURT_TIME = 1.5;
+export const KNOCKBACK_GRAB_LOCK = 0.25;
+export const PUSH_SPEED = 220;
+export const PUSH_VY = -150;
+
+export const CLIMB_SPEED = 80;
+export const CLIMB_H_SPEED = 80;
+export const CLIMB_GRAB_PAD = 4;
+
+export const SPIKE_PLAT_SRC_H = 11;
+export const BOUNCEPAD_ART_X = 16;
+export const BOUNCEPAD_ART_W = 16;
+export const ACTOR_Z = 0.08;
+const RIGHT_YAW = -0.86;
+const LEFT_YAW = -Math.PI + 0.86; // -2.2816 rad, swings through -PI/2 front-facing!
+const ONE_VEC = new THREE.Vector3(1, 1, 1);
+const APEX_POISE_VEC = new THREE.Vector3(1.045, 0.965, 1.045);
+const FALL_STRETCH_VEC = new THREE.Vector3(0.95, 1.065, 0.95);
+
+const DEFAULT_PHYSICS = {
+  walk_max_speed: 200,
+  run_max_speed: 250,
+  walk_ground_accel: 750,
+  run_ground_accel: 600,
+  ground_friction: 550,
+  ground_counter_accel: 100,
+  air_accel_walk: 350,
+  air_accel_run: 180,
+  air_friction: 80,
+};
+
+function rectsIntersect(a, b) {
+  return (
+    a.x < b.x + b.w &&
+    a.x + a.w > b.x &&
+    a.y < b.y + b.h &&
+    a.y + a.h > b.y
+  );
+}
+
+export function createContactShadowTexture() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 6, size / 2, size / 2, size / 2);
+  grad.addColorStop(0.0, 'rgba(18, 28, 16, 0.42)');
+  grad.addColorStop(0.55, 'rgba(18, 28, 16, 0.20)');
+  grad.addColorStop(1.0, 'rgba(18, 28, 16, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Playable 60 Hz Super Mango controller with exact C-engine platformer physics
+ * and real Blender THREE.AnimationMixer skeletal clip playback.
+ */
+export class MangoPlayer {
+  scene: THREE.Scene;
+  particles: any;
+  audio: any;
+  callbacks: Record<string, any>;
+  wx: number;
+  wy: number;
+  vx: number;
+  vy: number;
+  spawnX: number;
+  spawnY: number;
+  worldW: number;
+  onGround: boolean;
+  wasOnGround: boolean;
+  facingLeft: boolean;
+  onVine: boolean;
+  vineIndex: number;
+  climbSource: number;
+  jumpHeld: boolean;
+  jumpCutArmed: boolean;
+  coyoteTimer: number;
+  jumpBufferTimer: number;
+  moveDir: number;
+  isRunning: boolean;
+  airIsRunning: boolean;
+  hurtTimer: number;
+  physics: typeof DEFAULT_PHYSICS;
+  prevFpLandedIdx: number;
+  landedFpIdx: number;
+  landedBridgeIdx: number;
+  landedBouncepadIdx: number;
+  _platforms: any[];
+  _floorGaps: number[];
+  _vines: any[];
+  _ladders: any[];
+  _ropes: any[];
+  root: THREE.Group;
+  visualPivot: THREE.Group;
+  modelRoot: THREE.Object3D | null;
+  mixer: THREE.AnimationMixer | null;
+  actions: Record<string, THREE.AnimationAction>;
+  clipNames: string[];
+  currentClipName: string | null;
+  _heroPoseOverride: boolean;
+  _currentYaw: number;
+  _currentLean: number;
+  _squashScale: THREE.Vector3;
+  _stepDustTimer: number;
+  _footstepSfxTimer: number;
+  _climbSfxTimer: number;
+  _skidDustTimer: number;
+  _jumpTrailTimer: number;
+  _jumpTrailBoost: boolean;
+  _jumpTrailColor: number;
+  _camFocusX: number;
+  _animTime: number;
+  _blinkHidden: boolean;
+  _prevPos3: THREE.Vector3;
+  _currPos3: THREE.Vector3;
+  _morphMeshes: any[];
+  _morphTargets: Record<string, number>;
+  _morphCurrent: Record<string, number>;
+  _landAnimTimer: number;
+  _idleTimer: number;
+  _climbRegrabLock: number;
+  _downPrev: boolean;
+  isGroundPounding: boolean;
+  _gpWindupTimer: number;
+  _gpCooldown: number;
+  isDrowning: boolean;
+  _drownTimer: number;
+  _victoryMode: boolean;
+  _victoryJumpDone: boolean;
+  _shadowTex: THREE.CanvasTexture;
+  _shadowGeo: THREE.CircleGeometry;
+  _shadowMat: THREE.MeshBasicMaterial;
+  _shadowMesh: THREE.Mesh;
+
+  constructor(scene: THREE.Scene, { particles = null, audio = null, callbacks = {} }: any = {}) {
+    this.scene = scene;
+    this.particles = particles;
+    this.audio = audio;
+    this.callbacks = callbacks;
+
+    // Logical 2D state (400×300 pixel coordinate space)
+    this.wx = 80;
+    this.wy = 140;
+    this.vx = 0;
+    this.vy = 0;
+    this.spawnX = 80;
+    this.spawnY = 172;
+    this.worldW = 1600;
+
+    this.onGround = true;
+    this.wasOnGround = true;
+    this.facingLeft = false;
+    this.onVine = false;
+    this.vineIndex = 0;
+    this.climbSource = 0; // 0=vine, 1=ladder, 2=rope
+
+    this.jumpHeld = false;
+    this.jumpCutArmed = false;
+    this.coyoteTimer = COYOTE_TIME;
+    this.jumpBufferTimer = 0;
+    this.moveDir = 0;
+    this.isRunning = false;
+    this.airIsRunning = false;
+    this.hurtTimer = 0;
+
+    this.physics = { ...DEFAULT_PHYSICS };
+
+    // Per-step support outputs consumed by SandboxEntities
+    this.prevFpLandedIdx = -1;
+    this.landedFpIdx = -1;
+    this.landedBridgeIdx = -1;
+    this.landedBouncepadIdx = -1;
+
+    // Static level data references
+    this._platforms = [];
+    this._floorGaps = [];
+    this._vines = [];
+    this._ladders = [];
+    this._ropes = [];
+
+    // 3D Hierarchy
+    this.root = new THREE.Group();
+    this.root.name = 'MangoPlayerRoot';
+    scene.add(this.root);
+
+    this.visualPivot = new THREE.Group();
+    this.visualPivot.name = 'MangoVisualPivot';
+    this.root.add(this.visualPivot);
+
+    this.modelRoot = null;
+    this.mixer = null;
+    this.actions = {};
+    this.clipNames = [];
+    this.currentClipName = null;
+    this._heroPoseOverride = false;
+
+    // Charming 3/4 turn angle (facing +X rotated toward +Z camera)
+    this._currentYaw = RIGHT_YAW;
+    this._currentLean = 0;
+    this._squashScale = new THREE.Vector3(1, 1, 1);
+    this._stepDustTimer = 0;
+    this._footstepSfxTimer = 0;
+    this._climbSfxTimer = 0;
+    this._skidDustTimer = 0;
+    this._jumpTrailTimer = 0;
+    this._jumpTrailBoost = false;
+    this._jumpTrailColor = 0xffe87a;
+    this._camFocusX = 4.35;
+    this._animTime = 0;
+    this._blinkHidden = false;
+
+    // Advanced platforming feel, 12-clip state, facial morphs & render interpolation
+    this._prevPos3 = new THREE.Vector3(2, 2, ACTOR_Z);
+    this._currPos3 = new THREE.Vector3(2, 2, ACTOR_Z);
+    this._morphMeshes = [];
+    this._morphTargets = {
+      EyeHappyArc: 0,
+      EyeSurprised: 0,
+      MouthSmile: 0,
+      MouthOoh: 0,
+      BodyCheekSquash: 0,
+    };
+    this._morphCurrent = { ...this._morphTargets };
+    this._landAnimTimer = 0;
+    this._idleTimer = 0;
+    this._climbRegrabLock = 0;
+    this._downPrev = false;
+    this.isGroundPounding = false;
+    this._gpWindupTimer = 0;
+    this._gpCooldown = 0;
+    this.isDrowning = false;
+    this._drownTimer = 0;
+    this._victoryMode = false;
+    this._victoryJumpDone = false;
+
+    // Soft grounded contact shadow disc (lives in scene root so it rests on surfaces below)
+    this._shadowTex = createContactShadowTexture();
+    this._shadowGeo = new THREE.CircleGeometry(0.28, 24);
+    this._shadowGeo.rotateX(-Math.PI / 2);
+    this._shadowMat = new THREE.MeshBasicMaterial({
+      map: this._shadowTex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    this._shadowMesh = new THREE.Mesh(this._shadowGeo, this._shadowMat);
+    this._shadowMesh.name = 'MangoContactShadow';
+    this._shadowMesh.renderOrder = 2;
+    this._shadowMesh.userData.excludeFromAO = true;
+    scene.add(this._shadowMesh);
+  }
+
+  async loadModel(gltfLoader, url = './models/characters/mango.glb') {
+    try {
+      const gltf = await gltfLoader.loadAsync(url);
+      const model = gltf.scene;
+      this._morphMeshes = [];
+      model.traverse((obj) => {
+        if (obj.isMesh || obj.isSkinnedMesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          if (obj.isSkinnedMesh) {
+            obj.frustumCulled = false;
+          }
+          if (obj.morphTargetDictionary && obj.morphTargetInfluences) {
+            this._morphMeshes.push(obj);
+          }
+        }
+      });
+
+      this.modelRoot = model;
+      this.visualPivot.add(model);
+
+      // Bind all real Blender baked GLTF clips (6 core + 6 expressive clips)
+      const onceClips = new Set(['hurt', 'land', 'die', 'groundpound']);
+      if (Array.isArray(gltf.animations) && gltf.animations.length > 0) {
+        this.mixer = new THREE.AnimationMixer(model);
+        this.actions = {};
+        this.clipNames = [];
+        for (const clip of gltf.animations) {
+          const action = this.mixer.clipAction(clip);
+          const key = clip.name.toLowerCase();
+          this.actions[key] = action;
+          this.actions[clip.name] = action;
+          this.clipNames.push(clip.name);
+
+          if (onceClips.has(key)) {
+            action.setLoop(THREE.LoopOnce, 1);
+            action.clampWhenFinished = true;
+          } else {
+            action.setLoop(THREE.LoopRepeat, Infinity);
+          }
+        }
+        this._playClip('idle', 0);
+      }
+      return true;
+    } catch (err) {
+      console.warn('[MangoPlayer] Failed to load mango.glb, building fallback toy mesh:', err);
+      this.modelRoot = this._buildFallbackMango();
+      this.visualPivot.add(this.modelRoot);
+      return false;
+    }
+  }
+
+  _buildFallbackMango() {
+    const g = new THREE.Group();
+    const redMat = new THREE.MeshPhysicalMaterial({
+      color: 0xea3d48,
+      roughness: 0.25,
+      clearcoat: 0.55,
+    });
+    const bellyMat = new THREE.MeshStandardMaterial({ color: 0xf58b80, roughness: 0.35 });
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x7c4328, roughness: 0.72 });
+
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.27, 20, 16), redMat);
+    body.position.set(0, 0.36, 0);
+    body.castShadow = true;
+    g.add(body);
+
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), bellyMat);
+    belly.position.set(0.14, 0.29, 0);
+    belly.scale.set(0.8, 0.95, 0.92);
+    g.add(belly);
+
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.036, 0.16, 8), stemMat);
+    stem.position.set(0.02, 0.68, 0);
+    stem.rotation.z = -0.25;
+    g.add(stem);
+
+    return g;
+  }
+
+  configureLevel(level) {
+    this.physics = { ...DEFAULT_PHYSICS };
+    const phys = level?.physics || {};
+    for (const key of Object.keys(DEFAULT_PHYSICS)) {
+      const val = Number(phys[key]);
+      if (Number.isFinite(val) && val >= 0) {
+        this.physics[key] = val;
+      }
+    }
+
+    this.worldW = worldWidthPx(level);
+
+    this._platforms = (level?.platforms || []).map((p) => {
+      const th = Math.max(1, Math.floor(Number(p.tile_height ?? 2)));
+      const tw = Math.max(1, Math.floor(Number(p.tile_width ?? 1)));
+      const px = Number(p.x ?? 0);
+      const py = platformTopY(th);
+      return {
+        x: px,
+        y: py,
+        w: tw * TILE_SIZE,
+        h: th * TILE_SIZE,
+      };
+    });
+
+    this._floorGaps = (level?.floor_gaps || []).map((g) => Number(g));
+    this._vines = (level?.vines || []).map((v) => ({
+      x: Number(v.x ?? 0),
+      y: Number(v.y ?? 0),
+      tile_count: Math.max(1, Math.floor(Number(v.tile_count ?? 1))),
+    }));
+    this._ladders = (level?.ladders || []).map((l) => ({
+      x: Number(l.x ?? 0),
+      y: Number(l.y ?? 0),
+      tile_count: Math.max(1, Math.floor(Number(l.tile_count ?? 1))),
+    }));
+    this._ropes = (level?.ropes || []).map((r) => ({
+      x: Number(r.x ?? 0),
+      y: Number(r.y ?? 0),
+      tile_count: Math.max(1, Math.floor(Number(r.tile_count ?? 1))),
+    }));
+
+    const sp = effectiveSpawn(level);
+    this.spawnX = sp.x;
+    this.spawnY = sp.y;
+
+    this.resetToSpawn();
+  }
+
+  resetToSpawn(overridePos = null) {
+    this._heroPoseOverride = false;
+    const sx = overridePos ? overridePos.x : this.spawnX;
+    const sy = overridePos ? overridePos.y : this.spawnY;
+    this.wx = sx + (TILE_SIZE - PLAYER_FRAME_W) * 0.5;
+    this.wy = sy - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+    this.vx = 0;
+    this.vy = 0;
+    this.onGround = true;
+    this.wasOnGround = true;
+    this.facingLeft = false;
+    this.onVine = false;
+    this.vineIndex = 0;
+    this.climbSource = 0;
+    this.jumpHeld = false;
+    this.jumpCutArmed = false;
+    this.coyoteTimer = COYOTE_TIME;
+    this.jumpBufferTimer = 0;
+    this.moveDir = 0;
+    this.isRunning = false;
+    this.airIsRunning = false;
+    this.hurtTimer = 0;
+    this.prevFpLandedIdx = -1;
+    this.landedFpIdx = -1;
+    this.landedBridgeIdx = -1;
+    this.landedBouncepadIdx = -1;
+    this._currentYaw = RIGHT_YAW;
+    this._currentLean = 0;
+    this._squashScale.set(1, 1, 1);
+    this._stepDustTimer = 0.04;
+    this._footstepSfxTimer = 0.08;
+    this._climbSfxTimer = 0;
+    this._skidDustTimer = 0;
+    this._jumpTrailTimer = 0;
+    this._jumpTrailBoost = false;
+    this._landAnimTimer = 0;
+    this._idleTimer = 0;
+    this._climbRegrabLock = 0;
+    this._downPrev = false;
+    this.isGroundPounding = false;
+    this._gpWindupTimer = 0;
+    this._gpCooldown = 0;
+    this.isDrowning = false;
+    this._drownTimer = 0;
+    this._victoryMode = false;
+    this._victoryJumpDone = false;
+    this.root.visible = true;
+    this._blinkHidden = false;
+    this._playClip('idle', 0);
+    this._sync3DTransform(0.016, null);
+    this._prevPos3.copy(this._currPos3);
+  }
+
+  applyStompBounce() {
+    this.isGroundPounding = false;
+    this._gpWindupTimer = 0;
+    this.vy = this.jumpHeld ? -365 : -295;
+    this.onGround = false;
+    this.jumpCutArmed = true;
+    this.coyoteTimer = 0;
+    this._squashScale.set(0.84, 1.24, 0.84);
+    this._jumpTrailBoost = true;
+    this._jumpTrailColor = 0xffe86e;
+    this._jumpTrailTimer = 0.015;
+    this._morphTargets.EyeHappyArc = 0.55;
+    this._morphTargets.MouthSmile = 0.9;
+  }
+
+  startVictoryCelebration() {
+    this._victoryMode = true;
+    this._victoryJumpDone = false;
+    this.isGroundPounding = false;
+    this.onVine = false;
+    this.hurtTimer = 0;
+    this.vx *= 0.25;
+    this.vy = Math.min(this.vy, -80);
+  }
+
+  stepVictory(dt, entities) {
+    this._animTime += dt;
+    this._prevPos3.copy(this._currPos3);
+    if (!this.onGround) {
+      this.vx *= Math.max(0, 1 - 4.5 * dt);
+      this.vy += GRAVITY * dt;
+      const prevBottom = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+      this.wx += this.vx * dt;
+      this.wy += this.vy * dt;
+      const floatPlatforms = entities ? entities.getFloatPlatforms() : [];
+      const bridges = entities ? entities.getBridges() : [];
+      this._resolvePlatformCollisions(floatPlatforms, prevBottom);
+      this._resolveBridgeCollision(bridges, prevBottom);
+      const groundSnap = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      const pcx = this.wx + PLAYER_FRAME_W * 0.5;
+      if (this.vy >= 0 && this._findFloorGap(pcx) < 0 && this.wy >= groundSnap) {
+        this.wy = groundSnap;
+        this.vy = 0;
+        this.onGround = true;
+      }
+      this._clampWorldX();
+    } else {
+      this.vx = 0;
+      this.vy = 0;
+    }
+
+    // Play expressive Victory dance clip + happy beaming morph targets facing the camera!
+    if (this.onGround) {
+      this._playClip(this._findAction('victory') ? 'victory' : 'idle', 0.10);
+      this._currentYaw += (-Math.PI * 0.5 - this._currentYaw) * Math.min(1, dt * 8);
+    } else {
+      this._playClip('jump', 0.08);
+    }
+    if (this.mixer) this.mixer.update(dt);
+
+    this._morphTargets.EyeHappyArc = 1.0;
+    this._morphTargets.MouthSmile = 1.0;
+    this._morphTargets.EyeSurprised = 0;
+    this._morphTargets.MouthOoh = 0;
+    this._morphTargets.BodyCheekSquash = 0.28 + 0.14 * Math.sin(this._animTime * 6.0);
+    this._updateMorphTargets(dt);
+    this._sync3DTransform(dt, entities);
+  }
+
+  applyRenderAlpha(alpha) {
+    if (this._heroPoseOverride) return;
+    const a = Math.max(0, Math.min(1, alpha));
+    this.root.position.lerpVectors(this._prevPos3, this._currPos3, a);
+  }
+
+  getHitbox() {
+    return {
+      x: this.wx + PLAYER_PHYS_PAD_X,
+      y: this.wy + PLAYER_PHYS_PAD_TOP,
+      w: PLAYER_FRAME_W - 2 * PLAYER_PHYS_PAD_X,
+      h: PLAYER_FRAME_H - PLAYER_PHYS_PAD_TOP - PLAYER_FLOOR_SINK,
+    };
+  }
+
+  getCenterX() {
+    return this.wx + PLAYER_FRAME_W * 0.5;
+  }
+
+  getFeetY() {
+    return this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+  }
+
+  getFeet3D() {
+    return {
+      x: (this.wx + PLAYER_FRAME_W * 0.5) / TILE_SIZE,
+      y: (GAME_H - (this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK)) / TILE_SIZE,
+      z: ACTOR_Z,
+    };
+  }
+
+  getCenter3D() {
+    const feet = this.getFeet3D();
+    return { x: feet.x, y: feet.y + 0.36, z: feet.z };
+  }
+
+  carryBy(dx, dy) {
+    this.wx += dx;
+    this.wy += dy;
+    this._clampWorldX();
+  }
+
+  _pan(x3 = this.getFeet3D().x) {
+    return Math.max(-0.85, Math.min(0.85, (x3 - this._camFocusX) / 5.2));
+  }
+
+  _currentSurface() {
+    return this.landedBridgeIdx >= 0 || this.landedFpIdx >= 0 ? 'wood' : 'grass';
+  }
+
+  applyKnockbackAndHurt(srcCx, push = true) {
+    if (push) {
+      const spd = Math.hypot(this.vx, this.vy);
+      if (spd > 1.0) {
+        this.vx = -(this.vx / spd) * PUSH_SPEED;
+        this.vy = -(this.vy / spd) * PUSH_SPEED + PUSH_VY;
+      } else {
+        const dir = this.getCenterX() >= srcCx ? 1 : -1;
+        this.vx = dir * PUSH_SPEED;
+        this.vy = PUSH_VY;
+      }
+      this.onGround = false;
+      this.onVine = false;
+      this._jumpTrailBoost = false;
+      this._cancelJumpState();
+    }
+    this.hurtTimer = HURT_TIME;
+    this._squashScale.set(1.24, 0.76, 1.24);
+    this._playClip('hurt', 0.05);
+    const feet = this.getFeet3D();
+    this.particles?.emitDust(feet.x, feet.y, feet.z, 6, 0.9);
+    this.audio?.playHurt(this._pan(feet.x));
+  }
+
+  step(dt, input, entities, camFocusX = null) {
+    this._animTime += dt;
+    if (Number.isFinite(camFocusX)) {
+      this._camFocusX = camFocusX;
+    }
+
+    if (this._heroPoseOverride) {
+      if (this.mixer) this.mixer.update(dt);
+      return;
+    }
+
+    this._prevPos3.copy(this._currPos3);
+
+    // Graceful 0.45s water-drown sink beat so splash & ripple rings play visibly before respawn!
+    if (this.isDrowning) {
+      this._drownTimer -= dt;
+      this.vx *= Math.max(0, 1 - 5.0 * dt);
+      this.vy = Math.min(95, this.vy + 160 * dt);
+      this.wx += this.vx * dt;
+      this.wy += this.vy * dt;
+      this._playClip(this._findAction('die') ? 'die' : 'hurt', 0.06);
+      if (this.mixer) this.mixer.update(dt);
+      this._morphTargets.EyeSurprised = 1.0;
+      this._morphTargets.MouthOoh = 1.0;
+      this._morphTargets.EyeHappyArc = 0;
+      this._morphTargets.MouthSmile = 0;
+      this._updateMorphTargets(dt);
+      this._sync3DTransform(dt, entities);
+      if (this._drownTimer <= 0) {
+        this.isDrowning = false;
+        this.callbacks.onFellInGap?.();
+      }
+      return;
+    }
+
+    if (this.hurtTimer > 0) this.hurtTimer = Math.max(0, this.hurtTimer - dt);
+    if (this._climbRegrabLock > 0) this._climbRegrabLock = Math.max(0, this._climbRegrabLock - dt);
+    if (this._landAnimTimer > 0) this._landAnimTimer = Math.max(0, this._landAnimTimer - dt);
+    if (this._gpCooldown > 0) this._gpCooldown = Math.max(0, this._gpCooldown - dt);
+
+    this._handleInput(input);
+
+    this.landedFpIdx = -1;
+    this.landedBridgeIdx = -1;
+    this.landedBouncepadIdx = -1;
+
+    if (this.onVine) {
+      this._updateClimbing(dt);
+      this.prevFpLandedIdx = -1;
+      if (Math.abs(this.vx) > 2 || Math.abs(this.vy) > 2) {
+        this._climbSfxTimer -= dt;
+        if (this._climbSfxTimer <= 0) {
+          this._climbSfxTimer = 0.24;
+          this.audio?.playClimb(this._pan());
+        }
+      } else {
+        this._climbSfxTimer = 0.05;
+      }
+      this._updateAnimation(dt);
+      this._updateMorphTargets(dt);
+      this._sync3DTransform(dt, entities);
+      return;
+    }
+
+    this.wasOnGround = this.onGround;
+    this.onGround = false;
+
+    const prevBottom = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+    const prevTop = this.wy;
+    const prevCenterX = this.wx + PLAYER_FRAME_W * 0.5;
+    const preImpactVy = this.vy;
+    const wasGroundPounding = this.isGroundPounding;
+
+    // Mid-air Ground Pound wind-up pause -> high-speed slam dive!
+    if (this.isGroundPounding) {
+      if (this._gpWindupTimer > 0) {
+        this._gpWindupTimer -= dt;
+        this.vx *= Math.max(0, 1 - 12 * dt);
+        this.vy = -12;
+        if (this._gpWindupTimer <= 0) {
+          this.vy = 540;
+          this._squashScale.set(0.76, 1.32, 0.76);
+          this._jumpTrailBoost = true;
+          this._jumpTrailColor = 0xffc84a;
+        }
+      } else {
+        this.vx *= Math.max(0, 1 - 8 * dt);
+        this.vy = Math.min(620, this.vy + GRAVITY * 1.45 * dt);
+      }
+    } else {
+      // Exact C-engine gravity + horizontal motion
+      this.vy += GRAVITY * dt;
+      this._applyHorizontalMotion(dt, this.wasOnGround);
+    }
+
+    this.wx += this.vx * dt;
+    this.wy += this.vy * dt;
+
+    const floatPlatforms = entities ? entities.getFloatPlatforms() : [];
+    const bridges = entities ? entities.getBridges() : [];
+    const bouncepads = entities ? entities.getBouncepads() : [];
+    const spikePlatforms = entities ? entities.getSpikePlatforms() : [];
+
+    this._resolvePlatformCollisions(floatPlatforms, prevBottom);
+    this._resolveBridgeCollision(bridges, prevBottom);
+    this._resolveSpikePlatformCollisions(spikePlatforms, prevBottom, prevTop);
+    this._resolveFloorAndBouncepads(bouncepads, prevCenterX, prevBottom);
+    this._resolveWorldBounds();
+
+    if (this._updateJumpTimers(dt, this.wasOnGround)) {
+      this._startJump();
+    }
+
+    // Validate retained support
+    const supportTol = 0.01;
+    const feetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+    if (this.landedFpIdx >= 0 && this.landedFpIdx < floatPlatforms.length) {
+      const fp = floatPlatforms[this.landedFpIdx];
+      if (!this.onGround || this.vy !== 0 || Math.abs(feetY - fp.y) > supportTol) {
+        this.landedFpIdx = -1;
+      }
+    }
+    if (this.landedBridgeIdx >= 0 && this.landedBridgeIdx < bridges.length) {
+      const br = bridges[this.landedBridgeIdx];
+      if (!this.onGround || this.vy !== 0 || Math.abs(feetY - br.baseY) > supportTol) {
+        this.landedBridgeIdx = -1;
+      }
+    }
+    this.prevFpLandedIdx = this.landedFpIdx;
+
+    // Ground-Pound slam impact!
+    if (wasGroundPounding && this.onGround) {
+      this.isGroundPounding = false;
+      this._gpWindupTimer = 0;
+      this._gpCooldown = 0.25;
+      this._landAnimTimer = 0.22;
+      this._squashScale.set(1.32, 0.66, 1.32);
+      const feet = this.getFeet3D();
+      this.particles?.emitGroundPoundShock(feet.x, feet.y, feet.z);
+      this.audio?.playGroundPound?.(this._pan(feet.x));
+      if (this.landedBridgeIdx >= 0 && entities) {
+        entities.shatterBridgeAt(this.landedBridgeIdx, this.getCenterX());
+      }
+      this.callbacks.onGroundPound?.(feet);
+    } else if (!this.wasOnGround && this.onGround && preImpactVy > 75) {
+      // Snappy landing squash (0.78Y / 1.16XZ at full drop) & radial clay dust puffs
+      const strength = Math.min(1, Math.max(0.32, preImpactVy / 380));
+      this._squashScale.set(
+        1 + 0.16 * strength,
+        1 - 0.22 * strength,
+        1 + 0.16 * strength
+      );
+      this._landAnimTimer = strength > 0.55 ? 0.16 : 0.10;
+      this._jumpTrailBoost = false;
+      const feet = this.getFeet3D();
+      const surf = this._currentSurface();
+      this.particles?.emitDust(feet.x, feet.y, feet.z, 6, 0.78 + 0.38 * strength);
+      if (this.landedBridgeIdx >= 0) {
+        this.particles?.emitWoodDust(feet.x, feet.y, feet.z, 4);
+      }
+      this.audio?.playLand(surf, this._pan(feet.x));
+      this.callbacks.onLand?.(strength, surf);
+    }
+
+    if (this.onGround && Math.abs(this.vx) < 8) {
+      this._idleTimer += dt;
+    } else {
+      this._idleTimer = 0;
+    }
+
+    // Turnaround brake-skid dust burst & crisp skid foley when reversing hard at speed
+    const isSkidding =
+      this.onGround &&
+      this.moveDir !== 0 &&
+      ((this.moveDir > 0 && this.vx < -80) || (this.moveDir < 0 && this.vx > 80));
+    if (isSkidding) {
+      this._skidDustTimer -= dt;
+      if (this._skidDustTimer <= 0) {
+        this._skidDustTimer = 0.095;
+        const feet = this.getFeet3D();
+        this.particles?.emitSkidDust(feet.x, feet.y, feet.z, this.vx >= 0 ? 1 : -1);
+        this.audio?.playSkid(this._pan(feet.x));
+      }
+    } else {
+      this._skidDustTimer = 0;
+    }
+
+    // Sprinting heel dust puffs & stride-synced grass/wood footsteps
+    if (this.onGround && !isSkidding && Math.abs(this.vx) > 45) {
+      const absVx = Math.abs(this.vx);
+      const speedRatio = Math.min(1.4, absVx / this.physics.walk_max_speed);
+      const moveSign = this.vx >= 0 ? 1 : -1;
+      const surf = this._currentSurface();
+      this._footstepSfxTimer -= dt;
+      if (this._footstepSfxTimer <= 0) {
+        // Two crisp footsteps per Run stride cycle (~0.33s at walk, ~0.20s at full sprint)
+        this._footstepSfxTimer = Math.max(0.18, 0.34 / Math.max(0.65, speedRatio));
+        const feet = this.getFeet3D();
+        this.audio?.playStep(surf, this._pan(feet.x));
+        if (absVx > 95) {
+          this.particles?.emitStepDust(feet.x, feet.y, feet.z, moveSign);
+          if (absVx > 195) {
+            // Energetic double heel-wisp when at full sprint speed
+            this.particles?.emitStepDust(feet.x - moveSign * 0.08, feet.y + 0.02, feet.z, moveSign);
+            if (this.landedBridgeIdx >= 0) {
+              this.particles?.emitWoodDust(feet.x, feet.y, feet.z, 2);
+            }
+          }
+          this._stepDustTimer = absVx > 190 ? 0.13 : 0.20;
+        }
+      } else if (absVx > 135) {
+        // Mid-stride subtle wisp keeps sprint trails rhythmic even across short bursts
+        this._stepDustTimer -= dt;
+        if (this._stepDustTimer <= 0) {
+          this._stepDustTimer = absVx > 195 ? 0.125 : 0.185;
+          const feet = this.getFeet3D();
+          this.particles?.emitStepDust(feet.x, feet.y, feet.z, moveSign);
+        }
+      }
+    } else {
+      this._footstepSfxTimer = 0.05;
+      if (!this.onGround) this._stepDustTimer = 0.03;
+    }
+
+    // Motion-arc jump trail sparkles on energetic leaps & bouncepad launches
+    if (!this.onGround && this._jumpTrailBoost && this.vy < 40) {
+      this._jumpTrailTimer -= dt;
+      if (this._jumpTrailTimer <= 0) {
+        this._jumpTrailTimer = this.vy < -300 ? 0.036 : 0.058;
+        const feet = this.getFeet3D();
+        this.particles?.emitJumpTrail(feet.x, feet.y + 0.14, feet.z, this._jumpTrailColor);
+      }
+    } else if (this.onGround || this.vy >= 40) {
+      this._jumpTrailBoost = false;
+    }
+
+    // Gap fall detection (below water surface -> 0.45s splash-sink beat before respawn!)
+    const pcx = this.wx + PLAYER_FRAME_W * 0.5;
+    const pcy = this.wy + PLAYER_FRAME_H * 0.5;
+    if (!this.isDrowning && this._findFloorGap(pcx) >= 0 && pcy > GAME_H - WATER_ART_H) {
+      const splashX = pcx / TILE_SIZE;
+      const splashY = (GAME_H - (GAME_H - WATER_ART_H)) / TILE_SIZE;
+      this.particles?.emitSplash(splashX, splashY, ACTOR_Z, 13);
+      this.particles?.emitWaterRipple(splashX, splashY, ACTOR_Z, 2, 0.78);
+      this.audio?.playSplash(1.15, this._pan(splashX));
+      this.isDrowning = true;
+      this.isGroundPounding = false;
+      this._drownTimer = 0.45;
+      this.vy = Math.min(this.vy * 0.35, 65);
+      this.callbacks.onSplashStart?.();
+    }
+
+    this._updateAnimation(dt);
+    this._updateMorphTargets(dt);
+    this._sync3DTransform(dt, entities);
+  }
+
+  /**
+   * Deterministic staging helper for QA screenshots & Showcase mode.
+   */
+  setHeroPose({
+    wx,
+    wy,
+    facingLeft = false,
+    animName = 'Jump',
+    animFraction = 0.45,
+    yawDeg = null,
+    rollRad = null,
+    z = ACTOR_Z,
+    squash = null,
+    entities = null,
+  }) {
+    this._heroPoseOverride = true;
+    this.wx = wx;
+    this.wy = wy;
+    this.vx = 0;
+    this.vy = 0;
+    this.facingLeft = facingLeft;
+    this.onGround = animName.toLowerCase() === 'idle' || animName.toLowerCase() === 'run';
+    this.onVine = animName.toLowerCase() === 'climb';
+    this.hurtTimer = 0;
+    this.root.visible = true;
+
+    const x3 = (this.wx + PLAYER_FRAME_W * 0.5) / TILE_SIZE;
+    const y3 = (GAME_H - (this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK)) / TILE_SIZE;
+    this.root.position.set(x3, y3, z);
+
+    const defaultYaw = facingLeft ? -Math.PI + 0.96 : -0.96;
+    this._currentYaw = yawDeg != null ? THREE.MathUtils.degToRad(yawDeg) : defaultYaw;
+    const lean =
+      rollRad != null
+        ? rollRad
+        : animName.toLowerCase() === 'jump'
+          ? facingLeft
+            ? 0.08
+            : -0.08
+          : 0;
+    this.visualPivot.rotation.set(0, this._currentYaw, lean);
+
+    if (squash) {
+      this.visualPivot.scale.set(squash[0], squash[1], squash[2]);
+    } else if (animName.toLowerCase() === 'jump') {
+      this.visualPivot.scale.set(0.96, 1.05, 0.96);
+    } else {
+      this.visualPivot.scale.set(1, 1, 1);
+    }
+
+    if (this.mixer) {
+      const action = this._findAction(animName) || this._findAction('idle');
+      if (action) {
+        this.mixer.stopAllAction();
+        action.reset();
+        action.enabled = true;
+        action.setEffectiveWeight(1);
+        action.setEffectiveTimeScale(1);
+        action.play();
+        const dur = action.getClip().duration || 1;
+        action.time = Math.max(0, Math.min(dur * 0.99, dur * animFraction));
+        this.currentClipName = action.getClip().name;
+        this.mixer.update(0);
+      }
+    }
+
+    this.root.updateMatrixWorld(true);
+    this._updateContactShadow(entities);
+  }
+
+  clearHeroPoseOverride() {
+    this._heroPoseOverride = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Animation Mixer State Machine
+  // ---------------------------------------------------------------------------
+
+  _findAction(name) {
+    if (!name) return null;
+    const lower = name.toLowerCase();
+    if (this.actions[lower]) return this.actions[lower];
+    for (const [k, act] of Object.entries(this.actions)) {
+      if (k.toLowerCase().includes(lower)) return act;
+    }
+    return null;
+  }
+
+  _playClip(name, fadeSec = 0.1) {
+    if (!this.mixer) return;
+    const next = this._findAction(name);
+    if (!next) return;
+    const nextName = next.getClip().name;
+    if (this.currentClipName === nextName && next.isRunning()) return;
+
+    const prev = this.currentClipName ? this.actions[this.currentClipName] : null;
+    next.reset();
+    next.enabled = true;
+    next.setEffectiveWeight(1);
+    next.play();
+
+    if (prev && prev !== next && fadeSec > 0) {
+      prev.crossFadeTo(next, fadeSec, false);
+    } else if (prev && prev !== next) {
+      prev.stop();
+    }
+    this.currentClipName = nextName;
+  }
+
+  _updateAnimation(dt) {
+    if (!this.mixer) return;
+
+    const isSkidding =
+      this.onGround &&
+      this.moveDir !== 0 &&
+      ((this.moveDir > 0 && this.vx < -75) || (this.moveDir < 0 && this.vx > 75));
+
+    let desired = 'idle';
+    let timeScale = 1.0;
+
+    if (this.hurtTimer > HURT_TIME - 0.34) {
+      desired = 'hurt';
+      timeScale = 1.1;
+    } else if (this.onVine) {
+      desired = 'climb';
+      const movingClimb = Math.abs(this.vx) > 2 || Math.abs(this.vy) > 2;
+      timeScale = movingClimb ? 1.15 : 0.0;
+    } else if (this.isGroundPounding) {
+      desired = this._findAction('groundpound') ? 'groundpound' : 'fall';
+      timeScale = 1.15;
+    } else if (!this.onGround) {
+      desired = this.vy < 35 ? 'jump' : 'fall';
+      timeScale = 1.0;
+    } else if (isSkidding && this._findAction('skid')) {
+      desired = 'skid';
+      timeScale = 1.0;
+    } else if (this._landAnimTimer > 0 && Math.abs(this.vx) < 35 && this._findAction('land')) {
+      desired = 'land';
+      timeScale = 1.25;
+    } else if (Math.abs(this.vx) > 10) {
+      desired = 'run';
+      const speedNorm = Math.min(1.5, Math.abs(this.vx) / this.physics.walk_max_speed);
+      timeScale = 0.58 + speedNorm * 0.68;
+    } else if (this._idleTimer > 3.6 && this._findAction('idlefidget')) {
+      desired = 'idlefidget';
+      timeScale = 1.0;
+    } else {
+      desired = 'idle';
+      timeScale = 1.0;
+    }
+
+    // Drive expressive facial shape keys cleanly (keep Basis 0.0 in Idle/Run/Jump for concept purity!)
+    const mt = this._morphTargets;
+    mt.EyeHappyArc = 0;
+    mt.EyeSurprised = 0;
+    mt.MouthSmile = 0;
+    mt.MouthOoh = 0;
+    mt.BodyCheekSquash = 0;
+    if (desired === 'hurt') {
+      mt.EyeSurprised = 0.95;
+      mt.MouthOoh = 0.85;
+    } else if (this.isGroundPounding) {
+      mt.EyeSurprised = 0.85;
+      mt.MouthOoh = 0.72;
+    } else if (!this.onGround && this.vy < -340) {
+      mt.EyeHappyArc = 0.50;
+      mt.MouthSmile = 0.75;
+    } else if (this._landAnimTimer > 0) {
+      mt.BodyCheekSquash = 0.62;
+    }
+
+    const fade = desired === 'jump' || desired === 'hurt' || desired === 'groundpound' ? 0.06 : 0.10;
+    this._playClip(desired, fade);
+
+    const activeAction = this.currentClipName ? this.actions[this.currentClipName] : null;
+    if (activeAction) {
+      activeAction.setEffectiveTimeScale(timeScale);
+    }
+    this.mixer.update(dt);
+  }
+
+  _updateMorphTargets(dt) {
+    if (this._morphMeshes.length === 0) return;
+    const rate = Math.min(1, dt * 14);
+    for (const key of Object.keys(this._morphCurrent)) {
+      this._morphCurrent[key] += (this._morphTargets[key] - this._morphCurrent[key]) * rate;
+    }
+    for (let i = 0; i < this._morphMeshes.length; i++) {
+      const m = this._morphMeshes[i];
+      const dict = m.morphTargetDictionary;
+      const infl = m.morphTargetInfluences;
+      for (const key of Object.keys(this._morphCurrent)) {
+        const idx = dict[key];
+        if (idx !== undefined) infl[idx] = this._morphCurrent[key];
+      }
+    }
+  }
+
+  _sync3DTransform(dt, entities) {
+    const pcx = this.wx + PLAYER_FRAME_W * 0.5;
+    const x3 = pcx / TILE_SIZE;
+    let y3 = (GAME_H - (this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK)) / TILE_SIZE;
+
+    // Physically ride the flexing catenary suspension plank dip while standing on a bridge!
+    if (this.onGround && this.landedBridgeIdx >= 0 && entities) {
+      const br = entities.getBridges()[this.landedBridgeIdx];
+      if (br) {
+        const idx = Math.floor((pcx - br.x) / BRIDGE_TILE_W);
+        const brick = br.bricks[idx];
+        if (brick && brick.active && !brick.falling) {
+          y3 = brick.baseY3 + (brick.dipY || 0);
+        }
+      }
+    }
+    this._currPos3.set(x3, y3, ACTOR_Z);
+    this.root.position.copy(this._currPos3);
+
+    // Smooth camera-friendly 3/4 yaw slerp (-0.86 right / -2.28 left through front-facing -PI/2!)
+    const targetYaw = this.facingLeft ? LEFT_YAW : RIGHT_YAW;
+    const yawLerp = Math.min(1, dt * 13);
+    this._currentYaw += (targetYaw - this._currentYaw) * yawLerp;
+
+    // Subtle sprint lean, turnaround skid back-lean, or airborne arc poise
+    let targetLean = 0;
+    if (!this.onVine) {
+      const isSkidding =
+        this.onGround &&
+        this.moveDir !== 0 &&
+        ((this.moveDir > 0 && this.vx < -60) || (this.moveDir < 0 && this.vx > 60));
+      if (isSkidding) {
+        targetLean = Math.sign(this.vx) * 0.16;
+      } else if (this.onGround && Math.abs(this.vx) > 25) {
+        targetLean = -(this.vx / this.physics.run_max_speed) * 0.11;
+      } else if (!this.onGround) {
+        // Subtle airborne velocity tilt: joyful nose-up lean on ascent, forward dive tilt on fall
+        const dirSign = this.facingLeft ? -1 : 1;
+        const arcTilt = Math.max(-0.11, Math.min(0.11, (-this.vy / 460) * 0.095)) * dirSign;
+        targetLean = -(this.vx / this.physics.run_max_speed) * 0.075 + arcTilt;
+      }
+    }
+    this._currentLean += (targetLean - this._currentLean) * Math.min(1, dt * 12);
+
+    // Elastic Pixar squash-and-stretch with apex hang poise & fast-fall stretch
+    const sqTarget =
+      !this.onGround && !this.onVine
+        ? Math.abs(this.vy) < 68
+          ? APEX_POISE_VEC
+          : this.vy > 210
+            ? FALL_STRETCH_VEC
+            : ONE_VEC
+        : ONE_VEC;
+    const sqLerp = Math.min(1, dt * 11.5);
+    this._squashScale.lerp(sqTarget, sqLerp);
+
+    this.visualPivot.rotation.set(0, this._currentYaw, this._currentLean);
+    this.visualPivot.scale.copy(this._squashScale);
+
+    // Invincibility blink during hurtTimer
+    if (this.hurtTimer > 0) {
+      this._blinkHidden = Math.floor(this.hurtTimer * 16) % 2 === 0;
+      this.root.visible = !this._blinkHidden;
+    } else {
+      this._blinkHidden = false;
+      this.root.visible = true;
+    }
+
+    this._updateContactShadow(entities);
+  }
+
+  _updateContactShadow(entities) {
+    const pcx = this.wx + PLAYER_FRAME_W * 0.5;
+    const feetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+    let bestSurfaceY = Infinity;
+    // 3D Y of the chosen surface; bridges override this with the sagging plank height
+    let bestSurfaceY3 = NaN;
+
+    // Floor check (if not over a gap)
+    if (this._findFloorGap(pcx) < 0 && FLOOR_Y >= feetY - 2) {
+      bestSurfaceY = FLOOR_Y;
+    }
+
+    // Static platforms
+    for (let i = 0; i < this._platforms.length; i++) {
+      const p = this._platforms[i];
+      if (pcx >= p.x - 4 && pcx <= p.x + p.w + 4 && p.y >= feetY - 2 && p.y < bestSurfaceY) {
+        bestSurfaceY = p.y;
+      }
+    }
+
+    // Dynamic float platforms & bridges
+    if (entities) {
+      const fps = entities.getFloatPlatforms();
+      for (let i = 0; i < fps.length; i++) {
+        const fp = fps[i];
+        if (!fp.active) continue;
+        if (pcx >= fp.x - 4 && pcx <= fp.x + fp.w + 4 && fp.y >= feetY - 2 && fp.y < bestSurfaceY) {
+          bestSurfaceY = fp.y;
+        }
+      }
+      const bridges = entities.getBridges();
+      for (let i = 0; i < bridges.length; i++) {
+        const br = bridges[i];
+        if (
+          this._bridgeHasSolidAt(br, pcx) &&
+          br.baseY >= feetY - 2 &&
+          br.baseY < bestSurfaceY
+        ) {
+          bestSurfaceY = br.baseY;
+          // Rest the disc on the actual catenary-sagged + dynamically dipped plank top under Mango
+          const idx = Math.floor((pcx - br.x) / BRIDGE_TILE_W);
+          const brick = br.bricks[idx];
+          bestSurfaceY3 = brick ? brick.baseY3 + (brick.dipY || 0) : NaN;
+        }
+      }
+    }
+
+    if (!Number.isFinite(bestSurfaceY) || !this.root.visible) {
+      this._shadowMesh.visible = false;
+      return;
+    }
+
+    const heightAbovePx = Math.max(0, bestSurfaceY - feetY);
+    if (heightAbovePx > 140) {
+      this._shadowMesh.visible = false;
+      return;
+    }
+
+    const t = Math.min(1, heightAbovePx / 140);
+    const scale = 1.0 - t * 0.45;
+    const surfaceY3 = Number.isFinite(bestSurfaceY3)
+      ? bestSurfaceY3
+      : (GAME_H - bestSurfaceY) / TILE_SIZE;
+    this._shadowMesh.visible = true;
+    this._shadowMesh.position.set(
+      pcx / TILE_SIZE,
+      surfaceY3 + 0.016,
+      this.root.position.z
+    );
+    this._shadowMesh.scale.set(scale, 1, scale * 0.82);
+    this._shadowMat.opacity = 0.68 * (1 - t * 0.72);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Exact 1:1 Super Mango C-Engine Input, Motion & Collision Rules
+  // ---------------------------------------------------------------------------
+
+  _handleInput(inp) {
+    const left = Boolean(inp?.left);
+    const right = Boolean(inp?.right);
+    const up = Boolean(inp?.up);
+    const down = Boolean(inp?.down);
+    const jumpDown = Boolean(inp?.jump);
+    const runDown = Boolean(inp?.run);
+
+    const knockedBack = this.hurtTimer > HURT_TIME - KNOCKBACK_GRAB_LOCK;
+    const downJustPressed = down && !this._downPrev;
+    this._downPrev = down;
+
+    if (!this.onVine && !jumpDown && !knockedBack && this._climbRegrabLock <= 0) {
+      if (up) {
+        this._tryGrabClimbable(false);
+      } else if (down && this.onGround) {
+        this._tryGrabClimbable(true);
+      }
+    }
+
+    // Optional mid-air Down tap triggers snappy Ground Pound!
+    if (
+      downJustPressed &&
+      !this.onGround &&
+      !this.onVine &&
+      !this.isGroundPounding &&
+      !knockedBack &&
+      this._gpCooldown <= 0 &&
+      this.vy > -210
+    ) {
+      this.isGroundPounding = true;
+      this._gpWindupTimer = 0.095;
+      this._squashScale.set(1.22, 0.78, 1.22);
+      this.jumpCutArmed = false;
+    }
+
+    let inputDir = 0;
+    if (left) inputDir = -1;
+    if (right) inputDir = 1;
+
+    if (this.onVine) {
+      this.isGroundPounding = false;
+      this.vy = 0;
+      if (up) this.vy = -CLIMB_SPEED;
+      if (down) this.vy = CLIMB_SPEED;
+      this.vx = inputDir * CLIMB_H_SPEED;
+      if (inputDir < 0) this.facingLeft = true;
+      else if (inputDir > 0) this.facingLeft = false;
+      this.isRunning = runDown;
+      this.airIsRunning = runDown;
+
+      if (jumpDown) {
+        this.onVine = false;
+        this._climbRegrabLock = 0.16;
+        this.moveDir = inputDir;
+        this._startJump();
+      } else {
+        this.moveDir = 0;
+      }
+    } else {
+      this.isRunning = runDown;
+      this.moveDir = inputDir;
+      if (inputDir < 0) this.facingLeft = true;
+      else if (inputDir > 0) this.facingLeft = false;
+
+      if (jumpDown) {
+        if (!this.jumpHeld) this._pressJump();
+      } else {
+        this._releaseJump();
+      }
+    }
+  }
+
+  _startJump() {
+    this.vy = JUMP_VY;
+    this.onGround = false;
+    this.jumpHeld = true;
+    this.jumpCutArmed = true;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    // Elastic Pixar takeoff stretch (1.22Y / 0.88XZ) + subtle motion-arc trail on running leaps
+    this._squashScale.set(0.88, 1.22, 0.88);
+    this._jumpTrailBoost = Math.abs(this.vx) > 110;
+    this._jumpTrailColor = 0xfff09a;
+    this._jumpTrailTimer = 0.02;
+    const feet = this.getFeet3D();
+    this.particles?.emitDust(feet.x, feet.y, feet.z, 5, 0.82);
+    this.audio?.playJump(this._pan(feet.x));
+    this.callbacks.onJump?.();
+  }
+
+  _pressJump() {
+    this.jumpBufferTimer = JUMP_BUFFER_TIME;
+    if (this.onGround || this.coyoteTimer > 0) {
+      this._startJump();
+    } else {
+      this.jumpHeld = true;
+    }
+  }
+
+  _releaseJump() {
+    if (this.jumpCutArmed && this.vy < 0) {
+      this.vy *= JUMP_CUT_FACTOR;
+    }
+    this.jumpCutArmed = false;
+    this.jumpHeld = false;
+  }
+
+  _cancelJumpState() {
+    this.jumpCutArmed = false;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+  }
+
+  _updateJumpTimers(dt, prevGround) {
+    if (this.vy >= 0) this.jumpCutArmed = false;
+
+    if (this.onGround || (prevGround && this.vy >= 0)) {
+      this.coyoteTimer = COYOTE_TIME;
+    } else if (this.coyoteTimer > 0) {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
+    const landedThisFrame = !prevGround && this.onGround;
+    if (this.jumpBufferTimer > 0 && landedThisFrame) {
+      return true;
+    }
+    if (this.jumpBufferTimer > 0) {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+    }
+    return false;
+  }
+
+  _applyHorizontalMotion(dt, prevGround) {
+    if (prevGround) {
+      this.airIsRunning = this.isRunning;
+    }
+
+    const running = prevGround ? this.isRunning : this.airIsRunning;
+    const p = this.physics;
+    const maxSpd = running ? p.run_max_speed : p.walk_max_speed;
+    const accel = prevGround
+      ? running
+        ? p.run_ground_accel
+        : p.walk_ground_accel
+      : running
+        ? p.air_accel_run
+        : p.air_accel_walk;
+    const friction = prevGround ? p.ground_friction : p.air_friction;
+
+    if (this.moveDir !== 0) {
+      const counter =
+        prevGround &&
+        ((this.moveDir > 0 && this.vx < 0) || (this.moveDir < 0 && this.vx > 0));
+      const effAccel = accel + (counter ? p.ground_counter_accel : 0);
+      const targetVx = this.moveDir * maxSpd;
+      const step = effAccel * dt;
+      if (this.moveDir > 0) {
+        this.vx = Math.min(this.vx + step, targetVx);
+      } else {
+        this.vx = Math.max(this.vx - step, targetVx);
+      }
+    } else {
+      const step = friction * dt;
+      if (this.vx > 0) this.vx = Math.max(0, this.vx - step);
+      else if (this.vx < 0) this.vx = Math.min(0, this.vx + step);
+    }
+  }
+
+  _findFloorGap(cx) {
+    for (let i = 0; i < this._floorGaps.length; i++) {
+      const gx = this._floorGaps[i];
+      if (cx >= gx && cx < gx + FLOOR_GAP_W) return i;
+    }
+    return -1;
+  }
+
+  _resolvePlatformCollisions(floatPlatforms, prevBottom) {
+    if (this.vy < 0) return;
+    let bottom = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+
+    // Stay-on check for moving float platforms
+    if (this.prevFpLandedIdx >= 0 && this.prevFpLandedIdx < floatPlatforms.length) {
+      const sfp = floatPlatforms[this.prevFpLandedIdx];
+      if (sfp.active) {
+        const hOv =
+          this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > sfp.x &&
+          this.wx + PLAYER_PHYS_PAD_X < sfp.x + sfp.w;
+        const gap = bottom - sfp.y;
+        if (hOv && gap >= 0 && gap < FLOAT_PLATFORM_STICK_TOL) {
+          this.wy = sfp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+          this.vy = 0;
+          this.onGround = true;
+          this.landedFpIdx = this.prevFpLandedIdx;
+          bottom = sfp.y;
+        }
+      }
+    }
+
+    // Static one-way grass pillars (+ 4px edge ledge-mantle assist for ultra-forgiving feel!)
+    for (let i = 0; i < this._platforms.length; i++) {
+      const plat = this._platforms[i];
+      const hOv =
+        this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > plat.x &&
+        this.wx + PLAYER_PHYS_PAD_X < plat.x + plat.w;
+      if (!hOv) continue;
+      if (prevBottom <= plat.y && bottom >= plat.y) {
+        this.wy = plat.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+        this.vy = 0;
+        this.onGround = true;
+        bottom = plat.y;
+      } else if (
+        !this.onGround &&
+        !this.isGroundPounding &&
+        this.vy >= 0 &&
+        this.vy < 185 &&
+        this.moveDir !== 0 &&
+        prevBottom > plat.y &&
+        bottom <= plat.y + 4.5
+      ) {
+        // Forgive 4px toe-miss on grass pillar lip with crisp mini ledge-mantle hop!
+        this.wy = plat.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+        this.vy = 0;
+        this.onGround = true;
+        bottom = plat.y;
+        const feet = this.getFeet3D();
+        this.particles?.emitStepDust(feet.x, feet.y, feet.z, this.moveDir);
+      }
+    }
+
+    // Float platforms (STATIC / CRUMBLE / RAIL)
+    for (let i = 0; i < floatPlatforms.length; i++) {
+      const fp = floatPlatforms[i];
+      if (!fp.active) continue;
+      const hOv =
+        this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > fp.x &&
+        this.wx + PLAYER_PHYS_PAD_X < fp.x + fp.w;
+      if (!hOv) continue;
+      if (prevBottom <= fp.prevY && bottom >= fp.y) {
+        this.wy = fp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+        this.vy = 0;
+        this.onGround = true;
+        this.landedFpIdx = i;
+        bottom = fp.y;
+      }
+    }
+  }
+
+  _bridgeHasSolidAt(br, checkX) {
+    if (checkX < br.x || checkX >= br.x + br.brickCount * BRIDGE_TILE_W) {
+      return false;
+    }
+    const idx = Math.floor((checkX - br.x) / BRIDGE_TILE_W);
+    if (idx < 0 || idx >= br.bricks.length) return false;
+    const b = br.bricks[idx];
+    return b.active && !b.falling;
+  }
+
+  _resolveBridgeCollision(bridges, prevBottom) {
+    if (this.vy < 0) return;
+    let bottom = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+    const pcx = this.wx + PLAYER_FRAME_W * 0.5;
+
+    for (let i = 0; i < bridges.length; i++) {
+      const br = bridges[i];
+      const hOv =
+        this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > br.x &&
+        this.wx + PLAYER_PHYS_PAD_X < br.x + br.brickCount * BRIDGE_TILE_W;
+      if (!hOv) continue;
+      if (!this._bridgeHasSolidAt(br, pcx)) continue;
+      if (prevBottom <= br.baseY && bottom >= br.baseY) {
+        this.wy = br.baseY - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+        this.vy = 0;
+        this.onGround = true;
+        this.landedBridgeIdx = i;
+        bottom = br.baseY;
+      }
+    }
+  }
+
+  _resolveSpikePlatformCollisions(spikePlatforms, prevBottom, prevTop) {
+    if (this.vy >= 0) {
+      let bottom = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+      for (let i = 0; i < spikePlatforms.length; i++) {
+        const sp = spikePlatforms[i];
+        if (!sp.active) continue;
+        const hOv =
+          this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > sp.x &&
+          this.wx + PLAYER_PHYS_PAD_X < sp.x + sp.w;
+        if (!hOv) continue;
+        if (prevBottom <= sp.y && bottom >= sp.y) {
+          this.wy = sp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+          this.vy = 0;
+          this.onGround = true;
+          bottom = sp.y;
+        }
+      }
+    } else if (!this.onGround && this.vy < 0) {
+      const prevPhysTop = prevTop + PLAYER_PHYS_PAD_TOP;
+      let currPhysTop = this.wy + PLAYER_PHYS_PAD_TOP;
+      for (let i = 0; i < spikePlatforms.length; i++) {
+        const sp = spikePlatforms[i];
+        if (!sp.active) continue;
+        const hOv =
+          this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > sp.x &&
+          this.wx + PLAYER_PHYS_PAD_X < sp.x + sp.w;
+        if (!hOv) continue;
+        const spBottom = sp.y + SPIKE_PLAT_SRC_H;
+        if (prevPhysTop >= spBottom && currPhysTop < spBottom) {
+          this.wy = spBottom - PLAYER_PHYS_PAD_TOP;
+          this.vy = 0;
+          currPhysTop = spBottom;
+        }
+      }
+    }
+  }
+
+  _resolveFloorAndBouncepads(bouncepads, prevCenterX, prevBottom) {
+    const groundSnap = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+
+    // Gap wall containment once already inside gap below FLOOR_Y
+    const inside = prevBottom > FLOOR_Y ? this._findFloorGap(prevCenterX) : -1;
+    if (inside >= 0) {
+      const gx = this._floorGaps[inside];
+      const cx = this.wx + PLAYER_FRAME_W * 0.5;
+      const wallLeft = gx;
+      const wallRight = gx + FLOOR_GAP_W - 1;
+      if (cx < wallLeft || cx > wallRight) {
+        const held = Math.max(wallLeft, Math.min(wallRight, cx));
+        this.wx = held - PLAYER_FRAME_W * 0.5;
+        this.vx = 0;
+      }
+    }
+
+    const physCenterX = this.wx + PLAYER_FRAME_W * 0.5;
+    const overGround = this._findFloorGap(physCenterX) < 0;
+
+    if (this.vy >= 0 && overGround && this.wy >= groundSnap) {
+      this.wy = groundSnap;
+      const pLeft = this.wx + PLAYER_PHYS_PAD_X;
+      const pRight = this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X;
+      let bounced = false;
+
+      for (let i = 0; i < bouncepads.length; i++) {
+        const bp = bouncepads[i];
+        const bpLeft = bp.x + BOUNCEPAD_ART_X;
+        const bpRight = bpLeft + BOUNCEPAD_ART_W;
+        if (pRight > bpLeft && pLeft < bpRight) {
+          // Held-Jump grants +15% bonus apex; Ground-Pound slam triggers +22% mega-bounce!
+          const boost = this.isGroundPounding ? 1.22 : this.jumpHeld ? 1.15 : 1.0;
+          this.isGroundPounding = false;
+          this._gpWindupTimer = 0;
+          this.vy = bp.launchVy * boost;
+          this.onGround = false;
+          this._cancelJumpState();
+          this.landedBouncepadIdx = i;
+          this._squashScale.set(0.76, 1.30, 0.76);
+          this._jumpTrailBoost = true;
+          this._jumpTrailColor =
+            bp.tier === 'small' ? 0x9bff88 : bp.tier === 'high' ? 0xff8a96 : 0xffe86e;
+          this._jumpTrailTimer = 0.01;
+          const feet = this.getFeet3D();
+          this.particles?.emitDust(feet.x, feet.y, feet.z, 6, 1.0);
+          this.audio?.playBounce(bp.tier, this._pan(feet.x));
+          this.callbacks.onBounce?.(i, bp.tier);
+          bounced = true;
+          break;
+        }
+      }
+
+      if (!bounced) {
+        this.vy = 0;
+        this.onGround = true;
+      }
+    }
+  }
+
+  _clampWorldX() {
+    if (this.wx + PLAYER_PHYS_PAD_X < 0) {
+      this.wx = -PLAYER_PHYS_PAD_X;
+    }
+    if (this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > this.worldW) {
+      this.wx = this.worldW - PLAYER_FRAME_W + PLAYER_PHYS_PAD_X;
+    }
+  }
+
+  _resolveWorldBounds() {
+    this._clampWorldX();
+    if (this.wy + PLAYER_PHYS_PAD_TOP < 0) {
+      this.wy = -PLAYER_PHYS_PAD_TOP;
+      this.vy = 0;
+    }
+  }
+
+  _climbGrabRect(source, entry) {
+    if (source === 0) {
+      const h = (entry.tile_count - 1) * VINE_STEP + VINE_H;
+      return {
+        x: entry.x - CLIMB_GRAB_PAD,
+        y: entry.y,
+        w: VINE_W + 2 * CLIMB_GRAB_PAD,
+        h,
+      };
+    }
+    if (source === 1) {
+      const h = (entry.tile_count - 1) * LADDER_STEP + LADDER_H;
+      return {
+        x: entry.x - CLIMB_GRAB_PAD,
+        y: entry.y,
+        w: LADDER_W + 2 * CLIMB_GRAB_PAD,
+        h,
+      };
+    }
+    const h = (entry.tile_count - 1) * ROPE_STEP + ROPE_H;
+    return {
+      x: entry.x - CLIMB_GRAB_PAD,
+      y: entry.y,
+      w: ROPE_W + 2 * CLIMB_GRAB_PAD,
+      h,
+    };
+  }
+
+  _tryGrabClimbable(descending = false) {
+    const phit = this.getHitbox();
+    const probe = descending
+      ? { x: phit.x, y: phit.y + 8, w: phit.w, h: phit.h + 14 }
+      : phit;
+    const lists = [this._vines, this._ladders, this._ropes];
+    for (let src = 0; src < lists.length; src++) {
+      const arr = lists[src];
+      for (let i = 0; i < arr.length; i++) {
+        const grab = this._climbGrabRect(src, arr[i]);
+        if (rectsIntersect(probe, grab)) {
+          this.onVine = true;
+          this.isGroundPounding = false;
+          this.vineIndex = i;
+          this.climbSource = src;
+          this.onGround = false;
+          this.vx = 0;
+          this.vy = 0;
+          if (descending) this.wy += 6;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  _updateClimbing(dt) {
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    this.wx += this.vx * dt;
+    this.wy += this.vy * dt;
+
+    const lists = [this._vines, this._ladders, this._ropes];
+    const arr = lists[this.climbSource];
+    const entry = arr?.[this.vineIndex];
+    if (!entry) {
+      this.onVine = false;
+      return;
+    }
+
+    const grab = this._climbGrabRect(this.climbSource, entry);
+    const climbTop = grab.y;
+    const climbBottom = grab.y + grab.h;
+    const phit = this.getHitbox();
+
+    const xOverlap = phit.x < grab.x + grab.w && phit.x + phit.w > grab.x;
+    if (!xOverlap) {
+      this.onVine = false;
+      this.vy = 0;
+      return;
+    }
+
+    if (this.wy + PLAYER_PHYS_PAD_TOP < climbTop) {
+      this.wy = climbTop - PLAYER_PHYS_PAD_TOP;
+      this.vy = 0;
+    }
+
+    const feetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+    if (this.vy >= 0 && feetY > climbBottom) {
+      this.onVine = false;
+      this.vy = 0;
+    }
+
+    this._clampWorldX();
+  }
+
+  dispose() {
+    this.mixer?.stopAllAction();
+    this._shadowGeo.dispose();
+    this._shadowMat.dispose();
+    this._shadowTex.dispose();
+    this.root.parent?.remove(this.root);
+    this._shadowMesh.parent?.remove(this._shadowMesh);
+  }
+}

@@ -1,0 +1,20 @@
+# Dependencies & Build Output
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Python / Blender Caches
+__pycache__/
+*.py[cod]
+*.blend1
+
+# OS & Editor Artifacts
+.DS_Store
+Thumbs.db
+*.log

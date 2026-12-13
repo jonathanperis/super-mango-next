@@ -1,0 +1,1212 @@
+/**
+ * Studio Web Audio Engine for Super Mango Next — Creator's Playground.
+ *
+ * - Auto-selects compact Opus `.ogg` (96k/64k, ~91% smaller than WAV) with
+ *   universal `.mp3` fallback (`./audio/<stem>.{ogg,mp3}`).
+ * - Strict pre-gesture AudioContext gating: NEVER instantiates or resumes
+ *   AudioContext until a real user gesture occurs -> ZERO Chrome autoplay
+ *   warnings on boot!
+ * - Automatic `visibilitychange` suspend/resume so background tabs stay silent.
+ * - Adaptive 3-stem phase-locked BGM (`bgm_rhythm_bass`, `bgm_melody_flute`,
+ *   `bgm_sparkle_perc`) modulated smoothly via `setMusicIntensity(level01)`.
+ * - Independent Master / Music / SFX / Ambience volume controls persisted to
+ *   `localStorage` + instant Web Audio synth fallback while buffers decode.
+ */
+import { loadJsonStorage, saveJsonStorage } from '../core/storage';
+
+const STORAGE_KEY = 'super_mango_audio_v1';
+
+export const SOUND_STEMS = [
+  'bgm_rhythm_bass',
+  'bgm_melody_flute',
+  'bgm_sparkle_perc',
+  'amb_meadow_breeze',
+  'mango_step_grass',
+  'mango_step_wood',
+  'mango_jump',
+  'mango_land_grass',
+  'mango_land_wood',
+  'mango_skid',
+  'mango_climb',
+  'mango_hurt',
+  'mango_voice_hop',
+  'mango_voice_yay',
+  'mango_voice_ouch',
+  'coin_pickup',
+  'star_pickup',
+  'last_star_win',
+  'extra_life',
+  'game_over',
+  'bouncepad_small',
+  'bouncepad_medium',
+  'bouncepad_high',
+  'bridge_creak',
+  'bridge_crumble',
+  'float_crumble',
+  'water_splash',
+  'fish_breach',
+  'saw_whir',
+  'axe_whoosh',
+  'flame_erupt',
+  'spider_hop',
+  'bird_chirp',
+  'stomp_bounce',
+  'checkpoint_flag',
+  'ground_pound',
+  'ui_click',
+  'pause_open',
+] as const;
+
+const BGM_STEMS = ['bgm_rhythm_bass', 'bgm_melody_flute', 'bgm_sparkle_perc'] as const;
+const LOOP_KEYS = new Set<string>([...BGM_STEMS, 'amb_meadow_breeze', 'saw_whir']);
+
+export interface AudioManagerOptions {
+  baseUrl?: string;
+  muted?: boolean;
+  volume?: number;
+  musicVolume?: number;
+  sfxVolume?: number;
+  ambienceVolume?: number;
+  onMuteChange?: (muted: boolean) => void;
+  bindMuteKey?: boolean;
+  autoMusic?: boolean;
+}
+
+export interface AudioVolumes {
+  master: number;
+  music: number;
+  sfx: number;
+  ambience: number;
+  muted: boolean;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function jitterRate(pct = 0.06): number {
+  return 1.0 + (Math.random() * 2.0 - 1.0) * pct;
+}
+
+function detectPreferredExt(): 'ogg' | 'mp3' {
+  if (typeof document === 'undefined') return 'ogg';
+  try {
+    const el = document.createElement('audio');
+    if (el && typeof el.canPlayType === 'function') {
+      const canOgg = el.canPlayType('audio/ogg; codecs=opus');
+      if (canOgg === 'probably' || canOgg === 'maybe') return 'ogg';
+    }
+  } catch {}
+  return 'mp3';
+}
+
+export class AudioManager {
+  _ctx: AudioContext | null = null;
+  private _master: GainNode | null = null;
+  private _compressor: DynamicsCompressorNode | null = null;
+  private _warmth: BiquadFilterNode | null = null;
+  private _sfxBus: GainNode | null = null;
+  private _musicBus: GainNode | null = null;
+  private _musicDuck: GainNode | null = null;
+  private _ambienceBus: GainNode | null = null;
+  private _stemGains = new Map<string, GainNode>();
+  private _noiseBuffer: AudioBuffer | null = null;
+
+  private _baseUrl: string;
+  private _preferredExt: 'ogg' | 'mp3';
+  private _fallbackExt: 'ogg' | 'mp3';
+  private _explicitMuted: boolean;
+
+  private _muted: boolean;
+  private _masterVolume: number;
+  private _musicVolume: number;
+  private _sfxVolume: number;
+  private _ambienceVolume: number;
+  private _musicIntensity = 0.5;
+
+  private _onMuteChange: ((muted: boolean) => void) | null;
+  private _bindMuteKeyFlag: boolean;
+  private _autoMusic: boolean;
+
+  private _gestureUnlocked = false;
+  private _hiddenSuspended = false;
+
+  private _rawCache = new Map<string, ArrayBuffer>();
+  private _fetchPromises = new Map<string, Promise<ArrayBuffer | null>>();
+  private _buffers = new Map<string, AudioBuffer>();
+  private _decodePromises = new Map<string, Promise<AudioBuffer | null>>();
+  private _preloadStarted = false;
+  private _disposed = false;
+
+  private _musicWanted = false;
+  private _bgmSources = new Map<string, AudioBufferSourceNode>();
+  private _ambSource: AudioBufferSourceNode | null = null;
+  private _sawSource: AudioBufferSourceNode | null = null;
+  private _sawGain: GainNode | null = null;
+  private _sawPanner: StereoPannerNode | null = null;
+  private _sawTargetIntensity = 0;
+  private _sawTargetPan = 0;
+
+  private _lastPlayedMs = new Map<string, number>();
+  private _hopVoiceCounter = 0;
+
+  constructor(options: AudioManagerOptions = {}) {
+    this._baseUrl = String(options.baseUrl ?? './audio/').replace(/\/?$/, '/');
+    this._preferredExt = detectPreferredExt();
+    this._fallbackExt = this._preferredExt === 'ogg' ? 'mp3' : 'ogg';
+    this._explicitMuted = typeof options.muted === 'boolean';
+
+    const saved =
+      this._explicitMuted && options.muted ? null : loadJsonStorage<Partial<AudioVolumes> | null>(STORAGE_KEY, null);
+
+    this._muted = this._explicitMuted ? Boolean(options.muted) : Boolean(saved?.muted ?? false);
+    this._masterVolume = clamp(Number(options.volume ?? saved?.master ?? 0.78), 0, 1);
+    this._musicVolume = clamp(Number(options.musicVolume ?? saved?.music ?? 0.36), 0, 1);
+    this._sfxVolume = clamp(Number(options.sfxVolume ?? saved?.sfx ?? 0.9), 0, 1);
+    this._ambienceVolume = clamp(Number(options.ambienceVolume ?? saved?.ambience ?? 0.24), 0, 1);
+
+    this._onMuteChange = typeof options.onMuteChange === 'function' ? options.onMuteChange : null;
+    this._bindMuteKeyFlag = Boolean(options.bindMuteKey ?? false);
+    this._autoMusic = options.autoMusic !== false;
+
+    this._handleGesture = this._handleGesture.bind(this);
+    this._handleKeyDown = this._handleKeyDown.bind(this);
+    this._handleVisibility = this._handleVisibility.bind(this);
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerdown', this._handleGesture, { passive: true });
+      window.addEventListener('touchstart', this._handleGesture, { passive: true });
+      window.addEventListener('keydown', this._handleKeyDown, { passive: true });
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', this._handleVisibility);
+      }
+      if (!this._muted) {
+        this.preload();
+      }
+    }
+  }
+
+  get muted(): boolean {
+    return this._muted;
+  }
+
+  set muted(val: boolean) {
+    this.setMuted(val);
+  }
+
+  isMuted(): boolean {
+    return this._muted;
+  }
+
+  getVolumes(): AudioVolumes {
+    return {
+      master: this._masterVolume,
+      music: this._musicVolume,
+      sfx: this._sfxVolume,
+      ambience: this._ambienceVolume,
+      muted: this._muted,
+    };
+  }
+
+  private _persist(): void {
+    if (this._explicitMuted && this._muted && !this._gestureUnlocked) return;
+    saveJsonStorage(STORAGE_KEY, this.getVolumes());
+  }
+
+  setMasterVolume(v: number): number {
+    this._masterVolume = clamp(Number(v) || 0, 0, 1);
+    if (this._master && this._ctx && !this._muted) {
+      this._master.gain.setTargetAtTime(this._masterVolume, this._ctx.currentTime, 0.02);
+    }
+    this._persist();
+    return this._masterVolume;
+  }
+
+  setMusicVolume(v: number): number {
+    this._musicVolume = clamp(Number(v) || 0, 0, 1);
+    if (this._musicBus && this._ctx) {
+      this._musicBus.gain.setTargetAtTime(this._musicVolume, this._ctx.currentTime, 0.03);
+    }
+    this._persist();
+    return this._musicVolume;
+  }
+
+  setSfxVolume(v: number): number {
+    this._sfxVolume = clamp(Number(v) || 0, 0, 1);
+    if (this._sfxBus && this._ctx) {
+      this._sfxBus.gain.setTargetAtTime(this._sfxVolume, this._ctx.currentTime, 0.02);
+    }
+    this._persist();
+    return this._sfxVolume;
+  }
+
+  setAmbienceVolume(v: number): number {
+    this._ambienceVolume = clamp(Number(v) || 0, 0, 1);
+    if (this._ambienceBus && this._ctx) {
+      this._ambienceBus.gain.setTargetAtTime(this._ambienceVolume, this._ctx.currentTime, 0.03);
+    }
+    this._persist();
+    return this._ambienceVolume;
+  }
+
+  setMusicIntensity(level01: number): void {
+    this._musicIntensity = clamp(Number(level01) || 0, 0, 1);
+    this._applyStemMix(0.28);
+  }
+
+  private _applyStemMix(tau = 0.25): void {
+    if (!this._ctx || this._stemGains.size === 0) return;
+    const now = this._ctx.currentTime;
+    const x = this._musicIntensity;
+    const targets: Record<string, number> = {
+      bgm_rhythm_bass: 0.78 + 0.16 * x,
+      bgm_melody_flute: 0.45 + 0.55 * Math.min(1, x * 1.45),
+      bgm_sparkle_perc: 0.06 + 0.92 * Math.pow(x, 1.25),
+    };
+    for (const [stem, val] of Object.entries(targets)) {
+      const node = this._stemGains.get(stem);
+      if (node) node.gain.setTargetAtTime(val, now, tau);
+    }
+  }
+
+  bindMuteKey(onToggle?: (muted: boolean) => void): void {
+    this._bindMuteKeyFlag = true;
+    if (typeof onToggle === 'function') {
+      this._onMuteChange = onToggle;
+    }
+  }
+
+  setMuted(val: boolean): boolean {
+    const next = Boolean(val);
+    if (this._muted === next) return this._muted;
+    this._muted = next;
+    if (this._master && this._ctx) {
+      const now = this._ctx.currentTime;
+      this._master.gain.cancelScheduledValues(now);
+      this._master.gain.setTargetAtTime(this._muted ? 0.0 : this._masterVolume, now, 0.02);
+    }
+    if (this._muted) {
+      this._silenceSaw(0.03);
+    } else {
+      this.preload();
+      if (this._gestureUnlocked) {
+        this.unlock();
+        if (this._musicWanted || this._autoMusic) {
+          this.startMusic();
+        }
+        if (this._sawTargetIntensity > 0.005) {
+          this.setSawProximity(this._sawTargetIntensity, this._sawTargetPan);
+        }
+      }
+    }
+    this._persist();
+    if (this._onMuteChange) {
+      this._onMuteChange(this._muted);
+    }
+    return this._muted;
+  }
+
+  toggleMute(): boolean {
+    return this.setMuted(!this._muted);
+  }
+
+  unlock(): AudioContext | null {
+    if (this._disposed || typeof window === 'undefined') return null;
+    this._gestureUnlocked = true;
+
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    if (!this._ctx) {
+      try {
+        const ctx: AudioContext = new AudioCtx();
+        this._ctx = ctx;
+
+        const master = ctx.createGain();
+        master.gain.value = this._muted ? 0.0 : this._masterVolume;
+        master.connect(ctx.destination);
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -14;
+        compressor.knee.value = 18;
+        compressor.ratio.value = 3.5;
+        compressor.attack.value = 0.005;
+        compressor.release.value = 0.18;
+        compressor.connect(master);
+
+        const warmth = ctx.createBiquadFilter();
+        warmth.type = 'lowshelf';
+        warmth.frequency.value = 175;
+        warmth.gain.value = 1.8;
+        warmth.connect(compressor);
+
+        const sfxBus = ctx.createGain();
+        sfxBus.gain.value = this._sfxVolume;
+        sfxBus.connect(warmth);
+
+        const musicDuck = ctx.createGain();
+        musicDuck.gain.value = 1.0;
+        musicDuck.connect(warmth);
+
+        const musicBus = ctx.createGain();
+        musicBus.gain.value = this._musicVolume;
+        musicBus.connect(musicDuck);
+
+        for (const stem of BGM_STEMS) {
+          const g = ctx.createGain();
+          g.gain.value = stem === 'bgm_sparkle_perc' ? 0.42 : 0.85;
+          g.connect(musicBus);
+          this._stemGains.set(stem, g);
+        }
+
+        const ambienceBus = ctx.createGain();
+        ambienceBus.gain.value = this._ambienceVolume;
+        ambienceBus.connect(warmth);
+
+        this._master = master;
+        this._compressor = compressor;
+        this._warmth = warmth;
+        this._sfxBus = sfxBus;
+        this._musicDuck = musicDuck;
+        this._musicBus = musicBus;
+        this._ambienceBus = ambienceBus;
+        this._noiseBuffer = this._createNoiseBuffer(ctx);
+        this._applyStemMix(0.02);
+      } catch {
+        return null;
+      }
+    }
+
+    if (this._ctx.state === 'suspended' && !this._hiddenSuspended) {
+      this._ctx.resume().catch(() => {});
+    }
+
+    if (!this._muted) {
+      this.preload();
+      this._decodeAllAvailable();
+    }
+    return this._ctx;
+  }
+
+  preload(): void {
+    if (this._disposed || this._preloadStarted) return;
+    if (typeof fetch !== 'function') return;
+    this._preloadStarted = true;
+    for (const stem of SOUND_STEMS) {
+      this._fetchKey(stem);
+    }
+  }
+
+  private _fetchKey(key: string): Promise<ArrayBuffer | null> {
+    if (this._rawCache.has(key) || this._fetchPromises.has(key)) {
+      return this._fetchPromises.get(key) ?? Promise.resolve(this._rawCache.get(key) ?? null);
+    }
+    if (typeof fetch !== 'function') return Promise.resolve(null);
+    if (!(SOUND_STEMS as readonly string[]).includes(key)) return Promise.resolve(null);
+
+    const primaryUrl = `${this._baseUrl}${key}.${this._preferredExt}`;
+    const fallbackUrl = `${this._baseUrl}${key}.${this._fallbackExt}`;
+
+    const p = fetch(primaryUrl)
+      .then((res) => (res.ok ? res.arrayBuffer() : fetch(fallbackUrl).then((r2) => (r2.ok ? r2.arrayBuffer() : null))))
+      .then((ab) => {
+        if (ab && !this._disposed) {
+          this._rawCache.set(key, ab);
+          if (this._gestureUnlocked && this._ctx && this._ctx.state !== 'closed') {
+            this._decodeKey(key);
+          }
+        }
+        return ab;
+      })
+      .catch(() => null);
+
+    this._fetchPromises.set(key, p);
+    return p;
+  }
+
+  private _decodeAllAvailable(): void {
+    if (!this._gestureUnlocked || !this._ctx || this._ctx.state === 'closed') return;
+    for (const key of this._rawCache.keys()) {
+      this._decodeKey(key);
+    }
+  }
+
+  private _decodeKey(key: string): void {
+    if (this._buffers.has(key) || this._decodePromises.has(key)) return;
+    if (!this._gestureUnlocked || !this._ctx || this._ctx.state === 'closed') return;
+    const raw = this._rawCache.get(key);
+    if (!raw) return;
+
+    const copy = raw.slice(0);
+    const p = this._ctx
+      .decodeAudioData(copy)
+      .then((audioBuf) => {
+        if (this._disposed) return null;
+        this._buffers.set(key, audioBuf);
+        if (LOOP_KEYS.has(key)) {
+          this._onLoopBufferReady(key);
+        }
+        return audioBuf;
+      })
+      .catch(() => {
+        const altUrl = `${this._baseUrl}${key}.${this._fallbackExt}`;
+        if (typeof fetch !== 'function' || this._disposed) return null;
+        return fetch(altUrl)
+          .then((r) => (r.ok ? r.arrayBuffer() : null))
+          .then((ab) => (ab && this._ctx && this._ctx.state !== 'closed' ? this._ctx.decodeAudioData(ab) : null))
+          .then((audioBuf) => {
+            if (audioBuf && !this._disposed) {
+              this._buffers.set(key, audioBuf);
+              if (LOOP_KEYS.has(key)) this._onLoopBufferReady(key);
+            }
+            return audioBuf;
+          })
+          .catch(() => null);
+      });
+    this._decodePromises.set(key, p);
+  }
+
+  private _onLoopBufferReady(key: string): void {
+    if (!this._gestureUnlocked || this._muted || this._disposed || !this._ctx) return;
+    if (((BGM_STEMS as readonly string[]).includes(key) || key === 'amb_meadow_breeze') && this._musicWanted) {
+      this._ensureMusicLoopsPlaying();
+    } else if (key === 'saw_whir' && this._sawTargetIntensity > 0.005) {
+      this.setSawProximity(this._sawTargetIntensity, this._sawTargetPan);
+    }
+  }
+
+  private _handleGesture(): void {
+    if (this._disposed) return;
+    const ctx = this.unlock();
+    if (ctx && !this._muted && this._autoMusic && !this._musicWanted) {
+      this.startMusic();
+    }
+  }
+
+  private _handleKeyDown(ev: KeyboardEvent): void {
+    if (this._disposed) return;
+    if (this._bindMuteKeyFlag && !ev.repeat && (ev.key === 'm' || ev.key === 'M')) {
+      this._gestureUnlocked = true;
+      this.toggleMute();
+      return;
+    }
+    const ctx = this.unlock();
+    if (ctx && !this._muted && this._autoMusic && !this._musicWanted) {
+      this.startMusic();
+    }
+  }
+
+  private _handleVisibility(): void {
+    if (this._disposed || !this._ctx || this._ctx.state === 'closed') return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      this._hiddenSuspended = true;
+      this._ctx.suspend().catch(() => {});
+    } else {
+      this._hiddenSuspended = false;
+      if (this._gestureUnlocked && !this._muted && this._ctx.state === 'suspended') {
+        this._ctx.resume().catch(() => {});
+      }
+    }
+  }
+
+  private _ready(): AudioContext | null {
+    if (!this._gestureUnlocked || this._muted || this._disposed || this._hiddenSuspended) return null;
+    if (!this._ctx || !this._sfxBus || this._ctx.state === 'closed') return null;
+    if (this._ctx.state === 'suspended') {
+      this._ctx.resume().catch(() => {});
+    }
+    return this._ctx;
+  }
+
+  private _allowTrigger(cueKey: string, minIntervalMs: number): boolean {
+    if (minIntervalMs <= 0) return true;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const prev = this._lastPlayedMs.get(cueKey) ?? -Infinity;
+    if (now - prev < minIntervalMs) return false;
+    this._lastPlayedMs.set(cueKey, now);
+    return true;
+  }
+
+  private _createPanner(ctx: AudioContext, pan: number): StereoPannerNode | null {
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = clamp(Number(pan) || 0, -1, 1);
+      return p;
+    }
+    return null;
+  }
+
+  private _playBuffer(
+    key: string,
+    {
+      gain = 1.0,
+      rate = 1.0,
+      pan = 0.0,
+      delay = 0.0,
+      bus = null,
+    }: { gain?: number; rate?: number; pan?: number; delay?: number; bus?: AudioNode | null } = {},
+  ): boolean {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return false;
+    const buf = this._buffers.get(key);
+    if (!buf) {
+      this._fetchKey(key);
+      return false;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = clamp(rate, 0.4, 2.5);
+
+    const g = ctx.createGain();
+    g.gain.value = clamp(gain, 0.0, 2.0);
+
+    const targetBus = bus || this._sfxBus;
+    const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;
+
+    src.connect(g);
+    if (panner) {
+      g.connect(panner);
+      panner.connect(targetBus);
+    } else {
+      g.connect(targetBus);
+    }
+
+    const when = ctx.currentTime + Math.max(0, delay);
+    src.start(when);
+    return true;
+  }
+
+  private _duckMusic(duckLevel = 0.22, holdSec = 1.4, recoverSec = 0.7): void {
+    if (!this._ctx || !this._musicDuck) return;
+    const now = this._ctx.currentTime;
+    const g = this._musicDuck.gain;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(duckLevel, now, 0.06);
+    g.setTargetAtTime(1.0, now + holdSec, recoverSec * 0.4);
+  }
+
+  startMusic(): void {
+    if (this._disposed) return;
+    this._musicWanted = true;
+    if (this._muted || !this._gestureUnlocked) return;
+    const ctx = this.unlock();
+    if (!ctx) return;
+
+    if (this._musicDuck) {
+      const now = ctx.currentTime;
+      this._musicDuck.gain.cancelScheduledValues(now);
+      this._musicDuck.gain.setTargetAtTime(1.0, now, 0.18);
+    }
+    this._ensureMusicLoopsPlaying();
+  }
+
+  stopMusic(): void {
+    this._musicWanted = false;
+    const ctx = this._ctx;
+    const stopNode = (node: AudioBufferSourceNode | null) => {
+      if (!node) return;
+      try {
+        node.stop();
+        node.disconnect();
+      } catch {}
+    };
+    if (ctx && this._musicBus && this._ambienceBus) {
+      const now = ctx.currentTime;
+      this._musicBus.gain.cancelScheduledValues(now);
+      this._musicBus.gain.setTargetAtTime(0.0, now, 0.08);
+      this._ambienceBus.gain.cancelScheduledValues(now);
+      this._ambienceBus.gain.setTargetAtTime(0.0, now, 0.08);
+    }
+    const bgms = [...this._bgmSources.values()];
+    const amb = this._ambSource;
+    this._bgmSources.clear();
+    this._ambSource = null;
+    if (bgms.length > 0 || amb) {
+      setTimeout(() => {
+        for (const s of bgms) stopNode(s);
+        stopNode(amb);
+      }, 260);
+    }
+  }
+
+  private _ensureMusicLoopsPlaying(): void {
+    if (
+      !this._gestureUnlocked ||
+      this._muted ||
+      this._disposed ||
+      !this._ctx ||
+      !this._musicBus ||
+      !this._ambienceBus ||
+      this._ctx.state === 'closed'
+    ) {
+      return;
+    }
+    const ctx = this._ctx;
+    const now = ctx.currentTime;
+
+    if (this._bgmSources.size === 0) {
+      const allReady = BGM_STEMS.every((k) => this._buffers.has(k));
+      if (allReady) {
+        const startAt = now + 0.02;
+        this._musicBus.gain.cancelScheduledValues(now);
+        this._musicBus.gain.setValueAtTime(0.0001, now);
+        this._musicBus.gain.linearRampToValueAtTime(this._musicVolume, startAt + 0.65);
+
+        for (const stem of BGM_STEMS) {
+          const src = ctx.createBufferSource();
+          src.buffer = this._buffers.get(stem)!;
+          src.loop = true;
+          const gainNode = this._stemGains.get(stem);
+          if (gainNode) src.connect(gainNode);
+          src.start(startAt);
+          this._bgmSources.set(stem, src);
+        }
+        this._applyStemMix(0.05);
+      } else {
+        for (const stem of BGM_STEMS) this._fetchKey(stem);
+      }
+    }
+
+    if (!this._ambSource) {
+      const ambBuf = this._buffers.get('amb_meadow_breeze');
+      if (ambBuf) {
+        const src = ctx.createBufferSource();
+        src.buffer = ambBuf;
+        src.loop = true;
+        src.connect(this._ambienceBus);
+        this._ambienceBus.gain.cancelScheduledValues(now);
+        this._ambienceBus.gain.setValueAtTime(0.0001, now);
+        this._ambienceBus.gain.linearRampToValueAtTime(this._ambienceVolume, now + 0.85);
+        src.start(now);
+        this._ambSource = src;
+      } else {
+        this._fetchKey('amb_meadow_breeze');
+      }
+    }
+  }
+
+  setSawProximity(intensity = 0, pan = 0): void {
+    const level = clamp(Number(intensity) || 0, 0, 1);
+    const p = clamp(Number(pan) || 0, -1, 1);
+    this._sawTargetIntensity = level;
+    this._sawTargetPan = p;
+
+    if (!this._gestureUnlocked || this._muted || this._disposed || this._hiddenSuspended) {
+      this._silenceSaw(0.04);
+      return;
+    }
+
+    if (level <= 0.005) {
+      this._silenceSaw(0.06);
+      return;
+    }
+
+    if (!this._ctx || !this._sfxBus || this._ctx.state !== 'running') return;
+    const ctx = this._ctx;
+    const now = ctx.currentTime;
+
+    if (!this._sawSource) {
+      const buf = this._buffers.get('saw_whir');
+      if (!buf) {
+        this._fetchKey('saw_whir');
+        return;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+
+      const panner = this._createPanner(ctx, p);
+      src.connect(gain);
+      if (panner) {
+        gain.connect(panner);
+        panner.connect(this._sfxBus);
+      } else {
+        gain.connect(this._sfxBus);
+      }
+      src.start(now);
+      this._sawSource = src;
+      this._sawGain = gain;
+      this._sawPanner = panner;
+    }
+
+    if (this._sawGain) {
+      this._sawGain.gain.setTargetAtTime(level * level * 0.34, now, 0.05);
+    }
+    if (this._sawPanner) {
+      this._sawPanner.pan.setTargetAtTime(p, now, 0.05);
+    }
+  }
+
+  private _silenceSaw(tau = 0.05): void {
+    if (this._sawGain && this._ctx && this._ctx.state !== 'closed') {
+      this._sawGain.gain.setTargetAtTime(0.0, this._ctx.currentTime, tau);
+    }
+  }
+
+  playStep(surface = 'grass', pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('step', 55)) return;
+    const isWood = surface === 'wood' || surface === 'bridge';
+    const key = isWood ? 'mango_step_wood' : 'mango_step_grass';
+    if (!this._playBuffer(key, { gain: isWood ? 0.42 : 0.36, rate: jitterRate(0.07), pan })) {
+      this._synthStep(isWood);
+    }
+  }
+
+  playJump(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('jump', 45)) return;
+    if (!this._playBuffer('mango_jump', { gain: 0.68, rate: jitterRate(0.05), pan })) {
+      this._synthJump();
+    }
+    this._hopVoiceCounter++;
+    if (this._hopVoiceCounter % 2 === 1) {
+      this._playBuffer('mango_voice_hop', { gain: 0.42, rate: jitterRate(0.06), pan, delay: 0.015 });
+    }
+  }
+
+  playLand(surface = 'grass', pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('land', 55)) return;
+    const isWood = surface === 'wood' || surface === 'bridge';
+    const key = isWood ? 'mango_land_wood' : 'mango_land_grass';
+    if (!this._playBuffer(key, { gain: isWood ? 0.62 : 0.56, rate: jitterRate(0.06), pan })) {
+      this._synthLand();
+    }
+  }
+
+  playSkid(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('skid', 110)) return;
+    if (!this._playBuffer('mango_skid', { gain: 0.48, rate: jitterRate(0.06), pan })) {
+      this._synthStep(false);
+    }
+  }
+
+  playClimb(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('climb', 95)) return;
+    if (!this._playBuffer('mango_climb', { gain: 0.46, rate: jitterRate(0.06), pan })) {
+      this._synthStep(true);
+    }
+  }
+
+  playHurt(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('hurt', 120)) return;
+    if (!this._playBuffer('mango_hurt', { gain: 0.78, rate: jitterRate(0.04), pan })) {
+      this._synthHurt();
+    }
+    this._playBuffer('mango_voice_ouch', { gain: 0.58, rate: jitterRate(0.05), pan, delay: 0.025 });
+  }
+
+  playStomp(combo = 1, pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('stomp', 45)) return;
+    const step = clamp((Number(combo) || 1) - 1, 0, 7);
+    const rate = Math.pow(2, step / 12) * jitterRate(0.02);
+    if (!this._playBuffer('stomp_bounce', { gain: 0.76, rate, pan })) {
+      this._synthBounce(Math.min(2, step));
+    }
+    if (step >= 1) {
+      this._playBuffer('mango_voice_hop', { gain: 0.46, rate: 1.02 + step * 0.05, pan, delay: 0.02 });
+    }
+  }
+
+  playCheckpoint(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('checkpoint', 250)) return;
+    if (!this._playBuffer('checkpoint_flag', { gain: 0.78, rate: 1.0, pan })) {
+      this._synthStar();
+    }
+    this._playBuffer('mango_voice_yay', { gain: 0.48, rate: 1.03, pan, delay: 0.08 });
+  }
+
+  playGroundPound(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('ground_pound', 90)) return;
+    if (!this._playBuffer('ground_pound', { gain: 0.82, rate: jitterRate(0.04), pan })) {
+      this._synthLand();
+    }
+  }
+
+  playUiClick(): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('ui_click', 35)) return;
+    if (!this._playBuffer('ui_click', { gain: 0.5, rate: jitterRate(0.03) })) {
+      this._synthStep(true);
+    }
+  }
+
+  playPauseOpen(): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('pause_open', 100)) return;
+    if (!this._playBuffer('pause_open', { gain: 0.56, rate: 1.0 })) {
+      this._synthCoin(0);
+    }
+  }
+
+  playVoiceHop(pan = 0): void {
+    if (!this._gestureUnlocked) return;
+    this._playBuffer('mango_voice_hop', { gain: 0.52, rate: jitterRate(0.06), pan });
+  }
+
+  playVoiceYay(pan = 0): void {
+    if (!this._gestureUnlocked) return;
+    this._playBuffer('mango_voice_yay', { gain: 0.58, rate: jitterRate(0.04), pan });
+  }
+
+  playVoiceOuch(pan = 0): void {
+    if (!this._gestureUnlocked) return;
+    this._playBuffer('mango_voice_ouch', { gain: 0.58, rate: jitterRate(0.05), pan });
+  }
+
+  playCoin(streak = 0, pan = 0): void {
+    if (!this._gestureUnlocked) return;
+    const clampedStreak = clamp(Number(streak) || 0, 0, 8);
+    const semiScale = Math.pow(2, clampedStreak / 12);
+    const rate = semiScale * jitterRate(0.015);
+    if (!this._playBuffer('coin_pickup', { gain: 0.64, rate, pan })) {
+      this._synthCoin(clampedStreak);
+    }
+  }
+
+  playStar(pan = 0): void {
+    if (!this._gestureUnlocked) return;
+    if (!this._playBuffer('star_pickup', { gain: 0.76, rate: jitterRate(0.02), pan })) {
+      this._synthStar();
+    }
+    this._playBuffer('mango_voice_yay', { gain: 0.44, rate: jitterRate(0.04), pan, delay: 0.06 });
+  }
+
+  playWin(): void {
+    if (!this._gestureUnlocked) return;
+    this._duckMusic(0.14, 2.5, 0.8);
+    if (!this._playBuffer('last_star_win', { gain: 0.82, rate: 1.0 })) {
+      this._synthWin();
+    }
+    this._playBuffer('mango_voice_yay', { gain: 0.56, rate: 1.04, delay: 0.36 });
+  }
+
+  playExtraLife(): void {
+    if (!this._gestureUnlocked) return;
+    this._duckMusic(0.32, 1.05, 0.5);
+    if (!this._playBuffer('extra_life', { gain: 0.78, rate: 1.0 })) {
+      this._synthStar();
+    }
+    this._playBuffer('mango_voice_yay', { gain: 0.46, rate: 1.06, delay: 0.14 });
+  }
+
+  playGameOver(): void {
+    if (!this._gestureUnlocked) return;
+    this._duckMusic(0.08, 2.2, 0.9);
+    if (!this._playBuffer('game_over', { gain: 0.78, rate: 1.0 })) {
+      this._synthHurt();
+    }
+  }
+
+  playBounce(tier: number | string = 1, pan = 0): void {
+    if (!this._gestureUnlocked) return;
+    let level = 1;
+    if (typeof tier === 'string') {
+      const upper = tier.toUpperCase();
+      if (upper === 'SMALL' || upper === 'GREEN') level = 0;
+      else if (upper === 'HIGH' || upper === 'RED') level = 2;
+      else level = 1;
+    } else if (typeof tier === 'number') {
+      level = clamp(Math.round(tier), 0, 2);
+    }
+
+    const keys = ['bouncepad_small', 'bouncepad_medium', 'bouncepad_high'];
+    const gains = [0.68, 0.74, 0.82];
+    if (!this._playBuffer(keys[level], { gain: gains[level], rate: jitterRate(0.04), pan })) {
+      this._synthBounce(level);
+    }
+    if (level >= 1) {
+      this._playBuffer('mango_voice_hop', { gain: 0.44, rate: 1.04 + level * 0.06, pan, delay: 0.04 });
+    }
+  }
+
+  playBridgeCreak(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('bridge_creak', 75)) return;
+    if (!this._playBuffer('bridge_creak', { gain: 0.58, rate: jitterRate(0.06), pan })) {
+      this._synthBridgeCreak();
+    }
+  }
+
+  playBridgeCrumble(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('bridge_crumble', 80)) return;
+    if (!this._playBuffer('bridge_crumble', { gain: 0.66, rate: jitterRate(0.06), pan })) {
+      this._synthBridgeCreak();
+    }
+  }
+
+  playFloatCrumble(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('float_crumble', 90)) return;
+    if (!this._playBuffer('float_crumble', { gain: 0.66, rate: jitterRate(0.06), pan })) {
+      this._synthBridgeCreak();
+    }
+  }
+
+  playSplash(intensity = 1, pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('splash', 90)) return;
+    const scale = clamp(Number(intensity) || 1, 0.25, 1.4);
+    const gain = clamp(0.62 * scale, 0.18, 0.92);
+    const rate = clamp(1.12 - 0.14 * scale, 0.82, 1.2) * jitterRate(0.05);
+    this._playBuffer('water_splash', { gain, rate, pan });
+  }
+
+  playFishBreach(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('fish_breach', 150)) return;
+    this._playBuffer('fish_breach', { gain: 0.54, rate: jitterRate(0.06), pan });
+  }
+
+  playFlameErupt(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('flame_erupt', 180)) return;
+    this._playBuffer('flame_erupt', { gain: 0.58, rate: jitterRate(0.06), pan });
+  }
+
+  playAxeWhoosh(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('axe_whoosh', 190)) return;
+    this._playBuffer('axe_whoosh', { gain: 0.5, rate: jitterRate(0.06), pan });
+  }
+
+  playSpiderHop(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('spider_hop', 120)) return;
+    this._playBuffer('spider_hop', { gain: 0.5, rate: jitterRate(0.07), pan });
+  }
+
+  playBirdChirp(pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger('bird_chirp', 220)) return;
+    this._playBuffer('bird_chirp', { gain: 0.44, rate: jitterRate(0.08), pan });
+  }
+
+  private _createNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * 0.25);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+    return buffer;
+  }
+
+  private _synthStep(isWood: boolean): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = isWood ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(isWood ? 310 : 155, now);
+    osc.frequency.exponentialRampToValueAtTime(isWood ? 160 : 68, now + 0.055);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.065);
+    osc.connect(gain);
+    gain.connect(this._sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.075);
+  }
+
+  private _synthJump(): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const harm = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const harmGain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(250, now);
+    osc.frequency.exponentialRampToValueAtTime(590, now + 0.13);
+    harm.type = 'triangle';
+    harm.frequency.setValueAtTime(500, now);
+    harm.frequency.exponentialRampToValueAtTime(1040, now + 0.11);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.32, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.155);
+    harmGain.gain.setValueAtTime(0.0001, now);
+    harmGain.gain.linearRampToValueAtTime(0.11, now + 0.01);
+    harmGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.12);
+    osc.connect(gain);
+    harm.connect(harmGain);
+    gain.connect(this._sfxBus);
+    harmGain.connect(this._sfxBus);
+    osc.start(now);
+    harm.start(now);
+    osc.stop(now + 0.17);
+    harm.stop(now + 0.14);
+  }
+
+  private _synthLand(): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(54, now + 0.075);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
+    osc.connect(gain);
+    gain.connect(this._sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  private _synthCoin(clampedStreak: number): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const semiScale = Math.pow(2, clampedStreak / 12);
+    for (const n of [
+      { freq: 987.77 * semiScale, start: 0.0, dur: 0.09, peak: 0.24 },
+      { freq: 1318.51 * semiScale, start: 0.062, dur: 0.24, peak: 0.26 },
+    ]) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+      gain.gain.setValueAtTime(0.0001, now + n.start);
+      gain.gain.linearRampToValueAtTime(n.peak, now + n.start + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(this._sfxBus);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+  }
+
+  private _synthStar(): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const freqs = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98];
+    freqs.forEach((freq, idx) => {
+      const t = now + idx * 0.048;
+      const dur = idx === freqs.length - 1 ? 0.34 : 0.16;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.22, t + 0.009);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+      osc.connect(gain);
+      gain.connect(this._sfxBus!);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    });
+  }
+
+  private _synthBounce(level: number): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const baseStart = 175 + level * 42;
+    const peakFreq = 520 + level * 155;
+    const dur = 0.28 + level * 0.04;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(baseStart, now);
+    osc.frequency.exponentialRampToValueAtTime(peakFreq, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(peakFreq * 0.72, now + dur);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.34, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    osc.connect(gain);
+    gain.connect(this._sfxBus);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  private _synthHurt(): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(320, now);
+    osc.frequency.exponentialRampToValueAtTime(98, now + 0.25);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.27);
+    osc.connect(gain);
+    gain.connect(this._sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.28);
+  }
+
+  private _synthBridgeCreak(): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.exponentialRampToValueAtTime(125, now + 0.08);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.2, now + 0.007);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.09);
+    osc.connect(gain);
+    gain.connect(this._sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  private _synthWin(): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    for (const note of [
+      { f: 523.25, t: 0.0, d: 0.12 },
+      { f: 659.25, t: 0.11, d: 0.12 },
+      { f: 783.99, t: 0.22, d: 0.12 },
+      { f: 1046.5, t: 0.34, d: 0.42 },
+    ]) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(note.f, now + note.t);
+      gain.gain.setValueAtTime(0.0001, now + note.t);
+      gain.gain.linearRampToValueAtTime(0.22, now + note.t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + note.t + note.d);
+      osc.connect(gain);
+      gain.connect(this._sfxBus);
+      osc.start(now + note.t);
+      osc.stop(now + note.t + note.d + 0.03);
+    }
+  }
+
+  dispose(): void {
+    this._disposed = true;
+    this.stopMusic();
+    if (this._sawSource) {
+      try {
+        this._sawSource.stop();
+        this._sawSource.disconnect();
+      } catch {}
+      this._sawSource = null;
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerdown', this._handleGesture);
+      window.removeEventListener('touchstart', this._handleGesture);
+      window.removeEventListener('keydown', this._handleKeyDown);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', this._handleVisibility);
+      }
+    }
+    if (this._ctx) {
+      this._ctx.close().catch(() => {});
+      this._ctx = null;
+      this._master = null;
+      this._sfxBus = null;
+      this._musicBus = null;
+      this._ambienceBus = null;
+      this._stemGains.clear();
+    }
+    this._rawCache.clear();
+    this._buffers.clear();
+    this._fetchPromises.clear();
+    this._decodePromises.clear();
+  }
+}
+
+export default AudioManager;

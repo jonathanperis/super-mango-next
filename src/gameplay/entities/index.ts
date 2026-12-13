@@ -1,0 +1,565 @@
+import * as THREE from 'three';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { FLOOR_GAP_W, worldWidthPx } from '../../level/coordinates';
+import { createContactShadowTexture } from '../player';
+import { createStarGlintTexture } from '../particles';
+
+import {
+  createBraidedRopeTexture,
+  enableShadowsAndSkinSafety,
+  bindMixer,
+  buildRailsData,
+  spawnBridges,
+  impulseBridge,
+  shatterBridgeAt,
+  resetBridgesInPlace,
+  updateBridges,
+  spawnFloatPlatforms,
+  resetFloatPlatformsInPlace,
+  updateFloatPlatforms,
+  spawnBouncepads,
+  triggerBouncepad,
+  updateBouncepads,
+  spawnCheckpoints,
+  checkCheckpoints,
+} from './platforms';
+import {
+  collectStarRects,
+  spawnCoins,
+  spawnHealthStars,
+  spawnLastStar,
+  updateCollectiblesVisuals,
+  checkCollectibleCollisions,
+} from './collectibles';
+import {
+  spawnSpiders,
+  updateSpiders,
+  spawnJumpingSpiders,
+  updateJumpingSpiders,
+  spawnBirds,
+  updateBirds,
+  spawnFish,
+  updateFish,
+  resetEnemiesInPlace,
+  testEnemyCollisions,
+  interpolateEnemies,
+} from './enemies';
+import {
+  spawnSpikeRows,
+  spawnSpikePlatforms,
+  spawnSpikeBlocks,
+  updateSpikeBlocks,
+  spawnAxeTraps,
+  updateAxeTraps,
+  spawnCircularSaws,
+  updateCircularSaws,
+  spawnFlames,
+  updateFlames,
+  resetHazardsInPlace,
+  testHazardDamage,
+  interpolateHazards,
+} from './hazards';
+import {
+  stageConceptShowcase,
+  stageStartShot,
+  stageScreen2Shot,
+  setupAnimStripActors,
+  stageBridgeActionShot,
+} from './staging';
+
+/**
+ * Modular dynamic 3D entity runtime for Super Mango Next campaigns & sandbox stages:
+ * bridges, float platforms, bouncepads, interactive checkpoints, coins, stars,
+ * stompable enemies with telegraphs, hazards, and deterministic QA staging.
+ */
+export class SandboxEntities {
+  scene: THREE.Scene;
+  particles: any;
+  audio: any;
+  callbacks: Record<string, any>;
+  group: THREE.Group;
+  _assets: Record<string, any>;
+  _loadedClips: Record<string, string[]>;
+  _ropeTex: THREE.CanvasTexture;
+  _glintTex: THREE.CanvasTexture;
+  _floatTopMaps: Record<string, THREE.Texture>;
+  _shadowTex: THREE.CanvasTexture;
+  _shadowGeo: THREE.CircleGeometry;
+  _shadowMat: THREE.MeshBasicMaterial;
+  _levelCache: any;
+  _worldW: number;
+  _coinScore: number;
+  _floorGaps: number[];
+  _rails: any[];
+  _bridges: any[];
+  _floatPlatforms: any[];
+  _bouncepads: any[];
+  _checkpoints: any[];
+  _activeCheckpoint: any;
+  _coins: any[];
+  _healthStars: any[];
+  _lastStar: any;
+  _spiders: any[];
+  _jumpingSpiders: any[];
+  _birds: any[];
+  _fasterBirds: any[];
+  _fish: any[];
+  _fasterFish: any[];
+  _spikeRows: any[];
+  _spikePlatforms: any[];
+  _spikeBlocks: any[];
+  _axeTraps: any[];
+  _circularSaws: any[];
+  _flames: any[];
+  _mixers: THREE.AnimationMixer[];
+  _time: number;
+  _rngState: number;
+  _coinStreak: number;
+  _coinStreakTimer: number;
+  _stompCombo: number;
+  _camFocusX: number;
+
+  constructor(scene: THREE.Scene, { particles = null, audio = null, callbacks = {} }: any = {}) {
+    this.scene = scene;
+    this.particles = particles;
+    this.audio = audio;
+    this.callbacks = callbacks;
+
+    this.group = new THREE.Group();
+    this.group.name = 'SandboxEntitiesGroup';
+    scene.add(this.group);
+
+    this._assets = {};
+    this._loadedClips = {};
+    this._ropeTex = createBraidedRopeTexture();
+    this._glintTex = createStarGlintTexture();
+    this._floatTopMaps = {};
+
+    this._shadowTex = createContactShadowTexture();
+    this._shadowGeo = new THREE.CircleGeometry(0.36, 24);
+    this._shadowGeo.rotateX(-Math.PI / 2);
+    this._shadowMat = new THREE.MeshBasicMaterial({
+      map: this._shadowTex,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+
+    this._levelCache = null;
+    this._worldW = 1600;
+    this._coinScore = 100;
+    this._floorGaps = [];
+    this._rails = [];
+
+    this._bridges = [];
+    this._floatPlatforms = [];
+    this._bouncepads = [];
+    this._checkpoints = [];
+    this._activeCheckpoint = null;
+    this._coins = [];
+    this._healthStars = [];
+    this._lastStar = null;
+
+    this._spiders = [];
+    this._jumpingSpiders = [];
+    this._birds = [];
+    this._fasterBirds = [];
+    this._fish = [];
+    this._fasterFish = [];
+
+    this._spikeRows = [];
+    this._spikePlatforms = [];
+    this._spikeBlocks = [];
+    this._axeTraps = [];
+    this._circularSaws = [];
+    this._flames = [];
+
+    this._mixers = [];
+    this._time = 0;
+    this._rngState = 9001337;
+    this._coinStreak = 0;
+    this._coinStreakTimer = 0;
+    this._stompCombo = 0;
+    this._camFocusX = 4.35;
+  }
+
+  _audioPan(x3) {
+    return Math.max(-0.88, Math.min(0.88, (x3 - this._camFocusX) / 5.2));
+  }
+
+  _isNearCamera(x3, maxDist = 6.8) {
+    return Math.abs(x3 - this._camFocusX) <= maxDist;
+  }
+
+  _rand() {
+    this._rngState = (this._rngState * 1664525 + 1013904223) >>> 0;
+    return this._rngState / 4294967296;
+  }
+
+  _randRange(min, max) {
+    return min + (max - min) * this._rand();
+  }
+
+  _findGap(cx) {
+    for (let i = 0; i < this._floorGaps.length; i++) {
+      const gx = this._floorGaps[i];
+      if (cx >= gx && cx < gx + FLOOR_GAP_W) return i;
+    }
+    return -1;
+  }
+
+  getFloatPlatforms() {
+    return this._floatPlatforms;
+  }
+
+  getBridges() {
+    return this._bridges;
+  }
+
+  getBouncepads() {
+    return this._bouncepads;
+  }
+
+  getSpikePlatforms() {
+    return this._spikePlatforms;
+  }
+
+  getCheckpoints() {
+    return this._checkpoints;
+  }
+
+  getActiveCheckpointSpawn() {
+    return this._activeCheckpoint;
+  }
+
+  resetStompCombo() {
+    this._stompCombo = 0;
+  }
+
+  getTotalCoins() {
+    return this._coins.length;
+  }
+
+  getCollectedCoinsCount() {
+    let n = 0;
+    for (let i = 0; i < this._coins.length; i++) {
+      if (!this._coins[i].active) n++;
+    }
+    return n;
+  }
+
+  getSummary() {
+    return {
+      bridges: this._bridges.length,
+      floatPlatforms: this._floatPlatforms.length,
+      bouncepads: this._bouncepads.length,
+      checkpoints: this._checkpoints.length,
+      coins: this._coins.length,
+      healthStars: this._healthStars.length,
+      hasLastStar: Boolean(this._lastStar),
+      spiders: this._spiders.length,
+      jumpingSpiders: this._jumpingSpiders.length,
+      birds: this._birds.length + this._fasterBirds.length,
+      fish: this._fish.length + this._fasterFish.length,
+      axeTraps: this._axeTraps.length,
+      circularSaws: this._circularSaws.length,
+      spikeBlocks: this._spikeBlocks.length,
+      flames: this._flames.length,
+      mixers: this._mixers.length,
+      clips: { ...this._loadedClips },
+    };
+  }
+
+  async loadAssets(gltfLoader, texLoader) {
+    const manifest = {
+      spider: './models/characters/spider.glb',
+      jumping_spider: './models/characters/jumping_spider.glb',
+      bird: './models/characters/bird.glb',
+      faster_bird: './models/characters/faster_bird.glb',
+      fish: './models/characters/fish.glb',
+      faster_fish: './models/characters/faster_fish.glb',
+      coin: './models/characters/coin.glb',
+      star: './models/characters/star.glb',
+      last_star: './models/characters/last_star.glb',
+      bridge_plank: './models/world/bridge_plank.glb',
+      bridge_post: './models/world/bridge_post.glb',
+      float_platform: './models/world/float_platform.glb',
+      bouncepad: './models/world/bouncepad.glb',
+      checkpoint_flag: './models/world/checkpoint_flag.glb',
+      spike: './models/world/spike.glb',
+      spike_block: './models/world/spike_block.glb',
+      circular_saw: './models/world/circular_saw.glb',
+      axe_trap: './models/world/axe_trap.glb',
+      flame: './models/world/flame.glb',
+    };
+
+    const entries = Object.entries(manifest);
+    const results = await Promise.allSettled(
+      entries.map(([key, url]) => gltfLoader.loadAsync(url).then((gltf) => [key, gltf]))
+    );
+
+    for (let i = 0; i < results.length; i++) {
+      const res = results[i];
+      const [key] = entries[i];
+      if (res.status === 'fulfilled') {
+        const [, gltf] = res.value;
+        this._assets[key] = gltf;
+        this._loadedClips[key] = (gltf.animations || []).map((c) => c.name);
+      } else {
+        this._assets[key] = null;
+      }
+    }
+
+    if (texLoader) {
+      const texSpecs: Array<[string, string, boolean]> = [
+        ['map', './textures/float_stone_top.webp', true],
+        ['normalMap', './textures/float_stone_top_normal.webp', false],
+        ['roughnessMap', './textures/float_stone_top_rough.webp', false],
+        ['aoMap', './textures/float_stone_top_ao.webp', false],
+      ];
+      await Promise.allSettled(
+        texSpecs.map(([prop, url, isSrgb]) =>
+          texLoader.loadAsync(url).then((tex) => {
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(1.5, 1.5);
+            if (isSrgb) tex.colorSpace = THREE.SRGBColorSpace;
+            this._floatTopMaps[prop] = tex;
+          })
+        )
+      );
+    }
+  }
+
+  _instantiateAsset(key, fallbackFactory) {
+    const gltf = this._assets[key];
+    if (gltf && gltf.scene) {
+      let hasSkinned = false;
+      gltf.scene.traverse((o) => {
+        if (o.isSkinnedMesh) hasSkinned = true;
+      });
+      const cloned = hasSkinned ? SkeletonUtils.clone(gltf.scene) : gltf.scene.clone(true);
+      enableShadowsAndSkinSafety(cloned);
+      const { mixer, actions, clipNames } = bindMixer(cloned, gltf.animations);
+      if (mixer) this._mixers.push(mixer);
+      return { node: cloned, mixer, actions, clipNames, isFallback: false };
+    }
+    const fallback = fallbackFactory ? fallbackFactory() : new THREE.Group();
+    enableShadowsAndSkinSafety(fallback);
+    return { node: fallback, mixer: null, actions: {}, clipNames: [], isFallback: true };
+  }
+
+  buildLevel(level, { keepCollectedCoins = false, keepCheckpoints = false } = {}) {
+    const collectedCoinIdx = new Set();
+    if (keepCollectedCoins) {
+      for (let i = 0; i < this._coins.length; i++) {
+        if (!this._coins[i].active) collectedCoinIdx.add(i);
+      }
+    }
+    const activatedCps = new Set();
+    const prevActiveCp = keepCheckpoints ? this._activeCheckpoint : null;
+    if (keepCheckpoints) {
+      for (let i = 0; i < this._checkpoints.length; i++) {
+        if (this._checkpoints[i].activated) activatedCps.add(i);
+      }
+    }
+
+    this._clearEntities();
+    this._levelCache = level;
+    this._activeCheckpoint = prevActiveCp;
+    this._time = 0;
+    this._rngState = 9001337;
+    this._coinStreak = 0;
+    this._coinStreakTimer = 0;
+    this._stompCombo = 0;
+
+    this._worldW = worldWidthPx(level);
+    this._coinScore = Number(level?.coin_score ?? 100) || 100;
+    this._floorGaps = (level?.floor_gaps || []).map((g) => Number(g));
+
+    this._rails = buildRailsData(level?.rails || []);
+    spawnBridges(this, level?.bridges || []);
+    spawnFloatPlatforms(this, level?.float_platforms || []);
+    spawnBouncepads(this, level);
+    spawnCheckpoints(this, level, activatedCps);
+    spawnCoins(this, level?.coins || [], collectedCoinIdx, collectStarRects(level));
+    spawnHealthStars(this, level);
+    spawnLastStar(this, level?.last_star || null);
+    spawnSpiders(this, level?.spiders || []);
+    spawnJumpingSpiders(this, level?.jumping_spiders || []);
+    spawnBirds(this, level?.birds || [], false);
+    spawnBirds(this, level?.faster_birds || [], true);
+    spawnFish(this, level?.fish || [], false);
+    spawnFish(this, level?.faster_fish || [], true);
+    spawnSpikeRows(this, level?.spike_rows || []);
+    spawnSpikePlatforms(this, level?.spike_platforms || []);
+    spawnSpikeBlocks(this, level?.spike_blocks || []);
+    spawnAxeTraps(this, level?.axe_traps || []);
+    spawnCircularSaws(this, level?.circular_saws || []);
+    spawnFlames(this, level?.blue_flames || [], false);
+    spawnFlames(this, level?.fire_flames || [], true);
+  }
+
+  /**
+   * Fast zero-rebuild in-place respawn: restores bridges, crumble platforms, enemies & hazards
+   * while preserving collected coins & raised checkpoints (0 scene re-allocations!).
+   */
+  resetToCheckpoint() {
+    this._stompCombo = 0;
+    resetBridgesInPlace(this);
+    resetFloatPlatformsInPlace(this);
+    resetEnemiesInPlace(this);
+    resetHazardsInPlace(this);
+  }
+
+  resetForNewLife() {
+    this.resetToCheckpoint();
+  }
+
+  resetFull() {
+    this._activeCheckpoint = null;
+    if (this._levelCache) {
+      this.buildLevel(this._levelCache, { keepCollectedCoins: false, keepCheckpoints: false });
+    }
+  }
+
+  _clearEntities() {
+    for (const m of this._mixers) m.stopAllAction();
+    this._mixers = [];
+
+    while (this.group.children.length > 0) {
+      this.group.remove(this.group.children[0]);
+    }
+    this._rails = [];
+    this._bridges = [];
+    this._floatPlatforms = [];
+    this._bouncepads = [];
+    this._checkpoints = [];
+    this._coins = [];
+    this._healthStars = [];
+    if (this._lastStar?.haloStars) {
+      for (const h of this._lastStar.haloStars) h.mat?.dispose();
+    }
+    this._lastStar = null;
+    this._spiders = [];
+    this._jumpingSpiders = [];
+    this._birds = [];
+    this._fasterBirds = [];
+    this._fish = [];
+    this._fasterFish = [];
+    this._spikeRows = [];
+    this._spikePlatforms = [];
+    this._spikeBlocks = [];
+    this._axeTraps = [];
+    this._circularSaws = [];
+    this._flames = [];
+  }
+
+  impulseBridge(bridgeIdx, brickIdx, strength = 1.0, emitWood = true) {
+    impulseBridge(this, bridgeIdx, brickIdx, strength, emitWood);
+  }
+
+  shatterBridgeAt(bridgeIdx, wxCenter) {
+    return shatterBridgeAt(this, bridgeIdx, wxCenter);
+  }
+
+  triggerBouncepad(padIndex) {
+    triggerBouncepad(this, padIndex);
+  }
+
+  step(dt, player, playerHearts, camRevealX, camFocusX = null) {
+    this._time += dt;
+    if (Number.isFinite(camFocusX)) {
+      this._camFocusX = camFocusX;
+    }
+    if (this._coinStreakTimer > 0) {
+      this._coinStreakTimer = Math.max(0, this._coinStreakTimer - dt);
+      if (this._coinStreakTimer === 0) this._coinStreak = 0;
+    }
+    if (player && player.onGround) {
+      this._stompCombo = 0;
+    }
+
+    updateSpiders(this, dt);
+    updateJumpingSpiders(this, dt);
+    updateBirds(this, this._birds, false, dt);
+    updateBirds(this, this._fasterBirds, true, dt);
+    updateFish(this, this._fish, false, dt);
+    updateFish(this, this._fasterFish, true, dt);
+
+    updateSpikeBlocks(this, dt, camRevealX);
+    updateFloatPlatforms(this, dt, player);
+    updateBridges(this, dt, player);
+    updateAxeTraps(this, dt);
+    updateCircularSaws(this, dt);
+    updateFlames(this, dt);
+    updateBouncepads(this, dt);
+    updateCollectiblesVisuals(this, dt);
+
+    for (let i = 0; i < this._mixers.length; i++) {
+      this._mixers[i].update(dt);
+    }
+
+    if (player && !player._heroPoseOverride && !player.isDrowning) {
+      const phit = player.getHitbox();
+      checkCheckpoints(this, player);
+      if (!testEnemyCollisions(this, player, phit)) {
+        if (player.hurtTimer <= 0) {
+          testHazardDamage(this, phit);
+        }
+      }
+      checkCollectibleCollisions(this, phit, playerHearts);
+    }
+  }
+
+  applyRenderAlpha(alpha) {
+    const a = Math.max(0, Math.min(1, alpha));
+    interpolateEnemies(this, a);
+    interpolateHazards(this, a);
+  }
+
+  advanceVisualsOnly(dt) {
+    this._time += dt;
+    updateCollectiblesVisuals(this, dt);
+    for (let i = 0; i < this._mixers.length; i++) {
+      this._mixers[i].update(dt);
+    }
+  }
+
+  stageConceptShowcase() {
+    stageConceptShowcase(this);
+  }
+
+  stageStartShot() {
+    stageStartShot(this);
+  }
+
+  stageScreen2Shot() {
+    stageScreen2Shot(this);
+  }
+
+  setupAnimStripActors() {
+    setupAnimStripActors(this);
+  }
+
+  stageBridgeActionShot() {
+    stageBridgeActionShot(this);
+  }
+
+  dispose() {
+    this._clearEntities();
+    this._ropeTex.dispose();
+    this._glintTex.dispose();
+    this._shadowGeo.dispose();
+    this._shadowMat.dispose();
+    this._shadowTex.dispose();
+    for (const tex of Object.values(this._floatTopMaps)) {
+      tex?.dispose?.();
+    }
+    this.group.parent?.remove(this.group);
+  }
+}
+
+export default SandboxEntities;
