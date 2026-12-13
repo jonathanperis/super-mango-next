@@ -161,93 +161,202 @@ def build_bridge_post() -> Dict[str, object]:
 
 def build_float_platform() -> Dict[str, object]:
     """
-    1.0 x 0.36 x 1.08, top flush at Y = 0:
-    Consolidated 3 -> 2 materials (`FloatTimberStone` + `FloatSandstoneTop`, matte, Draco level 6)!
-    COLOR_0 cleanly tints cedar rim (#AA6334), dark recessed mortar bed, and tapered masonry underside (#9E7C58)!
+    Wonder Art Pass 2 sculpted floating platform (`float_platform.glb`, 1.0 x 0.36 x 1.08, top flush Y = 0):
+      - Mat 0 (`FloatWonderStone`, matte): Sunlit cream-limestone beveled deck + recessed stone border
+        + beveled warm cedar & mossy-trim underside bowl tinted via COLOR_0!
+      - Mat 1 (`FloatGoldTrim`, honey-gold metallic): 4 corner-bolted gold brackets, domed corner rivets,
+        and central octagonal gold bezel frame!
+      - Mat 2 (`FloatCrystalRune`, glowing turquoise crystal emissive): Recessed top crystal star-rune
+        inlay + front/back carved frieze crystal gems (pulses cyan->magenta->gold in Wonder Mode!).
     """
     reset_scene()
-    mat_frame = make_material("FloatTimberStone", "#E2C8B0", roughness=0.76)
-    mat_sand = make_material("FloatSandstoneTop", "#E6C999", roughness=0.74)
-
+    mat_stone = make_material("FloatWonderStone", "#F4ECE0", roughness=0.72)
+    mat_gold = make_material("FloatGoldTrim", "#F4B83E", roughness=0.24, metallic=0.74)
+    mat_rune = make_material(
+        "FloatCrystalRune",
+        "#32F0E8",
+        roughness=0.14,
+        metallic=0.10,
+        coat_weight=0.78,
+        coat_roughness=0.06,
+        emission_hex="#20ECFA",
+        emission_strength=1.35,
+    )
+    mats = [mat_stone, mat_gold, mat_rune]
     parts: List[bpy.types.Object] = []
 
+    # 1. Sculpted beveled cream-limestone upper deck (X in [-0.495, 0.495], Y in [-0.155, 0.0], Z in [-0.535, 0.535])
+    # Built as 4 perimeter limestone curb beams + slightly recessed inner stone hearth so rune inlay sits crisp & flush!
     for idx, (cx, gy_c, cz, sx, sy, sz) in enumerate([
-        ( 0.00, -0.07,  0.48, 1.00, 0.14, 0.12),
-        ( 0.00, -0.07, -0.48, 1.00, 0.14, 0.12),
-        (-0.44, -0.07,  0.00, 0.12, 0.14, 0.86),
-        ( 0.44, -0.07,  0.00, 0.12, 0.14, 0.86),
+        ( 0.00, -0.078,  0.465, 0.99, 0.155, 0.14),
+        ( 0.00, -0.078, -0.465, 0.99, 0.155, 0.14),
+        (-0.425, -0.078, 0.000, 0.14, 0.155, 0.80),
+        ( 0.425, -0.078, 0.000, 0.14, 0.155, 0.80),
     ]):
         bm_b = bmesh.new()
         bmesh.ops.create_cube(bm_b, size=1.0, matrix=Matrix.Translation(g2b(cx, gy_c, cz)) @ Matrix.Diagonal((sx, sz, sy, 1.0)))
-        o_b = link_mesh(f"FloatRim_{idx}", bm_b, materials=[mat_frame, mat_sand], smooth=True)
+        o_b = link_mesh(f"FloatCurb_{idx}", bm_b, materials=mats, smooth=True)
         bev = o_b.modifiers.new("Bevel", "BEVEL")
-        bev.width = 0.025
+        bev.width = 0.026
         bev.segments = 2
         apply_modifiers(o_b)
         set_smooth(o_b, True)
         parts.append(o_b)
 
-    bm_bed = bmesh.new()
-    bmesh.ops.create_cube(bm_bed, size=1.0, matrix=Matrix.Translation(g2b(0.0, -0.085, 0.0)) @ Matrix.Diagonal((0.79, 0.87, 0.08, 1.0)))
-    o_bed = link_mesh("FloatMortarBed", bm_bed, materials=[mat_frame, mat_sand], smooth=False)
-    parts.append(o_bed)
+    # Recessed inner cream-limestone hearth slab (top at Y = -0.010, well below Y = 0 outer curbs!)
+    bm_h = bmesh.new()
+    bmesh.ops.create_cube(bm_h, size=1.0, matrix=Matrix.Translation(g2b(0.0, -0.082, 0.0)) @ Matrix.Diagonal((0.76, 0.84, 0.144, 1.0)))
+    o_h = link_mesh("FloatHearth", bm_h, materials=mats, smooth=True)
+    bev_h = o_h.modifiers.new("Bevel", "BEVEL")
+    bev_h.width = 0.018
+    bev_h.segments = 2
+    apply_modifiers(o_h)
+    set_smooth(o_h, True)
+    parts.append(o_h)
 
-    for ix, px in enumerate((-0.198, 0.198)):
-        for iz, pz in enumerate((-0.218, 0.218)):
-            bm_p = bmesh.new()
-            m_p = Matrix.Translation(g2b(px, -0.062, pz)) @ Matrix.Diagonal((0.362, 0.402, 0.112, 1.0))
-            bmesh.ops.create_cube(bm_p, size=1.0, matrix=m_p)
-            for f in bm_p.faces:
-                f.material_index = 1
-            o_p = link_mesh(f"Paver_{ix}_{iz}", bm_p, materials=[mat_frame, mat_sand], smooth=True)
-            bev = o_p.modifiers.new("Bevel", "BEVEL")
-            bev.width = 0.028
-            bev.segments = 2
-            apply_modifiers(o_p)
-            set_smooth(o_p, True)
-            parts.append(o_p)
-
+    # 2. Beveled mossy-wood tapered underside bowl (Y in [-0.36, -0.135])
     bm_u = bmesh.new()
-    vt = [bm_u.verts.new(g2b(x, -0.11, z)) for x, z in [(-0.43, -0.47), (0.43, -0.47), (0.43, 0.47), (-0.43, 0.47)]]
-    vb = [bm_u.verts.new(g2b(x, -0.36, z)) for x, z in [(-0.26, -0.30), (0.26, -0.30), (0.26, 0.30), (-0.26, 0.30)]]
+    vt = [bm_u.verts.new(g2b(x, -0.135, z)) for x, z in [(-0.44, -0.48), (0.44, -0.48), (0.44, 0.48), (-0.44, 0.48)]]
+    vb = [bm_u.verts.new(g2b(x, -0.360, z)) for x, z in [(-0.26, -0.30), (0.26, -0.30), (0.26, 0.30), (-0.26, 0.30)]]
     bm_u.faces.new((vt[0], vt[3], vt[2], vt[1]))
     bm_u.faces.new((vb[0], vb[1], vb[2], vb[3]))
     for i in range(4):
         ni = (i + 1) % 4
         bm_u.faces.new((vb[i], vt[i], vt[ni], vb[ni]))
-    o_u = link_mesh("FloatUnder", bm_u, materials=[mat_frame, mat_sand], smooth=True)
-    bev = o_u.modifiers.new("Bevel", "BEVEL")
-    bev.width = 0.045
-    bev.segments = 2
+    o_u = link_mesh("FloatUnder", bm_u, materials=mats, smooth=True)
+    bev_u = o_u.modifiers.new("Bevel", "BEVEL")
+    bev_u.width = 0.044
+    bev_u.segments = 2
     apply_modifiers(o_u)
     set_smooth(o_u, True)
     parts.append(o_u)
 
+    # 3. Honey-gold corner bolt brackets (4 corners) + domed gold corner rivets + center gold rune bezel (mat 1)
+    bm_g = bmesh.new()
+    for sx in (-1.0, 1.0):
+        for sz in (-1.0, 1.0):
+            # Corner L-cap clamp hugging outer bevel cleanly (clamped strictly <= Y=0 and inside ±0.50, ±0.54!)
+            m_c = Matrix.Translation(g2b(sx * 0.425, -0.076, sz * 0.465)) @ Matrix.Diagonal((0.146, 0.146, 0.146, 1.0))
+            res_c = bmesh.ops.create_cube(bm_g, size=1.0, matrix=m_c)
+            # Domed gold rivet sitting cleanly at Y = -0.002 on top corner
+            add_ellipsoid(bm_g, (sx * 0.425, -0.010, sz * 0.465), (0.036, 0.010, 0.036), u_segs=10, v_rings=5, mat_idx=1)
+            # Front/back side bolt head
+            add_ellipsoid(bm_g, (sx * 0.425, -0.080, sz * 0.526), (0.024, 0.024, 0.013), u_segs=8, v_rings=4, mat_idx=1)
+    for f in bm_g.faces:
+        f.material_index = 1
+    o_g = link_mesh("FloatGoldCorners", bm_g, materials=mats, smooth=True)
+    bev_g = o_g.modifiers.new("Bevel", "BEVEL")
+    bev_g.width = 0.016
+    bev_g.segments = 2
+    bev_g.limit_method = "ANGLE"
+    bev_g.angle_limit = math.radians(40.0)
+    apply_modifiers(o_g)
+    set_smooth(o_g, True)
+    parts.append(o_g)
+
+    # Central gold bezel ring + glowing turquoise crystal rune star-diamond (top) + front/back glowing frieze crystals!
+    bm_r = bmesh.new()
+    # Octagonal gold bezel ring around the top center rune (Y = -0.010..0.000)
+    bz_pts, bz_rads = [], []
+    for k in range(16):
+        th = 2.0 * math.pi * k / 16
+        # Slightly squared-diamond cushion loop
+        c, s = math.cos(th), math.sin(th)
+        rx_b = math.copysign(abs(c) ** 0.82, c) * 0.245
+        rz_b = math.copysign(abs(s) ** 0.82, s) * 0.265
+        bz_pts.append(Vector((rx_b, -0.010, rz_b)))
+        bz_rads.append(0.018)
+    add_tube_along_points(bm_r, bz_pts, bz_rads, ring_segs=6, closed_loop=True, cap_ends=False, mat_idx=1, scale_x_z=(1.0, 0.52))
+
+    # Top glowing turquoise crystal star-rune inlay (faceted 4-point star gem flush at Y = -0.002!)
+    r_out_x, r_out_z = 0.215, 0.232
+    r_in_x, r_in_z = 0.095, 0.104
+    ring_top = []
+    for k in range(8):
+        ang = k * (math.pi * 0.25)
+        is_tip = (k % 2 == 0)
+        rx_k = r_out_x if is_tip else r_in_x
+        rz_k = r_out_z if is_tip else r_in_z
+        ring_top.append(bm_r.verts.new(g2b(rx_k * math.cos(ang), -0.014, rz_k * math.sin(ang))))
+    apex_top = bm_r.verts.new(g2b(0.0, -0.001, 0.0))
+    for k in range(8):
+        nk = (k + 1) % 8
+        f = bm_r.faces.new((apex_top, ring_top[nk], ring_top[k]))
+        f.material_index = 2
+        f.smooth = False  # crisp crystal light-catch facets!
+
+    # Front (+Z) & Back (-Z) glowing turquoise crystal frieze inlay + gold rim so it shines from side-scroller angle!
+    for sz in (-1.0, 1.0):
+        # Gold frieze trim bar
+        bmesh.ops.create_cube(
+            bm_r,
+            size=1.0,
+            matrix=Matrix.Translation(g2b(0.0, -0.082, sz * 0.524)) @ Matrix.Diagonal((0.46, 0.022, 0.072, 1.0)),
+        )
+        # 3 glowing faceted crystal diamond gems along front/back frieze
+        for gx_gem, rw, rh in [(-0.155, 0.048, 0.026), (0.0, 0.072, 0.036), (0.155, 0.048, 0.026)]:
+            pts_d = [
+                bm_r.verts.new(g2b(gx_gem + rw, -0.082, sz * 0.528)),
+                bm_r.verts.new(g2b(gx_gem,      -0.082 + rh, sz * 0.528)),
+                bm_r.verts.new(g2b(gx_gem - rw, -0.082, sz * 0.528)),
+                bm_r.verts.new(g2b(gx_gem,      -0.082 - rh, sz * 0.528)),
+            ]
+            tip_d = bm_r.verts.new(g2b(gx_gem, -0.082, sz * 0.540))
+            for k in range(4):
+                nk = (k + 1) % 4
+                tri = (tip_d, pts_d[k], pts_d[nk]) if sz > 0 else (tip_d, pts_d[nk], pts_d[k])
+                fg = bm_r.faces.new(tri)
+                fg.material_index = 2
+                fg.smooth = False
+
+    # Assign mat_idx = 1 to any default-0 cube faces created for the frieze bar
+    for f in bm_r.faces:
+        if f.material_index == 0:
+            f.material_index = 1
+
+    o_r = link_mesh("FloatRuneInlay", bm_r, materials=mats, smooth=True)
+    for p in o_r.data.polygons:
+        p.use_smooth = (p.material_index != 2)
+    parts.append(o_r)
+
     obj = join_objects(parts, "FloatPlatform")
+    # Clamp strictly to exact 1.0 x 0.36 x 1.08 with top flush Y = 0.0
+    bm_fix = bmesh.new()
+    bm_fix.from_mesh(obj.data)
+    max_y = max(b2g(v.co)[1] for v in bm_fix.verts)
+    for v in bm_fix.verts:
+        gx, gy, gz = b2g(v.co)
+        v.co = g2b(max(-0.5, min(0.5, gx)), max(-0.36, min(0.0, gy - max_y)), max(-0.54, min(0.54, gz)))
+    bm_fix.to_mesh(obj.data)
+    bm_fix.free()
     ensure_uv_box(obj, scale=1.0)
 
-    c_rim_hi, c_rim_lo = hex_to_linear("#B46838")[:3], hex_to_linear("#64381C")[:3]
-    c_und_hi, c_und_lo = hex_to_linear("#A6825C")[:3], hex_to_linear("#56402C")[:3]
-    c_mortar = hex_to_linear("#3E2818")
+    c_stone_hi = hex_to_linear("#F6F0E2")[:3]
+    c_stone_lo = hex_to_linear("#B8A890")[:3]
+    c_wood_hi = hex_to_linear("#9E643B")[:3]
+    c_wood_lo = hex_to_linear("#563620")[:3]
+    c_moss_trim = hex_to_linear("#64B844")[:3]
 
     def float_ao(gx, gy, gz, gnx, gny, gnz, midx):
-        if midx == 1:
-            seam = max(
-                1.0 - smoothstep(0.0, 0.052, abs(gx)),
-                1.0 - smoothstep(0.0, 0.052, abs(gz)),
-                smoothstep(0.325, 0.385, abs(gx)),
-                smoothstep(0.365, 0.425, abs(gz)),
-                smoothstep(-0.012, -0.052, gy),
-            )
-            return lerp_rgb((1.0, 1.0, 0.96), (0.36, 0.27, 0.19), seam * 0.88)
-        is_rim = (gy > -0.142) and (abs(gx) > 0.385 or abs(gz) > 0.425)
-        if is_rim:
-            return lerp_rgb(c_rim_hi, c_rim_lo, smoothstep(0.0, -0.14, gy) * 0.56)
-        if gy > -0.105:
-            return c_mortar
-        top_sh = (1.0 - smoothstep(-0.11, -0.23, gy)) * 0.65
-        bot_sh = smoothstep(-0.27, -0.36, gy) * 0.42
-        return lerp_rgb(c_und_hi, c_und_lo, min(1.0, top_sh + bot_sh))
+        if midx != 0:
+            return (1.0, 1.0, 1.0, 1.0)
+        # Upper cream-limestone deck (gy > -0.152) vs tapered mossy-wood underside bowl (gy <= -0.152)
+        if gy > -0.150:
+            # Subtle warm limestone inner recess shadow around gold bezel & outer rim crease
+            r_center = math.hypot(gx, gz)
+            bezel_sh = math.exp(-((r_center - 0.26) / 0.055) ** 2) * 0.45
+            curb_sh = max(
+                math.exp(-((abs(gx) - 0.36) / 0.045) ** 2),
+                math.exp(-((abs(gz) - 0.40) / 0.045) ** 2),
+            ) * 0.42
+            side_sh = smoothstep(-0.02, -0.15, gy) * 0.35
+            return lerp_rgb(c_stone_hi, c_stone_lo, min(1.0, bezel_sh + curb_sh + side_sh))
+        # Underside beveled warm cedar wood with mossy-green trim tucked right beneath the limestone lip!
+        moss_band = (1.0 - smoothstep(-0.150, -0.205, gy)) * 0.58 * (0.65 + 0.35 * math.sin(gx * 12.0 + gz * 10.0))
+        top_sh = (1.0 - smoothstep(-0.150, -0.245, gy)) * 0.42
+        bot_sh = smoothstep(-0.28, -0.36, gy) * 0.48
+        wood_c = lerp_rgb(c_wood_hi, c_wood_lo, min(1.0, top_sh + bot_sh))[:3]
+        return lerp_rgb(wood_c, c_moss_trim, max(0.0, min(1.0, moss_band)))
 
     bake_vertex_ao(obj, float_ao)
     return export_glb("float_platform.glb", has_vertex_color=True)

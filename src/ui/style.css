@@ -333,10 +333,11 @@ select:focus-visible,
   transform: translateY(2px) scale(0.95);
 }
 
-/* Super Mario Bros. Wonder Progress Strip (3 Wonder Coins + Seed + ✨ WONDER! badge) */
+/* Super Mario Bros. Wonder Progress Strip (3 Wonder Coins + Seed + ✨ WONDER! badge)
+   Centered cleanly in the open top-bar sky gap on desktop (0px overlap!) and compact row on mobile */
 .hud-wonder-strip {
   position: absolute;
-  top: 66px;
+  top: max(18px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
@@ -447,7 +448,7 @@ select:focus-visible,
 /* Bright Sunlit Cream-Bordered Wonder Welcome Ribbon (never darkens sky!) */
 .title-badge {
   position: absolute;
-  top: 108px;
+  top: 72px;
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;

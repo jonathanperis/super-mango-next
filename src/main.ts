@@ -288,6 +288,7 @@ async function boot(): Promise<void> {
   let baseFov = DESKTOP_FOV;
   let dampedPlayerVx = 0;
   let dampedPlayerVy = 0;
+  let waterfallMistTimer = 0;
 
   let entities!: SandboxEntities;
   let player!: MangoPlayer;
@@ -548,7 +549,7 @@ async function boot(): Promise<void> {
         }
         syncHud();
         hud.popScore();
-        hud.showToast(`Wonder Coin ${collected}/${total}!`, 1600);
+        hud.showToast(`Whimsy Coin ${collected}/${total}!`, 1600);
       },
       onWonderBudTriggered(reward: 'coins' | 'bounce' | 'sparkle') {
         if (reward === 'coins') {
@@ -579,7 +580,7 @@ async function boot(): Promise<void> {
         (audio as any).setWonderTempo?.(true);
         inputCtrl.triggerRumble(140, 0.45, 0.72);
         syncHud();
-        hud.showToast('✨ WONDER MODE! Ride the Wave!', 2200);
+        hud.showToast('✨ WHIMSY BLOOM! Ride the Wave!', 2200);
       },
       onWonderSeedCollected() {
         state.wonderActive = false;
@@ -597,7 +598,7 @@ async function boot(): Promise<void> {
         }
         syncHud();
         hud.popScore();
-        hud.showToast('✨ WONDER SEED! +1000', 2200);
+        hud.showToast('✨ WHIMSY SEED! +1000', 2200);
       },
       onLastStarCollected() {
         if (shotMode === 'anim_frame') return;
@@ -805,6 +806,8 @@ async function boot(): Promise<void> {
     particles.emitWaterRipple(4.35, -12, ACTOR_Z, 1, 0.4);
     particles.emitWoodDust(4.35, -12, ACTOR_Z, 1);
     particles.emitPopup(4.35, -12, ACTOR_Z, '+100', '#ffe252', 0.9);
+    (particles as any).emitWonderPetalBurst?.(4.35, -12, ACTOR_Z, 4);
+    (particles as any).emitWaterfallMist?.(4.35, -12, ACTOR_Z, 1.0, 2);
     particles.update(FIXED_DT, 4.35);
     try {
       await renderer.compileAsync?.(scene, camera);
@@ -812,7 +815,10 @@ async function boot(): Promise<void> {
       // safe fallback
     }
     scene.updateMatrixWorld(true);
+    // Warm up Whimsy Bloom & normal daylight shader/bloom paths silently behind splash (zero mid-game stutter!)
+    (diorama as any).setWonderMode?.(true, 1);
     composer.render();
+    (diorama as any).setWonderMode?.(false, 0);
     composer.render();
     particles.clearDynamic();
     entities.setCullingEnabled(true);
@@ -1471,12 +1477,34 @@ async function boot(): Promise<void> {
     world.updateSetpieces?.(elapsed);
     updateWorldClouds(world.clouds, dt, elapsed);
     updateWaterTime(world.waterMeshes, elapsed);
+
+    // Continuous rising waterfall plunge mist at visible waterfall lips/bases (0 allocs, 0 extra draw calls!)
+    waterfallMistTimer -= dt;
+    if (waterfallMistTimer <= 0) {
+      waterfallMistTimer = 0.18;
+      const anchors = (world as any).waterGapAnchors;
+      if (anchors && anchors.length > 0) {
+        for (let i = 0; i < anchors.length; i++) {
+          const a = anchors[i];
+          if (Math.abs(a.x - camTarget.x) <= 13.5) {
+            (particles as any).emitWaterfallMist?.(a.x, a.y + 0.06, a.z + 0.34, a.width, 2);
+          }
+        }
+      }
+    }
+
     particles.update(dt, camTarget.x);
   }
 
   function frame(now: number): void {
     const rawDt = Math.max(0, (now - lastTs) / 1000);
-    const frameDt = Math.min(0.05, rawDt);
+    // Snap VSync cadence jitter near 60 Hz / 120 Hz ProMotion so fixed-step accumulator never alternates [0,1,2,0]!
+    let frameDt = Math.min(0.05, rawDt);
+    if (Math.abs(frameDt - 1 / 60) < 0.0018) {
+      frameDt = 1 / 60;
+    } else if (Math.abs(frameDt - 1 / 120) < 0.0014) {
+      frameDt = 1 / 120;
+    }
     lastTs = now;
 
     if (!state.paused && !qualityManuallySet && rawDt < 0.25) {

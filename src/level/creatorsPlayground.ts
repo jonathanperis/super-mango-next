@@ -9,10 +9,10 @@ export const CREATORS_PLAYGROUND: LevelData = {
   id: '00_sandbox_01',
   name: 'Sunpetal Meadow',
   description:
-    'A joyful 4-act Wonder meadow — stepped clay terraces, pop-up Wonder Buds, split bridge routes, a twilight Wonder Flower wave surge, and a soaring viaduct finale.',
+    'A joyful 4-act Whimsy meadow — stepped clay terraces, pop-up Whimsy Buds, split bridge routes, a twilight Whimsy Flower wave surge, and a soaring viaduct finale.',
   par_time: 42,
   screen_count: 5,
-  player_start_x: 48.0,
+  player_start_x: 64.0,
   player_start_y: 252.0,
   initial_hearts: 3,
   initial_lives: 3,
@@ -69,8 +69,8 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 656.0, y: 94.0 },
     { x: 688.0, y: 132.0 },
 
-    // Act 2 — Low-route welcoming coins
-    { x: 472.0, y: 234.0 },
+    // Act 2 — Low-route welcoming coins (guides up Pillar #1 vine or across low meadow)
+    { x: 444.0, y: 234.0 },
     { x: 536.0, y: 234.0 },
 
     // Act 3 — Rainbow Wonder-wave coin arc across Waterfall Canyon
@@ -117,12 +117,12 @@ export const CREATORS_PLAYGROUND: LevelData = {
   spiders: [
     // Act 1: gentle patrol spider right on top of Terrace #1
     { x: 188.0, vx: 42.0, patrol_x0: 148.0, patrol_x1: 282.0, frame_index: 0 },
-    // Act 4: meadow patrol spider under Viaduct Bridge #2
-    { x: 1640.0, vx: -46.0, patrol_x0: 1590.0, patrol_x1: 1768.0, frame_index: 1 },
+    // Act 4: meadow patrol spider cleanly between solid Pillar #2 (1620) & Pillar #3 (1748)
+    { x: 1656.0, vx: -46.0, patrol_x0: 1624.0, patrol_x1: 1740.0, frame_index: 1 },
   ],
   jumping_spiders: [
-    // Act 2 Low Route: playful gap-side jumping spider
-    { x: 496.0, vx: 52.0, patrol_x0: 432.0, patrol_x1: 626.0 },
+    // Act 2 Low Route: playful jumping spider strictly clear of solid Pillar #1 (516)
+    { x: 548.0, vx: 52.0, patrol_x0: 526.0, patrol_x1: 626.0 },
   ],
   birds: [
     { x: 240.0, base_y: 66.0, vx: 44.0, patrol_x0: 80.0, patrol_x1: 820.0, frame_index: 0 },
@@ -172,7 +172,7 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 1580.0, y: 172.0, tile_count: 3 },
   ],
   ladders: [{ x: 736.0, y: 112.0, tile_count: 20 }],
-  ropes: [{ x: 1756.0, y: 172.0, tile_count: 2 }],
+  ropes: [{ x: 1756.0, y: 172.0, tile_count: 3 }],
   checkpoints: [{ x: 940.0, y: 220.0 }],
 };
 

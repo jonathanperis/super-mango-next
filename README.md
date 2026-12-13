@@ -2,7 +2,7 @@
 
 [![Deploy to GitHub Pages](https://github.com/jonathanperis/super-mango-next/actions/workflows/deploy.yml/badge.svg)](https://github.com/jonathanperis/super-mango-next/actions/workflows/deploy.yml)
 
-A playable Pixar/Nintendo-inspired **3D miniature clay diorama platformer** (**Creator's Playground**), handcrafted with **Three.js WebGL2**, **Blender 5.3**, **TypeScript**, **Gemini Lyria 3 & Gemini 3.8 Flash TTS**, and **Bun**.
+A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**Sunpetal Meadow**), handcrafted with **Three.js WebGL2**, **Rapier3D Physics**, **Blender 5.3**, **Nano Banana 3 PBR**, **TypeScript**, **Gemini Lyria 3 & Gemini 3.8 Flash TTS**, and **Bun**.
 
 **[▶ Play Live at jonathanperis.dev/super-mango-next](https://jonathanperis.dev/super-mango-next/)**
 
@@ -10,10 +10,11 @@ A playable Pixar/Nintendo-inspired **3D miniature clay diorama platformer** (**C
 
 ## Highlights
 
-- **Hand-Sculpted Miniature Clay Diorama:** 44 Draco-compressed Blender 5.3 GLBs (`1.40 MB` total) with scalloped U-lobe clay grass overhangs, carved terracotta chevrons, baked `COLOR_0` crevice AO, faceted snow-capped alpine peaks, Beer-Lambert caustic water, spinning waterwheels, bobbing lilypads, fluttering butterflies, and player-reactive swaying foliage.
-- **Expressive Skeletal Cast & Game Feel:** 60 Hz platforming physics with 120 Hz render-alpha interpolation, Mango's 12 baked NLA clips & 5 facial morph targets, Mario-style stomp-bounce combo chains (`×1 → ×2 → ×4 → 1-UP`), mid-air ground pound, reactive rope-suspension bridges, checkpoints, 4-px ledge-mantle assist, impact hitstop, and floating popups.
-- **4 Curated Alpine Lighting Moods & Free Photo Mode:** Switch live between **Sunny Alpine**, **Golden Hour**, **Alpenglow Sunset**, and **Misty Dawn** with cached PMREM clay-studio reflections, depth-aware tilt-shift bokeh, and interactive orbit/pan/zoom Photo Mode (`C`, hide HUD `H`, PNG snapshot `F2`).
-- **Replayability & Mastery:** `localStorage` Personal Bests, **3-Star Mastery Medals** (*All 14 Coins*, *No Damage*, *Under Par*), optional speedrun timer (`T`), and a translucent **Golden Ghost Mango** racing your PB.
+- **4-Act Kishōtenketsu Course ("Sunpetal Meadow"):** Five sunlit screens featuring stepped front-lane clay terraces, Pop-Up **Whimsy Buds**, 3 collectible **Big Whimsy Coins**, split high/low rope-bridge & viaduct routes, a twilight **Whimsy Flower** aurora wave surge culminating in the **Whimsy Seed**, and a crowned Goal Star finale.
+- **Hand-Sculpted Miniature Clay Diorama:** 64 Draco-compressed Blender 5.3 GLBs (`1.95 MB` total) with Nano Banana 3 seamless `512×512` PBR maps (`grass_turf`, `terracotta_clay`, `carved_wood`, `mossy_stone`), pillowy grass caps, sculpted rune-inlaid floating platforms, painterly curved alpine peaks, scalloped striped hills, cel-ribbon waterfalls, dappled meadow sunlight, and velocity-biased swaying foliage.
+- **Expressive Skeletal Cast & Game Feel:** 60 Hz Rapier3D solid KCC physics with 120 Hz render-alpha interpolation, Mango's 13 baked NLA clips & 7 facial morph targets (sprout leaf + dewdrop, expressive brows), Mario-inspired stomp-bounce combo chains (`×1 → ×2 → ×4 → 1-UP`), mid-air ground pound, reactive rope-suspension bridges, checkpoints, impact hitstop, and toon cloud-puff VFX.
+- **4 Curated Alpine Lighting Moods, Whimsy Bloom Mode & Free Photo Mode:** Switch live between **Sunny Meadow**, **Golden Hour**, **Alpenglow Sunset**, and **Misty Dawn** — plus automatic twilight aurora & twinkling stars during **Whimsy Bloom Mode** — with bilateral tilt-shift bokeh and interactive orbit/pan/zoom Photo Mode (`C`, hide HUD `H`, PNG snapshot `F2`).
+- **Replayability & Mastery:** `localStorage` Personal Bests, **3-Star Mastery Medals** (*All Coins*, *No Damage*, *Under Par*), optional speedrun timer (`T`), and a translucent **Golden Ghost Mango** racing your PB.
 - **Adaptive Studio Audio (Lyria 3 + Gemini TTS + Web Audio):** 38 compact Opus `.ogg` + `.mp3` cues (`1.01 MB` Opus total, `-91.3%` vs WAV), featuring 3 phase-locked adaptive BGM stems generated with **Lyria 3** (`lyria-3-clip-preview`), expressive Mango voice clips via **Gemini 3.8 Flash TTS**, strict pre-gesture `AudioContext` gating (zero autoplay warnings), `visibilitychange` auto-suspend, and independent Master / Music / SFX / Ambience sliders.
 - **Engineered for Locked 60 FPS & Mobile:** Horizontally chunked `InstancedMesh` frustum culling, GPU-instanced particle pools, off-screen entity culling, zero-GC hot loops, shader pre-compilation splash (`compileAsync`), adaptive quality governor (`Ultra` / `High` / `Balanced`), dynamic mobile portrait FOV (`390×844`), Gamepad API with dual-rumble haptics, multi-touch D-pad/buttons, and offline PWA caching.
 

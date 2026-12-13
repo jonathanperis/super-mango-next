@@ -92,12 +92,14 @@ export interface WonderShadingOptions {
   rimPower?: number;
   bottomBounceColor?: THREE.ColorRepresentation;
   bottomBounceStrength?: number;
+  dappledLight?: number;
 }
 
 const _wonderSharedUniforms = {
   uWonderSunDir: { value: new THREE.Vector3(-11, 13, 8.5).normalize() },
   uWonderMoodShadowTint: { value: new THREE.Color('#58B8F2') },
   uWonderMoodWarmRim: { value: new THREE.Color('#FFF3C4') },
+  uWonderTime: { value: 0 },
 };
 
 /**
@@ -105,6 +107,7 @@ const _wonderSharedUniforms = {
  * - Soft wrap-diffuse (`0.28–0.38`) + luminous pastel sky/turquoise shadow bounce
  * - Crisp sunlit warm-gold / shadow-side pastel-sky Fresnel rim highlights
  * - Subtle upward warm-turf / terracotta floor bounce on undersides
+ * - Optional gently drifting sunlit dappled-canopy meadow light pools (`dappledLight`)
  * - Safely chains with any existing `onBeforeCompile` (grass variation, foliage wind sway)
  * - Compatible with `InstancedMesh`, `SkinnedMesh`, morph targets, `COLOR_0`, PBR maps & Metal/ANGLE GLSL
  */
@@ -127,11 +130,12 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
     rimPower = 2.8,
     bottomBounceColor = '#74CE52',
     bottomBounceStrength = 0.055,
+    dappledLight = 0.0,
   } = opts;
 
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
-  const wonderKey = `wonder-style-v1-${wrap.toFixed(2)}-${shadowTintStrength.toFixed(2)}-${rimStrength.toFixed(2)}-${rimPower.toFixed(1)}`;
+  const wonderKey = `wonder-style-v2-${wrap.toFixed(2)}-${shadowTintStrength.toFixed(2)}-${rimStrength.toFixed(2)}-${rimPower.toFixed(1)}-${dappledLight.toFixed(2)}`;
 
   const shadowTintCol = new THREE.Color(shadowTint);
   const warmRimCol = new THREE.Color(rimColor);
@@ -146,6 +150,7 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
     shader.uniforms.uWonderSunDir = _wonderSharedUniforms.uWonderSunDir;
     shader.uniforms.uWonderMoodShadowTint = _wonderSharedUniforms.uWonderMoodShadowTint;
     shader.uniforms.uWonderMoodWarmRim = _wonderSharedUniforms.uWonderMoodWarmRim;
+    shader.uniforms.uWonderTime = _wonderSharedUniforms.uWonderTime;
     shader.uniforms.uWonderWrap = { value: wrap };
     shader.uniforms.uWonderShadowTint = { value: shadowTintCol };
     shader.uniforms.uWonderShadowStrength = { value: shadowTintStrength };
@@ -155,6 +160,7 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
     shader.uniforms.uWonderRimPower = { value: rimPower };
     shader.uniforms.uWonderBounceColor = { value: bounceCol };
     shader.uniforms.uWonderBounceStrength = { value: bottomBounceStrength };
+    shader.uniforms.uWonderDappleStrength = { value: dappledLight };
 
     if (!shader.vertexShader.includes('vWonderSunDirView')) {
       shader.vertexShader = shader.vertexShader
@@ -165,6 +171,7 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             'uniform vec3 uWonderSunDir;',
             'varying vec3 vWonderSunDirView;',
             'varying vec3 vWonderUpView;',
+            'varying vec3 vWonderWorldPos;',
           ].join('\n')
         )
         .replace(
@@ -173,6 +180,11 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '#include <project_vertex>',
             'vWonderSunDirView = normalize( ( viewMatrix * vec4( uWonderSunDir, 0.0 ) ).xyz );',
             'vWonderUpView = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );',
+            'vec4 wWonderWorld = vec4( transformed, 1.0 );',
+            '#ifdef USE_INSTANCING',
+            '  wWonderWorld = instanceMatrix * wWonderWorld;',
+            '#endif',
+            'vWonderWorldPos = ( modelMatrix * wWonderWorld ).xyz;',
           ].join('\n')
         );
     }
@@ -185,6 +197,7 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '#include <common>',
             'uniform vec3 uWonderMoodShadowTint;',
             'uniform vec3 uWonderMoodWarmRim;',
+            'uniform float uWonderTime;',
             'uniform float uWonderWrap;',
             'uniform vec3 uWonderShadowTint;',
             'uniform float uWonderShadowStrength;',
@@ -194,8 +207,10 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             'uniform float uWonderRimPower;',
             'uniform vec3 uWonderBounceColor;',
             'uniform float uWonderBounceStrength;',
+            'uniform float uWonderDappleStrength;',
             'varying vec3 vWonderSunDirView;',
             'varying vec3 vWonderUpView;',
+            'varying vec3 vWonderWorldPos;',
           ].join('\n')
         )
         .replace(
@@ -220,6 +235,14 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * ( 0.42 + 0.58 * wUpBias );',
             '  float wDownMask = smoothstep( 0.15, -0.85, dot( wN, wUp ) );',
             '  outgoingLight += diffuseColor.rgb * uWonderBounceColor * wDownMask * uWonderBounceStrength;',
+            '  if ( uWonderDappleStrength > 0.001 ) {',
+            '    float wTopMask = smoothstep( 0.42, 0.88, dot( wN, wUp ) );',
+            '    vec2 wDp = vWonderWorldPos.xz * 0.54 + vec2( uWonderTime * 0.11, -uWonderTime * 0.07 );',
+            '    float wD1 = sin( wDp.x * 1.45 + sin( wDp.y * 1.25 + uWonderTime * 0.22 ) * 1.15 );',
+            '    float wD2 = cos( wDp.x * 0.85 - wDp.y * 1.65 + uWonderTime * 0.18 );',
+            '    float wDapple = smoothstep( 0.26, 0.86, ( wD1 * 0.55 + wD2 * 0.45 ) * 0.5 + 0.5 );',
+            '    outgoingLight += diffuseColor.rgb * vec3( 1.12, 1.04, 0.74 ) * ( wDapple * wTopMask * uWonderDappleStrength );',
+            '  }',
             '}',
             '#include <opaque_fragment>',
           ].join('\n')
@@ -582,6 +605,8 @@ function createSkyDome(
       uSunGlowColor: { value: new THREE.Color(skyCfg.sunGlow) },
       uSunGlowStrength: { value: skyCfg.sunGlowStrength },
       uSunDir: { value: new THREE.Vector3(...skyCfg.sunDir).normalize() },
+      uWonderMix: { value: 0.0 },
+      uTime: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -599,7 +624,29 @@ function createSkyDome(
       uniform vec3 uSunGlowColor;
       uniform float uSunGlowStrength;
       uniform vec3 uSunDir;
+      uniform float uWonderMix;
+      uniform float uTime;
       varying vec3 vDir;
+
+      float skyHash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float skyStarLayer(vec2 uv, float scale, float t) {
+        vec2 gv = fract(uv * scale) - 0.5;
+        vec2 id = floor(uv * scale);
+        float rnd = skyHash21(id);
+        if (rnd < 0.80) return 0.0;
+        vec2 offs = vec2(skyHash21(id + 17.3) - 0.5, skyHash21(id + 31.7) - 0.5) * 0.56;
+        vec2 d = gv - offs;
+        // Crisp 4-point storybook star diamond
+        float core = smoothstep(0.11, 0.0, length(d));
+        float diamond = smoothstep(0.16, 0.0, abs(d.x) * 1.45 + abs(d.y) * 1.45);
+        float twinkle = 0.52 + 0.48 * sin(t * (2.6 + rnd * 4.2) + rnd * 37.0);
+        return max(core, diamond * 0.72) * twinkle * smoothstep(0.80, 0.98, rnd);
+      }
 
       void main() {
         vec3 d = normalize(vDir);
@@ -613,9 +660,42 @@ function createSkyDome(
         col = mix(col, uMidColor, tMid);
         col = mix(col, uZenithColor, tTop);
 
+        // Soft painterly sunlit horizon cloud-bank mist band in daylight
+        float bankWave = sin(d.x * 11.0 + uTime * 0.05) * 0.018 + cos(d.x * 23.0 - uTime * 0.03) * 0.010;
+        float bankBand = (1.0 - smoothstep(-0.17 + bankWave, -0.02 + bankWave, h))
+                       * smoothstep(-0.32, -0.19, h);
+        vec3 cloudBankCol = mix(uHorizonColor, vec3(0.92, 0.97, 1.0), 0.52);
+        col = mix(col, cloudBankCol, bankBand * 0.34 * (1.0 - uWonderMix * 0.72));
+
         float sunDot = max(dot(d, uSunDir), 0.0);
         float sunHalo = pow(sunDot, 5.0) * uSunGlowStrength;
         col += uSunGlowColor * sunHalo;
+
+        // Wonder Mode: Sweeping translucent iridescent aurora ribbon + twinkling storybook stars!
+        if (uWonderMix > 0.002) {
+          float az = atan(d.x, -d.z);
+          float el = asin(clamp(d.y, -1.0, 1.0));
+          vec2 skyUv = vec2(az * 1.35, el * 2.2);
+
+          // 1. Sweeping pastel cyan-magenta-gold aurora ribbon across the upper sky
+          float waveA = -0.01 + 0.055 * sin(az * 3.2 + uTime * 0.45) + 0.028 * cos(az * 5.8 - uTime * 0.32);
+          float distA = abs(h - waveA);
+          float ribbonA = exp(-distA * 18.0) * (0.68 + 0.32 * sin(az * 16.0 + uTime * 1.35 + h * 12.0));
+          float waveB = 0.065 + 0.045 * cos(az * 2.6 - uTime * 0.38);
+          float distB = abs(h - waveB);
+          float ribbonB = exp(-distB * 22.0) * (0.64 + 0.36 * cos(az * 21.0 - uTime * 1.15));
+
+          vec3 auroraColA = mix(vec3(0.32, 0.96, 1.0), vec3(1.0, 0.46, 0.88), 0.5 + 0.5 * sin(az * 2.4 + uTime * 0.5));
+          vec3 auroraColB = mix(vec3(1.0, 0.90, 0.42), vec3(0.42, 1.0, 0.78), 0.5 + 0.5 * cos(az * 3.1 - uTime * 0.4));
+          float upperMask = smoothstep(-0.14, 0.02, h);
+          col += (auroraColA * ribbonA * 0.42 + auroraColB * ribbonB * 0.30) * upperMask * uWonderMix;
+
+          // 2. Twinkling crisp storybook stars across twilight dome
+          float starMask = smoothstep(-0.10, 0.12, h);
+          float stars = skyStarLayer(skyUv, 11.0, uTime) * 1.15 + skyStarLayer(skyUv + 0.37, 21.0, uTime * 1.2) * 0.75;
+          vec3 starTint = mix(vec3(0.86, 0.96, 1.0), vec3(1.0, 0.95, 0.74), 0.5 + 0.5 * sin(az * 9.0));
+          col += starTint * stars * starMask * uWonderMix;
+        }
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -812,6 +892,7 @@ export function createDioramaScene(
     mistFar: THREE.ShaderMaterial[];
     sunShafts: THREE.ShaderMaterial[];
     valleyFloors: THREE.ShaderMaterial[];
+    fgFraming: THREE.Object3D[];
     childCount: number;
   } | null = null;
 
@@ -824,6 +905,7 @@ export function createDioramaScene(
       mistFar: [] as THREE.ShaderMaterial[],
       sunShafts: [] as THREE.ShaderMaterial[],
       valleyFloors: [] as THREE.ShaderMaterial[],
+      fgFraming: [] as THREE.Object3D[],
       childCount: scene.children.length,
     };
     scene.traverse((obj: any) => {
@@ -836,9 +918,23 @@ export function createDioramaScene(
       } else if (obj.userData?.isValleyFloor && obj.material?.uniforms?.uHazeColor) {
         refs.valleyFloors.push(obj.material);
       }
+      if (obj.userData?.isForegroundFraming) {
+        refs.fgFraming.push(obj);
+      }
     });
     cachedSceneFxRefs = refs;
     return refs;
+  };
+
+  // Hide foreground bokeh ferns in 3/4 oblique Photo Mode, Balanced quality, or compact mobile viewports
+  const syncForegroundFramingVisibility = (): void => {
+    const refs = refreshSceneFxRefs();
+    if (refs.fgFraming.length === 0) return;
+    const isObliquePhotoAngle = Math.abs(camera.rotation.y) > 0.12;
+    const showFg = activeQuality !== 'balanced' && lastW > 640 && !isObliquePhotoAngle;
+    for (let i = 0; i < refs.fgFraming.length; i++) {
+      refs.fgFraming[i].visible = showFg;
+    }
   };
 
   const applyWonderBlend = (w: number): void => {
@@ -854,6 +950,7 @@ export function createDioramaScene(
     su.uValleyColor.value.set(p.sky.valley).lerp(wonderPalette.valley, w);
     su.uSunGlowColor.value.set(p.sky.sunGlow).lerp(wonderPalette.sunGlow, w);
     su.uSunGlowStrength.value = p.sky.sunGlowStrength + (0.24 - p.sky.sunGlowStrength) * w;
+    su.uWonderMix.value = w;
 
     sunLight.color.set(p.sun.color).lerp(wonderPalette.sunLight, w);
     sunLight.intensity = p.sun.intensity + 0.35 * w;
@@ -921,11 +1018,22 @@ export function createDioramaScene(
     getWonderMode(true);
   }
 
+  // Pre-warm Whimsy Bloom shader references & uniforms at boot (zero mid-gameplay stutter!)
+  const prewarmWhimsyShaders = (): void => {
+    refreshSceneFxRefs();
+    syncForegroundFramingVisibility();
+    const nowSec = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    _wonderSharedUniforms.uWonderTime.value = nowSec;
+    skyDome.material.uniforms.uTime.value = nowSec;
+  };
+
   scene.userData.lightingPreset = initPreset;
   scene.userData.getSparkleRush = getSparkleRush;
   scene.userData.triggerSparkleRush = triggerSparkleRush;
   scene.userData.setWonderMode = setWonderMode;
   scene.userData.getWonderMode = () => getWonderMode(false);
+  scene.userData.syncForegroundFraming = syncForegroundFramingVisibility;
+  scene.userData.prewarmWhimsyShaders = prewarmWhimsyShaders;
   scene.userData.isWonderModeActive = false;
 
   const camera = new THREE.PerspectiveCamera(26, lastW / lastH, 0.2, 90);
@@ -960,7 +1068,11 @@ export function createDioramaScene(
     warmRimLight.target.updateMatrixWorld();
 
     skyDome.position.x = rawX;
+    const nowSec = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    _wonderSharedUniforms.uWonderTime.value = nowSec;
+    skyDome.material.uniforms.uTime.value = nowSec;
     getWonderMode(false);
+    syncForegroundFramingVisibility();
   }
 
   function setLightingPreset(presetName: LightingPreset | string): LightingPresetConfig {
@@ -1044,13 +1156,7 @@ export function createDioramaScene(
       }
     }
     sunLight.shadow.radius = prof.shadowRadius;
-    // Auto-disable foreground framing parallax ferns on 'balanced' quality for maximum GPU headroom
-    const showFg = key !== 'balanced' && lastW > 640;
-    scene.traverse((obj: any) => {
-      if (obj.userData?.isForegroundFraming) {
-        obj.visible = showFg;
-      }
-    });
+    syncForegroundFramingVisibility();
     renderer.setPixelRatio(getEffectiveDpr());
     renderer.setSize(lastW, lastH, false);
     updateShadowFocus(lastFocusX, lastFocusY);
@@ -1062,12 +1168,7 @@ export function createDioramaScene(
     lastH = Math.max(1, Math.floor(h || window.innerHeight || 720));
     camera.aspect = lastW / lastH;
     camera.updateProjectionMatrix();
-    const showFg = activeQuality !== 'balanced' && lastW > 640;
-    scene.traverse((obj: any) => {
-      if (obj.userData?.isForegroundFraming) {
-        obj.visible = showFg;
-      }
-    });
+    syncForegroundFramingVisibility();
     renderer.setPixelRatio(getEffectiveDpr());
     renderer.setSize(lastW, lastH, false);
   }

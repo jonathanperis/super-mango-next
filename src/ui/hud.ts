@@ -241,10 +241,10 @@ export class HudUI {
     bar.appendChild(barRight);
     this._topBar = bar;
 
-    // 1b. Super Mario Bros. Wonder Progress Strip (3 Wonder Coins + Wonder Seed + pulsing ✨ WONDER! badge)
+    // 1b. Whimsy Progress Strip (3 Whimsy Coins + Whimsy Seed + pulsing ✨ WHIMSY! badge)
+    // Visible from frame 1 on both desktop (centered cleanly in top bar) and mobile (sleek compact row)!
     const wonderStrip = document.createElement('div');
     wonderStrip.className = 'hud-wonder-strip';
-    if (this._isShotMode) wonderStrip.style.display = 'none';
 
     const wonderPill = document.createElement('div');
     wonderPill.className = 'hud-wonder-pill';
@@ -253,7 +253,7 @@ export class HudUI {
     for (let i = 0; i < 3; i++) {
       const slot = document.createElement('span');
       slot.className = 'wonder-slot wonder-coin-slot';
-      slot.setAttribute('aria-label', `Wonder Coin ${i + 1}`);
+      slot.setAttribute('aria-label', `Whimsy Coin ${i + 1}`);
       slot.textContent = '★';
       wonderPill.appendChild(slot);
       this._wonderCoinSlots.push(slot);
@@ -265,14 +265,14 @@ export class HudUI {
 
     const seedSlot = document.createElement('span');
     seedSlot.className = 'wonder-slot wonder-seed-slot';
-    seedSlot.setAttribute('aria-label', 'Wonder Seed');
+    seedSlot.setAttribute('aria-label', 'Whimsy Seed');
     seedSlot.textContent = '✦';
     this._wonderSeedSlot = seedSlot;
     wonderPill.appendChild(seedSlot);
 
     const wonderBadge = document.createElement('span');
     wonderBadge.className = 'wonder-active-badge hidden';
-    wonderBadge.textContent = '✨ WONDER!';
+    wonderBadge.textContent = '✨ WHIMSY!';
     this._wonderActiveBadge = wonderBadge;
 
     wonderStrip.appendChild(wonderPill);
@@ -770,7 +770,7 @@ export class HudUI {
   setHudVisible(visible: boolean): void {
     const display = visible ? '' : 'none';
     this._topBar.style.display = display;
-    this._wonderStrip.style.display = visible && !this._isShotMode ? '' : 'none';
+    this._wonderStrip.style.display = display;
     this._hintEl.style.display = display;
     if (!visible) {
       this._welcomeEl.classList.add('hidden');

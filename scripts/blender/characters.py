@@ -943,15 +943,17 @@ def build_mango() -> dict:
     clear_scene()
 
     mat_red = make_material("MangoRed", "#EA3544", roughness=0.24, coat=0.65, coat_roughness=0.13)
+    mat_shoe_gloss = make_material("MangoShoeGloss", "#F73D4C", roughness=0.11, coat=0.92, coat_roughness=0.03, specular=0.82)
     mat_belly = make_material("MangoBelly", "#FF917D", roughness=0.26, coat=0.52, coat_roughness=0.07)
     mat_blush = make_material("MangoBlush", "#FF9AA8", roughness=0.28, coat=0.46, coat_roughness=0.10)
     mat_mouth = make_material("MangoMouth", "#6E1322", roughness=0.35, coat=0.30, coat_roughness=0.12)
     mat_white = make_material("EyeWhite", "#FFFFFF", roughness=0.10, coat=0.75, coat_roughness=0.04)
     mat_iris = make_material("MangoIris", "#4A0B1E", roughness=0.08, coat=0.86, coat_roughness=0.03)
     mat_pupil = make_material("EyePupil", "#0B0B11", roughness=0.06, coat=0.88, coat_roughness=0.02)
-    mat_catch = make_material("EyeCatch", "#FFFFFF", roughness=0.03, coat=0.95, coat_roughness=0.02, emission_strength=0.65)
+    mat_catch = make_material("EyeCatch", "#FFFFFF", roughness=0.02, coat=0.98, coat_roughness=0.01, emission_strength=0.92)
     mat_stem = make_material("MangoStem", "#7C4328", roughness=0.38, coat=0.20, coat_roughness=0.18)
-    mat_leaf = make_material("MangoLeaf", "#63D24A", roughness=0.24, coat=0.55, coat_roughness=0.07)
+    mat_leaf = make_material("MangoLeaf", "#63D24A", roughness=0.24, coat=0.58, coat_roughness=0.06)
+    mat_dew = make_material("MangoLeafDew", "#EAFFFF", roughness=0.03, coat=0.98, coat_roughness=0.01, specular=0.95, emission_strength=0.58)
 
     body_center = Vector((0.0, 0.0, 0.368))
     rx_b, ry_b, rz_b = 0.280, 0.298, 0.268
@@ -1181,20 +1183,20 @@ def build_mango() -> dict:
         ),
     )
 
-    # Sculpted curved emerald-chartreuse sprout leaf perched on upper stem (`StemBase -> StemTip`)!
-    leaf_origin = Vector((-0.022, 0.008, 0.680))
-    leaf_dir = Vector((-0.52, 0.72, 0.46)).normalized()
+    # Fuller, perkier curved emerald-chartreuse sprout leaf (+18% scale!) + sparkling dewdrop bead on tip!
+    leaf_origin = Vector((-0.022, 0.008, 0.678))
+    leaf_dir = Vector((-0.48, 0.72, 0.50)).normalized()
     sprout_leaf = make_feather_lobe(
         "MangoSproutLeaf",
         origin=leaf_origin,
         direction=leaf_dir,
         up_hint=Vector((0.20, 0.10, 0.97)).normalized(),
-        length=0.222,
-        width=0.132,
-        thickness=0.032,
+        length=0.262,
+        width=0.156,
+        thickness=0.036,
         mat=mat_leaf,
         subsurf=0,
-        scoop=-0.11,
+        scoop=-0.10,
         segs=(14, 10),
     )
     # Gentle central midrib crease + emerald-base to sunlit-chartreuse-tip COLOR_0 gradient!
@@ -1202,16 +1204,26 @@ def build_mango() -> dict:
         d = v.co - leaf_origin
         along = max(0.0, d.dot(leaf_dir))
         lat = (d - leaf_dir * along).length
-        v.co.z -= 0.015 * math.exp(-((lat / 0.022) ** 2)) * smoothstep(0.02, 0.17, along)
+        v.co.z -= 0.016 * math.exp(-((lat / 0.025) ** 2)) * smoothstep(0.02, 0.20, along)
     sprout_leaf.data.update()
     paint_mesh_color(
         sprout_leaf,
         lambda co, _n: (
-            0.70 + 0.30 * smoothstep(0.01, 0.19, (co - leaf_origin).dot(leaf_dir)),
-            0.82 + 0.18 * smoothstep(0.01, 0.19, (co - leaf_origin).dot(leaf_dir)),
-            0.58 + 0.24 * smoothstep(0.01, 0.19, (co - leaf_origin).dot(leaf_dir)),
+            0.70 + 0.30 * smoothstep(0.01, 0.22, (co - leaf_origin).dot(leaf_dir)),
+            0.82 + 0.18 * smoothstep(0.01, 0.22, (co - leaf_origin).dot(leaf_dir)),
+            0.56 + 0.26 * smoothstep(0.01, 0.22, (co - leaf_origin).dot(leaf_dir)),
             1.0,
         ),
+    )
+    # Tiny sparkling glossy dewdrop bead perched right near the curled leaf tip!
+    dew_pos = leaf_origin + leaf_dir * 0.228 + Vector((0.0, 0.0, 0.012))
+    leaf_dew = make_uv_sphere(
+        "MangoLeafDew",
+        radius=(0.022, 0.018, 0.021),
+        center=tuple(dew_pos),
+        u_segs=10,
+        v_segs=8,
+        mat=mat_dew,
     )
 
     def stem_weight_fn(co: Vector) -> list[tuple[str, float]]:
@@ -1297,7 +1309,26 @@ def build_mango() -> dict:
             subsurf=0,
             flat_end_bottom_z=0.0,
         )
-        leg_parts_map[leg_name] = [leg_col, pill_foot]
+        paint_mesh_color(
+            pill_foot,
+            lambda co, _n: (
+                0.78 + 0.22 * smoothstep(0.005, 0.085, co.z),
+                0.72 + 0.28 * smoothstep(0.005, 0.085, co.z),
+                0.76 + 0.24 * smoothstep(0.005, 0.085, co.z),
+                1.0,
+            ),
+        )
+        # Subtle candy-red glossy specular highlight dome flush on upper toe-cap!
+        toe_gloss = make_uv_sphere(
+            f"{leg_name}_ToeGloss",
+            radius=(0.042, 0.040, 0.024),
+            center=(0.066, sign_y * 0.114, foot_z + 0.020),
+            rot_euler=(0.0, math.radians(18.0), 0.0),
+            u_segs=12,
+            v_segs=8,
+            mat=mat_shoe_gloss,
+        )
+        leg_parts_map[leg_name] = [leg_col, pill_foot, toe_gloss]
 
     # --- Armature: Root, Body, StemBase -> StemTip, EyeL, EyeR, ArmL, ArmR, LegL, LegR ---
     arm_obj = build_armature(
@@ -1322,7 +1353,7 @@ def build_mango() -> dict:
         arm_obj,
         [
             ("Body", body_parts),
-            (stem_weight_fn, [stem_twig, sprout_leaf]),
+            (stem_weight_fn, [stem_twig, sprout_leaf, leaf_dew]),
             ("EyeL", eye_parts_map["EyeL"]),
             ("EyeR", eye_parts_map["EyeR"]),
             ("ArmL", arm_parts_map["ArmL"]),
@@ -1872,13 +1903,14 @@ def build_spider(
 ) -> dict:
     clear_scene()
 
-    mat_shell = make_material(f"{prefix}_Shell", shell_hex, roughness=0.28, coat=0.48, coat_roughness=0.09)
-    mat_face = make_material(f"{prefix}_Face", face_hex, roughness=0.30, coat=0.32, coat_roughness=0.11)
-    mat_brow = make_material(f"{prefix}_Brow", brow_hex, roughness=0.28, coat=0.40, coat_roughness=0.10)
-    mat_leg = make_material(f"{prefix}_Leg", leg_hex, roughness=0.25, coat=0.46, coat_roughness=0.08)
+    mat_shell = make_material(f"{prefix}_Shell", shell_hex, roughness=0.24, coat=0.64, coat_roughness=0.06)
+    mat_face = make_material(f"{prefix}_Face", face_hex, roughness=0.30, coat=0.34, coat_roughness=0.10)
+    mat_brow = make_material(f"{prefix}_Brow", brow_hex, roughness=0.28, coat=0.42, coat_roughness=0.10)
+    mat_leg = make_material(f"{prefix}_Leg", leg_hex, roughness=0.24, coat=0.48, coat_roughness=0.08)
+    mat_paw = make_material(f"{prefix}_Paw", "#9E2E08" if is_jumping else "#7A121B", roughness=0.18, coat=0.74, coat_roughness=0.05)
     mat_white = make_material("EyeWhite", "#FFFFFF", roughness=0.10, coat=0.75, coat_roughness=0.04)
     mat_pupil = make_material("EyePupil", "#0B0B11", roughness=0.06, coat=0.88, coat_roughness=0.02)
-    mat_catch = make_material("EyeCatch", "#FFFFFF", roughness=0.03, coat=0.95, coat_roughness=0.02, emission_strength=0.60)
+    mat_catch = make_material("EyeCatch", "#FFFFFF", roughness=0.03, coat=0.95, coat_roughness=0.02, emission_strength=0.65)
 
     body_pivot = Vector((0.0, 0.0, 0.180))
     body_parts: list[bpy.types.Object] = []
@@ -1909,7 +1941,9 @@ def build_spider(
                 groove_d = max(groove_d, (math.cos((abs(sector) / rib_w) * (math.pi * 0.5)) ** 2) * fade_el)
 
         vert_groove_d[v.index] = groove_d
-        scale_r = 1.0 - 0.112 * groove_d + 0.032 * (1.0 - groove_d) * max(0.0, n.z)
+        # Crisp beveled shell-plate rim ridge right alongside each groove for Nintendo vinyl gleam!
+        plate_rim_lip = 0.020 * math.sin(min(1.0, groove_d * 1.45) * math.pi) if groove_d > 0.02 else 0.0
+        scale_r = 1.0 - 0.112 * groove_d + plate_rim_lip + 0.034 * (1.0 - groove_d) * max(0.0, n.z)
         rx, ry, rz = 0.212, 0.194, 0.204
         x, y, z = n.x * rx * scale_r, n.y * ry * scale_r, n.z * rz * scale_r
         if n.z < -0.22:
@@ -1924,11 +1958,12 @@ def build_spider(
             gd = vert_groove_d[loop.vert.index]
             z_norm = smoothstep(shell_center.z - 0.10, shell_center.z + 0.19, loop.vert.co.z)
             crown_tint = 0.72 + 0.28 * z_norm
-            ao = max(0.32, (1.0 - 0.68 * (gd ** 0.78)) * crown_tint)
+            rim_gleam = 0.11 * smoothstep(0.04, 0.26, gd) * (1.0 - smoothstep(0.32, 0.65, gd))
+            ao = max(0.30, (1.0 - 0.70 * (gd ** 0.78) + rim_gleam) * crown_tint)
             loop[col_layer] = (
+                min(1.0, ao * (1.0 + 0.05 * z_norm)),
                 min(1.0, ao * (1.0 + 0.04 * z_norm)),
-                min(1.0, ao * (1.0 + 0.03 * z_norm)),
-                min(1.0, ao * (1.0 - 0.03 * z_norm)),
+                min(1.0, ao * (1.0 - 0.02 * z_norm)),
                 1.0,
             )
 
@@ -2067,6 +2102,20 @@ def build_spider(
             paint_mesh_color(leg_tube, _leg_color)
             paint_mesh_color(knee_bulb, lambda co, _n: (0.82, 0.78, 0.82, 1.0))
 
+            # Cute rounded dark-crimson paw-pad cushion grounded cleanly at leg tip (z >= 0.0)!
+            paw_pad = make_uv_sphere(
+                f"{leg_name}_PawPad",
+                radius=(0.032, 0.034, 0.022),
+                center=(tip.x, tip.y, 0.017),
+                u_segs=10,
+                v_segs=8,
+                mat=mat_paw,
+            )
+            for pv in paw_pad.data.vertices:
+                if pv.co.z < 0.0:
+                    pv.co.z = 0.0
+            paw_pad.data.update()
+
             # Smooth 2-segment weight blend across the knee joint!
             # Measure projection beyond knee along outward/downward shin direction
             def make_leg_weight(ln=leg_name, sn=shin_name, kn=knee.copy(), sk=socket.copy(), tp=tip.copy()):
@@ -2083,7 +2132,7 @@ def build_spider(
                     return [(ln, 1.0 - w_shin), (sn, w_shin)]
                 return _w
 
-            rig_entries.append((make_leg_weight(), [leg_tube, knee_bulb]))
+            rig_entries.append((make_leg_weight(), [leg_tube, knee_bulb, paw_pad]))
 
     arm_obj = build_armature(f"{prefix}Armature", bone_defs)
     mesh_obj = merge_and_rig_parts(f"{prefix}Mesh", arm_obj, rig_entries, preserve_vertex_color=True)
@@ -3114,12 +3163,15 @@ def build_last_star() -> dict:
     root = bpy.data.objects.new("LastStarRoot", None)
     bpy.context.collection.objects.link(root)
 
-    mat_gold_frame = make_material("LastStarGoldBorder", "#FFD84A", roughness=0.14, metallic=0.82, coat=0.52, coat_roughness=0.05)
+    mat_gold_frame = make_material("LastStarGoldBorder", "#FFD84A", roughness=0.14, metallic=0.84, coat=0.55, coat_roughness=0.05)
     mat_coral = make_material("LastStarCoralInner", "#FF6E82", roughness=0.22, metallic=0.0, coat=0.58, coat_roughness=0.05)
-    mat_gold_crest = make_material("LastStarGoldCrest", "#FFE158", roughness=0.15, metallic=0.84, coat=0.52, coat_roughness=0.05)
+    mat_gold_crest = make_material("LastStarGoldCrest", "#FFE158", roughness=0.14, metallic=0.86, coat=0.55, coat_roughness=0.05)
+    mat_starlet = make_material("LastStarStarlet", "#FFE468", roughness=0.12, metallic=0.72, coat=0.70, coat_roughness=0.04, emission_strength=0.45)
+    mat_ruby = make_material("LastStarRuby", "#FF2458", roughness=0.06, metallic=0.12, coat=0.92, coat_roughness=0.02, emission_strength=0.48)
+    mat_turq = make_material("LastStarTurquoise", "#1CE8DC", roughness=0.06, metallic=0.12, coat=0.92, coat_roughness=0.02, emission_strength=0.48)
     mat_white = make_material("EyeWhite", "#FFFFFF", roughness=0.10, coat=0.75, coat_roughness=0.04)
     mat_pupil = make_material("EyePupil", "#0B0B11", roughness=0.05, coat=0.90, coat_roughness=0.02)
-    mat_catch = make_material("EyeCatch", "#FFFFFF", roughness=0.03, coat=0.95, coat_roughness=0.02, emission_strength=0.72)
+    mat_catch = make_material("EyeCatch", "#FFFFFF", roughness=0.02, coat=0.98, coat_roughness=0.01, emission_strength=0.85)
 
     parts: list[bpy.types.Object] = []
 
@@ -3204,9 +3256,71 @@ def build_last_star() -> dict:
                     dual_catchlight=True,
                 )
             )
+    # 4. Miniature 24K Gold Wonder Crown (5 rounded points + ruby/turquoise micro-gem studs!) perched atop the top star point!
+    crown_base = Vector((0.022, 0.0, 0.348))
+    crown_tilt = Euler((0.0, math.radians(-10.0), 0.0), "XYZ").to_matrix().to_4x4()
+    crown_xf = Matrix.Translation(crown_base) @ crown_tilt
+
+    # Gleaming crown band ring (24-seg beveled torus band)
+    bm_cb = bmesh.new()
+    n_cb, n_ct = 24, 10
+    cb_r = 0.088
+    cb_rings = []
+    for i in range(n_cb):
+        a = 2.0 * math.pi * i / n_cb
+        ca, sa = math.cos(a), math.sin(a)
+        rad_dir = Vector((ca, sa, 0.0))
+        ring = []
+        for j in range(n_ct):
+            phi = 2.0 * math.pi * j / n_ct
+            pt = Vector((ca * cb_r, sa * cb_r, 0.024)) + rad_dir * (0.017 * math.cos(phi)) + Vector((0.0, 0.0, 0.026 * math.sin(phi)))
+            ring.append(bm_cb.verts.new(pt))
+        cb_rings.append(ring)
+    for i in range(n_cb):
+        inext = (i + 1) % n_cb
+        for j in range(n_ct):
+            jnext = (j + 1) % n_ct
+            bm_cb.faces.new((cb_rings[i][j], cb_rings[inext][j], cb_rings[inext][jnext], cb_rings[i][jnext]))
+    bmesh.ops.transform(bm_cb, matrix=crown_xf, verts=bm_cb.verts)
+    parts.append(create_mesh_object("LastStarCrownBand", bm_cb, mat_gold_frame))
+
+    # 5 rounded royal crown points + gleaming top pearls + alternating ruby & turquoise micro-gems!
+    for k in range(5):
+        a = -math.pi * 0.5 + k * (2.0 * math.pi / 5.0)
+        ca, sa = math.cos(a), math.sin(a)
+        p0 = crown_xf @ Vector((ca * 0.084, sa * 0.084, 0.036))
+        p1 = crown_xf @ Vector((ca * 0.106, sa * 0.106, 0.102))
+        parts.append(make_tube_capsule(f"CrownPt{k}", [tuple(p0), tuple(p1)], [0.022, 0.012], rings=8, cap_rings=2, mat=mat_gold_frame))
+        pearl_c = crown_xf @ Vector((ca * 0.110, sa * 0.110, 0.114))
+        parts.append(make_uv_sphere(f"CrownPearl{k}", 0.017, tuple(pearl_c), u_segs=8, v_segs=6, mat=mat_gold_crest))
+        # Micro-gem stud on crown band beneath each point (alternating ruby & turquoise!)
+        gem_c = crown_xf @ Vector((ca * 0.101, sa * 0.101, 0.024))
+        parts.append(make_uv_sphere(f"CrownGem{k}", 0.015, tuple(gem_c), u_segs=8, v_segs=6, mat=mat_ruby if (k % 2 == 0) else mat_turq))
+
     bpy.context.view_layer.update()
 
     star_obj = merge_parts_static("LastStar", parts, parent=root, preserve_vertex_color=True)
+
+    # 5. Four delicate floating golden micro-starlets orbiting gently in the merged `Float` clip (`skins=0`!)
+    orbit_parts: list[bpy.types.Object] = []
+    orbit_specs = [
+        (0.0,   0.435,  0.140, 0.112),
+        (90.0,  0.425, -0.130, 0.098),
+        (180.0, 0.435,  0.115, 0.108),
+        (270.0, 0.425, -0.145, 0.096),
+    ]
+    for s_idx, (deg, rad, oz, sw) in enumerate(orbit_specs):
+        a = math.radians(deg)
+        st_m = make_puffy_star_mesh(
+            f"OrbitStarlet{s_idx}", sw, 0.46, sw * 0.24, mat_starlet,
+            chaikin_iters=1, ridge_strength=0.16, subsurf=0,
+            t_steps=[0.25, 0.72, 1.0],
+        )
+        st_m.location = Vector((rad * math.cos(a), rad * math.sin(a), oz))
+        st_m.rotation_euler = Euler((math.radians(12.0), math.radians(-10.0), a + math.pi * 0.5), "XYZ")
+        orbit_parts.append(st_m)
+    bpy.context.view_layer.update()
+    orbit_obj = merge_parts_static("LastStarOrbitals", orbit_parts, parent=root, preserve_vertex_color=True)
 
     def anim_float(obj: bpy.types.Object, p: float, _f: int) -> None:
         th = 2.0 * math.pi * p
@@ -3217,7 +3331,15 @@ def build_last_star() -> dict:
         sxy = 1.0 / math.sqrt(sz)
         obj.scale = Vector((sxy, sxy, sz))
 
+    def anim_orbit(obj: bpy.types.Object, p: float, _f: int) -> None:
+        th = 2.0 * math.pi * p
+        obj.location = Vector((0.0, 0.0, 0.030 * math.sin(th + 0.6)))
+        obj.rotation_euler = Euler((math.radians(10.0 * math.sin(th)), math.radians(10.0 * math.cos(th)), th), "XYZ")
+        sc = 1.0 + 0.06 * math.sin(2.0 * th)
+        obj.scale = Vector((sc, sc, sc))
+
     bake_node_nla_clip(star_obj, "Float", 48, anim_float)
+    bake_node_nla_clip(orbit_obj, "Float", 48, anim_orbit)
     return export_glb_draco(OUT_DIR / "last_star.glb", include_vertex_color=True, include_morph=False)
 
 
@@ -3232,18 +3354,19 @@ def build_wonder_flower() -> dict:
     root = bpy.data.objects.new("WonderFlowerRoot", None)
     bpy.context.collection.objects.link(root)
 
-    mat_petal = make_material("WonderFlowerPetal", "#62B8FF", roughness=0.16, coat=0.72, coat_roughness=0.05, emission_strength=0.28)
-    mat_center = make_material("WonderFlowerCenter", "#FFE048", roughness=0.18, coat=0.65, coat_roughness=0.06, emission_strength=0.14)
+    mat_petal = make_material("WonderFlowerPetal", "#6CE0FF", roughness=0.14, coat=0.78, coat_roughness=0.04, emission_strength=0.42)
+    mat_halo = make_material("WonderFlowerHalo", "#F078FF", roughness=0.10, coat=0.90, coat_roughness=0.02, emission_strength=0.78)
+    mat_center = make_material("WonderFlowerCenter", "#FFE24A", roughness=0.16, coat=0.68, coat_roughness=0.05, emission_strength=0.18)
     mat_stem = make_material("WonderFlowerStem", "#58C84A", roughness=0.28, coat=0.45, coat_roughness=0.08)
     mat_smile = make_material("WonderFlowerSmile", "#4A1C14", roughness=0.28, coat=0.40, coat_roughness=0.10)
     mat_white = make_material("EyeWhite", "#FFFFFF", roughness=0.10, coat=0.75, coat_roughness=0.04)
     mat_pupil = make_material("EyePupil", "#0B0B11", roughness=0.05, coat=0.90, coat_roughness=0.02)
-    mat_catch = make_material("EyeCatch", "#FFFFFF", roughness=0.03, coat=0.95, coat_roughness=0.02, emission_strength=0.75)
+    mat_catch = make_material("EyeCatch", "#FFFFFF", roughness=0.02, coat=0.98, coat_roughness=0.01, emission_strength=0.88)
 
     parts: list[bpy.types.Object] = []
     center_z = 0.045
 
-    # 1. Five plump rounded cyan -> azure -> violet glowing petals in XZ plane
+    # 1. Five plump rounded iridescent cyan -> azure -> luminous magenta-rim glowing petals in XZ plane
     for k in range(5):
         ang = math.pi * 0.5 + k * (2.0 * math.pi / 5.0)
         d = Vector((math.cos(ang), 0.0, math.sin(ang)))
@@ -3253,24 +3376,40 @@ def build_wonder_flower() -> dict:
             origin=origin,
             direction=d,
             up_hint=Vector((0.0, 1.0, 0.0)),
-            length=0.235,
-            width=0.172,
+            length=0.238,
+            width=0.174,
             thickness=0.072,
             mat=mat_petal,
             subsurf=0,
             scoop=0.0,
             segs=(12, 8),
         )
-        # Luminous cyan inner halo -> vibrant azure mid -> electric violet-lavender tips!
+        # Luminous electric-cyan core -> azure mid -> vibrant iridescent magenta-violet rim halo!
         def _petal_col(co: Vector, _n: Vector, o=origin.copy(), dr=d.copy()) -> tuple[float, float, float, float]:
-            t = smoothstep(0.0, 0.22, (co - o).dot(dr))
-            # Inner cyan-aqua (0.72, 1.0, 1.0) -> mid azure (0.60, 0.85, 1.0) -> outer violet (0.96, 0.56, 1.0)
-            r = 0.64 + 0.36 * (t ** 1.35)
-            g = 1.00 - 0.44 * (t ** 1.20)
+            along = (co - o).dot(dr)
+            t = smoothstep(0.0, 0.22, along)
+            lat = ((co - o) - dr * along).length
+            rim = smoothstep(0.042, 0.085, lat) * 0.55 + (t ** 1.45) * 0.75
+            rim = min(1.0, rim)
+            r = 0.42 + 0.58 * rim
+            g = 1.00 - 0.56 * rim
             b = 1.00
             return (r, g, b, 1.0)
         paint_mesh_color(petal, _petal_col)
         parts.append(petal)
+
+        # Delicate glowing magenta-cyan rim halo crescent hugging each petal tip!
+        perp = Vector((-d.z, 0.0, d.x))
+        rim_pts = [
+            tuple(origin + d * 0.145 - perp * 0.070),
+            tuple(origin + d * 0.205 - perp * 0.045),
+            tuple(origin + d * 0.242),
+            tuple(origin + d * 0.205 + perp * 0.045),
+            tuple(origin + d * 0.145 + perp * 0.070),
+        ]
+        halo_arc = make_tube_capsule(f"WFHaloArc{k}", rim_pts, [0.008, 0.011, 0.013, 0.011, 0.008], rings=6, cap_rings=2, mat=mat_halo)
+        paint_mesh_color(halo_arc, lambda co, _n, o=origin.copy(), dr=d.copy(): (0.78 + 0.22 * smoothstep(0.14, 0.24, (co - o).dot(dr)), 0.52 + 0.36 * (1.0 - smoothstep(0.14, 0.24, (co - o).dot(dr))), 1.0, 1.0))
+        parts.append(halo_arc)
 
     # 2. Plump warm sunny-gold center disc
     disc = make_uv_sphere(
@@ -3345,6 +3484,30 @@ def build_wonder_flower() -> dict:
 
     flower_obj = merge_parts_static("WonderFlower", parts, parent=root, preserve_vertex_color=True)
 
+    # 5. Subtle floating sparkle-dot aura orbiting gently in the merged `Float` clip (`skins=0`!)
+    aura_parts: list[bpy.types.Object] = []
+    aura_colors = [
+        (0.45, 1.00, 1.00, 1.0),  # cyan
+        (1.00, 0.52, 0.96, 1.0),  # magenta
+        (1.00, 0.94, 0.52, 1.0),  # gold
+    ]
+    for s_i in range(6):
+        ang = s_i * (2.0 * math.pi / 6.0) + 0.25
+        rad = 0.365 if (s_i % 2 == 0) else 0.335
+        sy_off = 0.068 * math.sin(s_i * 2.1)
+        dot = make_uv_sphere(
+            f"WFAuraDot{s_i}",
+            radius=(0.020, 0.020, 0.028) if (s_i % 2 == 0) else (0.015, 0.015, 0.020),
+            center=(rad * math.cos(ang), sy_off, center_z + rad * math.sin(ang)),
+            u_segs=6,
+            v_segs=4,
+            mat=mat_halo,
+        )
+        col = aura_colors[s_i % len(aura_colors)]
+        paint_mesh_color(dot, lambda _co, _n, c=col: c)
+        aura_parts.append(dot)
+    aura_obj = merge_parts_static("WonderFlowerAura", aura_parts, parent=root, preserve_vertex_color=True)
+
     def anim_float(obj: bpy.types.Object, p: float, _f: int) -> None:
         th = 2.0 * math.pi * p
         obj.location = Vector((0.0, 0.0, 0.044 * math.sin(th)))
@@ -3353,33 +3516,43 @@ def build_wonder_flower() -> dict:
         sxy = 1.0 / math.sqrt(sz)
         obj.scale = Vector((sxy, sxy, sz))
 
+    def anim_aura(obj: bpy.types.Object, p: float, _f: int) -> None:
+        th = 2.0 * math.pi * p
+        obj.location = Vector((0.0, 0.0, 0.032 * math.sin(th + 1.0)))
+        obj.rotation_euler = Euler((0.0, th, math.radians(14.0 * math.sin(th))), "XYZ")
+        sc = 1.0 + 0.09 * math.sin(2.0 * th)
+        obj.scale = Vector((sc, sc, sc))
+
     bake_node_nla_clip(flower_obj, "Float", 48, anim_float)
+    bake_node_nla_clip(aura_obj, "Float", 48, anim_aura)
     return export_glb_draco(OUT_DIR / "wonder_flower.glb", include_vertex_color=True, include_morph=False)
 
 
 def build_wonder_seed() -> dict:
-    """Radiant teardrop/diamond Wonder Seed jewel (`skins=0`): faceted turquoise-emerald-gold crystal,
-    swirling golden filigree collar, pulsing inner heart crest, celebratory `Float` clip."""
+    """Radiant teardrop/diamond Wonder Seed jewel (`skins=0`): crisp beveled diamond light-catch facets,
+    swirling golden filigree collar, warm golden inner star shimmer + orbiting micro-glints, `Float` clip."""
     clear_scene()
     root = bpy.data.objects.new("WonderSeedRoot", None)
     bpy.context.collection.objects.link(root)
 
-    mat_crystal = make_material("WonderSeedCrystal", "#2EE8C8", roughness=0.10, metallic=0.08, coat=0.88, coat_roughness=0.03, emission_strength=0.28)
-    mat_gold = make_material("WonderSeedGold", "#FFD846", roughness=0.14, metallic=0.88, coat=0.52, coat_roughness=0.05)
-    mat_heart = make_material("WonderSeedHeart", "#FFF28C", roughness=0.08, metallic=0.10, coat=0.90, coat_roughness=0.02, emission_strength=0.65)
+    mat_crystal = make_material("WonderSeedCrystal", "#28EED2", roughness=0.07, metallic=0.14, coat=0.96, coat_roughness=0.02, specular=0.88, emission_strength=0.34)
+    mat_gold = make_material("WonderSeedGold", "#FFDC4A", roughness=0.12, metallic=0.90, coat=0.58, coat_roughness=0.04)
+    mat_heart = make_material("WonderSeedHeart", "#FFE666", roughness=0.06, metallic=0.18, coat=0.94, coat_roughness=0.02, emission_strength=0.84)
 
     parts: list[bpy.types.Object] = []
 
-    # 1. Faceted 10-sided luminous teardrop/diamond crystal shell
+    # 1. Crisp multi-beveled 10-sided diamond-cut teardrop crystal shell (extra girdle & crown table bevels!)
     n_sides = 10
     profile = [
-        (-0.245, 0.000),
-        (-0.215, 0.078),
-        (-0.135, 0.155),
-        (-0.025, 0.178),
-        (0.085, 0.145),
-        (0.185, 0.086),
-        (0.268, 0.000),
+        (-0.248, 0.000),
+        (-0.218, 0.076),
+        (-0.142, 0.154),
+        (-0.048, 0.180),  # sharp diamond girdle lower bevel
+        (-0.008, 0.182),  # sharp diamond girdle upper bevel (crisp specular catch!)
+        (0.088, 0.148),
+        (0.182, 0.090),
+        (0.244, 0.036),   # crisp crown light-catch bevel
+        (0.274, 0.000),
     ]
     bm = bmesh.new()
     bot_v = bm.verts.new(Vector((0.0, 0.0, profile[0][0])))
@@ -3387,7 +3560,7 @@ def build_wonder_seed() -> dict:
     for r_i, (z_val, rad) in enumerate(profile[1:-1]):
         twist = (math.pi / n_sides) if (r_i % 2 == 1) else 0.0
         rings.append([
-            bm.verts.new(Vector((rad * math.cos(2.0 * math.pi * i / n_sides + twist), rad * 0.82 * math.sin(2.0 * math.pi * i / n_sides + twist), z_val)))
+            bm.verts.new(Vector((rad * math.cos(2.0 * math.pi * i / n_sides + twist), rad * 0.84 * math.sin(2.0 * math.pi * i / n_sides + twist), z_val)))
             for i in range(n_sides)
         ])
     top_v = bm.verts.new(Vector((0.0, 0.0, profile[-1][0])))
@@ -3406,22 +3579,20 @@ def build_wonder_seed() -> dict:
     crystal_mesh = bpy.data.meshes.new("WonderSeedCrystalMesh")
     bm.to_mesh(crystal_mesh)
     bm.free()
-    # Crisp jewel facets (flat-shaded!) for dazzling Wonder crystal glints!
+    # Crisp flat-shaded diamond facets for dazzling Wonder crystal light gleams!
     for poly in crystal_mesh.polygons:
         poly.use_smooth = False
     crystal_mesh.materials.append(mat_crystal)
     crystal_obj = bpy.data.objects.new("WonderSeedCrystal", crystal_mesh)
     bpy.context.collection.objects.link(crystal_obj)
-    # Turquoise-emerald-gold jewel gradient via COLOR_0
-    paint_mesh_color(
-        crystal_obj,
-        lambda co, _n: (
-            0.34 + 0.66 * smoothstep(-0.08, 0.26, co.z),
-            0.84 + 0.16 * smoothstep(-0.22, 0.18, co.z),
-            1.00 - 0.34 * smoothstep(0.05, 0.26, co.z),
-            1.0,
-        ),
-    )
+    # Turquoise-emerald-gold jewel gradient w/ bright girdle highlight band via COLOR_0!
+    def _seed_col(co: Vector, _n: Vector) -> tuple[float, float, float, float]:
+        girdle_glint = 0.14 * math.exp(-(((co.z + 0.025) / 0.045) ** 2))
+        r = min(1.0, 0.34 + 0.66 * smoothstep(-0.08, 0.25, co.z) + girdle_glint)
+        g = min(1.0, 0.86 + 0.14 * smoothstep(-0.22, 0.18, co.z) + girdle_glint)
+        b = min(1.0, 1.00 - 0.30 * smoothstep(0.06, 0.26, co.z) + girdle_glint * 0.5)
+        return (r, g, b, 1.0)
+    paint_mesh_color(crystal_obj, _seed_col)
     parts.append(crystal_obj)
 
     # 2. Swirling golden filigree collar ring + 5 golden crown prongs + top jewel finial
@@ -3430,8 +3601,8 @@ def build_wonder_seed() -> dict:
     for i in range(n_col + 1):
         a = 2.0 * math.pi * i / n_col
         wave_z = -0.028 + 0.028 * math.sin(5.0 * a)
-        r_x = 0.188 + 0.008 * math.cos(5.0 * a)
-        r_y = r_x * 0.84
+        r_x = 0.192 + 0.008 * math.cos(5.0 * a)
+        r_y = r_x * 0.85
         collar_pts.append((r_x * math.cos(a), r_y * math.sin(a), wave_z))
     parts.append(make_tube_capsule("WSCollar", collar_pts, [0.017] * len(collar_pts), rings=8, cap_rings=2, mat=mat_gold))
 
@@ -3440,18 +3611,18 @@ def build_wonder_seed() -> dict:
         ca, sa = math.cos(a), math.sin(a)
         prong = make_tube_capsule(
             f"WSProng{k}",
-            [(0.175 * ca, 0.145 * sa, -0.025), (0.145 * ca, 0.120 * sa, 0.075), (0.095 * ca, 0.080 * sa, 0.160)],
+            [(0.178 * ca, 0.148 * sa, -0.025), (0.148 * ca, 0.124 * sa, 0.075), (0.098 * ca, 0.082 * sa, 0.162)],
             [0.016, 0.013, 0.008],
             rings=8, cap_rings=2, mat=mat_gold,
         )
         parts.append(prong)
-    parts.append(make_uv_sphere("WSFinial", (0.030, 0.030, 0.036), (0.0, 0.0, 0.278), u_segs=12, v_segs=8, mat=mat_gold))
+    parts.append(make_uv_sphere("WSFinial", (0.032, 0.032, 0.038), (0.0, 0.0, 0.284), u_segs=12, v_segs=8, mat=mat_gold))
 
-    # 3. Pulsing luminous golden inner star heart emblem on front & back
-    for side_name, y_off in (("Front", -0.140), ("Back", 0.140)):
+    # 3. Warm radiant golden inner star shimmer emblem on front & back
+    for side_name, y_off in (("Front", -0.145), ("Back", 0.145)):
         heart = make_puffy_star_mesh(
-            f"WSHeart{side_name}", 0.148, 0.46, 0.026, mat_heart,
-            chaikin_iters=1, ridge_strength=0.20, subsurf=0,
+            f"WSHeart{side_name}", 0.162, 0.45, 0.028, mat_heart,
+            chaikin_iters=1, ridge_strength=0.22, subsurf=0,
             t_steps=[0.20, 0.65, 1.0],
         )
         heart.location = Vector((0.0, y_off, 0.008))
@@ -3460,6 +3631,14 @@ def build_wonder_seed() -> dict:
 
     seed_obj = merge_parts_static("WonderSeed", parts, parent=root, preserve_vertex_color=True)
 
+    # 4. Twin delicate golden sparkle motes orbiting gently in the merged `Float` clip (`skins=0`!)
+    seed_aura_parts: list[bpy.types.Object] = []
+    for s_i, (ang_deg, oz) in enumerate(((45.0, 0.11), (225.0, -0.09))):
+        a = math.radians(ang_deg)
+        mote = make_uv_sphere(f"WSGlint{s_i}", (0.018, 0.018, 0.026), (0.265 * math.cos(a), 0.265 * math.sin(a), oz), u_segs=6, v_segs=4, mat=mat_heart)
+        seed_aura_parts.append(mote)
+    seed_aura_obj = merge_parts_static("WonderSeedGlints", seed_aura_parts, parent=root, preserve_vertex_color=True)
+
     def anim_float(obj: bpy.types.Object, p: float, _f: int) -> None:
         th = 2.0 * math.pi * p
         obj.location = Vector((0.0, 0.0, 0.042 * math.sin(th)))
@@ -3467,7 +3646,15 @@ def build_wonder_seed() -> dict:
         sc = 1.0 + 0.055 * math.sin(2.0 * th)
         obj.scale = Vector((sc, sc, sc))
 
+    def anim_seed_aura(obj: bpy.types.Object, p: float, _f: int) -> None:
+        th = 2.0 * math.pi * p
+        obj.location = Vector((0.0, 0.0, 0.036 * math.sin(th + 0.8)))
+        obj.rotation_euler = Euler((math.radians(14.0 * math.cos(th)), 0.0, -th), "XYZ")
+        sc = 1.0 + 0.10 * math.sin(2.0 * th)
+        obj.scale = Vector((sc, sc, sc))
+
     bake_node_nla_clip(seed_obj, "Float", 48, anim_float)
+    bake_node_nla_clip(seed_aura_obj, "Float", 48, anim_seed_aura)
     return export_glb_draco(OUT_DIR / "wonder_seed.glb", include_vertex_color=True, include_morph=False)
 
 

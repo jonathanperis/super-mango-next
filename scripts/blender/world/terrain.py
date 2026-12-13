@@ -169,8 +169,17 @@ def build_grass_cap(variant: str) -> Dict[str, object]:
             + 0.0025 * math.cos(4.0 * math.pi * (gx + 0.5)) * math.sin(3.0 * math.pi * gz / 1.56)
         ) * (1.0 - edge_t * 0.65)
 
-        pillow_ridge = 0.017 + 0.019 * math.sin(math.pi * (edge_t ** 0.85)) + clay_wave
-        top_roll = 0.030 * (edge_t ** 2.6)
+        # Soft pillowy convex top crown bevel (+0.023m gentle cushion along Z & open X ends, 100% flush-invariant at X=±0.5!)
+        crown_z = math.cos(0.5 * math.pi * min(1.0, abs(gz) / half_z)) ** 1.35
+        crown_x = 1.0
+        if open_left and gx < 0.0:
+            crown_x = min(crown_x, math.cos(0.5 * math.pi * max(0.0, (-gx - 0.18) / (abs(x_min) - 0.18))) ** 1.2)
+        if open_right and gx > 0.0:
+            crown_x = min(crown_x, math.cos(0.5 * math.pi * max(0.0, (gx - 0.18) / (abs(x_max) - 0.18))) ** 1.2)
+        top_cushion = 0.023 * crown_z * crown_x
+
+        pillow_ridge = 0.017 + top_cushion + 0.015 * math.sin(math.pi * (edge_t ** 0.85)) + clay_wave
+        top_roll = 0.032 * (edge_t ** 2.4)
         y_top = pillow_ridge - top_roll
 
         y_mid = 0.5 * (y_top + y_bot)
@@ -272,12 +281,15 @@ def build_grass_cap(variant: str) -> Dict[str, object]:
     obj = link_mesh(f"GrassCap_{variant}", bm, material=mat_grass, smooth=True)
 
     def grass_ao(gx, gy, gz, gnx, gny, gnz, _m):
-        drop_t = smoothstep(0.002, -0.26, gy)
+        drop_t = smoothstep(0.004, -0.26, gy)
         norm_t = smoothstep(0.55, -0.55, gny)
-        t = min(1.0, 0.58 * drop_t + 0.52 * norm_t)
+        t = min(1.0, 0.56 * drop_t + 0.52 * norm_t)
+        # Warm sunlit golden-lime crown highlight on domed top cushion & rolled sunlit lip!
+        crown_warm = smoothstep(0.020, 0.044, gy) * smoothstep(0.45, 0.95, gny)
+        sun_hi = lerp_rgb((1.00, 1.00, 0.90), (1.00, 1.00, 0.72), crown_warm)[:3]
         if t < 0.5:
-            return lerp_rgb((1.00, 1.00, 0.92), (0.60, 0.82, 0.44), t * 2.0)
-        return lerp_rgb((0.60, 0.82, 0.44), (0.22, 0.42, 0.14), (t - 0.5) * 2.0)
+            return lerp_rgb(sun_hi, (0.58, 0.82, 0.42), t * 2.0)
+        return lerp_rgb((0.58, 0.82, 0.42), (0.20, 0.40, 0.14), (t - 0.5) * 2.0)
 
     bake_vertex_ao(obj, grass_ao)
     triangulate_for_tangents(obj)
@@ -308,6 +320,7 @@ def _build_sculpted_clay_block(
     vertical_grad: float = 0.10,
     ripple_seed: float = 0.0,
     edge_cluster_xy: float = 0.22,
+    uv_repeat_x: float = 1.0,
 ) -> Dict[str, object]:
     """
     Build a lean, bevel-clustered sculpted 3D rounded clay brick with zero unnecessary clearcoat,
@@ -445,15 +458,15 @@ def _build_sculpted_clay_block(
         for loop in face.loops:
             gx, gy, gz = b2g(loop.vert.co)
             if az >= ax and az >= ay:
-                u_gl = ((gx + hx) if gnz >= 0 else (hx - gx)) / (2.0 * hx)
-                v_gl = -gy
+                u_gl = max(0.0, min(1.0, ((gx + hx) if gnz >= 0 else (hx - gx)) / (2.0 * hx))) * uv_repeat_x
+                v_gl = max(0.0, min(1.0, -gy))
             elif ax >= ay:
-                u_gl = ((hz - gz) / (2.0 * hz)) if gnx >= 0 else ((gz + hz) / (2.0 * hz))
-                v_gl = -gy
+                u_gl = max(0.0, min(1.0, ((hz - gz) / (2.0 * hz)) if gnx >= 0 else ((gz + hz) / (2.0 * hz))))
+                v_gl = max(0.0, min(1.0, -gy))
             else:
-                u_gl = (gx + hx) / (2.0 * hx)
-                v_gl = (gz / (2.0 * hz) + 0.5) if gny >= 0 else (0.5 - gz / (2.0 * hz))
-            loop[uv_layer].uv = (max(0.0, min(1.0, u_gl)), 1.0 - max(0.0, min(1.0, v_gl)))
+                u_gl = max(0.0, min(1.0, (gx + hx) / (2.0 * hx))) * uv_repeat_x
+                v_gl = max(0.0, min(1.0, (gz / (2.0 * hz) + 0.5) if gny >= 0 else (0.5 - gz / (2.0 * hz))))
+            loop[uv_layer].uv = (u_gl, 1.0 - v_gl)
 
     col_layer = bm.loops.layers.float_color.new("Color")
     for face in bm.faces:
@@ -620,6 +633,7 @@ def build_dirt_slab_wide() -> Dict[str, object]:
         vertical_grad=0.24,
         ripple_seed=3.3,
         edge_cluster_xy=0.42,
+        uv_repeat_x=4.0,
     )
 
 

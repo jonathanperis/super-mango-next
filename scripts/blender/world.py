@@ -189,7 +189,6 @@ MATTE_NO_CLEARCOAT = {
     "wooden_fence.glb",
     "bridge_plank.glb",
     "bridge_post.glb",
-    "float_platform.glb",
 }
 
 
@@ -254,7 +253,8 @@ def verify_asset(info: Dict[str, object]) -> None:
         assert "Spin" in info["anims"], f"waterwheel missing Spin anim: {info['anims']}"
 
     elif fname == "float_platform.glb":
-        assert len(info["materials"]) == 2, f"float_platform should be consolidated to 2 materials, got {info['materials']}"
+        assert len(info["materials"]) <= 3, f"float_platform should have <=3 materials, got {info['materials']}"
+        assert "FloatCrystalRune" in info["materials"], f"float_platform missing FloatCrystalRune material: {info['materials']}"
         assert abs(info["max"][1]) < 0.005, f"float_platform top not flush at Y=0: {info}"
 
     elif fname == "bouncepad.glb":

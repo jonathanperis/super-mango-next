@@ -40,7 +40,7 @@ describe("Creator's Playground Level & Coordinates", () => {
     expect(platformTopY(3)).toBe(124);
     expect(axeTrapY({ y: 0 })).toBe(124);
     expect(circularSawY({ y: 0 })).toBe(140);
-    expect(effectiveSpawn(CREATORS_PLAYGROUND)).toEqual({ x: 48, y: 252 });
+    expect(effectiveSpawn(CREATORS_PLAYGROUND)).toEqual({ x: 64, y: 252 });
   });
 
   test('Sunpetal Meadow (CREATORS_PLAYGROUND) defines complete 4-Act Wonder course', () => {

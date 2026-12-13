@@ -27,6 +27,7 @@ from .common import (
     ensure_uv_box,
     export_glb,
     g2b,
+    hex_to_linear,
     join_objects,
     lerp,
     lerp_rgb,
@@ -40,7 +41,7 @@ from .common import (
 
 
 # ---------------------------------------------------------------------------
-# 1. Crisp Low-Poly Faceted Alpine Mountains (mountain_alpine & mountain_alpine_b)
+# 1. Painterly Storybook Sweeping Alpine Peaks (mountain_alpine & mountain_alpine_b)
 # ---------------------------------------------------------------------------
 
 def _build_mountain_peak_bm(
@@ -53,66 +54,81 @@ def _build_mountain_peak_bm(
     buttress_angles: Sequence[Tuple[float, float]],
     seed: float,
     has_snow: bool = True,
-    summit_lean: Tuple[float, float] = (0.03, -0.02),
+    summit_lean: Tuple[float, float] = (0.06, -0.03),
 ) -> None:
+    """
+    Wonder Art Pass 2 sweeping storybook alpine peak:
+    Softly beveled curved ridges, gracefully domed/rounded summit crown (no sharp low-poly pyramid needle!),
+    and an organically draped asymmetric snow-cap collar with soft rounded overhang roll!
+    """
     cx, cz = center_xz
-    n_cols = n_ridges * 2
+    n_cols = n_ridges * 3  # smoother sculptural silhouette with gentle soft ridge ribs!
 
     snow_t = []
     for i in range(n_cols):
-        is_ridge = (i % 2 == 0)
         ang = 2.0 * math.pi * i / n_cols
-        jag = 0.020 * math.sin(ang * 3.0 + seed) + 0.012 * math.cos(ang * 5.0 - seed * 0.6)
-        base_st = 0.760 if is_ridge else 0.818
-        snow_t.append(max(0.73, min(0.845, base_st + jag)))
+        # Sweeping asymmetric storybook snow-collar tongues draping organically along major ridges!
+        ridge_wave = 0.042 * math.cos(n_ridges * ang + seed * 0.4)
+        macro_asym = 0.055 * math.sin(ang * 2.0 + seed) + 0.028 * math.cos(ang * 3.0 - seed * 0.7)
+        snow_t.append(max(0.62, min(0.83, 0.745 + macro_asym - ridge_wave)))
 
     def col_ang(i: int, t: float) -> float:
         base_a = 2.0 * math.pi * i / n_cols
-        jitter = 0.055 * math.sin(i * 2.3 + seed * 0.8)
-        twist = 0.11 * t * math.sin(i * 1.1 + seed)
-        return base_a + jitter + twist
+        # Gentle sweeping S-twist along mountain ridges for hand-painted storybook grace!
+        twist = 0.16 * (t ** 1.15) * math.sin(base_a * 2.0 + seed)
+        return base_a + twist
 
     def slope_radius(i: int, t: float) -> float:
         ang = col_ang(i, t)
-        r_core = 0.98 * r_scale * ((1.0 - t) ** 0.75)
-        r_var = lerp(1.0, ridge_r_var[i % len(ridge_r_var)], 1.0 - 0.24 * (t ** 1.4))
+        # Concave flaring alpine foot -> gracefully rounded convex storybook summit dome!
+        if t < 0.86:
+            u = t / 0.86
+            r_core = 1.00 * r_scale * ((1.0 - 0.78 * u) ** 1.12)
+        else:
+            # Smooth quarter-ellipse rounded crown dome from t=0.86..1.00!
+            u = (t - 0.86) / 0.14
+            r_top_base = 1.00 * r_scale * ((1.0 - 0.78) ** 1.12)
+            r_core = r_top_base * math.sqrt(max(0.0, 1.0 - u * u))
+
+        # Soft rounded ridge ribs instead of sharp saw-teeth!
+        rib = 1.0 + 0.085 * math.cos(n_ridges * ang + seed * 0.35) * (1.0 - 0.65 * (t ** 1.5))
+        var_i = ridge_r_var[int((i / n_cols) * len(ridge_r_var)) % len(ridge_r_var)]
+        r_var = lerp(1.0, var_i, 0.52 * (1.0 - 0.55 * (t ** 1.4)))
+
         butt = 0.0
-        if t < 0.62:
-            bt = (1.0 - t / 0.62) ** 1.35
+        if t < 0.68:
+            bt = (1.0 - t / 0.68) ** 1.45
             for ba, bamp in buttress_angles:
                 da = math.atan2(math.sin(ang - ba), math.cos(ang - ba))
-                butt += bamp * r_scale * math.exp(-((da / 0.56) ** 2)) * bt
-        return r_core * r_var + butt * (0.88 if i % 2 == 0 else 0.70)
+                butt += bamp * r_scale * math.exp(-((da / 0.62) ** 2)) * bt
+        return max(0.004, r_core * rib * r_var + butt)
 
     def make_ring(t_list: Sequence[float], radial_boost: float = 0.0, y_boost: float = 0.0) -> List[bmesh.types.BMVert]:
         ring = []
         for i in range(n_cols):
             t = t_list[i]
             ang = col_ang(i, t)
-            rr = max(0.015, slope_radius(i, t) + radial_boost)
-            ox = cx + summit_lean[0] * t
-            oz = cz + summit_lean[1] * t
+            rr = max(0.008, slope_radius(i, t) + radial_boost)
+            # Sweeping curved mountain spine lean!
+            lean_curve = (t ** 1.25)
+            ox = cx + summit_lean[0] * lean_curve
+            oz = cz + summit_lean[1] * lean_curve
             ring.append(bm.verts.new(g2b(ox + rr * math.cos(ang), (t + y_boost) * height, oz + rr * math.sin(ang))))
         return ring
 
     if has_snow:
-        rock_fracs = [0.0, 0.30, 0.62, 1.0]
+        rock_fracs = [0.0, 0.22, 0.46, 0.70, 0.90, 1.0]
         rock_rings = [make_ring([f * st for st in snow_t]) for f in rock_fracs]
     else:
-        rock_rings = [make_ring([f] * n_cols) for f in (0.0, 0.35, 0.68, 0.90)]
+        rock_rings = [make_ring([f] * n_cols) for f in (0.0, 0.24, 0.50, 0.74, 0.88, 0.96)]
 
     for j in range(len(rock_rings) - 1):
         r0, r1 = rock_rings[j], rock_rings[j + 1]
         for i in range(n_cols):
             ni = (i + 1) % n_cols
-            if (i + j) % 2 == 0:
-                f1 = bm.faces.new((r0[i], r1[i], r1[ni]))
-                f2 = bm.faces.new((r0[i], r1[ni], r0[ni]))
-            else:
-                f1 = bm.faces.new((r0[i], r1[i], r0[ni]))
-                f2 = bm.faces.new((r1[i], r1[ni], r0[ni]))
-            f1.material_index = 0; f1.smooth = False
-            f2.material_index = 0; f2.smooth = False
+            f = bm.faces.new((r0[i], r1[i], r1[ni], r0[ni]))
+            f.material_index = 0
+            f.smooth = True
 
     bc = bm.verts.new(g2b(cx, 0.0, cz))
     for i in range(n_cols):
@@ -127,45 +143,43 @@ def _build_mountain_peak_bm(
             ni = (i + 1) % n_cols
             f = bm.faces.new((apex_v, rock_rings[-1][ni], rock_rings[-1][i]))
             f.material_index = 0
-            f.smooth = False
+            f.smooth = True
         return
 
-    snow_lip_ring = make_ring(snow_t, radial_boost=0.015 * r_scale, y_boost=0.008)
-    snow_mid_ring = make_ring([lerp(st, 1.0, 0.48) for st in snow_t], radial_boost=0.012 * r_scale, y_boost=0.004)
-    snow_top_ring = make_ring([lerp(st, 1.0, 0.84) for st in snow_t], radial_boost=0.006 * r_scale, y_boost=0.000)
+    # Softly beveled snow-collar roll draping smoothly over the curved summit!
+    snow_lip_ring = make_ring(snow_t, radial_boost=0.018 * r_scale, y_boost=0.006)
+    snow_r1 = make_ring([lerp(st, 1.0, 0.28) for st in snow_t], radial_boost=0.016 * r_scale, y_boost=0.005)
+    snow_r2 = make_ring([lerp(st, 1.0, 0.58) for st in snow_t], radial_boost=0.012 * r_scale, y_boost=0.003)
+    snow_r3 = make_ring([lerp(st, 1.0, 0.84) for st in snow_t], radial_boost=0.006 * r_scale, y_boost=0.001)
+    snow_r4 = make_ring([lerp(st, 1.0, 0.95) for st in snow_t], radial_boost=0.002 * r_scale, y_boost=0.000)
 
+    # Rounded under-bevel lip connecting rock seam to snow collar
     for i in range(n_cols):
         ni = (i + 1) % n_cols
-        f1 = bm.faces.new((rock_rings[-1][i], snow_lip_ring[i], snow_lip_ring[ni]))
-        f2 = bm.faces.new((rock_rings[-1][i], snow_lip_ring[ni], rock_rings[-1][ni]))
-        f1.material_index = 1; f1.smooth = False
-        f2.material_index = 1; f2.smooth = False
+        f = bm.faces.new((rock_rings[-1][i], snow_lip_ring[i], snow_lip_ring[ni], rock_rings[-1][ni]))
+        f.material_index = 1
+        f.smooth = True
 
-    snow_rings = [snow_lip_ring, snow_mid_ring, snow_top_ring]
+    snow_rings = [snow_lip_ring, snow_r1, snow_r2, snow_r3, snow_r4]
     for j in range(len(snow_rings) - 1):
         r0, r1 = snow_rings[j], snow_rings[j + 1]
         for i in range(n_cols):
             ni = (i + 1) % n_cols
-            if (i + j) % 2 == 0:
-                f1 = bm.faces.new((r0[i], r1[i], r1[ni]))
-                f2 = bm.faces.new((r0[i], r1[ni], r0[ni]))
-            else:
-                f1 = bm.faces.new((r0[i], r1[i], r0[ni]))
-                f2 = bm.faces.new((r1[i], r1[ni], r0[ni]))
-            f1.material_index = 1; f1.smooth = False
-            f2.material_index = 1; f2.smooth = False
+            f = bm.faces.new((r0[i], r1[i], r1[ni], r0[ni]))
+            f.material_index = 1
+            f.smooth = True
 
     apex_v = bm.verts.new(g2b(cx + summit_lean[0], height, cz + summit_lean[1]))
     for i in range(n_cols):
         ni = (i + 1) % n_cols
-        f = bm.faces.new((apex_v, snow_top_ring[ni], snow_top_ring[i]))
+        f = bm.faces.new((apex_v, snow_r4[ni], snow_r4[i]))
         f.material_index = 1
-        f.smooth = False
+        f.smooth = True
 
 
-def _finalize_mountain(bm: bmesh.types.BMesh, name: str, filename: str, target_r: float = 1.12) -> Dict[str, object]:
-    mat_rock = make_material("AlpineSlateClay", "#5C7C9C", roughness=0.84, metallic=0.0)
-    mat_snow = make_material("AlpineSnowCap", "#E2EDF8", roughness=0.72, metallic=0.0)
+def _finalize_mountain(bm: bmesh.types.BMesh, name: str, filename: str, target_r: float = 1.14) -> Dict[str, object]:
+    mat_rock = make_material("AlpineSlateClay", "#6888AE", roughness=0.82, metallic=0.0)
+    mat_snow = make_material("AlpineSnowCap", "#EEF4FC", roughness=0.68, metallic=0.0)
 
     bm.normal_update()
     ys = [b2g(v.co)[1] for v in bm.verts]
@@ -177,64 +191,56 @@ def _finalize_mountain(bm: bmesh.types.BMesh, name: str, filename: str, target_r
         x, y, z = b2g(v.co)
         v.co = g2b(x * sr, (y - y_min) * sy, z * sr)
 
-    obj = link_mesh(name, bm, materials=[mat_rock, mat_snow], smooth=False)
-    set_smooth(obj, False)
+    obj = link_mesh(name, bm, materials=[mat_rock, mat_snow], smooth=True)
+    set_smooth(obj, True)
     ensure_uv_box(obj, scale=0.6)
 
     def mtn_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 1:
-            # Warm sunlit cream-snow summit kiss fading to crisp sky-blue ridge shadow!
-            lip_t = smoothstep(0.15, -0.35, gny) * 0.42
-            cool_s = smoothstep(-0.20, 0.70, gnx) * 0.18
-            sun_warm = smoothstep(0.78, 1.00, gy) * 0.18
-            base = lerp_rgb((0.98, 0.99, 1.00), (1.00, 0.98, 0.92), sun_warm)[:3]
-            return lerp_rgb(base, (0.72, 0.82, 0.96), min(1.0, lip_t + cool_s))
-        # Subtle pastel-indigo valley-mist fade toward mountain base + cool shaded facets
-        base_t = (1.0 - smoothstep(0.0, 0.38, gy)) * 0.42
-        cool_t = smoothstep(-0.35, 0.65, gnx) * 0.24
-        col = lerp_rgb((1.0, 1.0, 1.0), (0.60, 0.68, 0.86), min(1.0, cool_t))[:3]
-        return lerp_rgb(col, (0.70, 0.78, 0.94), base_t)
+            # Warm sunlit cream-snow crown fading to dreamy sky-lavender snow-collar shadow!
+            lip_t = smoothstep(0.25, -0.30, gny) * 0.45
+            cool_flank = smoothstep(-0.15, 0.75, gnx) * 0.28
+            sun_warm = smoothstep(0.76, 1.00, gy) * smoothstep(0.2, -0.6, gnx) * 0.40
+            base = lerp_rgb((0.97, 0.99, 1.00), (1.00, 0.97, 0.88), sun_warm)[:3]
+            return lerp_rgb(base, (0.68, 0.76, 0.98), min(1.0, lip_t + cool_flank))
+        # Sunlit alpine slate on left-sun flank -> dreamy pastel lavender-indigo shadow flank -> valley mist base!
+        base_t = (1.0 - smoothstep(0.0, 0.42, gy)) * 0.44
+        shadow_flank = smoothstep(-0.30, 0.65, gnx) * 0.42
+        col = lerp_rgb((1.00, 0.99, 0.97), (0.66, 0.64, 0.94), min(1.0, shadow_flank))[:3]
+        return lerp_rgb(col, (0.76, 0.82, 0.98), base_t)
 
     bake_vertex_ao(obj, mtn_ao)
     return export_glb(filename, has_vertex_color=True)
 
 
 def build_mountain_alpine() -> Dict[str, object]:
-    """Primary broad low-poly flat-faceted alpine peak (base Y=0, apex Y=1.0, top ~22-26% snow cap)."""
+    """Sweeping softly-beveled storybook alpine peak (base Y=0, apex Y=1.0, smooth snow-collar dome!)."""
     reset_scene()
     bm = bmesh.new()
-    # Soften cone-tip symmetry slightly with an organic rounded summit cap & gentle snow-drift wind swell
-    ridge_r_var = [1.16, 0.82, 1.06, 0.88, 1.20, 0.80, 1.12, 0.84, 1.14, 0.86,
-                   1.05, 0.88, 1.18, 0.81, 1.10, 0.86, 1.13, 0.83, 1.09, 0.87]
+    ridge_r_var = [1.12, 0.88, 1.06, 0.90, 1.15, 0.86, 1.08, 0.90, 1.10, 0.89]
     _build_mountain_peak_bm(
-        bm, (0.0, 0.0), height=1.0, r_scale=1.0, n_ridges=10,
-        ridge_r_var=ridge_r_var, buttress_angles=[(-0.45, 0.30), (1.85, 0.28), (3.85, 0.32)],
-        seed=0.9, has_snow=True, summit_lean=(0.06, -0.03),
+        bm, (0.0, 0.0), height=1.0, r_scale=1.0, n_ridges=7,
+        ridge_r_var=ridge_r_var, buttress_angles=[(-0.50, 0.26), (1.75, 0.24), (3.80, 0.28)],
+        seed=0.9, has_snow=True, summit_lean=(0.08, -0.03),
     )
-    return _finalize_mountain(bm, "MountainAlpine", "mountain_alpine.glb", target_r=1.14)
+    return _finalize_mountain(bm, "MountainAlpine", "mountain_alpine.glb", target_r=1.15)
 
 
 def build_mountain_alpine_b() -> Dict[str, object]:
-    """
-    NEW asymmetric alpine mountain variant (base Y=0, apex Y=1.0):
-    Dramatic leaning main peak + craggy rock-only left shoulder crag (Y ~ 0.56, ZERO floating snow blobs!)
-    so staggered horizon skylines feel genuinely handcrafted!
-    """
+    """Sweeping asymmetric twin-shoulder storybook alpine peak (base Y=0, apex Y=1.0)."""
     reset_scene()
     bm = bmesh.new()
-    ridge_main = [1.18, 0.80, 1.12, 0.85, 1.06, 0.84, 1.20, 0.82, 1.08, 0.88,
-                  1.16, 0.81, 1.10, 0.86, 1.14, 0.83, 1.07, 0.86]
+    ridge_main = [1.14, 0.86, 1.08, 0.90, 1.04, 0.88, 1.16, 0.86, 1.06, 0.90]
     _build_mountain_peak_bm(
-        bm, (0.14, 0.02), height=1.0, r_scale=0.94, n_ridges=9,
-        ridge_r_var=ridge_main, buttress_angles=[(0.35, 0.30), (2.40, 0.24), (4.60, 0.28)],
-        seed=2.7, has_snow=True, summit_lean=(0.09, -0.04),
+        bm, (0.14, 0.02), height=1.0, r_scale=0.94, n_ridges=7,
+        ridge_r_var=ridge_main, buttress_angles=[(0.30, 0.26), (2.35, 0.22), (4.55, 0.25)],
+        seed=2.7, has_snow=True, summit_lean=(0.11, -0.04),
     )
-    # Integrated craggy rock-only left-flank shoulder peak (no snow -> zero floating white side-blobs!)
-    ridge_sub = [1.14, 0.84, 1.10, 0.86, 1.16, 0.82, 1.08, 0.87, 1.12, 0.85, 1.15, 0.84]
+    ridge_sub = [1.10, 0.88, 1.06, 0.90, 1.12, 0.86]
     _build_mountain_peak_bm(
-        bm, (-0.48, 0.14), height=0.58, r_scale=0.56, n_ridges=6,
-        ridge_r_var=ridge_sub, buttress_angles=[(-2.4, 0.18), (0.8, 0.15)],
-        seed=4.1, has_snow=False, summit_lean=(-0.06, 0.03),
+        bm, (-0.48, 0.14), height=0.58, r_scale=0.56, n_ridges=5,
+        ridge_r_var=ridge_sub, buttress_angles=[(-2.4, 0.16), (0.8, 0.14)],
+        seed=4.1, has_snow=False, summit_lean=(-0.08, 0.03),
     )
     return _finalize_mountain(bm, "MountainAlpineB", "mountain_alpine_b.glb", target_r=1.18)
 
@@ -539,29 +545,31 @@ def build_tree_round_canopy() -> Dict[str, object]:
 
 def build_hill_mound_striped() -> Dict[str, object]:
     """
-    NEW P1 iconic Mario Wonder rounded striped pastel-mint hillside mound (base Y = 0, H = 1.25, W = 1.76):
-    1 material, matte, subtle vertical scalloped flutes & alternating pastel-mint/sage stripes in COLOR_0!
+    Wonder Art Pass 2 iconic high-res smooth striped hillside mound (`hill_mound_striped.glb`):
+    Base Y = 0, H = 1.25, W = 1.78, 1 mat, matte — crisp alternating warm-mint / lush-sage vertical
+    scalloped stripes, soft sunlit crown lift, and cool-teal valley-mist base fade in COLOR_0!
     """
     reset_scene()
-    mat_hill = make_material("WonderHillMound", "#78D26E", roughness=0.72)
+    mat_hill = make_material("WonderHillMound", "#E6F8E2", roughness=0.68)
 
     bm = bmesh.new()
     n_stripes = 12
-    segs = n_stripes * 3  # 36 cols around dome -> crisp smooth vertical flutes!
-    rings_t = [0.00, 0.08, 0.22, 0.40, 0.58, 0.74, 0.86, 0.95, 0.99]
+    segs = n_stripes * 4  # 48 cols -> ultra-silky scalloped Wonder dome!
+    rings_t = [0.00, 0.08, 0.18, 0.30, 0.42, 0.54, 0.65, 0.75, 0.84, 0.91, 0.96, 0.99]
     rings: List[List[bmesh.types.BMVert]] = []
 
     for t in rings_t:
-        # Plump rounded Mario Wonder parabola-dome profile with subtle soft shoulder
-        r_base = math.sqrt(max(0.0, 1.0 - (t ** 2.15)))
-        gy = 1.25 * (t ** 0.92)
-        flute_env = math.sin(math.pi * t) * (1.0 - 0.35 * t)
+        # Plump rounded Mario Wonder smooth parabola-dome silhouette
+        r_base = math.sqrt(max(0.0, 1.0 - (t ** 2.25)))
+        gy = 1.25 * (t ** 0.94)
+        flute_env = math.sin(math.pi * t) * (1.0 - 0.30 * t)
         ring: List[bmesh.types.BMVert] = []
         for i in range(segs):
             ang = 2.0 * math.pi * i / segs
-            flute = 0.032 * math.cos(n_stripes * ang) * flute_env
-            rx = (0.88 + flute) * r_base
-            rz = (0.62 + flute * 0.8) * r_base
+            # Crisp rounded vertical pillow-flute scallops
+            flute = 0.028 * math.cos(n_stripes * ang) * flute_env
+            rx = (0.89 + flute) * r_base
+            rz = (0.64 + flute * 0.8) * r_base
             ring.append(bm.verts.new(g2b(rx * math.cos(ang), gy, rz * math.sin(ang))))
         rings.append(ring)
 
@@ -590,15 +598,25 @@ def build_hill_mound_striped() -> Dict[str, object]:
     obj = link_mesh("HillMoundStriped", bm, material=mat_hill, smooth=True)
     ensure_uv_box(obj, scale=0.6)
 
+    c_mint = hex_to_linear("#96EE72")[:3]
+    c_sage = hex_to_linear("#4BB458")[:3]
+    c_crown = hex_to_linear("#C4FA8A")[:3]
+    c_teal_base = hex_to_linear("#449C90")[:3]
+
     def hill_ao(gx, gy, gz, gnx, gny, gnz, _m):
         ang = math.atan2(gz, gx)
-        # Soft alternating Wonder vertical pastel-mint vs sage-emerald stripes (fading smoothly at crown!)
-        stripe_env = smoothstep(1.22, 0.85, gy)
-        stripe = (0.5 + 0.5 * math.cos(n_stripes * ang)) * stripe_env
-        col = lerp_rgb((0.74, 0.90, 0.74), (1.00, 1.00, 0.86), stripe)[:3]
-        # Soft cool alpine valley-mist base fade
-        base_f = (1.0 - smoothstep(0.0, 0.42, gy)) * 0.36
-        return lerp_rgb(col, (0.52, 0.78, 0.76), base_f)
+        # Crisp alternating warm-mint / lush-sage vertical stripes softening cleanly at crown!
+        stripe_env = smoothstep(1.23, 0.90, gy)
+        wave = 0.5 + 0.5 * math.cos(n_stripes * ang)
+        # Sharpen slightly into clean painterly Wonder stripes without hard aliasing
+        stripe = smoothstep(0.28, 0.72, wave) * stripe_env + 0.5 * (1.0 - stripe_env)
+        col = lerp_rgb(c_sage, c_mint, stripe)[:3]
+        # Warm sunlit crown lift
+        crown_t = smoothstep(0.82, 1.24, gy) * 0.55
+        col = lerp_rgb(col, c_crown, crown_t)[:3]
+        # Dreamy cool-teal valley-mist fade toward base
+        base_f = (1.0 - smoothstep(0.0, 0.44, gy)) * 0.45
+        return lerp_rgb(col, c_teal_base, base_f)
 
     bake_vertex_ao(obj, hill_ao)
     return export_glb("hill_mound_striped.glb", has_vertex_color=True)

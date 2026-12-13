@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { isTerracePlatform } from '../physics/physicsWorld';
+import { isTerracePlatform, PLAYER_WALL_HALF_W } from '../physics/physicsWorld';
 import {
   TILE_SIZE,
   GAME_H,
@@ -47,8 +47,8 @@ export const SPIKE_PLAT_SRC_H = 11;
 export const BOUNCEPAD_ART_X = 16;
 export const BOUNCEPAD_ART_W = 16;
 export const ACTOR_Z = 0.44;
-export const PILLAR_TOP_Z = -0.24;
-export const FLOAT_Z = 0.12;
+export const PILLAR_TOP_Z = 0.44;
+export const FLOAT_Z = 0.34;
 const RIGHT_YAW = -0.86;
 const LEFT_YAW = -Math.PI + 0.86; // -2.2816 rad, swings through -PI/2 front-facing!
 const ONE_VEC = new THREE.Vector3(1, 1, 1);
@@ -88,7 +88,7 @@ function rectsIntersect(a, b) {
 
 export function createContactShadowTexture() {
   if (typeof document === 'undefined') {
-    const tex = new THREE.DataTexture(new Uint8Array([18, 28, 16, 100]), 1, 1);
+    const tex = new THREE.DataTexture(new Uint8Array([16, 36, 48, 120]), 1, 1);
     tex.needsUpdate = true;
     return tex as unknown as THREE.CanvasTexture;
   }
@@ -97,10 +97,12 @@ export function createContactShadowTexture() {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 6, size / 2, size / 2, size / 2);
-  grad.addColorStop(0.0, 'rgba(18, 28, 16, 0.42)');
-  grad.addColorStop(0.55, 'rgba(18, 28, 16, 0.20)');
-  grad.addColorStop(1.0, 'rgba(18, 28, 16, 0.0)');
+  // Warm-teal/indigo Nintendo toy contact-AO cushion (clean crisp core + feathered ambient halo)
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
+  grad.addColorStop(0.0, 'rgba(16, 36, 52, 0.56)');
+  grad.addColorStop(0.42, 'rgba(20, 44, 62, 0.36)');
+  grad.addColorStop(0.74, 'rgba(26, 52, 70, 0.13)');
+  grad.addColorStop(1.0, 'rgba(26, 52, 70, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
@@ -183,6 +185,7 @@ export class MangoPlayer {
   _fidgetPlaying: boolean;
   _fidgetTimer: number;
   _climbRegrabLock: number;
+  _climbJumpClearTimer: number;
   _downPrev: boolean;
   isGroundPounding: boolean;
   _gpWindupTimer: number;
@@ -300,6 +303,7 @@ export class MangoPlayer {
     this._fidgetPlaying = false;
     this._fidgetTimer = 0;
     this._climbRegrabLock = 0;
+    this._climbJumpClearTimer = 0;
     this._downPrev = false;
     this.isGroundPounding = false;
     this._gpWindupTimer = 0;
@@ -309,14 +313,14 @@ export class MangoPlayer {
     this._victoryMode = false;
     this._victoryJumpDone = false;
 
-    // Soft grounded contact shadow disc (lives in scene root so it rests on surfaces below)
+    // Soft grounded Nintendo toy contact-AO shadow disc (lives in scene root so it rests on surfaces below)
     this._shadowTex = createContactShadowTexture();
-    this._shadowGeo = new THREE.CircleGeometry(0.28, 24);
+    this._shadowGeo = new THREE.CircleGeometry(0.32, 24);
     this._shadowGeo.rotateX(-Math.PI / 2);
     this._shadowMat = new THREE.MeshBasicMaterial({
       map: this._shadowTex,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -494,10 +498,8 @@ export class MangoPlayer {
     this.landedBouncepadIdx = -1;
     this._currentYaw = RIGHT_YAW;
     this._currentLean = 0;
-    const startFeetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
-    const startCx = this.wx + PLAYER_FRAME_W * 0.5;
-    this._onElevatedSurface = this._isAbovePillarTop(startCx, startFeetY, 12);
-    this._currentZ = this._onElevatedSurface ? PILLAR_TOP_Z : ACTOR_Z;
+    this._onElevatedSurface = false;
+    this._currentZ = ACTOR_Z;
     this._squashScale.set(1, 1, 1);
     this._stepDustTimer = 0.04;
     this._footstepSfxTimer = 0.08;
@@ -511,6 +513,7 @@ export class MangoPlayer {
     this._fidgetPlaying = false;
     this._fidgetTimer = 0;
     this._climbRegrabLock = 0;
+    this._climbJumpClearTimer = 0;
     this._downPrev = false;
     this.isGroundPounding = false;
     this._gpWindupTimer = 0;
@@ -715,6 +718,10 @@ export class MangoPlayer {
 
     if (this.hurtTimer > 0) this.hurtTimer = Math.max(0, this.hurtTimer - dt);
     if (this._climbRegrabLock > 0) this._climbRegrabLock = Math.max(0, this._climbRegrabLock - dt);
+    if (this._climbJumpClearTimer > 0) {
+      this._climbJumpClearTimer = Math.max(0, this._climbJumpClearTimer - dt);
+      if (this.vy >= 0) this._climbJumpClearTimer = 0;
+    }
     if (this._landAnimTimer > 0) this._landAnimTimer = Math.max(0, this._landAnimTimer - dt);
     if (this._gpCooldown > 0) this._gpCooldown = Math.max(0, this._gpCooldown - dt);
 
@@ -791,13 +798,16 @@ export class MangoPlayer {
       entities?.syncBridgePassThrough?.(prevBottom, this.vy);
       entities?.syncFloatPassThrough?.(prevBottom, this.vy);
 
-      const halfW3 = ((PLAYER_FRAME_W - 2 * PLAYER_PHYS_PAD_X) * 0.5) / TILE_SIZE;
+      // Match Mango's KCC wall half-width to mango.glb's visual body + arms (0.36m) for 1:1 brick wall contact!
+      const halfW3 = PLAYER_WALL_HALF_W;
       const halfH3 = ((PLAYER_FRAME_H - PLAYER_FLOOR_SINK - PLAYER_PHYS_PAD_TOP) * 0.5) / TILE_SIZE;
       const curX3 = (this.wx + PLAYER_FRAME_W * 0.5) / TILE_SIZE;
       const curY3 = (GAME_H - prevBottom) / TILE_SIZE + halfH3;
       const dx3 = (this.vx * dt) / TILE_SIZE;
       const dy3 = (-this.vy * dt) / TILE_SIZE;
-      const curZ3 = this._onElevatedSurface || landingOnPillarTop ? PILLAR_TOP_Z : ACTOR_Z;
+      // When hopping off a front-mounted vine/rope below a solid pillar top, rise cleanly proud of the
+      // front brick face (Z=1.12 > 0.90) until apex so Mango never ceiling-bonks against the pillar!
+      const curZ3 = this._climbJumpClearTimer > 0 && this.vy < 0 ? 1.12 : ACTOR_Z;
 
       const moveRes = this.physicsWorld.movePlayer(curX3, curY3, dx3, dy3, halfW3, halfH3, curZ3);
       this.wx = moveRes.x3 * TILE_SIZE - PLAYER_FRAME_W * 0.5;
@@ -1271,18 +1281,15 @@ export class MangoPlayer {
         }
       }
     }
-    // Smoothly align Mango to the active 3D lane:
-    //  - Climbing pillar vine/rope: +0.27 (hands gripping vine/rope at +0.11) | Free-standing ladder: +0.52 (hands gripping rungs at +0.36)
-    //  - Float platform: +0.12 | Pillar top / bridge: -0.24 | Front grass walkway: +0.44
+    // Smoothly align Mango on the unified front playable plane (+0.44):
+    //  - Climbing front-mounted vine/rope (+0.96): +1.08 (hands gripping cleanly proud of +0.89 brick face!)
+    //  - Climbing freestanding ladder (+0.54): +0.66
+    //  - Ground, terraces, pillars, bridges (+0.44), and float platforms all share the unified playable Z plane!
     const targetZ = this.onVine
       ? this.climbSource === 1
-        ? 0.52
-        : 0.27
-      : this.landedFpIdx >= 0
-        ? FLOAT_Z
-        : this.landedBridgeIdx >= 0 || this._onElevatedSurface
-          ? PILLAR_TOP_Z
-          : ACTOR_Z;
+        ? 0.66
+        : 1.08
+      : ACTOR_Z;
     this._currentZ += (targetZ - this._currentZ) * Math.min(1, dt * 16);
 
     this._currPos3.set(x3, y3, this._currentZ);
@@ -1409,18 +1416,18 @@ export class MangoPlayer {
     }
 
     const t = Math.min(1, heightAbovePx / 140);
-    const scale = 1.0 - t * 0.45;
+    const scale = 1.04 - t * 0.48;
     const surfaceY3 = Number.isFinite(bestSurfaceY3)
       ? bestSurfaceY3
       : (GAME_H - bestSurfaceY) / TILE_SIZE;
     this._shadowMesh.visible = true;
     this._shadowMesh.position.set(
       pcx / TILE_SIZE,
-      surfaceY3 + 0.016,
+      surfaceY3 + 0.022,
       this.root.position.z
     );
-    this._shadowMesh.scale.set(scale, 1, scale * 0.82);
-    this._shadowMat.opacity = 0.68 * (1 - t * 0.72);
+    this._shadowMesh.scale.set(scale, 1, scale * 0.84);
+    this._shadowMat.opacity = 0.78 * (1 - t * 0.70);
   }
 
   // ---------------------------------------------------------------------------
@@ -1481,10 +1488,9 @@ export class MangoPlayer {
       if (jumpDown) {
         this.onVine = false;
         this._climbRegrabLock = 0.16;
+        this._climbJumpClearTimer = 0.34;
         this.moveDir = inputDir;
-        // Keep in foreground lane while launching up from a vine/rope so Rapier never spawns Mango
-        // inside a recessed pillar cuboid; landingOnPillarTop catches him cleanly on top on descent!
-        this._onElevatedSurface = this._isAbovePillarTop(this.getCenterX(), this.getFeetY(), 0.5);
+        this._onElevatedSurface = false;
         this._startJump();
       } else {
         this.moveDir = 0;

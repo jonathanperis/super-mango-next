@@ -10,6 +10,7 @@ import {
   PILLAR_TOP_Z,
   PILLAR_VISUAL_FRONT_Z,
   PILLAR_Z_CENTER,
+  PLAYER_WALL_HALF_W,
   PhysicsWorld,
   VINE_ROPE_FRONT_Z,
 } from '../src/physics/physicsWorld';
@@ -32,24 +33,37 @@ import {
 import { SandboxEntities } from '../src/gameplay/entities/index';
 
 describe('Rapier3D PhysicsWorld & Volume Validator', () => {
-  test('front-lane stepped terraces block & support at FRONT_LANE_Z while recessed pillars pass freely on front walkway and support at PILLAR_TOP_Z', async () => {
+  test('universal 1:1 solid collision: BOTH terraces AND 1-tile pillars block & support on FRONT_LANE_Z with PLAYER_WALL_HALF_W (0.36) and clean grounded spawn', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
     try {
-      const halfW = 0.24;
+      const halfW = PLAYER_WALL_HALF_W; // 0.36m matching mango.glb body + arms
       const halfH = 0.32;
       const floorStandY = wy(FLOOR_Y) + halfH + 0.01;
 
-      // (a) Terrace 0 (x=144..288px, yTop=220) sits in FRONT playable lane: blocks side wall AND supports on top at FRONT_LANE_Z!
-      let tX = wx(124);
+      // (a) Clean grounded spawn on flat Act 1 meadow (no opening fall/clip/reposition)
+      player.configureLevel(CREATORS_PLAYGROUND);
+      expect(player.onGround).toBe(true);
+      expect(player.getFeetY()).toBeCloseTo(FLOOR_Y, 1);
+      for (let i = 0; i < 6; i++) {
+        player.step(1 / 60, {}, null);
+      }
+      expect(player.onGround).toBe(true);
+      expect(Math.abs(player.getFeetY() - FLOOR_Y)).toBeLessThan(1.0);
+
+      // (b) Terrace 0 (x=144..288px, yTop=220): blocks horizontally at FRONT_LANE_Z with zero brick penetration!
+      let tX = wx(112);
       let tY = floorStandY;
       let hitTerraceWall = false;
-      for (let i = 0; i < 16; i++) {
+      for (let i = 0; i < 20; i++) {
         const res = physics.movePlayer(tX, tY, 0.08, -0.02, halfW, halfH, FRONT_LANE_Z);
         tX = res.x3;
         tY = res.y3;
         if (res.hitWallRight) hitTerraceWall = true;
       }
       expect(hitTerraceWall).toBe(true);
+      // Mango's visual body edge (tX + 0.36) must stop cleanly at or before rendered Terrace 0 wall (wx(144) - 0.04 lip)
       expect(tX + halfW).toBeLessThanOrEqual(wx(144) + 0.02);
 
       // Stand on top of Terrace 0 at FRONT_LANE_Z -> lands solidly!
@@ -65,18 +79,18 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(terraceTopRes.grounded).toBe(true);
       expect(terraceTopRes.y3 - halfH).toBeGreaterThanOrEqual(wy(platformTopY(1)) - 0.02);
 
-      // (b) Recessed Pillar 1 (x=468..516px, yTop=172): blocks & supports at PILLAR_TOP_Z, passes freely at FRONT_LANE_Z!
-      let curX = wx(450);
-      let curY = floorStandY;
-      let hitRightWall = false;
+      // (c) 1-Tile Pillar 1 (x=468..516px, yTop=172): NOW 100% SOLID on FRONT_LANE_Z too (zero ghost bypass!)
+      let pX = wx(434);
+      let pY = floorStandY;
+      let hitPillarWall = false;
       for (let i = 0; i < 20; i++) {
-        const res = physics.movePlayer(curX, curY, 0.08, -0.02, halfW, halfH, PILLAR_TOP_Z);
-        curX = res.x3;
-        curY = res.y3;
-        if (res.hitWallRight) hitRightWall = true;
+        const res = physics.movePlayer(pX, pY, 0.08, -0.02, halfW, halfH, FRONT_LANE_Z);
+        pX = res.x3;
+        pY = res.y3;
+        if (res.hitWallRight) hitPillarWall = true;
       }
-      expect(hitRightWall).toBe(true);
-      expect(curX + halfW).toBeLessThanOrEqual(wx(468) + 0.02);
+      expect(hitPillarWall).toBe(true);
+      expect(pX + halfW).toBeLessThanOrEqual(wx(468) + 0.02);
 
       const topRes = physics.movePlayer(
         wx(492),
@@ -85,28 +99,16 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         -0.15,
         halfW,
         halfH,
-        PILLAR_TOP_Z,
+        FRONT_LANE_Z,
       );
       expect(topRes.grounded).toBe(true);
       expect(topRes.y3 - halfH).toBeGreaterThanOrEqual(wy(platformTopY(2)) - 0.02);
 
-      const ray = physics.raycastSolid(wx(440), wy(220), PILLAR_Z_CENTER, 1, 0, 0, 3.0, LAYER_TERRAIN_SOLID);
+      const ray = physics.raycastSolid(wx(434), wy(220), PILLAR_Z_CENTER, 1, 0, 0, 3.0, LAYER_TERRAIN_SOLID);
       expect(ray.hit).toBe(true);
       expect(ray.id).toBe('pillar_1');
-
-      expect(FRONT_LANE_Z - 0.16).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z);
-      let frontX = wx(450);
-      let frontY = floorStandY;
-      let frontHitWallRight = false;
-      for (let i = 0; i < 24; i++) {
-        const res = physics.movePlayer(frontX, frontY, 0.08, -0.02, halfW, halfH, FRONT_LANE_Z);
-        frontX = res.x3;
-        frontY = res.y3;
-        if (res.hitWallRight) frontHitWallRight = true;
-      }
-      expect(frontHitWallRight).toBe(false);
-      expect(frontX).toBeGreaterThan(wx(520));
     } finally {
+      player.dispose();
       physics.dispose();
     }
   });
@@ -268,12 +270,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     };
 
     try {
-      // (a) Elevated Mango at PILLAR_TOP_Z (-0.24) overlapping spider X/Y -> ZERO phantom hit!
+      // (a) Off-lane Mango at Z = -0.45 overlapping spider X/Y -> ZERO phantom hit!
       const m1 = makeMockCtx();
       player.onGround = true;
       player.vy = 0;
       player.hurtTimer = 0;
-      player._currentZ = PILLAR_TOP_Z;
+      player._currentZ = -0.45;
       player.wx = 600 + SPIDER_ART_X + SPIDER_ART_W * 0.5 - PLAYER_FRAME_W * 0.5;
       player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
       const hitElevated = testEnemyCollisions(m1.ctx, player, player.getHitbox());

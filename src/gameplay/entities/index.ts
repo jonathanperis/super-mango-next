@@ -19,6 +19,7 @@ import {
   spawnFloatPlatforms,
   resetFloatPlatformsInPlace,
   updateFloatPlatforms,
+  interpolatePlatforms,
   spawnBouncepads,
   triggerBouncepad,
   updateBouncepads,
@@ -172,12 +173,12 @@ export class SandboxEntities {
     this._floatTopMaps = {};
 
     this._shadowTex = createContactShadowTexture();
-    this._shadowGeo = new THREE.CircleGeometry(0.36, 24);
+    this._shadowGeo = new THREE.CircleGeometry(0.40, 24);
     this._shadowGeo.rotateX(-Math.PI / 2);
     this._shadowMat = new THREE.MeshBasicMaterial({
       map: this._shadowTex,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.72,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -746,6 +747,7 @@ export class SandboxEntities {
     const a = Math.max(0, Math.min(1, alpha));
     interpolateEnemies(this, a);
     interpolateHazards(this, a);
+    interpolatePlatforms(this, a);
   }
 
   advanceVisualsOnly(dt) {

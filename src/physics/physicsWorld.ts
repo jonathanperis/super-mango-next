@@ -107,17 +107,22 @@ interface InternalDebris {
 }
 
 export const FRONT_LANE_Z = 0.44;
-export const PILLAR_TOP_Z = -0.24;
-export const PILLAR_Z_CENTER = -0.44;
-export const PILLAR_HALF_Z = 0.48;
-export const PILLAR_VISUAL_FRONT_Z = 0.07;
-export const VINE_ROPE_FRONT_Z = 0.11;
-export const LADDER_FRONT_Z = 0.36;
+export const PILLAR_TOP_Z = 0.44;
+export const PILLAR_Z_CENTER = 0.08;
+export const PILLAR_HALF_Z = 0.82;
+export const PILLAR_VISUAL_FRONT_Z = 0.89;
+export const VINE_ROPE_FRONT_Z = 0.96;
+export const LADDER_FRONT_Z = 0.54;
+
+export const PLAYER_WALL_HALF_W = 0.36;
+export const PLAYER_FOOT_HALF_W = 0.20;
 
 const GRAVITY_Y = -800 / TILE_SIZE; // -16.6667 m/s²
 const FLOOR_Z_CENTER = 0.08;
 const FLOOR_HALF_Z = 0.84;
+const PLATFORM_HALF_Z = 0.82;
 const PLAYER_COLLIDER_HZ = 0.16;
+const PLATFORM_LIP_PAD_X = 0.04;
 
 let _rapierInitPromise: Promise<void> | null = null;
 
@@ -133,7 +138,7 @@ export class PhysicsWorld {
   private _kcc: RAPIER.KinematicCharacterController;
   private _playerBody: RAPIER.RigidBody;
   private _playerCollider: RAPIER.Collider;
-  private _playerHalfW = 0.24;
+  private _playerHalfW = PLAYER_WALL_HALF_W;
   private _playerHalfH = 0.32;
 
   private _kinematics = new Map<string, KinematicEntry>();
@@ -256,7 +261,8 @@ export class PhysicsWorld {
       addFloorSpan(cursor, worldW);
     }
 
-    // 3. Register 100% SOLID terracotta terraces (front playable lane Z=0) & recessed climbable pillars
+    // 3. Register ALL solid platforms (BOTH stepped terraces AND 1-tile pillars!) 100% SOLID
+    // on the unified front playable plane (Z = FLOOR_Z_CENTER) matching rendered geometry + ±0.04m lip!
     const platforms = level.platforms || [];
     platforms.forEach((p, idx) => {
       const px0 = Number(p.x);
@@ -270,7 +276,7 @@ export class PhysicsWorld {
         y: pyTop,
         w: pw,
         h: ph,
-        maxZ: isTerrace ? FLOOR_Z_CENTER + FLOOR_HALF_Z : PILLAR_VISUAL_FRONT_Z,
+        maxZ: FLOOR_Z_CENTER + FLOOR_HALF_Z,
         surface: isTerrace ? 'terrace' : 'pillar',
       });
 
@@ -281,17 +287,14 @@ export class PhysicsWorld {
 
       const cx = 0.5 * (x0 + x1);
       const cy = 0.5 * (yTop + yBot);
-      const hx = 0.5 * (x1 - x0);
+      const hx = 0.5 * (x1 - x0) + PLATFORM_LIP_PAD_X;
       const hy = 0.5 * (yTop - yBot);
 
-      const zCenter = isTerrace ? FLOOR_Z_CENTER : PILLAR_Z_CENTER;
-      const zHalf = isTerrace ? FLOOR_HALF_Z : PILLAR_HALF_Z;
-
       const body = this._world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, zCenter),
+        RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, FLOOR_Z_CENTER),
       );
       const col = this._world.createCollider(
-        RAPIER.ColliderDesc.cuboid(hx, hy, zHalf)
+        RAPIER.ColliderDesc.cuboid(hx, hy, PLATFORM_HALF_Z)
           .setFriction(0.72)
           .setRestitution(0.12)
           .setCollisionGroups(makeCollisionGroups(LAYER_TERRAIN_SOLID, LAYER_ALL)),
@@ -350,18 +353,9 @@ export class PhysicsWorld {
       };
     }
 
-    if (
-      Math.abs(halfW3 - this._playerHalfW) > 1e-4 ||
-      Math.abs(halfH3 - this._playerHalfH) > 1e-4
-    ) {
-      this._playerHalfW = Math.max(0.05, halfW3);
-      this._playerHalfH = Math.max(0.05, halfH3);
-      this._playerCollider.setHalfExtents({
-        x: this._playerHalfW,
-        y: this._playerHalfH,
-        z: PLAYER_COLLIDER_HZ,
-      });
-    }
+    const wallHalfW = Math.max(0.05, halfW3);
+    const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
+    const safeHalfH = Math.max(0.05, halfH3);
 
     this._flushQueries();
 
@@ -380,8 +374,17 @@ export class PhysicsWorld {
     let hitWallLeft = false;
     let hitWallRight = false;
 
-    // Pass 1: Horizontal sweep (isolated from flat-floor grazing so running never triggers false wall stops!)
+    // Pass 1: Horizontal sweep using full visual body+arms half-width (0.36m) so Mango never clips brick walls!
     if (Math.abs(dx3) > 1e-6) {
+      if (Math.abs(wallHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
+        this._playerHalfW = wallHalfW;
+        this._playerHalfH = safeHalfH;
+        this._playerCollider.setHalfExtents({
+          x: this._playerHalfW,
+          y: this._playerHalfH,
+          z: PLAYER_COLLIDER_HZ,
+        });
+      }
       this._scratchDelta.x = dx3;
       this._scratchDelta.y = 0;
       this._scratchDelta.z = 0;
@@ -407,7 +410,17 @@ export class PhysicsWorld {
       this._world.propagateModifiedBodyPositionsToColliders();
     }
 
-    // Pass 2: Vertical sweep (clean grounding & ceiling detection)
+    // Pass 2: Vertical sweep using exact shoe-stance half-width (0.20m) so Mango stands crisply on corners
+    // without hovering in mid-air AND drops naturally into 32px water gaps!
+    if (Math.abs(footHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
+      this._playerHalfW = footHalfW;
+      this._playerHalfH = safeHalfH;
+      this._playerCollider.setHalfExtents({
+        x: this._playerHalfW,
+        y: this._playerHalfH,
+        z: PLAYER_COLLIDER_HZ,
+      });
+    }
     this._scratchDelta.x = 0;
     this._scratchDelta.y = dy3;
     this._scratchDelta.z = 0;

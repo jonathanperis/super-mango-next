@@ -207,13 +207,12 @@ export function updateSpiders(ctx, dt) {
       }
     }
 
-    // Keep floor-patrolling spiders clear of solid front-lane terrace side walls
+    // Keep floor-patrolling spiders clear of ALL solid front-lane platform walls (terraces & pillars!)
     const sGroundY = s.groundY ?? FLOOR_Y;
     if (sGroundY >= FLOOR_Y - 1) {
       const boxes = ctx.physics?.getSolidPillarBoxesPx?.() || [];
       for (let ti = 0; ti < boxes.length; ti++) {
         const t = boxes[ti];
-        if (t.surface !== 'terrace') continue;
         if (svx > 0 && artCenter + SPIDER_GAP_MARGIN >= t.x && artCenter < t.x + t.w) {
           sx = t.x - SPIDER_GAP_MARGIN - centerOff - 0.5;
           svx = -Math.abs(svx);

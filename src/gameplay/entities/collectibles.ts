@@ -27,7 +27,7 @@ export function resolveCollectibleZ(ctx, cxPx: number, cyPx: number): number {
     const x1 = x0 + Math.max(1, Number(p.tile_width ?? 1)) * TILE_SIZE;
     const pyTop = platformTopY(Math.max(1, Number(p.tile_height ?? 2)));
     if (cxPx >= x0 - 16 && cxPx <= x1 + 16 && cyPx <= pyTop + 12) {
-      return isTerracePlatform(p) ? ACTOR_Z : PILLAR_TOP_Z;
+      return ACTOR_Z;
     }
   }
   for (const br of level?.bridges || []) {

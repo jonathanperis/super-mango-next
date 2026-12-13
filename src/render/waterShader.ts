@@ -134,30 +134,42 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
     waterCol = mix(waterCol, uSkyColor, clamp(fresnel * (0.14 + 0.22 * isTopFace), 0.0, 0.30));
 
-    // 5. Crisp curling frothy white seafoam, scalloped spillover crest & animated shoreline ripples
+    // 5. Crisp curling frothy white seafoam, undulating spillover crest & animated shoreline ripples
     float foamWave = sin(vWorldPos.z * 11.0 + uTime * 4.2 + vWorldPos.x * 4.5) * 0.016;
-    float edgeBand = 1.0 - smoothstep(0.0, 0.066 + foamWave, distEdgeX);
+    float edgeBand = 1.0 - smoothstep(0.0, 0.068 + foamWave, distEdgeX);
     float sideSpray = edgeBand * isFrontFace * (1.0 - smoothstep(0.0, 0.72, distTop)) * (0.76 + 0.24 * sheetSurge);
     float wallFoam = max(edgeBand * isTopFace, sideSpray);
-    float lipScallop = sin(vWorldPos.x * 16.0 + uTime * 4.2) * 0.018 + cos(vWorldPos.x * 9.5 - uTime * 3.1) * 0.012;
-    float frontLine = isFrontFace * (1.0 - smoothstep(0.018, 0.088 + lipScallop, distTop));
-    float topFrontRim = isTopFace * (1.0 - smoothstep(0.0, 0.072 + abs(lipScallop), distFrontZ)) * 0.96;
-    float crestFoam = smoothstep(0.030, 0.044, vWaveHeight) * isTopFace * 0.64;
+    float lipScallop = sin(vWorldPos.x * 15.0 + uTime * 4.2) * 0.026
+                     + cos(vWorldPos.x * 9.0 - uTime * 3.1) * 0.018
+                     + sin(vWorldPos.x * 23.0 + uTime * 5.6) * 0.009;
+    float frontLine = isFrontFace * (1.0 - smoothstep(0.022, 0.115 + lipScallop, distTop));
+    float frontCollar = isFrontFace * (1.0 - smoothstep(0.08, 0.22 + abs(lipScallop), distTop)) * 0.42;
+    float topFrontRim = isTopFace * (1.0 - smoothstep(0.0, 0.105 + abs(lipScallop), distFrontZ)) * 0.98;
+    float crestFoam = smoothstep(0.028, 0.044, vWaveHeight) * isTopFace * 0.68;
 
     // Animated shoreline ripple rings radiating smoothly off the left & right cliff edges
     float shoreRingWave = sin(distEdgeX * 34.0 - uTime * 4.8 + sin(vWorldPos.z * 5.0) * 0.8);
     float shoreRipples = smoothstep(0.76, 0.94, shoreRingWave) * (1.0 - smoothstep(0.06, 0.34, distEdgeX)) * isTopFace * 0.42;
 
-    float foamMask = clamp(max(max(wallFoam, crestFoam), max(max(frontLine, topFrontRim), shoreRipples)), 0.0, 1.0);
+    float foamMask = clamp(max(max(wallFoam, crestFoam), max(max(max(frontLine, frontCollar), topFrontRim), shoreRipples)), 0.0, 1.0);
     waterCol = mix(waterCol, uFoamColor, foamMask * 0.96);
 
-    // 6. Glossy 2-step cel sun specular band on water top (clean Wonder liquid glaze!)
+    // 6. Glossy 2-step cel sun specular band + crisp star-diamond sun glints on TOP water pools ONLY!
     vec3 H = normalize(L + V);
     float ndoth = max(dot(N, H), 0.0);
     float celSpecSoft = smoothstep(0.84, 0.90, ndoth) * 0.24 * isTopFace;
     float celSpecCrisp = smoothstep(0.955, 0.980, ndoth) * 0.68 * (0.35 + 0.65 * isTopFace);
     float smoothGlint = pow(ndoth, 64.0) * 0.28 * isFrontFace;
-    waterCol += vec3(1.0, 0.99, 0.95) * (celSpecSoft + celSpecCrisp + smoothGlint);
+
+    // Crisp 4-point diamond star sparkles dancing on calm top water pools (ZERO polka-dots on vertical waterfall!)
+    vec2 spCell = vWorldPos.xz * 3.8 + vec2(uTime * 0.32, -uTime * 0.24);
+    vec2 spId = floor(spCell);
+    vec2 spGv = fract(spCell) - 0.5;
+    float spPhase = sin(spId.x * 12.7 + spId.y * 23.1 + uTime * 4.6) * 0.5 + 0.5;
+    float spDiamond = smoothstep(0.20, 0.0, abs(spGv.x) + abs(spGv.y));
+    float topStarGlint = spDiamond * smoothstep(0.78, 0.98, spPhase) * smoothstep(0.65, 0.92, isTopFace) * 0.85;
+
+    waterCol += vec3(1.0, 0.99, 0.95) * (celSpecSoft + celSpecCrisp + smoothGlint + topStarGlint);
 
     float alpha = mix(0.94, 0.92, isTopFace);
     alpha = max(alpha, mix(0.90, 0.98, foamMask));

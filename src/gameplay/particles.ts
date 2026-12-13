@@ -741,31 +741,31 @@ export class ParticleSystem {
   }
 
   /**
-   * Soft billowing aqua-white mist cloud drifting gently off waterfall spillover lips
+   * Dreamy soft rising white-aqua toon mist clouds billowing gently off waterfall spillover lips
    * (reuses existing preallocated `InstancedClayDust` pool -> 0 extra draw calls!).
    */
   emitWaterfallMist(x3, y3, z3, width = 1.0, count = 2) {
     const n = Math.max(1, count | 0);
-    const halfW = Math.max(0.12, width * 0.42);
+    const halfW = Math.max(0.14, width * 0.44);
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
       const p = this._dustPool[idx];
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.75, 1.20);
-      p.size = this._randRange(0.34, 0.56);
-      p.maxOpacity = this._randRange(0.24, 0.36);
+      p.life = this._randRange(0.88, 1.38);
+      p.size = this._randRange(0.38, 0.62);
+      p.maxOpacity = this._randRange(0.28, 0.42);
       p.rot = this._randRange(0, Math.PI * 2);
-      p.spin = this._randRange(-0.9, 0.9);
-      p.drag = 1.4;
-      p.buoyancy = 0.22;
+      p.spin = this._randRange(-0.75, 0.75);
+      p.drag = 1.25;
+      p.buoyancy = 0.28;
       p.x = x3 + this._randRange(-halfW, halfW);
-      p.y = y3 + this._randRange(-0.08, 0.08);
-      p.z = z3 + this._randRange(0.55, 0.88);
-      p.vx = this._randRange(-0.18, 0.18);
-      p.vy = this._randRange(0.14, 0.34);
-      p.vz = this._randRange(0.06, 0.20);
-      _tmpColor.setHex(i % 2 === 0 ? 0xeefcff : 0xcaf4ff);
+      p.y = y3 + this._randRange(-0.08, 0.06);
+      p.z = z3 + this._randRange(0.58, 0.86);
+      p.vx = this._randRange(-0.22, 0.22);
+      p.vy = this._randRange(0.16, 0.36);
+      p.vz = this._randRange(0.08, 0.22);
+      _tmpColor.setHex(i % 2 === 0 ? 0xf4feff : 0xd8f8ff);
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;

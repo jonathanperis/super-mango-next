@@ -31,6 +31,10 @@ export const BRIDGE_FALL_INITIAL_VY = 20;
 export const BOUNCEPAD_SRC_H = 18;
 
 export const _tmpPos3 = new THREE.Vector3();
+const _WONDER_CYAN = new THREE.Color(0x4cf2ff);
+const _WONDER_MAGENTA = new THREE.Color(0xff64e8);
+const _WONDER_GOLD = new THREE.Color(0xffdc52);
+const _tmpWaveColor = new THREE.Color();
 
 export function to3D(wxPx: number, wyPx: number, zPlane: number): THREE.Vector3 {
   return new THREE.Vector3(wxPx / TILE_SIZE, (GAME_H - wyPx) / TILE_SIZE, zPlane);
@@ -356,6 +360,7 @@ function _detachBridgePlankToDebris(ctx, br, k, extraDownVy = 0) {
   br.falling = true;
   br.fallVy = BRIDGE_FALL_INITIAL_VY + extraDownVy;
   br.splashedInWater = false;
+  br.debrisLife = 0;
   ctx.physics?.setColliderEnabled(br.colliderId, false);
   if (ctx.physics) {
     br.debrisBody?.dispose?.();
@@ -448,6 +453,8 @@ export function resetBridgesInPlace(ctx) {
       br.debrisBody?.dispose?.();
       br.debrisBody = null;
       br.splashedInWater = false;
+      br.debrisLife = 0;
+      br.node.scale.set(1, 1, 1);
       ctx.physics?.setColliderEnabled(br.colliderId, true);
       ctx.physics?.setKinematicPlayerSolid?.(br.colliderId, true);
       br.yOffset = 0;
@@ -568,6 +575,7 @@ export function updateBridges(ctx, dt, player) {
         plank.position.set(br.baseX3 + rattleX, br.baseY3 + br.dipY + rattleY, PILLAR_TOP_Z);
         plank.rotation.set(rattlePitchX, 0, br.baseTilt + wavePitch + rattleZ);
       } else if (br.debrisBody) {
+        br.debrisLife = (br.debrisLife ?? 0) + dt;
         br.debrisBody.readTransform(_tmpPos3, _tmpQuat);
         plank.position.copy(_tmpPos3);
         plank.quaternion.copy(_tmpQuat);
@@ -576,9 +584,15 @@ export function updateBridges(ctx, dt, player) {
           ctx.particles?.emitSplash(_tmpPos3.x, _tmpPos3.y, PILLAR_TOP_Z, 6);
           ctx.particles?.emitWaterRipple(_tmpPos3.x, _tmpPos3.y, PILLAR_TOP_Z, 1, 0.48);
         }
-        if (_tmpPos3.y < -3.0) {
+        // Smoothly shrink & dispose tumbling planks after 1.2s so debris never piles into spiders/Whimsy Buds!
+        if (br.debrisLife > 0.85) {
+          const fadeT = Math.max(0.001, 1 - (br.debrisLife - 0.85) / 0.35);
+          plank.scale.setScalar(fadeT);
+        }
+        if (br.debrisLife >= 1.2 || _tmpPos3.y < -2.0) {
           br.active = false;
           plank.visible = false;
+          plank.scale.set(1, 1, 1);
           br.debrisBody.dispose();
           br.debrisBody = null;
         }
@@ -681,6 +695,43 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
         }
       });
     }
+    const wonderMats: Array<{
+      mat: THREE.MeshStandardMaterial;
+      isRune: boolean;
+      baseEmissive: THREE.Color;
+      baseIntensity: number;
+      effBaseIntensity: number;
+    }> = [];
+    if (mode === 'WONDER_WAVE') {
+      cloneMaterialsUnique(slab);
+      slab.traverse((obj: any) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m || !m.emissive) continue;
+          const mname = String(m.name || '').toLowerCase();
+          const oname = String(obj.name || '').toLowerCase();
+          const emissiveLum = (m.emissive.r + m.emissive.g + m.emissive.b) * (Number(m.emissiveIntensity) || 0);
+          const isRune =
+            mname.includes('rune') ||
+            mname.includes('crystal') ||
+            mname.includes('gem') ||
+            mname.includes('inlay') ||
+            mname.includes('glow') ||
+            oname.includes('rune') ||
+            oname.includes('crystal') ||
+            emissiveLum > 0.05;
+          const rawIntensity = Number.isFinite(m.emissiveIntensity) ? m.emissiveIntensity : 0;
+          wonderMats.push({
+            mat: m,
+            isRune,
+            baseEmissive: m.emissive.clone(),
+            baseIntensity: rawIntensity,
+            effBaseIntensity: emissiveLum > 0.01 ? rawIntensity : 0,
+          });
+        }
+      });
+    }
     fpGroup.add(slab);
 
     if (mode === 'CRUMBLE') {
@@ -732,6 +783,12 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       direction: 1,
       wavePhase: tOffset,
       waveAmp: 5,
+      wonderGlow: 0,
+      wonderSparkleTimer: 0.08 + (fpIdx % 3) * 0.06,
+      wonderMats,
+      debrisLife: 0,
+      prevPos3: initPos3.clone(),
+      currPos3: initPos3.clone(),
       node: fpGroup,
     });
   }
@@ -742,6 +799,8 @@ export function resetFloatPlatformsInPlace(ctx) {
     fp.debrisBody?.dispose?.();
     fp.debrisBody = null;
     fp.splashedInWater = false;
+    fp.debrisLife = 0;
+    fp.node.scale.set(1, 1, 1);
     fp.x = fp.initX;
     fp.y = fp.initY;
     fp.prevX = fp.initX;
@@ -772,6 +831,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
 
     fp.prevX = fp.x;
     fp.prevY = fp.y;
+    if (fp.prevPos3 && fp.currPos3) fp.prevPos3.copy(fp.currPos3);
     let shakeX = 0;
     let shakeY = 0;
 
@@ -811,6 +871,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
           fp.standTimer = 0;
         }
       } else if (fp.debrisBody) {
+        fp.debrisLife = (fp.debrisLife ?? 0) + dt;
         fp.debrisBody.readTransform(_tmpPos3, _tmpQuat);
         fp.node.position.set(_tmpPos3.x, _tmpPos3.y + (fp.h / TILE_SIZE) * 0.5, _tmpPos3.z);
         fp.node.quaternion.copy(_tmpQuat);
@@ -819,9 +880,14 @@ export function updateFloatPlatforms(ctx, dt, player) {
           ctx.particles?.emitSplash(_tmpPos3.x, _tmpPos3.y, FLOAT_Z, 8);
           ctx.particles?.emitWaterRipple(_tmpPos3.x, _tmpPos3.y, FLOAT_Z, 2, 0.62);
         }
-        if (_tmpPos3.y < -3.0) {
+        if (fp.debrisLife > 0.85) {
+          const fadeT = Math.max(0.001, 1 - (fp.debrisLife - 0.85) / 0.35);
+          fp.node.scale.setScalar(fadeT);
+        }
+        if (fp.debrisLife >= 1.2 || _tmpPos3.y < -2.0) {
           fp.active = false;
           fp.node.visible = false;
+          fp.node.scale.set(1, 1, 1);
           fp.debrisBody.dispose();
           fp.debrisBody = null;
         }
@@ -863,6 +929,52 @@ export function updateFloatPlatforms(ctx, dt, player) {
       fp.waveAmp = (fp.waveAmp ?? 5) + (targetAmp - (fp.waveAmp ?? 5)) * Math.min(1, dt * 3.5);
       fp.wavePhase = (fp.wavePhase ?? fp.initT) + targetFreq * dt;
       fp.y = fp.initY + Math.sin(fp.wavePhase) * fp.waveAmp;
+
+      // Animate musical Wonder emissive pulse (cyan -> magenta -> warm gold) on rune & trim materials!
+      const targetGlow = activeWonder ? 1.0 : 0.0;
+      fp.wonderGlow = (fp.wonderGlow ?? 0) + (targetGlow - (fp.wonderGlow ?? 0)) * Math.min(1, dt * 4.2);
+      if (fp.wonderMats && fp.wonderMats.length > 0 && (fp.wonderGlow > 0.005 || targetGlow === 0)) {
+        const g = fp.wonderGlow;
+        const beat = 0.5 + 0.5 * Math.sin(fp.wavePhase);
+        const hueCycle = (ctx._time * 0.65 + fp.initT * 0.35) % 3;
+        if (hueCycle < 1) {
+          _tmpWaveColor.lerpColors(_WONDER_CYAN, _WONDER_MAGENTA, hueCycle);
+        } else if (hueCycle < 2) {
+          _tmpWaveColor.lerpColors(_WONDER_MAGENTA, _WONDER_GOLD, hueCycle - 1);
+        } else {
+          _tmpWaveColor.lerpColors(_WONDER_GOLD, _WONDER_CYAN, hueCycle - 2);
+        }
+        const hasDedicatedRune = fp.wonderMats.some((e: any) => e.isRune);
+        for (let mi = 0; mi < fp.wonderMats.length; mi++) {
+          const entry = fp.wonderMats[mi];
+          if (g <= 0.005) {
+            entry.mat.emissive.copy(entry.baseEmissive);
+            entry.mat.emissiveIntensity = entry.baseIntensity;
+          } else {
+            entry.mat.emissive.lerpColors(entry.baseEmissive, _tmpWaveColor, g);
+            const boost = entry.isRune
+              ? 1.2 + 0.7 * beat
+              : hasDedicatedRune
+                ? 0.05 + 0.04 * beat
+                : 0.16 + 0.12 * beat;
+            entry.mat.emissiveIntensity = entry.effBaseIntensity * (1 - g) + boost * g;
+          }
+        }
+      }
+
+      // Emit subtle trailing iridescent sparkles beneath rising WONDER_WAVE platforms!
+      if (activeWonder && fp.y < fp.prevY - 0.02 && fp.node.visible) {
+        fp.wonderSparkleTimer = (fp.wonderSparkleTimer ?? 0.12) - dt;
+        if (fp.wonderSparkleTimer <= 0) {
+          fp.wonderSparkleTimer = 0.13;
+          const sx3 = (fp.x + fp.w * (0.2 + 0.6 * ctx._rand())) / TILE_SIZE;
+          const sy3 = (GAME_H - (fp.y + fp.h + 4)) / TILE_SIZE;
+          if (ctx._isNearCamera(sx3, 12.5)) {
+            const colHex = ctx._rand() < 0.5 ? 0x5cf2ff : ctx._rand() < 0.6 ? 0xff7ae8 : 0xffe266;
+            ctx.particles?.emitSparkle?.(sx3, sy3, FLOAT_Z, 2, colHex);
+          }
+        }
+      }
     }
 
     if (landedIdx === i && player) {
@@ -874,9 +986,20 @@ export function updateFloatPlatforms(ctx, dt, player) {
     }
 
     const pos3 = to3DInto(fp.x + fp.w * 0.5, fp.y, FLOAT_Z, _tmpPos3);
+    if (fp.currPos3) fp.currPos3.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
     fp.node.position.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
     if ((fp.mode === 'RAIL' || fp.mode === 'WONDER_WAVE') && ctx.physics) {
       ctx.physics.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
+    }
+  }
+}
+
+export function interpolatePlatforms(ctx, alpha) {
+  for (let i = 0; i < ctx._floatPlatforms.length; i++) {
+    const fp = ctx._floatPlatforms[i];
+    if (!fp.active || fp.falling || !fp.prevPos3 || !fp.currPos3) continue;
+    if (fp.mode === 'WONDER_WAVE' || fp.mode === 'RAIL') {
+      fp.node.position.lerpVectors(fp.prevPos3, fp.currPos3, alpha);
     }
   }
 }

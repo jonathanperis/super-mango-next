@@ -67,9 +67,9 @@ const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
     gtaoScale: 1.0,
     gtaoSamples: 12,
     pdSamples: 10,
-    bokehTaps: 16,
-    maxBlurPx: 4.4,
-    bloomScale: 1.0,
+    bokehTaps: 12,
+    maxBlurPx: 4.2,
+    bloomScale: 0.75,
     allowBloom: true,
   },
   high: {
@@ -157,7 +157,8 @@ class DioramaScenePass extends Pass {
     const prevAutoClear = renderer.autoClear;
     renderer.autoClear = true;
 
-    // 1. Render scene ONCE into dedicated offscreen color+depth RT
+    // 1. Sync oblique Photo Mode foreground framing visibility & render scene ONCE into dedicated offscreen RT
+    this.scene?.userData?.syncForegroundFraming?.();
     renderer.setRenderTarget(this.sceneRT);
     renderer.clear(true, true, false);
     renderer.render(this.scene, this.camera);
@@ -823,7 +824,12 @@ export function createDioramaComposer(
     gtaoPass.invalidateExclusionCache();
   }
 
+  let _prewarmed = false;
   function render(): void {
+    if (!_prewarmed) {
+      _prewarmed = true;
+      scene?.userData?.prewarmWhimsyShaders?.();
+    }
     const rushVal = typeof scene?.userData?.getSparkleRush === 'function'
       ? Number(scene.userData.getSparkleRush()) || 0
       : 0;

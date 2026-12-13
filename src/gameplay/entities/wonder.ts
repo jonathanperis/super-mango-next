@@ -236,6 +236,18 @@ export function updateWonderEntities(ctx, dt = 0) {
           wf.glintTimer = 0.28;
           ctx.particles?.emitGlint?.(wf.node.position.x, wf.node.position.y, wf.node.position.z, 0x7ef6ff, 0.24);
         }
+        // Soft beckoning cyan-gold rising sparkles when within camera range!
+        wf.auraTimer = (wf.auraTimer ?? 0.16) - dt;
+        if (wf.auraTimer <= 0) {
+          wf.auraTimer = 0.24;
+          const p = wf.node.position;
+          if (ctx._isNearCamera(p.x, 11.5)) {
+            const ox = (ctx._rand() - 0.5) * 0.52;
+            const oy = (ctx._rand() - 0.3) * 0.36;
+            const col = ctx._rand() < 0.55 ? 0x5cf4ff : 0xffe46e;
+            ctx.particles?.emitSparkle?.(p.x + ox, p.y + oy, p.z + 0.08, 1, col);
+          }
+        }
       }
     } else if (wf.popTimer > 0 && dt > 0) {
       wf.popTimer = Math.max(0, wf.popTimer - dt);
@@ -265,6 +277,18 @@ export function updateWonderEntities(ctx, dt = 0) {
           ws.glintTimer = 0.26;
           ctx.particles?.emitGlint?.(ws.node.position.x, ws.node.position.y, ws.node.position.z, 0x80ffd8, 0.22);
         }
+        // Soft beckoning emerald-gold sparkles radiating from the Wonder Seed!
+        ws.auraTimer = (ws.auraTimer ?? 0.14) - dt;
+        if (ws.auraTimer <= 0) {
+          ws.auraTimer = 0.22;
+          const p = ws.node.position;
+          if (ctx._isNearCamera(p.x, 11.5)) {
+            const ox = (ctx._rand() - 0.5) * 0.48;
+            const oy = (ctx._rand() - 0.3) * 0.36;
+            const col = ctx._rand() < 0.55 ? 0x68ffd8 : 0xfff08a;
+            ctx.particles?.emitSparkle?.(p.x + ox, p.y + oy, p.z + 0.08, 1, col);
+          }
+        }
       }
     } else if (ws.popTimer > 0 && dt > 0) {
       ws.popTimer = Math.max(0, ws.popTimer - dt);
@@ -292,7 +316,7 @@ export function checkWonderCollisions(ctx, player, phit) {
       ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 18);
       ctx.particles?.emitSparkle?.(pos.x, pos.y, pos.z, 14, 0xffd94a);
       ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y, pos.z, 8, 0xc996ff, 1.05);
-      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.22, pos.z, `WONDER ${collected}/${total}!`, '#ffe66e', 1.14);
+      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.22, pos.z, `WHIMSY ${collected}/${total}!`, '#ffe66e', 1.14);
       ctx.audio?.playStar?.(ctx._audioPan(pos.x));
       ctx.callbacks.onWonderCoinCollected?.(wc.id, collected, total, pos);
     }
@@ -348,7 +372,7 @@ export function checkWonderCollisions(ctx, player, phit) {
       const pos = wf.node.position;
       ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 26);
       ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y, pos.z);
-      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.36, pos.z, 'WONDER TIME!', '#78f5ff', 1.24);
+      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.36, pos.z, 'WHIMSY BLOOM!', '#78f5ff', 1.24);
       ctx.audio?.playStar?.(ctx._audioPan(pos.x));
       ctx.callbacks.onWonderFlowerCollected?.(pos);
     }
@@ -365,7 +389,7 @@ export function checkWonderCollisions(ctx, player, phit) {
       const pos = ws.node.position;
       ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 28);
       ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y, pos.z);
-      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.38, pos.z, 'WONDER SEED! +1000', '#7effcf', 1.24);
+      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.38, pos.z, 'WHIMSY SEED! +1000', '#7effcf', 1.24);
       ctx.audio?.playCheckpoint?.(ctx._audioPan(pos.x));
       ctx.callbacks.onWonderSeedCollected?.(pos);
     }
