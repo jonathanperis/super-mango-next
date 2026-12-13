@@ -240,6 +240,7 @@ export function spawnJumpingSpiders(ctx, spidersRaw) {
       vy: 0,
       onGround: true,
       telegraphTimer: 0,
+      leapCooldown: 0,
       patrolX0: Number(sItem.patrol_x0 ?? sx - 80),
       patrolX1: Number(sItem.patrol_x1 ?? sx + 80),
       phase: 0,
@@ -282,11 +283,12 @@ export function updateJumpingSpiders(ctx, dt) {
 
     // 0.20s anticipation crouch telegraph right before leaping over gaps or bouncepads!
     const centerOff = SPIDER_ART_X + SPIDER_ART_W * 0.5;
+    if (s.leapCooldown > 0) s.leapCooldown = Math.max(0, s.leapCooldown - dt);
     if (s.telegraphTimer > 0) {
       s.telegraphTimer -= dt;
       if (s.telegraphTimer <= 0) {
         s.telegraphTimer = 0;
-        s.vy = JSPIDER_JUMP_VY;
+        s.vy = -245;
         onG = false;
         const jx3 = (sx + centerOff) / TILE_SIZE;
         ctx.particles?.emitDust(jx3, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 3, 0.58);
@@ -295,7 +297,8 @@ export function updateJumpingSpiders(ctx, dt) {
         }
       }
     } else {
-      const stepVx = !onG ? Math.sign(svx || 1) * Math.max(Math.abs(svx), 76) : svx;
+      // Strong horizontal leap velocity (108 px/s -> ~88px arc) comfortably clears 32px gaps + 28px margins!
+      const stepVx = !onG ? Math.sign(svx || 1) * Math.max(Math.abs(svx), 108) : svx;
       sx = s.x + stepVx * dt;
       if (svx > 0 && sx + SPIDER_FRAME_W >= s.patrolX1) {
         sx = s.patrolX1 - SPIDER_FRAME_W;
@@ -305,14 +308,20 @@ export function updateJumpingSpiders(ctx, dt) {
         svx = -svx;
       }
 
-      if (onG) {
+      if (onG && s.leapCooldown <= 0) {
         const artCenter = sx + centerOff;
         const g = _findGapWithMargin(ctx, artCenter, SPIDER_GAP_MARGIN);
         if (g >= 0) {
           const gx = ctx._floorGaps[g];
-          if (svx > 0) sx = gx - SPIDER_GAP_MARGIN - centerOff;
-          else sx = gx + FLOOR_GAP_W + SPIDER_GAP_MARGIN - centerOff;
-          s.telegraphTimer = 0.20;
+          const gapMid = gx + FLOOR_GAP_W * 0.5;
+          // Only trigger telegraph when approaching the gap from its near side (never teleport backward!)
+          if (svx > 0 && artCenter < gapMid) {
+            sx = gx - SPIDER_GAP_MARGIN - centerOff;
+            s.telegraphTimer = 0.18;
+          } else if (svx < 0 && artCenter > gapMid) {
+            sx = gx + FLOOR_GAP_W + SPIDER_GAP_MARGIN - centerOff;
+            s.telegraphTimer = 0.18;
+          }
         } else {
           // Smoothly telegraph & leap cleanly over bouncepads on the walkway
           const bps = ctx._bouncepads || [];
@@ -341,6 +350,7 @@ export function updateJumpingSpiders(ctx, dt) {
         s.y = 0;
         s.vy = 0;
         onG = true;
+        s.leapCooldown = 0.32;
         const lx3 = (sx + centerOff) / TILE_SIZE;
         ctx.particles?.emitDust(lx3, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 3, 0.52);
       }
@@ -559,12 +569,15 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       boundFx = bestW.centerXPx - FISH_RENDER_W * 0.5;
     }
 
-    // Stagger initial breach timers cleanly across the 4 interior water gaps
+    // Stagger initial breach timers cleanly across the 4 interior water gaps;
+    // fish stay cleanly submerged below the waterfall between breaches (no jittery surface pacing!)
     const initTimer = 0.65 + gapOrder * 0.58;
-    const pos3 = to3D(boundFx + FISH_RENDER_W * 0.5, waterY + 22.5, WATER_ACTOR_Z);
+    const submergeY = FLOOR_Y + 34;
+    const pos3 = to3D(boundFx + FISH_RENDER_W * 0.5, submergeY + 22.5, WATER_ACTOR_Z);
     node.position.copy(pos3);
     node.rotation.order = 'YXZ';
     node.rotation.set(0, initYaw, 0);
+    node.visible = false;
     ctx.group.add(node);
 
     targetArr.push({
@@ -572,13 +585,17 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       initVx: fvx,
       initTimer,
       x: boundFx,
-      y: waterY,
+      y: submergeY,
       waterY,
+      submergeY,
       vx: fvx,
       vy: 0,
       patrolX0: p0,
       patrolX1: p1,
       jumpTimer: initTimer,
+      submerged: true,
+      splashedOut: false,
+      splashedIn: false,
       telegraphSent: false,
       apexFlipped: false,
       yaw: initYaw,
@@ -596,115 +613,116 @@ export function updateFish(ctx, arr, isFaster, dt) {
   const jVy = isFaster ? FFISH_JUMP_VY : FISH_JUMP_VY;
   const jMin = isFaster ? FFISH_JUMP_MIN : FISH_JUMP_MIN;
   const jMax = isFaster ? FFISH_JUMP_MAX : FISH_JUMP_MAX;
+  const surfaceY = GAME_H - WATER_ART_H;
 
   for (let i = 0; i < arr.length; i++) {
     const f = arr[i];
     f.prevPos3.copy(f.currPos3);
-    const wasInWater = f.y >= f.waterY && f.vy === 0;
-    if (wasInWater) {
+
+    if (f.submerged) {
+      f.node.visible = false;
       f.jumpTimer -= dt;
       // 0.55s pre-breach surface bubble + ripple telegraph at WATER_ACTOR_Z!
       if (f.jumpTimer <= FISH_TELEGRAPH_LEAD && f.jumpTimer > 0 && !f.telegraphSent) {
         f.telegraphSent = true;
-        const surfPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
+        const surfPos = to3DInto(f.initX + FISH_RENDER_W * 0.5, surfaceY, WATER_ACTOR_Z, _tmpPos3);
         if (ctx._isNearCamera(surfPos.x, 9.5)) {
-          ctx.particles?.emitWaterBubbles(surfPos.x, surfPos.y, surfPos.z, 6);
-          ctx.particles?.emitWaterRipple(surfPos.x, surfPos.y, surfPos.z, 2, 0.48);
+          ctx.particles?.emitWaterBubbles(surfPos.x, surfPos.y, surfPos.z, 7);
+          ctx.particles?.emitWaterRipple(surfPos.x, surfPos.y, surfPos.z, 2, 0.52);
         }
       }
       if (f.jumpTimer <= 0) {
+        // Launch cleanly straight up out of the waterfall gap center, alternating facing between jumps!
+        f.submerged = false;
+        f.x = f.initX;
+        f.y = f.submergeY;
+        f.vx = -f.vx;
         f.vy = jVy;
-        f.jumpTimer = ctx._randRange(jMin, jMax);
+        f.yaw = f.vx >= 0 ? Math.PI - 0.32 : 0.32;
+        f.splashedOut = false;
+        f.splashedIn = false;
         f.telegraphSent = false;
         f.apexFlipped = false;
-        const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
-        if (ctx._isNearCamera(splashPos.x, 12)) {
-          ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 10);
-          ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.66);
-        }
+        f.node.visible = true;
+        to3DInto(f.x + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, f.currPos3);
+        f.prevPos3.copy(f.currPos3);
+        f.node.position.copy(f.currPos3);
         if (f.breachAction) f.breachAction.reset().setEffectiveWeight(0.95).play();
-        if (ctx._isNearCamera(splashPos.x)) {
-          ctx.audio?.playFishBreach(ctx._audioPan(splashPos.x));
-        }
+      }
+      continue;
+    }
+
+    const prevY = f.y;
+    const prevVy = f.vy;
+    f.vy += GRAVITY * dt;
+    f.y += f.vy * dt;
+
+    // Breach splash burst as fish bursts upward through the waterfall surface!
+    if (!f.splashedOut && f.vy < 0 && f.y + 22.5 <= surfaceY + 8) {
+      f.splashedOut = true;
+      const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, surfaceY, WATER_ACTOR_Z, _tmpPos3);
+      if (ctx._isNearCamera(splashPos.x, 12)) {
+        ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 11);
+        ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.68);
+      }
+      if (ctx._isNearCamera(splashPos.x)) {
+        ctx.audio?.playFishBreach(ctx._audioPan(splashPos.x));
       }
     }
 
-    let fx = f.x + f.vx * dt;
-    let fvx = f.vx;
-    if (fvx > 0 && fx + FISH_RENDER_W >= f.patrolX1) {
-      fx = f.patrolX1 - FISH_RENDER_W;
-      fvx = -fvx;
-    } else if (fvx < 0 && fx <= f.patrolX0) {
-      fx = f.patrolX0;
-      fvx = -fvx;
-    }
-    if (fx < 0) {
-      fx = 0;
-      fvx = Math.abs(fvx);
-    } else if (fx > ctx._worldW - FISH_RENDER_W) {
-      fx = ctx._worldW - FISH_RENDER_W;
-      fvx = -Math.abs(fvx);
-    }
-
-    if (f.y < f.waterY || f.vy !== 0) {
-      const prevVy = f.vy;
-      f.vy += GRAVITY * dt;
-      f.y += f.vy * dt;
-
-      // Real Rapier upward raycast ceiling check: smoothly deflect below intact overhead float platforms!
-      if (f.vy < 0 && ctx.physics?.raycastSolid) {
-        const fx3 = (fx + FISH_RENDER_W * 0.5) / TILE_SIZE;
-        const fy3 = (GAME_H - (f.y + 22.5)) / TILE_SIZE;
-        const ray = ctx.physics.raycastSolid(fx3, fy3, WATER_ACTOR_Z, 0, 1, 0, 0.52, LAYER_PLATFORM_SOLID);
-        if (ray.hit) {
-          const maxCenterY3 = ray.y - 0.36;
-          const minFishY = GAME_H - maxCenterY3 * TILE_SIZE - 22.5;
-          if (f.y < minFishY) {
-            f.y = minFishY;
-          }
-          f.vy = Math.max(48, Math.abs(f.vy) * 0.25);
-          f.apexFlipped = true;
-          if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.95).play();
-          if (ctx._isNearCamera(fx3, 12)) {
-            ctx.particles?.emitSplash(fx3, ray.y - 0.06, WATER_ACTOR_Z, 6);
-            ctx.particles?.emitSparkle?.(fx3, ray.y - 0.06, WATER_ACTOR_Z, 5, 0x8ef4ff);
-          }
+    // Real Rapier upward raycast ceiling check: smoothly deflect below intact overhead float platforms!
+    if (f.vy < 0 && ctx.physics?.raycastSolid) {
+      const fx3 = (f.x + FISH_RENDER_W * 0.5) / TILE_SIZE;
+      const fy3 = (GAME_H - (f.y + 22.5)) / TILE_SIZE;
+      const ray = ctx.physics.raycastSolid(fx3, fy3, WATER_ACTOR_Z, 0, 1, 0, 0.52, LAYER_PLATFORM_SOLID);
+      if (ray.hit) {
+        const maxCenterY3 = ray.y - 0.36;
+        const minFishY = GAME_H - maxCenterY3 * TILE_SIZE - 22.5;
+        if (f.y < minFishY) {
+          f.y = minFishY;
         }
-      }
-
-      // Natural apex turn clip
-      if (!f.apexFlipped && prevVy < 0 && f.vy >= 0) {
+        f.vy = Math.max(48, Math.abs(f.vy) * 0.25);
         f.apexFlipped = true;
-        if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.9).play();
-      }
-
-      if (f.y >= f.waterY) {
-        f.y = f.waterY;
-        f.vy = 0;
-        const splashPos = to3DInto(fx + FISH_RENDER_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
-        if (ctx._isNearCamera(splashPos.x, 12)) {
-          ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 10);
-          ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.72);
-        }
-        if (ctx._isNearCamera(splashPos.x)) {
-          ctx.audio?.playSplash(0.85, ctx._audioPan(splashPos.x));
+        if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.95).play();
+        if (ctx._isNearCamera(fx3, 12)) {
+          ctx.particles?.emitSplash(fx3, ray.y - 0.06, WATER_ACTOR_Z, 6);
+          ctx.particles?.emitSparkle?.(fx3, ray.y - 0.06, WATER_ACTOR_Z, 5, 0x8ef4ff);
         }
       }
     }
 
-    f.x = fx;
-    f.vx = fvx;
-    const targetYaw = fvx > 0 ? Math.PI - 0.32 : 0.32;
-    f.yaw = lerpAngle(f.yaw, targetYaw, Math.min(1, dt * 10));
+    // Natural apex turn clip
+    if (!f.apexFlipped && prevVy < 0 && f.vy >= 0) {
+      f.apexFlipped = true;
+      if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.9).play();
+    }
 
-    to3DInto(fx + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, f.currPos3);
-    // True 3D ballistic pitch for -X-facing fish.glb:
-    // ascending (-f.vy > 0) => pitchUp > 0 => local rz = -pitchUp rotates -X nose UPWARD;
-    // diving (-f.vy < 0) => pitchUp < 0 => local rz = -pitchUp rotates -X nose DOWNWARD!
-    const isAirborne = f.y < f.waterY - 0.5 || Math.abs(f.vy) > 1;
-    const pitchUp = isAirborne
-      ? Math.max(-1.18, Math.min(1.18, Math.atan2(-f.vy, Math.max(58, Math.abs(f.vx)))))
-      : 0;
+    // Re-entry splash when diving back through waterfall surface
+    if (!f.splashedIn && f.vy > 0 && prevY + 22.5 < surfaceY && f.y + 22.5 >= surfaceY) {
+      f.splashedIn = true;
+      const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, surfaceY, WATER_ACTOR_Z, _tmpPos3);
+      if (ctx._isNearCamera(splashPos.x, 12)) {
+        ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 10);
+        ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.72);
+      }
+      if (ctx._isNearCamera(splashPos.x)) {
+        ctx.audio?.playSplash(0.85, ctx._audioPan(splashPos.x));
+      }
+    }
+
+    // Fully sunk below waterfall -> hide until next telegraphed breach!
+    if (f.vy > 0 && f.y >= f.submergeY) {
+      f.y = f.submergeY;
+      f.vy = 0;
+      f.submerged = true;
+      f.jumpTimer = ctx._randRange(jMin, jMax);
+      f.node.visible = false;
+      continue;
+    }
+
+    to3DInto(f.x + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, f.currPos3);
+    // True 3D ballistic pitch for -X-facing fish.glb (smooth nose-up -> horizontal apex -> nose-down dive!)
+    const pitchUp = Math.max(-1.26, Math.min(1.26, Math.atan2(-f.vy, 95)));
     f.node.position.copy(f.currPos3);
     f.node.rotation.set(0, f.yaw, -pitchUp);
   }
@@ -731,6 +749,7 @@ export function resetEnemiesInPlace(ctx) {
     s.vy = 0;
     s.onGround = true;
     s.telegraphTimer = 0;
+    s.leapCooldown = 0;
     s.alive = true;
     s.defeatTimer = 0;
     s.currentClip = 'walk';
@@ -757,12 +776,16 @@ export function resetEnemiesInPlace(ctx) {
   }
   for (const f of [...ctx._fish, ...ctx._fasterFish]) {
     f.x = f.initX;
-    f.y = f.waterY;
+    f.y = f.submergeY ?? FLOOR_Y + 34;
     f.vx = f.initVx;
     f.vy = 0;
     f.jumpTimer = f.initTimer ?? 1.0;
+    f.submerged = true;
+    f.splashedOut = false;
+    f.splashedIn = false;
     f.telegraphSent = false;
     f.apexFlipped = false;
+    f.node.visible = false;
   }
 }
 
@@ -872,11 +895,12 @@ export function testEnemyCollisions(ctx, player, phit) {
     }
   }
 
-  // 4. Fish & Faster Fish (contact damage, Z-lane gated!)
+  // 4. Fish & Faster Fish (contact damage only while visibly airborne/breaching, Z-lane gated!)
   if (inWaterLane && player.hurtTimer <= 0) {
     for (const arr of [ctx._fish, ctx._fasterFish]) {
       for (let i = 0; i < arr.length; i++) {
         const f = arr[i];
+        if (f.submerged || f.y >= FLOOR_Y + 12) continue;
         const box = {
           x: f.x + FISH_HITBOX_PAD_X,
           y: f.y + FISH_HITBOX_PAD_Y,

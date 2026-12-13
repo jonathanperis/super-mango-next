@@ -766,7 +766,7 @@ export class MangoPlayer {
     const bouncepads = entities ? entities.getBouncepads() : [];
     const spikePlatforms = entities ? entities.getSpikePlatforms() : [];
 
-    const landingOnPillarTop = this.vy >= 0 && this._isAbovePillarTop(prevCenterX, prevBottom, 6);
+    const landingOnPillarTop = this.vy >= 0 && this._isAbovePillarTop(prevCenterX, prevBottom, 0.5);
     if (this.physicsWorld) {
       // Allow jumping / bouncepad launching cleanly UP through bridge planks & float platforms
       // while keeping intact tops 100% solid when standing, running, or landing on top!
@@ -1231,12 +1231,12 @@ export class MangoPlayer {
       }
     }
     // Smoothly align Mango to the active 3D lane:
-    //  - Climbing pillar vine/rope: +0.25 (0.11 + 0.14) | Free-standing ladder: +0.48 (hands gripping rungs!)
+    //  - Climbing pillar vine/rope: +0.27 (hands gripping vine/rope at +0.11) | Free-standing ladder: +0.52 (hands gripping rungs at +0.36)
     //  - Float platform: +0.12 | Pillar top / bridge: -0.24 | Front grass walkway: +0.44
     const targetZ = this.onVine
       ? this.climbSource === 1
-        ? 0.48
-        : 0.25
+        ? 0.52
+        : 0.27
       : this.landedFpIdx >= 0
         ? FLOAT_Z
         : this.landedBridgeIdx >= 0 || this._onElevatedSurface
@@ -1248,14 +1248,15 @@ export class MangoPlayer {
     this.root.position.copy(this._currPos3);
 
     // Smooth camera-friendly 3/4 yaw slerp (-0.86 right / -2.28 left through front-facing -PI/2!)
-    // When climbing, turn Mango gently toward the climbable (yaw ~ -PI/2, 3/4 inward)
+    // When climbing, face INTO the ladder/rope/vine (+PI/2 maps local +X face/arms into -Z rungs/rope!)
     const targetYaw = this.onVine
-      ? -Math.PI * 0.5 + (this.facingLeft ? -0.18 : 0.18)
+      ? Math.PI * 0.5 + (this.facingLeft ? 0.18 : -0.18)
       : this.facingLeft
         ? LEFT_YAW
         : RIGHT_YAW;
     const yawLerp = Math.min(1, dt * 13);
-    this._currentYaw += (targetYaw - this._currentYaw) * yawLerp;
+    const dYaw = ((targetYaw - this._currentYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    this._currentYaw += dYaw * yawLerp;
 
     // Subtle sprint lean, turnaround skid back-lean, climb torso sway, or airborne arc poise
     let targetLean = 0;
@@ -1439,9 +1440,9 @@ export class MangoPlayer {
         this.onVine = false;
         this._climbRegrabLock = 0.16;
         this.moveDir = inputDir;
-        if (this._isAbovePillarTop(this.getCenterX(), this.getFeetY(), 16)) {
-          this._onElevatedSurface = true;
-        }
+        // Keep in foreground lane while launching up from a vine/rope so Rapier never spawns Mango
+        // inside a recessed pillar cuboid; landingOnPillarTop catches him cleanly on top on descent!
+        this._onElevatedSurface = this._isAbovePillarTop(this.getCenterX(), this.getFeetY(), 0.5);
         this._startJump();
       } else {
         this.moveDir = 0;
@@ -1710,17 +1711,20 @@ export class MangoPlayer {
     const pLeft = this.wx + PLAYER_PHYS_PAD_X;
     const pRight = this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X;
 
-    // 1. Float platforms
+    // 1. Float platforms (keep feet flush at fp.y so KCC never penetrates one-way top)
     for (let i = 0; i < floatPlatforms.length; i++) {
       const fp = floatPlatforms[i];
       if (!fp.active) continue;
       if (pRight > fp.x && pLeft < fp.x + fp.w && Math.abs(feetY - fp.y) <= 3.5) {
         this.landedFpIdx = i;
+        if (feetY > fp.y) {
+          this.wy = fp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+        }
         return;
       }
     }
 
-    // 2. Bridges
+    // 2. Bridges (keep feet flush at br.baseY)
     for (let i = 0; i < bridges.length; i++) {
       const br = bridges[i];
       if (
@@ -1730,6 +1734,9 @@ export class MangoPlayer {
         Math.abs(feetY - br.baseY) <= 3.5
       ) {
         this.landedBridgeIdx = i;
+        if (feetY > br.baseY) {
+          this.wy = br.baseY - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+        }
         return;
       }
     }
@@ -1938,7 +1945,7 @@ export class MangoPlayer {
     if (!xOverlap) {
       this.onVine = false;
       this.vy = 0;
-      if (this._isAbovePillarTop(this.getCenterX(), feetYNow, 14)) {
+      if (this._isAbovePillarTop(this.getCenterX(), feetYNow, 0.5)) {
         this._onElevatedSurface = true;
       }
       return;

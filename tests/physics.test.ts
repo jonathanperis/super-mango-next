@@ -22,6 +22,7 @@ import {
   SPIDER_ART_X,
   testEnemyCollisions,
   updateFish,
+  updateJumpingSpiders,
 } from '../src/gameplay/entities/enemies';
 import {
   WATER_ACTOR_Z,
@@ -116,8 +117,8 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       }
       expect(Array.from(fishGapXs).sort((a, b) => a - b)).toEqual([192, 560, 928, 1152]);
 
-      // Health star #1 above float platform #0 (y=200) must have generous clearance (no clipping!)
-      expect(result.level.star_yellows[1].y).toBeLessThanOrEqual(176);
+      // Health star #1 hangs cleanly in open air over Gap 1 (y=184) now that static fp_0 is removed
+      expect(result.level.star_yellows[1].y).toBe(184);
 
       // Spiders & jumping spiders patrol freely across their full floor spans on FRONT_LANE_Z
       expect(result.level.spiders[0].patrol_x0).toBe(CREATORS_PLAYGROUND.spiders[0].patrol_x0);
@@ -290,23 +291,30 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     }
   });
 
-  test('leaping fish raycasts against kinematic float platform ceiling and deflects downward without clipping through', async () => {
+  test('leaping fish stays submerged between jumps, breaches upward, deflects below float ceiling, and sinks cleanly', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     try {
-      // Register kinematic Float Platform 0 at x=172..236 (center 204), y=200px (wy(200)=2.083m), FLOAT_Z=+0.12
+      // Register kinematic Float Platform at x=172..236 (center 204), y=200px (wy(200)=2.083m), FLOAT_Z=+0.12
       physics.registerKinematicBox('fp_0', wx(204), wy(208), 0.12, 0.67, 0.17, 0.54, LAYER_PLATFORM_SOLID);
       const waterY = fishSwimY();
+      const submergeY = FLOOR_Y + 34;
       const fishNode = new THREE.Group();
+      fishNode.visible = false;
       const splashes: number[] = [];
       const fish = {
+        initX: 208 - FISH_RENDER_W * 0.5,
         x: 208 - FISH_RENDER_W * 0.5,
-        y: waterY - 2,
+        y: submergeY,
         waterY,
+        submergeY,
         vx: 20,
-        vy: -430,
+        vy: 0,
         patrolX0: 202 - FISH_RENDER_W * 0.5,
         patrolX1: 214 + FISH_RENDER_W * 0.5,
-        jumpTimer: 2.0,
+        jumpTimer: 0.15,
+        submerged: true,
+        splashedOut: false,
+        splashedIn: false,
         telegraphSent: false,
         apexFlipped: false,
         yaw: 0.32,
@@ -329,31 +337,42 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         audio: { playSplash() {}, playFishBreach() {} },
       };
 
+      // While submerged, fish stays hidden
+      updateFish(ctx, [fish], false, 1 / 60);
+      expect(fish.submerged).toBe(true);
+      expect(fish.node.visible).toBe(false);
+
+      // Step through launch, ceiling deflection, dive, and re-submerge
       let deflected = false;
-      let minCenterY3Seen = Infinity;
       let maxCenterY3Seen = -Infinity;
-      for (let i = 0; i < 30; i++) {
+      let resank = false;
+      for (let i = 0; i < 120; i++) {
         const prevVy = fish.vy;
         updateFish(ctx, [fish], false, 1 / 60);
-        const centerY3 = (GAME_H - (fish.y + 22.5)) / TILE_SIZE;
-        minCenterY3Seen = Math.min(minCenterY3Seen, centerY3);
-        maxCenterY3Seen = Math.max(maxCenterY3Seen, centerY3);
-        if (prevVy < 0 && fish.vy > 0 && fish.apexFlipped) {
-          deflected = true;
+        if (!fish.submerged) {
+          const centerY3 = (GAME_H - (fish.y + 22.5)) / TILE_SIZE;
+          maxCenterY3Seen = Math.max(maxCenterY3Seen, centerY3);
+          if (prevVy < 0 && fish.vy > 0 && fish.apexFlipped) {
+            deflected = true;
+          }
+        } else if (deflected) {
+          resank = true;
           break;
         }
       }
 
-      // Fish must deflect cleanly below the float platform slab top (wy(200) = 2.083m) and emit splash
+      // Fish must deflect cleanly below the float platform slab top (wy(200) = 2.083m), splash, and sink back hidden
       expect(deflected).toBe(true);
       expect(maxCenterY3Seen).toBeLessThan(wy(200));
       expect(splashes.length).toBeGreaterThan(0);
+      expect(resank).toBe(true);
+      expect(fish.node.visible).toBe(false);
     } finally {
       physics.dispose();
     }
   });
 
-  test('float platforms are one-way solid-top for Mango while remaining solid to fish raycasts', async () => {
+  test('float platforms are one-way solid-top for Mango without horizontal penetration freeze, while solid to fish raycasts', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     try {
       // Register fp_0 at x=172..236 (center 204), top y=200px, h=16px, FLOAT_Z=+0.12
@@ -381,18 +400,113 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(sideRes.hitWallRight).toBe(false);
       expect(sideRes.hitCeiling).toBe(false);
 
+      // (a3) Feet slightly below fpTopPx (+1.5px) must NEVER lock Mango horizontally inside the collider
+      syncFloatPassThrough(mockCtx, fpTopPx + 1.5, 10);
+      const penRes = physics.movePlayer(wx(204), wy(fpTopPx + 1.5) + halfH, 0.12, -0.02, halfW, halfH, FRONT_LANE_Z);
+      expect(penRes.hitWallRight).toBe(false);
+      expect(penRes.x3).toBeGreaterThan(wx(204) + 0.08);
+
       // Fish upward raycast (LAYER_PLATFORM_SOLID) STILL hits fp_0 even while Mango passes through!
       const fishRay = physics.raycastSolid(wx(204), wy(248), WATER_ACTOR_Z, 0, 1, 0, 3.0, LAYER_PLATFORM_SOLID);
       expect(fishRay.hit).toBe(true);
       expect(fishRay.id).toBe('fp_0');
 
-      // (b) Descending onto fp_0 top (feet <= fpTopPx + 4, vy >= 0) lands 100% solidly!
+      // (b) Descending onto fp_0 top (feet <= fpTopPx + 0.5, vy >= 0) lands solidly AND walks freely!
       syncFloatPassThrough(mockCtx, fpTopPx - 2, 120);
       const landRes = physics.movePlayer(wx(204), wy(fpTopPx - 2) + halfH, 0, -0.25, halfW, halfH, FRONT_LANE_Z);
       expect(landRes.grounded).toBe(true);
       expect(landRes.y3 - halfH).toBeGreaterThanOrEqual(wy(fpTopPx) - 0.03);
+
+      const walkFeetY = GAME_H - (landRes.y3 - halfH) * TILE_SIZE;
+      syncFloatPassThrough(mockCtx, walkFeetY, 13.3);
+      const walkRes = physics.movePlayer(landRes.x3, landRes.y3, 0.10, -0.01, halfW, halfH, FRONT_LANE_Z);
+      expect(walkRes.grounded).toBe(true);
+      expect(walkRes.hitWallRight).toBe(false);
+      expect(walkRes.x3).toBeGreaterThan(landRes.x3 + 0.08);
     } finally {
       physics.dispose();
     }
+  });
+
+  test('rope climb faces into rope (+PI/2) and jumping off below pillar top rises cleanly without pillar-wall ceiling bonk', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+      // Rope 0 is on Pillar 2 (x=452..500, yTop=172) at x=460, y=172
+      player.onVine = true;
+      player.climbSource = 2;
+      player.vineIndex = 0;
+      player.onGround = false;
+      player.wx = 460 + 8 - PLAYER_FRAME_W * 0.5;
+      // Place feet at y=186 (14px below pillar top 172)
+      player.wy = 186 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+
+      for (let i = 0; i < 20; i++) {
+        player.step(1 / 60, {}, null);
+      }
+      // Must rotate to face INTO the rope (+PI/2 hemisphere, NOT backwards at -PI/2!)
+      expect(player._currentYaw).toBeGreaterThan(0.8);
+
+      // Jump off the rope: must leap cleanly UP above pillar top (y < 172), never stuck/bonked inside Pillar 2!
+      player.step(1 / 60, { jump: true }, null);
+      expect(player.onVine).toBe(false);
+      let minFeetY = player.getFeetY();
+      for (let i = 0; i < 22; i++) {
+        player.step(1 / 60, { jump: true }, null);
+        minFeetY = Math.min(minFeetY, player.getFeetY());
+      }
+      expect(minFeetY).toBeLessThan(155);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('jumping spider clears Gap 1 (192..224) completely on a single leap without looping at the edge', () => {
+    const node = new THREE.Group();
+    const shadow = new THREE.Group();
+    const spider = {
+      x: 150,
+      y: 0,
+      vx: 55,
+      vy: 0,
+      onGround: true,
+      telegraphTimer: 0,
+      leapCooldown: 0,
+      patrolX0: 46,
+      patrolX1: 310,
+      phase: 0,
+      yaw: Math.PI - 0.52,
+      currentClip: 'walk',
+      alive: true,
+      defeatTimer: 0,
+      prevPos3: new THREE.Vector3(),
+      currPos3: new THREE.Vector3(),
+      node,
+      shadow,
+    };
+    const ctx = {
+      _jumpingSpiders: [spider],
+      _floorGaps: [0, 192, 560, 928, 1152],
+      _bouncepads: [],
+      _isNearCamera: () => false,
+      _audioPan: () => 0,
+      particles: { emitDust() {} },
+      audio: { playSpiderHop() {} },
+    };
+
+    const centerOff = SPIDER_ART_X + SPIDER_ART_W * 0.5;
+    let clearedFarEdge = false;
+    for (let i = 0; i < 150; i++) {
+      updateJumpingSpiders(ctx, 1 / 60);
+      if (spider.onGround && spider.x + centerOff > 224 + 16) {
+        clearedFarEdge = true;
+        break;
+      }
+    }
+    expect(clearedFarEdge).toBe(true);
+    expect(spider.vx).toBeGreaterThan(0);
   });
 });

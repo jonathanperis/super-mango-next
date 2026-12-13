@@ -428,8 +428,11 @@ export class PhysicsWorld {
       this._kinematics.delete(id);
     }
 
+    // Use a fixed rigid body (repositionable via setTranslation + propagateModifiedBodyPositionsToColliders):
+    // Rapier3D's KCC hits a 20-iteration zero-slide stall on top of kinematicPositionBased bodies,
+    // whereas fixed bodies slide cleanly in 1 iteration while supporting full movement & dynamic collisions!
     const body = this._world.createRigidBody(
-      RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(cx, cy, cz),
+      RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, cz),
     );
     const collider = this._world.createCollider(
       RAPIER.ColliderDesc.cuboid(Math.max(0.01, hx), Math.max(0.01, hy), Math.max(0.01, hz))

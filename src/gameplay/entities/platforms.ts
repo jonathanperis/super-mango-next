@@ -379,8 +379,9 @@ export function syncBridgePassThrough(ctx, playerFeetY, playerVy) {
   if (!ctx.physics) return;
   for (let bi = 0; bi < ctx._bridges.length; bi++) {
     const b = ctx._bridges[bi];
-    // Allow launching upward from beneath (e.g. red bouncepad), solid when on/above top!
-    const allowPassUp = playerVy < 0 && playerFeetY > b.baseY + 4;
+    // Strict one-way solid-top: never enable collider while Mango's feet are already below the plank top
+    // (prevents Rapier KCC penetration TOI=0 horizontal freeze!).
+    const allowPassUp = playerVy < -10 || playerFeetY > b.baseY + 0.5;
     for (let k = 0; k < b.bricks.length; k++) {
       const br = b.bricks[k];
       const intact = br.active && !br.falling;
@@ -399,7 +400,9 @@ export function syncFloatPassThrough(ctx, playerFeetY, playerVy) {
     const intact = fp.active && !fp.falling;
     ctx.physics.setColliderEnabled(fp.colliderId, intact);
     if (intact) {
-      const playerSolid = playerFeetY <= fp.y + 4 && playerVy >= -10;
+      // Strict one-way solid-top: only enable when Mango is cleanly on/above the slab top
+      // so Rapier KCC never starts embedded inside the cuboid and locks horizontal motion!
+      const playerSolid = playerFeetY <= fp.y + 0.5 && playerVy >= -10;
       ctx.physics.setKinematicPlayerSolid(fp.colliderId, playerSolid);
     }
   }

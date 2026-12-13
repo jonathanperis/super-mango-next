@@ -65,7 +65,7 @@ describe("Creator's Playground Level & Coordinates", () => {
     expect(lvl.spike_blocks.length).toBe(3);
     expect(lvl.blue_flames.length).toBe(0);
     expect(lvl.fire_flames.length).toBe(0);
-    expect(lvl.float_platforms.length).toBe(2);
+    expect(lvl.float_platforms.length).toBe(1);
     expect(lvl.bridges.length).toBe(1);
     expect(
       lvl.bouncepads_small.length + lvl.bouncepads_medium.length + lvl.bouncepads_high.length,

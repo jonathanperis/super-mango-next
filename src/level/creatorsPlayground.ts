@@ -109,7 +109,6 @@ export const CREATORS_PLAYGROUND: LevelData = {
   blue_flames: [],
   fire_flames: [],
   float_platforms: [
-    { mode: 'STATIC', x: 172.0, y: 200.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
     { mode: 'CRUMBLE', x: 570.0, y: 190.0, tile_count: 3, rail_index: 0, t_offset: 0.0, speed: 0.0 },
   ],
   bridges: [{ x: 1350.0, y: 172.0, brick_count: 8 }],

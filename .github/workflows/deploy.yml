@@ -36,6 +36,8 @@ jobs:
         run: bun test
 
       - name: Build production bundle
+        env:
+          PUBLIC_GA_ID: ${{ secrets.PUBLIC_GA_ID }}
         run: bun run build
 
       - name: Upload Pages artifact

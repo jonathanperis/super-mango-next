@@ -542,11 +542,11 @@ export class SandboxEntities {
     }
     for (let i = 0; i < this._fish.length; i++) {
       const f = this._fish[i];
-      f.node.visible = !cull || Math.abs(f.currPos3.x - camX) <= maxDist;
+      f.node.visible = !f.submerged && (!cull || Math.abs(f.currPos3.x - camX) <= maxDist);
     }
     for (let i = 0; i < this._fasterFish.length; i++) {
       const f = this._fasterFish[i];
-      f.node.visible = !cull || Math.abs(f.currPos3.x - camX) <= maxDist;
+      f.node.visible = !f.submerged && (!cull || Math.abs(f.currPos3.x - camX) <= maxDist);
     }
     for (let i = 0; i < this._axeTraps.length; i++) {
       const a = this._axeTraps[i];
