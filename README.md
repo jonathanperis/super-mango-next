@@ -1,10 +1,10 @@
-# Super Mango Next
+# Super Mango Whimsy
 
-[![Deploy to GitHub Pages](https://github.com/jonathanperis/super-mango-next/actions/workflows/deploy.yml/badge.svg)](https://github.com/jonathanperis/super-mango-next/actions/workflows/deploy.yml)
+[![Deploy to GitHub Pages](https://github.com/jonathanperis/super-mango-whimsy/actions/workflows/deploy.yml/badge.svg)](https://github.com/jonathanperis/super-mango-whimsy/actions/workflows/deploy.yml)
 
 A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**Sunpetal Meadow**), handcrafted with **Three.js WebGL2**, **Rapier3D Physics**, **Blender 5.3**, **Nano Banana 3 PBR**, **TypeScript**, **Gemini Lyria 3 & Gemini 3.8 Flash TTS**, and **Bun**.
 
-**[▶ Play Live at jonathanperis.dev/super-mango-next](https://jonathanperis.dev/super-mango-next/)**
+**[▶ Play Live at jonathanperis.dev/super-mango-whimsy](https://jonathanperis.dev/super-mango-whimsy/)**
 
 ---
 
@@ -39,11 +39,11 @@ A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**
 
 | Layer | Technology |
 | --- | --- |
-| **3D Engine & Shaders** | Three.js `0.174` (WebGL2, `InstancedMesh`, custom GLSL water/foliage/bokeh/ACES grade, optional `GTAOPass`, WebGPU capability probe) |
+| **3D Engine & Physics** | Three.js `0.174` (WebGL2, `InstancedMesh`, custom GLSL water/foliage/aurora/bokeh/ACES grade) + Rapier3D WASM (`@dimforge/rapier3d-compat`) |
 | **Language & Tooling** | TypeScript `5.9` (`tsc --noEmit`), Vite `6.4` (vendor chunk splitting), **Bun** runtime & native `bun:test` |
 | **3D Sculpting & Rigging** | Blender `5.3` Python pipelines (`scripts/blender/`) exporting Draco-compressed GLBs + NLA skeletal animations + glTF morph targets |
 | **Audio & Voice** | **Lyria 3** (`lyria-3-clip-preview`) 3-stem adaptive BGM, **Gemini 3.8 Flash TTS** character voices, NumPy physical-modeling foley, `ffmpeg` Opus/MP3, Web Audio API |
-| **Textures & UI** | Nano Banana 3 seamless clay micro-bump/normal & stone PBR maps + glossy icons compressed to WebP (`236 KB` total) |
+| **Textures & UI** | Nano Banana 3 seamless `512×512` PBR maps (`grass_turf`, `terracotta_clay`, `carved_wood`, `mossy_stone`) + glossy HUD icons compressed to WebP |
 | **Deployment & QA** | GitHub Actions (`oven-sh/setup-bun@v2`) → GitHub Pages (`dist/`), automated Chrome Metal WebGL2 E2E & FPS verifier (`scripts/verify-e2e.mjs`) |
 
 ---
@@ -69,8 +69,8 @@ Open `http://localhost:5173` to play locally.
 | `bun run test:e2e` | Run headless Chrome WebGL2 E2E, mobile layout & visual checks |
 | `bun run test:perf` | Run Chrome WebGL2 FPS, draw-call, triangle & payload benchmark |
 | `bun run audio` | Regenerate all 38 `.ogg`/`.mp3` audio cues (`--use-gemini` / `--use-elevenlabs` optional) |
-| `bun run models:world` | Rebuild all 34 Draco-compressed world GLBs via Blender 5.3 (`--only <name>` supported) |
-| `bun run models:chars` | Rebuild all 10 Draco-compressed rigged character & collectible GLBs via Blender 5.3 |
+| `bun run models:world` | Rebuild all 50 Draco-compressed world GLBs via Blender 5.3 (`--only <name>` supported) |
+| `bun run models:chars` | Rebuild all 14 Draco-compressed rigged character & collectible GLBs via Blender 5.3 |
 
 ---
 
@@ -84,7 +84,7 @@ tsconfig.json / vite.config.ts # TypeScript & Vite vendor-splitting configuratio
 public/
   audio/                       # 38 compact Opus .ogg + .mp3 cues (Lyria 3 + Gemini TTS + DSP)
   draco/                       # Offline Draco WASM/JS decoders
-  models/{characters,world}/   # 44 Draco-compressed Blender 5.3 GLBs
+  models/{characters,world}/   # 64 Draco-compressed Blender 5.3 GLBs
   textures/ & ui/              # Seamless WebP clay/stone PBR maps & HUD icons
   manifest.webmanifest & sw.js # Installable offline PWA manifest & service worker
 src/
@@ -96,7 +96,7 @@ src/
   audio/                       # audioManager.ts (3-stem adaptive BGM, pre-gesture gate)
   ui/                          # hud.ts, style.css (responsive glass HUD, Settings drawer, touch)
 tests/
-  sandbox.test.ts              # Native bun:test unit suite
+  sandbox.test.ts & physics.test.ts # Native bun:test unit & Rapier3D physics suites
 scripts/
   blender/                     # characters.py, world.py, world/{common,terrain,scenery,props,hazards}.py
   audio/generate.py            # Studio DSP + Lyria 3 / Gemini TTS / ElevenLabs audio generator

@@ -1,5 +1,5 @@
 /**
- * Boot-time World Volume Validator & Auto-Resolver for Super Mango Next.
+ * Boot-time World Volume Validator & Auto-Resolver for Super Mango Whimsy.
  *
  * Guarantees against a real Rapier3D PhysicsWorld:
  *  - ZERO collectibles/stars clipping into solid pillars, float platforms, bridges, or overlapping each other

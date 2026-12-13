@@ -283,7 +283,7 @@ export class HudUI {
     const welcome = document.createElement('div');
     welcome.className = 'title-badge';
     welcome.innerHTML = `
-      <img src="./ui/super_mango_next_logo.webp" alt="Super Mango Next" draggable="false" />
+      <img src="./ui/super_mango_whimsy_logo.webp" alt="Super Mango Whimsy" draggable="false" />
       <div class="title-badge-text">
         <span class="title-badge-title">Sunpetal Meadow</span>
         <span class="title-badge-sub">Move or Jump to Play · Esc Menu</span>

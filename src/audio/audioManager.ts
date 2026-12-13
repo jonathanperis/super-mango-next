@@ -1,5 +1,5 @@
 /**
- * Studio Web Audio Engine for Super Mango Next — Creator's Playground.
+ * Studio Web Audio Engine for Super Mango Whimsy — Sunpetal Meadow.
  *
  * - Auto-selects compact Opus `.ogg` (96k/64k, ~91% smaller than WAV) with
  *   universal `.mp3` fallback (`./audio/<stem>.{ogg,mp3}`).

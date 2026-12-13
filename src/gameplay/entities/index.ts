@@ -91,7 +91,7 @@ const NO_SHADOW_ASSETS = new Set([
 ]);
 
 /**
- * Modular dynamic 3D entity runtime for Super Mango Next campaigns & sandbox stages:
+ * Modular dynamic 3D entity runtime for Super Mango Whimsy stages:
  * bridges, float platforms, bouncepads, interactive checkpoints, coins, stars,
  * stompable enemies with telegraphs, hazards, and deterministic QA staging.
  */

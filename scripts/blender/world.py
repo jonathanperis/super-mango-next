@@ -1,5 +1,5 @@
 """
-Super Mango Next — Three.js Modular Diorama World GLB Builder CLI (Blender 5.3)
+Super Mango Whimsy — Three.js Modular Diorama World GLB Builder CLI (Blender 5.3)
 ================================================================================
 Exports all 50 Draco-compressed sculpted matte-clay, brushed-metal & animated
 Super Mario Bros. Wonder diorama world GLBs into `public/models/world/`.
@@ -196,7 +196,7 @@ def parse_cli_args() -> argparse.Namespace:
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     parser = argparse.ArgumentParser(
         prog="world.py",
-        description="Build sculpted Draco-compressed Wonder diorama world GLBs for Super Mango Next.",
+        description="Build sculpted Draco-compressed Whimsy diorama world GLBs for Super Mango Whimsy.",
     )
     parser.add_argument(
         "--only",

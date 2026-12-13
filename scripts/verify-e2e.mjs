@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Super Mango Next — Pure-Bun Chrome Metal WebGL2 E2E,
+ * Super Mango Whimsy — Pure-Bun Chrome Metal WebGL2 E2E,
  * Performance Scorecard, Mobile Responsive & Live Production QA Gate.
  *
  * Usage:

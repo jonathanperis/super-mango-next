@@ -1,4 +1,4 @@
-name: Deploy Super Mango Next to GitHub Pages
+name: Deploy Super Mango Whimsy to GitHub Pages
 
 on:
   push:

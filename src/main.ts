@@ -56,8 +56,8 @@ const LIVE_CAM_YAW_VX_DEG = 1.2;
 const CONCEPT_CAM_YAW_DEG = 4.5;
 const HERO_MANGO_YAW_RAD = -0.87;
 
-const SETTINGS_KEY = 'smn_settings_v2';
-const RECORD_KEY = 'smn_record_creators_playground_v2';
+const SETTINGS_KEY = 'smw_settings_v2';
+const RECORD_KEY = 'smw_record_sunpetal_meadow_v2';
 const GHOST_SAMPLE_DT = 1 / 15;
 const MAX_GHOST_SAMPLES = 1800;
 
@@ -1561,7 +1561,7 @@ async function boot(): Promise<void> {
 }
 
 boot().catch((err) => {
-  console.error('[Super Mango Next] Fatal boot error:', err);
+  console.error('[Super Mango Whimsy] Fatal boot error:', err);
   window.__SANDBOX_ERROR__ = String(err?.stack || err);
   hideSplash(true);
 });

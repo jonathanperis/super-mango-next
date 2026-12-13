@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "super-mango-next",
+      "name": "super-mango-whimsy",
       "dependencies": {
         "@dimforge/rapier3d-compat": "^0.21.0",
         "three": "^0.174.0",

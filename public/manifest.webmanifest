@@ -1,7 +1,7 @@
 {
-  "name": "Super Mango Next — 3D Clay Diorama",
+  "name": "Super Mango Whimsy — 3D Clay Diorama",
   "short_name": "Super Mango",
-  "description": "Playable Pixar/Nintendo-inspired 3D miniature clay diorama platformer with Blender skeletal animation and adaptive Web Audio.",
+  "description": "Playable Pixar/storybook-inspired 3D miniature clay diorama platformer with Blender skeletal animation, Rapier3D physics, and adaptive Web Audio.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

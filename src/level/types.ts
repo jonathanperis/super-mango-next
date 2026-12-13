@@ -1,5 +1,5 @@
 /**
- * Core domain types for Super Mango Next — Creator's Playground 3D Diorama.
+ * Core domain types for Super Mango Whimsy — Sunpetal Meadow 3D Diorama.
  */
 
 export type LightingPreset = 'sunny' | 'golden_hour' | 'alpenglow_sunset' | 'misty_dawn';

@@ -97,7 +97,7 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
       'textures/clay_normal.webp',
       'textures/clay_bump.webp',
       'textures/float_stone_top.webp',
-      'ui/super_mango_next_logo.webp',
+      'ui/super_mango_whimsy_logo.webp',
       'ui/icon_star.webp',
       'ui/icon_mango.webp',
       'ui/icon_coin.webp',

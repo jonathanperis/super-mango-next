@@ -1,5 +1,5 @@
-/* Stale-while-revalidate offline PWA cache for Super Mango Next 3D Diorama. */
-const CACHE_NAME = 'super-mango-next-v3';
+/* Stale-while-revalidate offline PWA cache for Super Mango Whimsy 3D Diorama. */
+const CACHE_NAME = 'super-mango-whimsy-v1';
 
 const CORE_ASSETS = [
   './',

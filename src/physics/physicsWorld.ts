@@ -1,5 +1,5 @@
 /**
- * Rapier3D physics world wrapper (`@dimforge/rapier3d-compat`) for Super Mango Next.
+ * Rapier3D physics world wrapper (`@dimforge/rapier3d-compat`) for Super Mango Whimsy.
  *
  * Coordinate convention: Three.js Y-up meters (`1 tile = 48px = 1.0m`):
  *   x3 = px / 48

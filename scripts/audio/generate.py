@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Gemini-designed studio DSP & physical-modeling audio pipeline for
-Super Mango Next — Creator's Playground (`public/audio/*.{ogg,mp3}`).
+Super Mango Whimsy — Sunpetal Meadow (`public/audio/*.{ogg,mp3}`).
 
 Generates all 38 Pixar/Nintendo miniature-diorama audio assets deterministically:
   - 3 phase-locked adaptive BGM stems (`bgm_rhythm_bass`, `bgm_melody_flute`,
