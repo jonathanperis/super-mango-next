@@ -16,6 +16,7 @@
     "models:chars": "blender --background --python scripts/blender/characters.py"
   },
   "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
     "three": "^0.174.0"
   },
   "devDependencies": {

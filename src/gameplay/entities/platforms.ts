@@ -10,6 +10,9 @@ import {
   FLOAT_PLATFORM_PIECE_W,
 } from '../../level/coordinates';
 import { ACTOR_Z, BOUNCEPAD_ART_X, BOUNCEPAD_ART_W } from '../player';
+import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
+
+export const _tmpQuat = new THREE.Quaternion();
 
 export const HAZARD_Z = 0.14;
 export const SAW_Z = 0.60;
@@ -264,6 +267,9 @@ export function spawnBridges(ctx, bridgesRaw) {
     }
 
     const bricks = [];
+    const bridgeIdx = ctx._bridges.length;
+    const plankHx = (BRIDGE_TILE_W * 0.5) / TILE_SIZE;
+    const plankHy = 0.055;
     for (let k = 0; k < bcount; k++) {
       const u = (k + 0.5) / bcount;
       const sagY = -Math.sin(u * Math.PI) * sagDepth;
@@ -275,7 +281,24 @@ export function spawnBridges(ctx, bridgesRaw) {
       plank.rotation.set(0, 0, slopeTilt);
       bridgeGroup.add(plank);
 
+      const colliderId = `bridge_${bridgeIdx}_plank_${k}`;
+      ctx.physics?.registerKinematicBox(
+        colliderId,
+        px3,
+        yTop3 - plankHy,
+        0,
+        plankHx,
+        plankHy,
+        0.55,
+        LAYER_PLATFORM_SOLID
+      );
+
       bricks.push({
+        colliderId,
+        plankHx,
+        plankHy,
+        debrisBody: null,
+        splashedInWater: false,
         yOffset: 0,
         fallVy: 0,
         falling: false,
@@ -323,6 +346,48 @@ export function impulseBridge(ctx, bridgeIdx, brickIdx, strength = 1.0, emitWood
   }
 }
 
+function _detachBridgePlankToDebris(ctx, br, k, extraDownVy = 0) {
+  br.falling = true;
+  br.fallVy = BRIDGE_FALL_INITIAL_VY + extraDownVy;
+  br.splashedInWater = false;
+  ctx.physics?.setColliderEnabled(br.colliderId, false);
+  if (ctx.physics) {
+    br.debrisBody?.dispose?.();
+    br.debrisBody = ctx.physics.spawnDynamicDebris(
+      br.baseX3,
+      br.baseY3 + br.dipY - br.plankHy,
+      ACTOR_Z,
+      br.plankHx * 0.92,
+      br.plankHy,
+      0.42,
+      {
+        vx: (k % 2 === 0 ? 1 : -1) * 0.35,
+        vy: -0.6 - extraDownVy / TILE_SIZE,
+        vz: (k % 2 === 0 ? 0.22 : -0.18),
+        angVelX: 3.4,
+        angVelY: (k % 2 === 0 ? 1.2 : -1.2),
+        angVelZ: (k % 2 === 0 ? 2.4 : -2.4),
+        mass: 1.2,
+        restitution: 0.28,
+      }
+    );
+  }
+}
+
+export function syncBridgePassThrough(ctx, playerFeetY, playerVy) {
+  if (!ctx.physics) return;
+  for (let bi = 0; bi < ctx._bridges.length; bi++) {
+    const b = ctx._bridges[bi];
+    // Allow launching upward from beneath (e.g. red bouncepad), solid when on/above top!
+    const allowPassUp = playerVy < 0 && playerFeetY > b.baseY + 4;
+    for (let k = 0; k < b.bricks.length; k++) {
+      const br = b.bricks[k];
+      const solid = br.active && !br.falling && !allowPassUp;
+      ctx.physics.setColliderEnabled(br.colliderId, solid);
+    }
+  }
+}
+
 /**
  * Ground-pound smash: instantly breaks the touched bridge plank and shakes its neighbors!
  */
@@ -338,8 +403,7 @@ export function shatterBridgeAt(ctx, bridgeIdx, wxCenter) {
     const br = b.bricks[k];
     if (!br.active || br.falling) continue;
     if (offset === 0) {
-      br.falling = true;
-      br.fallVy = BRIDGE_FALL_INITIAL_VY + 70;
+      _detachBridgePlankToDebris(ctx, br, k, 70);
       ctx.particles?.emitWoodDust(br.baseX3, br.baseY3 + br.dipY, ACTOR_Z, 9);
       ctx.audio?.playBridgeCrumble(ctx._audioPan(br.baseX3));
       brokeAny = true;
@@ -356,6 +420,10 @@ export function resetBridgesInPlace(ctx) {
     b.lastRiderBrick = -1;
     b._ropesDirty = true;
     for (const br of b.bricks) {
+      br.debrisBody?.dispose?.();
+      br.debrisBody = null;
+      br.splashedInWater = false;
+      ctx.physics?.setColliderEnabled(br.colliderId, true);
       br.yOffset = 0;
       br.fallVy = 0;
       br.falling = false;
@@ -465,8 +533,7 @@ export function updateBridges(ctx, dt, player) {
           rattleZ = Math.sin(ctx._time * 74 + k * 1.3) * 0.115 * amp;
           rattlePitchX = Math.cos(ctx._time * 64 + k) * 0.08 * amp;
           if (br.fallDelay >= BRIDGE_FALL_DELAY) {
-            br.falling = true;
-            br.fallVy = BRIDGE_FALL_INITIAL_VY;
+            _detachBridgePlankToDebris(ctx, br, k, 0);
             ctx.particles?.emitWoodDust(br.baseX3, br.baseY3 + br.dipY, ACTOR_Z, 6);
             ctx.audio?.playBridgeCrumble(ctx._audioPan(br.baseX3));
           }
@@ -474,6 +541,21 @@ export function updateBridges(ctx, dt, player) {
 
         plank.position.set(br.baseX3 + rattleX, br.baseY3 + br.dipY + rattleY, ACTOR_Z);
         plank.rotation.set(rattlePitchX, 0, br.baseTilt + wavePitch + rattleZ);
+      } else if (br.debrisBody) {
+        br.debrisBody.readTransform(_tmpPos3, _tmpQuat);
+        plank.position.copy(_tmpPos3);
+        plank.quaternion.copy(_tmpQuat);
+        if (!br.splashedInWater && br.debrisBody.isInWater()) {
+          br.splashedInWater = true;
+          ctx.particles?.emitSplash(_tmpPos3.x, _tmpPos3.y, ACTOR_Z, 6);
+          ctx.particles?.emitWaterRipple(_tmpPos3.x, _tmpPos3.y, ACTOR_Z, 1, 0.48);
+        }
+        if (_tmpPos3.y < -3.0) {
+          br.active = false;
+          plank.visible = false;
+          br.debrisBody.dispose();
+          br.debrisBody = null;
+        }
       } else {
         br.fallVy += BRIDGE_FALL_GRAVITY * dt;
         br.yOffset += br.fallVy * dt;
@@ -582,10 +664,27 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       fpGroup.add(trim);
     }
 
-    fpGroup.position.copy(to3D(xPx + wPx * 0.5, yPx, ACTOR_Z));
+    const initPos3 = to3D(xPx + wPx * 0.5, yPx, ACTOR_Z);
+    fpGroup.position.copy(initPos3);
     ctx.group.add(fpGroup);
 
+    const fpIdx = ctx._floatPlatforms.length;
+    const colliderId = `fp_${fpIdx}`;
+    ctx.physics?.registerKinematicBox(
+      colliderId,
+      initPos3.x,
+      initPos3.y - h3 * 0.5,
+      0,
+      w3 * 0.5,
+      h3 * 0.5,
+      0.55,
+      LAYER_PLATFORM_SOLID
+    );
+
     ctx._floatPlatforms.push({
+      colliderId,
+      debrisBody: null,
+      splashedInWater: false,
       mode,
       initX: xPx,
       initY: yPx,
@@ -612,6 +711,9 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
 
 export function resetFloatPlatformsInPlace(ctx) {
   for (const fp of ctx._floatPlatforms) {
+    fp.debrisBody?.dispose?.();
+    fp.debrisBody = null;
+    fp.splashedInWater = false;
     fp.x = fp.initX;
     fp.y = fp.initY;
     fp.prevX = fp.initX;
@@ -623,7 +725,11 @@ export function resetFloatPlatformsInPlace(ctx) {
     fp.falling = false;
     fp.fallVy = 0;
     fp.node.visible = true;
-    fp.node.position.copy(to3D(fp.x + fp.w * 0.5, fp.y, ACTOR_Z));
+    const pos3 = to3D(fp.x + fp.w * 0.5, fp.y, ACTOR_Z);
+    fp.node.position.copy(pos3);
+    fp.node.rotation.set(0, 0, 0);
+    ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, 0);
+    ctx.physics?.setColliderEnabled(fp.colliderId, true);
   }
 }
 
@@ -650,12 +756,45 @@ export function updateFloatPlatforms(ctx, dt, player) {
           if (fp.standTimer >= fp.standLimit) {
             fp.falling = true;
             fp.fallVy = CRUMBLE_FALL_INITIAL_VY;
+            fp.splashedInWater = false;
+            ctx.physics?.setColliderEnabled(fp.colliderId, false);
+            if (ctx.physics) {
+              const fy3 = (GAME_H - fp.y) / TILE_SIZE;
+              const hw3 = (fp.w / TILE_SIZE) * 0.5;
+              const hh3 = (fp.h / TILE_SIZE) * 0.5;
+              fp.debrisBody?.dispose?.();
+              fp.debrisBody = ctx.physics.spawnDynamicDebris(fpx3, fy3 - hh3, ACTOR_Z, hw3 * 0.9, hh3, 0.48, {
+                vx: 0.15,
+                vy: -0.7,
+                vz: 0.12,
+                angVelX: 1.4,
+                angVelZ: -1.8,
+                mass: 3.0,
+                restitution: 0.22,
+              });
+            }
             ctx.audio?.playFloatCrumble(ctx._audioPan(fpx3));
             ctx.particles?.emitWoodDust(fpx3, (GAME_H - fp.y) / TILE_SIZE, ACTOR_Z, 6);
           }
         } else {
           fp.standTimer = 0;
         }
+      } else if (fp.debrisBody) {
+        fp.debrisBody.readTransform(_tmpPos3, _tmpQuat);
+        fp.node.position.set(_tmpPos3.x, _tmpPos3.y + (fp.h / TILE_SIZE) * 0.5, _tmpPos3.z);
+        fp.node.quaternion.copy(_tmpQuat);
+        if (!fp.splashedInWater && fp.debrisBody.isInWater()) {
+          fp.splashedInWater = true;
+          ctx.particles?.emitSplash(_tmpPos3.x, _tmpPos3.y, ACTOR_Z, 8);
+          ctx.particles?.emitWaterRipple(_tmpPos3.x, _tmpPos3.y, ACTOR_Z, 2, 0.62);
+        }
+        if (_tmpPos3.y < -3.0) {
+          fp.active = false;
+          fp.node.visible = false;
+          fp.debrisBody.dispose();
+          fp.debrisBody = null;
+        }
+        continue;
       } else {
         fp.fallVy += CRUMBLE_FALL_GRAVITY * dt;
         fp.y += fp.fallVy * dt;
@@ -697,6 +836,9 @@ export function updateFloatPlatforms(ctx, dt, player) {
 
     const pos3 = to3DInto(fp.x + fp.w * 0.5, fp.y, ACTOR_Z, _tmpPos3);
     fp.node.position.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
+    if (fp.mode === 'RAIL' && ctx.physics) {
+      ctx.physics.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, 0);
+    }
   }
 }
 

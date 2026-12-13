@@ -11,6 +11,7 @@ import {
   buildRailsData,
   spawnBridges,
   impulseBridge,
+  syncBridgePassThrough,
   shatterBridgeAt,
   resetBridgesInPlace,
   updateBridges,
@@ -74,6 +75,7 @@ import {
  */
 export class SandboxEntities {
   scene: THREE.Scene;
+  physics: any;
   particles: any;
   audio: any;
   callbacks: Record<string, any>;
@@ -121,8 +123,9 @@ export class SandboxEntities {
   _stompCombo: number;
   _camFocusX: number;
 
-  constructor(scene: THREE.Scene, { particles = null, audio = null, callbacks = {} }: any = {}) {
+  constructor(scene: THREE.Scene, { physics = null, particles = null, audio = null, callbacks = {} }: any = {}) {
     this.scene = scene;
+    this.physics = physics;
     this.particles = particles;
     this.audio = audio;
     this.callbacks = callbacks;
@@ -433,6 +436,12 @@ export class SandboxEntities {
   }
 
   _clearEntities() {
+    for (const b of this._bridges) {
+      for (const br of b.bricks || []) br.debrisBody?.dispose?.();
+    }
+    for (const fp of this._floatPlatforms) {
+      fp.debrisBody?.dispose?.();
+    }
     for (const m of this._mixers) m.stopAllAction();
     this._mixers = [];
     this._mixerEntries = [];
@@ -467,6 +476,10 @@ export class SandboxEntities {
 
   impulseBridge(bridgeIdx, brickIdx, strength = 1.0, emitWood = true) {
     impulseBridge(this, bridgeIdx, brickIdx, strength, emitWood);
+  }
+
+  syncBridgePassThrough(playerFeetY: number, playerVy: number) {
+    syncBridgePassThrough(this, playerFeetY, playerVy);
   }
 
   shatterBridgeAt(bridgeIdx, wxCenter) {

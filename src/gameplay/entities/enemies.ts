@@ -9,7 +9,27 @@ import {
   fishSwimY,
 } from '../../level/coordinates';
 import { ACTOR_Z, GRAVITY } from '../player';
+import { LAYER_TERRAIN_SOLID } from '../../physics/layers';
 import { to3D, to3DInto, _tmpPos3, rectsIntersect, findAction } from './platforms';
+
+function _clampSpiderAgainstPillars(ctx, sx, svx) {
+  const pillars = ctx.physics?.getSolidPillarBoxesPx?.();
+  if (!pillars || pillars.length === 0) return { sx, svx };
+  const artLeft = sx + SPIDER_ART_X;
+  const artRight = artLeft + SPIDER_ART_W;
+  const pad = 3;
+  for (let i = 0; i < pillars.length; i++) {
+    const p = pillars[i];
+    if (FLOOR_Y <= p.y) continue;
+    if (artRight > p.x - pad && artLeft < p.x + p.w + pad) {
+      if (svx > 0) {
+        return { sx: p.x - pad - SPIDER_ART_X - SPIDER_ART_W, svx: -Math.abs(svx) };
+      }
+      return { sx: p.x + p.w + pad - SPIDER_ART_X, svx: Math.abs(svx) };
+    }
+  }
+  return { sx, svx };
+}
 
 export const SPIDER_FRAME_W = 64;
 export const SPIDER_ART_X = 20;
@@ -146,6 +166,10 @@ export function updateSpiders(ctx, dt) {
       }
     }
 
+    const blocked = _clampSpiderAgainstPillars(ctx, sx, svx);
+    sx = blocked.sx;
+    svx = blocked.svx;
+
     s.x = sx;
     s.vx = svx;
     s.phase += dt * 15;
@@ -263,6 +287,10 @@ export function updateJumpingSpiders(ctx, dt) {
         sx = s.patrolX0;
         svx = -svx;
       }
+
+      const blocked = _clampSpiderAgainstPillars(ctx, sx, svx);
+      sx = blocked.sx;
+      svx = blocked.svx;
 
       const artCenter = sx + SPIDER_ART_X + SPIDER_ART_W * 0.5;
       const g = onG ? ctx._findGap(artCenter) : -1;
@@ -468,21 +496,46 @@ export function spawnFish(ctx, fishRaw, isFaster) {
     if (breachAct) breachAct.setLoop(THREE.LoopOnce, 1);
 
     const initYaw = fvx > 0 ? Math.PI - 0.32 : 0.32;
-    const pos3 = to3D(fx + FISH_RENDER_W * 0.5, waterY + 22.5, ACTOR_Z);
+    const waters = ctx.physics?.getWaterVolumes?.() || [];
+    let p0 = Number(fItem.patrol_x0 ?? 400);
+    let p1 = Number(fItem.patrol_x1 ?? 900);
+    let boundFx = fx;
+    if (waters.length > 0) {
+      // Bind fish strictly inside its assigned WaterVolume floor gap (zero solid-ground clipping!)
+      let bestW = waters[0];
+      let bestDist = Infinity;
+      for (let wi = 0; wi < waters.length; wi++) {
+        const w = waters[wi];
+        if (w.x0Px <= 0 && waters.length > 1) continue;
+        const d = Math.abs(w.centerXPx - (fx + FISH_RENDER_W * 0.5));
+        if (d < bestDist) {
+          bestDist = d;
+          bestW = w;
+        }
+      }
+      const centerMin = bestW.x0Px + 8;
+      const centerMax = bestW.x1Px - 8;
+      p0 = centerMin - FISH_RENDER_W * 0.5;
+      p1 = centerMax + FISH_RENDER_W * 0.5;
+      boundFx = Math.max(p0, Math.min(p1 - FISH_RENDER_W, bestW.centerXPx - FISH_RENDER_W * 0.5));
+    }
+
+    const pos3 = to3D(boundFx + FISH_RENDER_W * 0.5, waterY + 22.5, ACTOR_Z);
     node.position.copy(pos3);
-    node.rotation.y = initYaw;
+    node.rotation.order = 'YXZ';
+    node.rotation.set(0, initYaw, 0);
     ctx.group.add(node);
 
     targetArr.push({
-      initX: fx,
+      initX: boundFx,
       initVx: fvx,
-      x: fx,
+      x: boundFx,
       y: waterY,
       waterY,
       vx: fvx,
       vy: 0,
-      patrolX0: Number(fItem.patrol_x0 ?? 400),
-      patrolX1: Number(fItem.patrol_x1 ?? 900),
+      patrolX0: p0,
+      patrolX1: p1,
       jumpTimer: ctx._randRange(jMin, jMax),
       telegraphSent: false,
       yaw: initYaw,
@@ -570,9 +623,15 @@ export function updateFish(ctx, arr, isFaster, dt) {
     f.yaw += (targetYaw - f.yaw) * Math.min(1, dt * 10);
 
     to3DInto(fx + FISH_RENDER_W * 0.5, f.y + 22.5, ACTOR_Z, f.currPos3);
-    const arcPitch = Math.max(-0.75, Math.min(0.75, f.vy / 340));
+    // True 3D ballistic pitch for -X-facing fish.glb:
+    // ascending (-f.vy > 0) => pitchUp > 0 => local rz = -pitchUp rotates -X nose UPWARD;
+    // diving (-f.vy < 0) => pitchUp < 0 => local rz = -pitchUp rotates -X nose DOWNWARD!
+    const isAirborne = f.y < f.waterY - 0.5 || Math.abs(f.vy) > 1;
+    const pitchUp = isAirborne
+      ? Math.max(-1.12, Math.min(1.12, Math.atan2(-f.vy, Math.max(58, Math.abs(f.vx)))))
+      : 0;
     f.node.position.copy(f.currPos3);
-    f.node.rotation.set(0, f.yaw, arcPitch);
+    f.node.rotation.set(0, f.yaw, -pitchUp);
   }
 }
 

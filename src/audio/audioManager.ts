@@ -58,6 +58,8 @@ export const SOUND_STEMS = [
 ] as const;
 
 const BGM_STEMS = ['bgm_rhythm_bass', 'bgm_melody_flute', 'bgm_sparkle_perc'] as const;
+const CRITICAL_SFX_STEMS = ['mango_jump', 'mango_step_grass', 'coin_pickup', 'mango_land_grass'] as const;
+const STAGGERED_LOOP_STEMS = [...BGM_STEMS, 'amb_meadow_breeze'] as const;
 const LOOP_KEYS = new Set<string>([...BGM_STEMS, 'amb_meadow_breeze', 'saw_whir']);
 
 export interface AudioManagerOptions {
@@ -135,6 +137,9 @@ export class AudioManager {
   private _fetchPromises = new Map<string, Promise<ArrayBuffer | null>>();
   private _buffers = new Map<string, AudioBuffer>();
   private _decodePromises = new Map<string, Promise<AudioBuffer | null>>();
+  private _decodeQueue: string[] = [];
+  private _decodeTimer: ReturnType<typeof setTimeout> | null = null;
+  private _decodeScheduled = false;
   private _preloadStarted = false;
   private _disposed = false;
 
@@ -388,13 +393,29 @@ export class AudioManager {
     return this._ctx;
   }
 
+  /**
+   * Non-blocking raw `.ogg`/`.mp3` ArrayBuffer prefetch during loading splash.
+   * NEVER creates or resumes AudioContext (0 autoplay warnings!).
+   */
+  preloadRaw(): Promise<void> {
+    if (this._disposed || typeof fetch !== 'function') return Promise.resolve();
+    this._preloadStarted = true;
+    const priorityOrder: string[] = [
+      ...CRITICAL_SFX_STEMS,
+      ...STAGGERED_LOOP_STEMS,
+      ...SOUND_STEMS.filter(
+        (s) =>
+          !(CRITICAL_SFX_STEMS as readonly string[]).includes(s) &&
+          !(STAGGERED_LOOP_STEMS as readonly string[]).includes(s),
+      ),
+    ];
+    const fetches = priorityOrder.map((stem) => this._fetchKey(stem));
+    return Promise.all(fetches).then(() => undefined);
+  }
+
   preload(): void {
     if (this._disposed || this._preloadStarted) return;
-    if (typeof fetch !== 'function') return;
-    this._preloadStarted = true;
-    for (const stem of SOUND_STEMS) {
-      this._fetchKey(stem);
-    }
+    void this.preloadRaw();
   }
 
   private _fetchKey(key: string): Promise<ArrayBuffer | null> {
@@ -413,7 +434,7 @@ export class AudioManager {
         if (ab && !this._disposed) {
           this._rawCache.set(key, ab);
           if (this._gestureUnlocked && this._ctx && this._ctx.state !== 'closed') {
-            this._decodeKey(key);
+            this._enqueueDecode(key);
           }
         }
         return ab;
@@ -424,10 +445,103 @@ export class AudioManager {
     return p;
   }
 
+  /**
+   * Staggered priority decode queue (eliminates first-keypress decode spike!):
+   *   1. Critical gameplay SFX decoded immediately
+   *   2. 1 Lyria BGM/ambience stem per 40ms tick
+   *   3. Remaining SFX 2 per idle frame
+   */
   private _decodeAllAvailable(): void {
     if (!this._gestureUnlocked || !this._ctx || this._ctx.state === 'closed') return;
-    for (const key of this._rawCache.keys()) {
-      this._decodeKey(key);
+    const ordered: string[] = [
+      ...CRITICAL_SFX_STEMS,
+      ...STAGGERED_LOOP_STEMS,
+      ...SOUND_STEMS.filter(
+        (s) =>
+          !(CRITICAL_SFX_STEMS as readonly string[]).includes(s) &&
+          !(STAGGERED_LOOP_STEMS as readonly string[]).includes(s),
+      ),
+    ];
+    for (const key of ordered) {
+      if (this._rawCache.has(key)) {
+        this._enqueueDecode(key);
+      }
+    }
+  }
+
+  private _enqueueDecode(key: string, highPriority = false): void {
+    if (this._disposed || this._buffers.has(key) || this._decodePromises.has(key)) return;
+    const idx = this._decodeQueue.indexOf(key);
+    if (idx !== -1) {
+      if (highPriority && idx > 0) {
+        this._decodeQueue.splice(idx, 1);
+        this._decodeQueue.unshift(key);
+      }
+    } else if (highPriority) {
+      this._decodeQueue.unshift(key);
+    } else {
+      this._decodeQueue.push(key);
+    }
+    this._scheduleDecodePump();
+  }
+
+  private _scheduleDecodePump(delayMs = 0): void {
+    if (this._disposed || this._decodeScheduled || this._decodeQueue.length === 0) return;
+    if (!this._gestureUnlocked || !this._ctx || this._ctx.state === 'closed') return;
+    this._decodeScheduled = true;
+
+    const run = () => {
+      this._decodeScheduled = false;
+      this._decodeTimer = null;
+      this._pumpDecodeQueue();
+    };
+
+    if (delayMs > 0) {
+      this._decodeTimer = setTimeout(run, delayMs);
+    } else if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
+      (window as any).requestIdleCallback(run, { timeout: 36 });
+    } else {
+      this._decodeTimer = setTimeout(run, 16);
+    }
+  }
+
+  private _pumpDecodeQueue(): void {
+    if (this._disposed || !this._gestureUnlocked || !this._ctx || this._ctx.state === 'closed') return;
+    if (this._decodeQueue.length === 0) return;
+
+    const next = this._decodeQueue[0];
+    // Tier 1: Critical tiny gameplay SFX — decode immediately
+    if ((CRITICAL_SFX_STEMS as readonly string[]).includes(next)) {
+      while (
+        this._decodeQueue.length > 0 &&
+        (CRITICAL_SFX_STEMS as readonly string[]).includes(this._decodeQueue[0])
+      ) {
+        const k = this._decodeQueue.shift()!;
+        this._decodeKey(k);
+      }
+      if (this._decodeQueue.length > 0) {
+        this._scheduleDecodePump(16);
+      }
+      return;
+    }
+
+    // Tier 2: Large 16s Lyria BGM & ambience loops — strictly 1 stem per 40ms tick
+    if ((STAGGERED_LOOP_STEMS as readonly string[]).includes(next)) {
+      const k = this._decodeQueue.shift()!;
+      this._decodeKey(k);
+      if (this._decodeQueue.length > 0) {
+        this._scheduleDecodePump(40);
+      }
+      return;
+    }
+
+    // Tier 3: Remaining SFX — 2 per idle frame
+    for (let i = 0; i < 2 && this._decodeQueue.length > 0; i++) {
+      const k = this._decodeQueue.shift()!;
+      this._decodeKey(k);
+    }
+    if (this._decodeQueue.length > 0) {
+      this._scheduleDecodePump(24);
     }
   }
 
@@ -550,7 +664,11 @@ export class AudioManager {
     if (!ctx || !this._sfxBus) return false;
     const buf = this._buffers.get(key);
     if (!buf) {
-      this._fetchKey(key);
+      if (this._rawCache.has(key)) {
+        this._enqueueDecode(key, true);
+      } else {
+        this._fetchKey(key);
+      }
       return false;
     }
 
@@ -1177,6 +1295,12 @@ export class AudioManager {
 
   dispose(): void {
     this._disposed = true;
+    if (this._decodeTimer !== null) {
+      clearTimeout(this._decodeTimer);
+      this._decodeTimer = null;
+    }
+    this._decodeScheduled = false;
+    this._decodeQueue.length = 0;
     this.stopMusic();
     if (this._sawSource) {
       try {

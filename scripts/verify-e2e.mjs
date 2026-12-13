@@ -303,6 +303,7 @@ const INSTRUMENT_SCRIPT = `
         medianMs: +pct(deltas, 0.5).toFixed(2),
         meanMs: +mean(deltas).toFixed(2),
         p95Ms: +pct(deltas, 0.95).toFixed(2),
+        maxDeltaMs: +(deltas[deltas.length - 1] || 0).toFixed(2),
         fpsMedian: deltas.length ? +(1000 / pct(deltas, 0.5)).toFixed(1) : 0,
         fpsMean: deltas.length ? +(1000 / mean(deltas)).toFixed(1) : 0,
         cpuMedianMs: +pct(cpus, 0.5).toFixed(2),
@@ -544,7 +545,8 @@ try {
   const perf720 = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
   report.perf['1280x720_1x'] = perf720;
 
-  // Live gesture + movement + jump -> triggers audio decode & gameplay physics
+  // Live first-keypress startup smoothness check + gesture -> triggers staggered audio decode & physics
+  await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
   await sleep(450);
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space' });
@@ -552,8 +554,18 @@ try {
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space' });
   await sleep(350);
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight' });
-  // Wait for all 38 audio cues to finish fetching (especially on remote CDN)
-  await sleep(LIVE_URL ? 2200 : 900);
+  await sleep(300);
+  const firstInputPerf = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
+  report.perf.firstInputSmoothness = {
+    frameCount: firstInputPerf.frameCount,
+    medianMs: firstInputPerf.medianMs,
+    p95Ms: firstInputPerf.p95Ms,
+    maxDeltaMs: firstInputPerf.maxDeltaMs,
+    cpuMedianMs: firstInputPerf.cpuMedianMs,
+    cpuMaxMs: firstInputPerf.cpuMaxMs,
+  };
+  // Wait for any remaining background staggered audio/network loads on remote CDN
+  await sleep(LIVE_URL ? 1600 : 500);
 
   // Tally network payload after gesture (includes audio files)
   const netByExt = {};
@@ -636,6 +648,8 @@ try {
   assertCheck(failures, perf720.perFrameDraw.totalCalls < 320, `Draw calls too high: ${perf720.perFrameDraw.totalCalls} (budget < 320)`);
   assertCheck(failures, perf720.perFrameDraw.totalTris < 1600000, `Triangles too high: ${perf720.perFrameDraw.totalTris} (budget < 1.6M)`);
   assertCheck(failures, perf720.fpsMedian >= 55, `1280x720 FPS below target: ${perf720.fpsMedian} (budget >= 55 FPS)`);
+  assertCheck(failures, firstInputPerf.maxDeltaMs < 200, `First-keypress frame hitch detected: maxDeltaMs=${firstInputPerf.maxDeltaMs}ms (budget < 200ms)`);
+  assertCheck(failures, firstInputPerf.cpuMaxMs < 180, `First-keypress CPU stutter detected: cpuMaxMs=${firstInputPerf.cpuMaxMs}ms (budget < 180ms)`);
   assertCheck(failures, perf720.contextAttrs?.antialias === false, `Backbuffer antialias should be false (got ${perf720.contextAttrs?.antialias})`);
   assertCheck(failures, perf720.contextAttrs?.powerPreference === 'high-performance', `WebGL powerPreference should be high-performance (got ${perf720.contextAttrs?.powerPreference})`);
 
@@ -740,6 +754,7 @@ try {
       { query: 'start',          file: 'three_sandbox_start.png' },
       { query: 'bridge',         file: 'three_sandbox_bridge.png' },
       { query: 'mood_golden',    file: 'three_mood_golden.png' },
+      { query: 'photo_angle',    file: 'three_photo_angle.png' },
       { query: 'anim_frame&f=0', file: 'scratch/mega_anim_f0.png' },
       { query: 'anim_frame&f=1', file: 'scratch/mega_anim_f1.png' },
       { query: 'anim_frame&f=2', file: 'scratch/mega_anim_f2.png' },

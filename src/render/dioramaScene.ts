@@ -665,7 +665,7 @@ export function createDioramaScene(
     warmRimLight.intensity = p.warmRim.intensity;
     warmRimOffset.set(...p.warmRim.offset);
 
-    // Notify any attached valley mist / sun-shaft materials in scene
+    // Notify any attached valley mist / sun-shaft / valley-floor materials in scene
     scene.traverse((obj: any) => {
       if (obj.userData?.mistTier === 'near' && obj.material?.uniforms?.uColor) {
         obj.material.uniforms.uColor.value.set(p.mistNear);
@@ -674,6 +674,11 @@ export function createDioramaScene(
       } else if (obj.userData?.isSunShaft && obj.material?.uniforms?.uColor) {
         obj.material.uniforms.uColor.value.set(p.sunShaftColor);
         obj.material.uniforms.uOpacity.value = p.sunShaftOpacity;
+      } else if (obj.userData?.isValleyFloor && obj.material?.uniforms?.uHazeColor) {
+        obj.material.uniforms.uHazeColor.value.set(p.hazeColor);
+        if (obj.material.uniforms.uSkyColor) {
+          obj.material.uniforms.uSkyColor.value.set(p.sky.horizon);
+        }
       }
     });
 

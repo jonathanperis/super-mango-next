@@ -5,6 +5,8 @@ import type { GameSettings, LightingPreset, QualityTier, StageRecord } from './l
 import { createSharedGltfLoader } from './core/assetLoader';
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
 import { InputController } from './core/input';
+import { PhysicsWorld } from './physics/physicsWorld';
+import { validateAndResolveWorldVolumes } from './physics/validator';
 import { AudioManager } from './audio/audioManager';
 import { createDioramaScene } from './render/dioramaScene';
 import { createDioramaComposer } from './render/postProcess';
@@ -145,8 +147,10 @@ async function boot(): Promise<void> {
   if (shotMode) hideSplash(true);
   else setSplashProgress(18, "Loading Creator's Playground…");
 
-  // 1. Native Typed Level Data (Creator's Playground)
-  const level = CREATORS_PLAYGROUND;
+  // 1. Native Typed Level Data + Rapier3D PhysicsWorld + Volume/Reachability Validation
+  const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+  const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+  const level = validated.level;
   const worldWPx = worldWidthPx(level);
 
   // 2. Restore User Settings & PB Record (strictly bypassed during deterministic ?shot= QA!)
@@ -214,8 +218,12 @@ async function boot(): Promise<void> {
 
   const world = await buildSandboxWorld(scene, level, gltfLoader, texLoader);
 
-  // 5. Audio, Input Controller, Instanced Particles, Ghost Racer, Entities, Player & Glass HUD
+  // 5. Audio (non-blocking raw ArrayBuffer prefetch during splash — 0 AudioContext autoplay warnings!),
+  // Input Controller, Instanced Particles, Ghost Racer, Entities, Player & Glass HUD
   const audio = new AudioManager({ muted: Boolean(shotMode) });
+  if (!shotMode) {
+    (audio as { preloadRaw?: () => void }).preloadRaw?.();
+  }
   const inputCtrl = new InputController({
     isPaused: () => state.paused,
     onStartButton: () => setPaused(),
@@ -448,6 +456,7 @@ async function boot(): Promise<void> {
   hud.updatePersonalBest(pbRecord, level.par_time || 28);
 
   entities = new SandboxEntities(scene, {
+    physics,
     particles,
     audio,
     callbacks: {
@@ -559,6 +568,7 @@ async function boot(): Promise<void> {
   });
 
   player = new MangoPlayer(scene, {
+    physics,
     particles,
     audio,
     callbacks: {
@@ -595,7 +605,8 @@ async function boot(): Promise<void> {
   ]);
 
   entities.buildLevel(level);
-  entities.setCullingEnabled(!shotMode);
+  // Keep all entities & chunks visible during compileAsync + 2 silent warmup frames!
+  entities.setCullingEnabled(false);
   player.configureLevel(level);
   syncHud();
 
@@ -657,8 +668,8 @@ async function boot(): Promise<void> {
   window.addEventListener('resize', handleResize);
   snapCameraToPlayer();
 
-  // Pre-warm ALL particle shader pipelines & compile WebGL2 shaders during loading splash
-  // so first jump, coin pickup, splash, or bouncepad has ZERO mid-game shader compile hitch!
+  // Pre-warm ALL shaders, particle pipelines & GPU upload buffers behind the loading splash
+  // with 2 silent composer.render() frames BEFORE enabling culling & fading out splash!
   if (!shotMode) {
     setSplashProgress(86, 'Pre-warming miniature shaders…');
     particles.emitDust(4.35, -12, ACTOR_Z, 1, 0.8);
@@ -675,7 +686,11 @@ async function boot(): Promise<void> {
     } catch {
       // safe fallback
     }
+    scene.updateMatrixWorld(true);
+    composer.render();
+    composer.render();
     particles.clearDynamic();
+    entities.setCullingEnabled(true);
     setSplashProgress(100, 'Ready!');
     hideSplash(false);
   }
@@ -789,8 +804,8 @@ async function boot(): Promise<void> {
       photoCam.targetX = clamp(photoCam.targetX - dx * 0.018, 3.5, Math.max(4.5, maxX));
       photoCam.targetY = clamp(photoCam.targetY + dy * 0.014, 1.4, 5.2);
     } else {
-      photoCam.yawDeg = clamp(photoCam.yawDeg - dx * 0.25, -42, 42);
-      photoCam.pitchDeg = clamp(photoCam.pitchDeg + dy * 0.18, 2, 34);
+      photoCam.yawDeg = clamp(photoCam.yawDeg - dx * 0.25, -44, 44);
+      photoCam.pitchDeg = clamp(photoCam.pitchDeg + dy * 0.18, 3, 32);
     }
   });
   const endPhotoDrag = () => {
@@ -807,7 +822,7 @@ async function boot(): Promise<void> {
     (e) => {
       if (!state.photoMode) return;
       e.preventDefault();
-      photoCam.dist = clamp(photoCam.dist + e.deltaY * 0.012, 6.2, 22.0);
+      photoCam.dist = clamp(photoCam.dist + e.deltaY * 0.012, 6.5, 19.5);
     },
     { passive: false }
   );
@@ -954,6 +969,43 @@ async function boot(): Promise<void> {
       world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
       world.updateSetpieces?.(elapsedQa);
       updateWaterTime(world.waterMeshes, elapsedQa);
+    } else if (shotMode === 'photo_angle') {
+      // Deterministic dramatic 3D Photo Mode angle (yaw 32°, pitch 22°) proving rich multi-layered
+      // miniature depth (sculpted back bevels, continuous valley meadow, forested mid-hills, alpine peaks)!
+      hud.setHudVisible(false);
+      for (let t = 0; t < 24; t++) {
+        elapsedQa += FIXED_DT;
+        physics.step(FIXED_DT);
+        entities.step(FIXED_DT, player, state.hearts, 1600);
+      }
+      entities.stageBridgeActionShot();
+      player.setHeroPose({
+        wx: 1385,
+        wy: 118,
+        facingLeft: false,
+        animName: 'Jump',
+        animFraction: 0.25,
+        yawDeg: THREE.MathUtils.radToDeg(HERO_MANGO_YAW_RAD),
+        rollRad: -0.075,
+        entities,
+      });
+
+      const tx = 29.2;
+      const ty = 2.55;
+      const yaw = THREE.MathUtils.degToRad(32);
+      const pitch = THREE.MathUtils.degToRad(22);
+      const dist = 14.5;
+      const horiz = Math.cos(pitch) * dist;
+      camTarget.set(tx, ty, 0);
+      camPos.set(tx + Math.sin(yaw) * horiz, ty + Math.sin(pitch) * dist, Math.cos(yaw) * horiz);
+      camera.position.copy(camPos);
+      camera.lookAt(camTarget);
+      diorama.updateShadowFocus(tx, 2.0);
+      composer.setFocusDistance(camPos.distanceTo(camTarget));
+
+      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
+      world.updateSetpieces?.(elapsedQa);
+      updateWaterTime(world.waterMeshes, elapsedQa);
     } else if (shotMode === 'anim_frame') {
       const rawF = Number.parseInt(params.get('f') || '0', 10);
       const frameIdx = clamp(Number.isFinite(rawF) ? rawF : 0, 0, 3);
@@ -982,6 +1034,7 @@ async function boot(): Promise<void> {
         const jumpNow = t >= 13;
         player.step(FIXED_DT, { right: true, run: true, jump: jumpNow }, entities, 29.75);
         player.hurtTimer = 0;
+        physics.step(FIXED_DT);
         entities.step(FIXED_DT, player, state.hearts, 1600, 29.75);
         particles.update(FIXED_DT, 29.75);
         updateWorldClouds(world.clouds, FIXED_DT, elapsedQa);
@@ -1107,6 +1160,7 @@ async function boot(): Promise<void> {
           hud.dismissWelcome();
         }
         player.step(dt, inp, entities, camTarget.x);
+        physics.step(dt);
         const camRevealX = camPx + GAME_W + 48;
         entities.step(dt, player, state.hearts, camRevealX, camTarget.x);
 
@@ -1269,6 +1323,10 @@ async function boot(): Promise<void> {
     composer.render();
     requestAnimationFrame(frame);
   }
+
+  window.addEventListener('pagehide', () => {
+    physics.dispose();
+  });
 
   requestAnimationFrame(frame);
 }

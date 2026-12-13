@@ -12,7 +12,7 @@ import {
   worldWidthPx,
 } from '../level/coordinates';
 import type { LevelData, RailData } from '../level/types';
-import { createWaterMesh } from './waterShader';
+import { createWaterMesh, createValleyRiverMesh } from './waterShader';
 
 /**
  * Full InstancedMesh Pixar / Nintendo Alpine miniature clay diorama world builder:
@@ -32,7 +32,7 @@ const PLATFORM_Z_CENTER = -0.36;
 const PLATFORM_SCALE_Z = 0.84;
 const RAIL_Z = -0.22;
 const LADDER_Z = 0.055;
-const VINE_ROPE_Z = 0.355;
+const VINE_ROPE_Z = 0.40;
 const WATER_SURFACE_Y = 0.72;
 const WATER_BODY_H = 5.8;
 
@@ -102,7 +102,7 @@ export interface WorldFoliageHandles {
 export interface SandboxWorldHandle {
   worldGroup: THREE.Group;
   clouds: THREE.Object3D[];
-  waterMeshes: THREE.Mesh<THREE.BoxGeometry, THREE.ShaderMaterial>[];
+  waterMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[];
   railsData: BuiltRail[];
   worldW3d: number;
   biome: 'sunny';
@@ -1134,6 +1134,33 @@ function buildSteelRailsInstanced(
   const barThick = 0.12;
   const barDepth = 0.14;
   const halfPx = RAIL_TILE_W * 0.5;
+  const rearAnchorZ = -1.52;
+  const terraceFootY = wy(FLOOR_Y) - 0.34;
+
+  // Ground each rail cleanly into the stepped rear hillside terrace with dark-iron struts,
+  // stanchion posts, angled gusset braces & cast-iron footing plates (0 extra draw calls!)
+  const addRearAnchor = (ax: number, ayTop: number, ayBot: number) => {
+    const strutDepth = Math.abs(RAIL_Z - rearAnchorZ);
+    const midZ = (RAIL_Z + rearAnchorZ) * 0.5;
+    // Upper rear strut arm
+    boxMatrices.push(composeMatrix(ax, ayTop, midZ, 0, 0, 0, 0.095, 0.095, strutDepth));
+    rivetMatrices.push(composeMatrix(ax, ayTop, rearAnchorZ + 0.06));
+    if (Math.abs(ayTop - ayBot) > 0.15) {
+      // Lower rear strut arm for RECT frames
+      boxMatrices.push(composeMatrix(ax, ayBot, midZ, 0, 0, 0, 0.095, 0.095, strutDepth));
+      rivetMatrices.push(composeMatrix(ax, ayBot, rearAnchorZ + 0.06));
+    }
+    // Vertical iron stanchion descending from top strut straight into the rear hillside terrace
+    const postTop = ayTop + 0.06;
+    const postH = Math.max(0.4, postTop - terraceFootY);
+    const postMidY = (postTop + terraceFootY) * 0.5;
+    boxMatrices.push(composeMatrix(ax, postMidY, rearAnchorZ, 0, 0, 0, 0.12, postH, 0.12));
+    // Diagonal structural knee brace under lower strut
+    const braceY = ayBot - 0.26;
+    boxMatrices.push(composeMatrix(ax, braceY, midZ - 0.14, 0.68, 0, 0, 0.075, 0.075, 0.78));
+    // Cast-iron footing anchor plate embedded in rear terrace grass
+    boxMatrices.push(composeMatrix(ax, terraceFootY + 0.08, rearAnchorZ, 0, 0, 0, 0.28, 0.14, 0.28));
+  };
 
   for (let rIdx = 0; rIdx < rawRails.length; rIdx++) {
     const r = rawRails[rIdx];
@@ -1176,6 +1203,8 @@ function buildSteelRailsInstanced(
       ]) {
         hubMatrices.push(composeMatrix(cx, cy, RAIL_Z, 0, 0, 0, 1, 1, 1));
       }
+      addRearAnchor(xL, yT, yB);
+      addRearAnchor(xR, yT, yB);
     } else {
       for (let i = 0; i < rw; i++) tiles.push({ x: rx + i * RAIL_TILE_W, y: ry });
       const xL = wx(rx + halfPx);
@@ -1189,6 +1218,11 @@ function buildSteelRailsInstanced(
       if (endCap === 1) {
         boxMatrices.push(composeMatrix(xR + 0.08, yM, RAIL_Z, 0, 0, 0, 0.11, 0.24, barDepth + 0.05));
       }
+      addRearAnchor(xL + 0.08, yM, yM);
+      if (spanX > 2.2) {
+        addRearAnchor((xL + xR) * 0.5, yM, yM);
+      }
+      addRearAnchor(xR - 0.08, yM, yM);
     }
 
     for (const tile of tiles) {
@@ -2263,11 +2297,10 @@ function stepSetpieces(
     const w = setpieces.waterwheels[i];
     w.node.rotation.z = -time * w.speed;
   }
-  // Bobbing water-gap lilypads
+  // Bobbing water-gap lilypads (vertical bob only — never rotate instanced group around world origin!)
   for (let i = 0; i < setpieces.lilypads.length; i++) {
     const p = setpieces.lilypads[i];
-    p.node.position.y = p.baseY + Math.sin(time * 2.4 + p.phase) * 0.018;
-    p.node.rotation.z = Math.sin(time * 1.9 + p.phase) * 0.05;
+    p.node.position.y = p.baseY + Math.sin(time * 2.4 + p.phase) * 0.014;
   }
   // Fluttering valley butterflies (lemniscate flight path)
   for (let i = 0; i < setpieces.butterflyMixers.length; i++) {
@@ -2373,7 +2406,7 @@ export async function buildSandboxWorld(
   const worldWPx = worldWidthPx(level);
   const worldW3d = wsize(worldWPx);
   const clouds: THREE.Object3D[] = [];
-  const waterMeshes: THREE.Mesh<THREE.BoxGeometry, THREE.ShaderMaterial>[] = [];
+  const waterMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
   const batcher = new ModelInstanceBatcher();
   const hasZigzagB = Boolean(models.dirt_zigzag_block_b);
   const hasWideSlab = Boolean(models.dirt_slab_wide);
@@ -2402,22 +2435,169 @@ export async function buildSandboxWorld(
     });
   }
 
-  // ---- 2. Translucent Crystal Water in Floor Gaps ---------------------------
+  // ---- 1b. Stepped Rear Grassy Hillside Terraces (Z = -1.2..-3.6) for 3D Photo Mode!
+  // Uses lean 2u-wide stretched grass caps + single wide clay masonry band anchored onto a
+  // low-poly retaining skirt (+1 call, ~90K tris total) while leaving waterfall troughs open!
+  const enqueueRearTerraceLedge = (
+    tx0: number,
+    tx1: number,
+    topY: number,
+    zCenter: number,
+    scaleZ: number,
+    seed: number,
+    valleyBlend: number
+  ) => {
+    const spanW = tx1 - tx0;
+    if (spanW < 0.6) return;
+    const nCols = Math.max(1, Math.round(spanW * 0.5));
+    const colW = spanW / nCols;
+    const capColor =
+      valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
+    for (let ci = 0; ci < nCols; ci++) {
+      const cx = tx0 + (ci + 0.5) * colW;
+      let capName = 'grass_cap_single';
+      if (nCols > 1) {
+        if (ci === 0) capName = 'grass_cap_left';
+        else if (ci === nCols - 1) capName = 'grass_cap_right';
+        else capName = 'grass_cap_mid';
+      }
+      batcher.add(capName, composeMatrix(cx, topY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
+        color: capColor,
+        castShadow: false,
+        receiveShadow: true,
+      });
+      // Lean wide clay block directly under the plush grass overhang (half the tris of zigzag blocks!)
+      const brickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
+      const brickScaleX = hasWideSlab ? colW * 0.5 : colW;
+      batcher.add(brickKey, composeMatrix(cx, topY - 0.04, zCenter, 0, ci % 2 === 0 ? 0 : Math.PI, 0, brickScaleX, 1, scaleZ), {
+        color: computeBrickColor(seed, ci, 601, 0.94, valleyBlend),
+        castShadow: false,
+        receiveShadow: true,
+      });
+    }
+  };
+
+  const skirtMatrices: THREE.Matrix4[] = [];
+  for (let i = 0; i < floorSpans.length; i++) {
+    const span = floorSpans[i];
+    const rx0 = clamp(wx(span.a), -3.5, worldW3d + 3.5);
+    const rx1 = clamp(wx(span.b), -3.5, worldW3d + 3.5);
+    const rw = rx1 - rx0;
+    if (rw < 0.8) continue;
+
+    // Tier A: Immediate rear grassy tabletop shelf seamlessly backing the foreground floor track
+    const tierATopY = floorTopY - 0.16;
+    enqueueRearTerraceLedge(rx0 + 0.08, rx1 - 0.08, tierATopY, -1.44, 0.90, 1400 + i * 71, 0.04);
+    // Solid clay-stone retaining foundation skirt anchoring Tier A down into the river gorge
+    skirtMatrices.push(
+      composeMatrix((rx0 + rx1) * 0.5, -0.92, -1.36, 0, 0, 0, Math.max(0.2, rw - 0.12), 3.3, 1.38)
+    );
+
+    // Sparse surface pebbles & tufts along Tier A terrace for lush Photo Mode close-ups
+    const tSlots = Math.max(1, Math.floor(rw / 1.45));
+    for (let s = 0; s < tSlots; s++) {
+      const px = lerp(rx0 + 0.35, rx1 - 0.35, (s + 0.5) / tSlots);
+      const pz = -1.42 + (hashUnit(1410 + i, s, 3) - 0.5) * 0.42;
+      const ts = 0.80 + hashUnit(1410 + i, s, 7) * 0.38;
+      batcher.add('grass_tuft', composeMatrix(px, tierATopY - 0.004, pz, 0, hashUnit(1410 + i, s, 11) * Math.PI * 2, 0, ts, ts, ts), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+      if (hashUnit(1410 + i, s, 17) > 0.68) {
+        const ps = 0.72 + hashUnit(1410 + i, s, 19) * 0.45;
+        batcher.add('pebble', composeMatrix(px + 0.22, tierATopY + 0.004, pz - 0.14, 0, s * 1.1, 0, ps, ps, ps), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+    }
+
+    // Tier B: Staggered mid-hillside retaining ledges stepping down into the alpine river gorge (Z ~ -2.65)
+    if (rw >= 2.4) {
+      const nSub = Math.max(1, Math.floor(rw / 4.2));
+      const subW = rw / nSub;
+      for (let j = 0; j < nSub; j++) {
+        const sx0 = rx0 + j * subW + 0.22;
+        const sx1 = rx0 + (j + 1) * subW - 0.22;
+        if (sx1 - sx0 < 1.2) continue;
+        const tSeed = 1700 + i * 97 + j * 31;
+        const tierBTopY = floorTopY - 0.56 - hashUnit(tSeed, 1, 3) * 0.42;
+        const tierBZ = -2.58 - hashUnit(tSeed, 2, 5) * 0.46;
+        enqueueRearTerraceLedge(sx0, sx1, tierBTopY, tierBZ, 0.90, tSeed, 0.08);
+        skirtMatrices.push(
+          composeMatrix((sx0 + sx1) * 0.5, -1.28, tierBZ, 0, 0, 0, Math.max(0.2, sx1 - sx0 - 0.08), 2.5, 1.16)
+        );
+        // Rooted alpine pine on alternating hillside shelves
+        if (hashUnit(tSeed, 3, 7) > 0.44) {
+          const pScale = 0.78 + hashUnit(tSeed, 4, 11) * 0.34;
+          batcher.add(
+            'pine_tree',
+            composeMatrix(
+              lerp(sx0 + 0.35, sx1 - 0.35, hashUnit(tSeed, 5, 13)),
+              tierBTopY + 0.004,
+              tierBZ - 0.08,
+              0,
+              hashUnit(tSeed, 6, 17) * Math.PI * 2,
+              0,
+              pScale,
+              pScale,
+              pScale
+            ),
+            { castShadow: false, receiveShadow: false }
+          );
+        }
+      }
+    }
+  }
+
+  if (skirtMatrices.length > 0) {
+    const skirtGeo = new THREE.BoxGeometry(1, 1, 1);
+    const skirtMat = new THREE.MeshStandardMaterial({
+      color: '#9A6542',
+      normalMap: textures.clayNormal || null,
+      normalScale: new THREE.Vector2(0.26, 0.26),
+      roughnessMap: textures.clayRoughMap || null,
+      roughness: textures.clayRoughMap ? 1.0 : 0.76,
+      metalness: 0.0,
+      envMapIntensity: 0.42,
+    });
+    const skirtInst = new THREE.InstancedMesh(skirtGeo, skirtMat, skirtMatrices.length);
+    skirtInst.name = 'Inst_RearHillsideFoundation';
+    for (let i = 0; i < skirtMatrices.length; i++) skirtInst.setMatrixAt(i, skirtMatrices[i]);
+    skirtInst.instanceMatrix.needsUpdate = true;
+    skirtInst.computeBoundingSphere();
+    skirtInst.castShadow = false;
+    skirtInst.receiveShadow = true;
+    worldGroup.add(skirtInst);
+    disposables.push(skirtGeo, skirtMat, skirtInst);
+  }
+
+  // ---- 2. Translucent Crystal Water in Floor Gaps + Continuous River Gorge --
   const waterGroup = new THREE.Group();
   waterGroup.name = 'WaterGaps';
   worldGroup.add(waterGroup);
 
+  const gapCentersX: number[] = [];
   for (let i = 0; i < gapIntervals.length; i++) {
     const gap = gapIntervals[i];
     const x0 = wx(gap.a) - 0.05;
     const x1 = wx(gap.b) + 0.05;
+    const cx = (x0 + x1) * 0.5;
+    gapCentersX.push(cx);
     const w = Math.max(0.3, x1 - x0);
-    const liquidMesh = createWaterMesh(w, WATER_BODY_H, 1.38);
-    liquidMesh.position.set((x0 + x1) * 0.5, WATER_SURFACE_Y - WATER_BODY_H * 0.5, FLOOR_Z_CENTER);
+    // Extend gap water slightly backward so waterfalls visibly feed into the rear canyon gorge!
+    const liquidMesh = createWaterMesh(w, WATER_BODY_H, 1.82);
+    liquidMesh.position.set(cx, WATER_SURFACE_Y - WATER_BODY_H * 0.5, FLOOR_Z_CENTER - 0.20);
     waterGroup.add(liquidMesh);
     waterMeshes.push(liquidMesh);
     disposables.push(liquidMesh.geometry, liquidMesh.material);
   }
+
+  const valleyRiver = createValleyRiverMesh(worldW3d + 36.0, 22.0, gapCentersX);
+  valleyRiver.position.set(worldW3d * 0.5, -2.22, -11.5);
+  waterGroup.add(valleyRiver);
+  waterMeshes.push(valleyRiver);
+  disposables.push(valleyRiver.geometry, valleyRiver.material);
 
   // ---- 3. Recessed One-Way Platforms Growing Out of Bedrock -----------------
   if (Array.isArray(level?.platforms)) {

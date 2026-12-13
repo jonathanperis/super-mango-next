@@ -13,6 +13,7 @@ import {
   circularSawY,
 } from '../../level/coordinates';
 import { ACTOR_Z, GRAVITY, SPIKE_PLAT_SRC_H } from '../player';
+import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
 import {
   HAZARD_Z,
   SAW_Z,
@@ -436,7 +437,8 @@ export function updateFlames(ctx, dt) {
         f.state = 1;
         f.y = f.startY;
         f.vy = FLAME_LAUNCH_VY;
-        f.angle = 0;
+        // Rising flame: 180° puts round fireball head UP and wispy flame tips trailing DOWN!
+        f.angle = 180;
         f.timer = 0;
         f.telegraphTick = 0;
         const fx3 = (f.x + FLAME_DISPLAY_W * 0.5) / TILE_SIZE;
@@ -447,7 +449,24 @@ export function updateFlames(ctx, dt) {
     } else if (f.state === 1) {
       f.vy += FLAME_RISE_DECEL * dt;
       f.y += f.vy * dt;
-      if (f.y <= FLAME_APEX_Y || f.vy >= 0) {
+      f.angle = 180;
+
+      // Solid platform ceiling deflection via Rapier raycast (never phases through float platforms!)
+      let hitCeiling = false;
+      if (ctx.physics && f.vy < 0) {
+        const fx3 = (f.x + FLAME_DISPLAY_W * 0.5) / TILE_SIZE;
+        const fy3 = (GAME_H - (f.y + FLAME_DISPLAY_H * 0.5)) / TILE_SIZE;
+        const ray = ctx.physics.raycastSolid(fx3, fy3, 0, 0, 1, 0, 0.52, LAYER_PLATFORM_SOLID);
+        if (ray.hit) {
+          const capY = GAME_H - (ray.y - 0.36) * TILE_SIZE - FLAME_DISPLAY_H * 0.5;
+          f.y = Math.max(f.y, capY);
+          hitCeiling = true;
+          ctx.particles?.emitFlameSpark(ray.x, ray.y - 0.06, HAZARD_Z, f.isFire);
+          ctx.particles?.emitGlint(ray.x, ray.y - 0.06, HAZARD_Z, f.isFire ? 0xffae34 : 0x5aefff, 0.24);
+        }
+      }
+
+      if (hitCeiling || f.y <= FLAME_APEX_Y || f.vy >= 0) {
         f.y = Math.max(f.y, FLAME_APEX_Y);
         f.vy = 0;
         f.state = 2;
@@ -455,19 +474,21 @@ export function updateFlames(ctx, dt) {
       }
     } else if (f.state === 2) {
       f.timer += dt;
-      f.angle = 180 * Math.min(1, f.timer / FLAME_FLIP_DURATION);
+      // Smooth 180° -> 0° apex flip so head rotates downward before plunging!
+      f.angle = 180 * (1 - Math.min(1, f.timer / FLAME_FLIP_DURATION));
       if (f.timer >= FLAME_FLIP_DURATION) {
-        f.angle = 180;
+        f.angle = 0;
         f.vy = 0;
         f.state = 3;
       }
     } else {
       f.vy += GRAVITY * dt;
       f.y += f.vy * dt;
+      f.angle = 0;
       if (f.y >= f.startY) {
         f.y = f.startY;
         f.vy = 0;
-        f.angle = 0;
+        f.angle = 180;
         f.state = 0;
         f.timer = FLAME_WAIT_DURATION;
       }

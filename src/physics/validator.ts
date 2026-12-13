@@ -1,0 +1,336 @@
+/**
+ * Boot-time World Volume Validator & Auto-Resolver for Super Mango Next.
+ *
+ * Guarantees against a real Rapier3D PhysicsWorld:
+ *  - ZERO collectibles/stars clipping into solid pillars, float platforms, bridges, or overlapping each other
+ *  - ZERO spiders spawning inside or patrolling through 100% solid terracotta pillars
+ *  - 100% of fish strictly bound to real WaterVolume floor gaps
+ *  - 100% of blue flames aligned to real WaterVolume floor gaps
+ *  - 100% solid-pillar reachability verification (jump / vine / rope / float / bouncepad traversal)
+ */
+import {
+  BRIDGE_TILE_W,
+  FLOAT_PLATFORM_PIECE_W,
+  FLOOR_Y,
+  LADDER_H,
+  LADDER_STEP,
+  ROPE_H,
+  ROPE_STEP,
+  VINE_H,
+  VINE_STEP,
+} from '../level/coordinates';
+import type { LevelData, Point2D, SpiderData } from '../level/types';
+import type { PhysicsWorld, SolidBoxPx, WaterVolume } from './physicsWorld';
+
+export interface ValidationResult {
+  level: LevelData;
+  adjustments: string[];
+  overlaps: string[];
+  reachabilityIssues: string[];
+}
+
+const MANGO_MAX_JUMP_PX = 66;
+const COLLECTIBLE_MIN_CLEARANCE_PX = 24;
+const COLLECTIBLE_TARGET_CLEARANCE_PX = 28;
+const SPIDER_WALL_MARGIN_PX = 16;
+
+function cloneLevel(level: LevelData): LevelData {
+  return JSON.parse(JSON.stringify(level)) as LevelData;
+}
+
+function climbableBottomPx(y: number, tileCount: number, stepPx: number, tileHPx: number): number {
+  const n = Math.max(1, tileCount);
+  return Math.min(FLOOR_Y, y + (n - 1) * stepPx + tileHPx);
+}
+
+function bounceHeightPx(launchVy: number): number {
+  const v = Math.abs(launchVy);
+  return (v * v) / (2 * 800);
+}
+
+function clampSpiderCorridor(
+  s: SpiderData,
+  label: string,
+  pillars: SolidBoxPx[],
+  worldW: number,
+  adjustments: string[],
+): void {
+  // If start x lands inside a solid pillar, nudge to the nearest clear side
+  for (const p of pillars) {
+    if (s.x >= p.x - SPIDER_WALL_MARGIN_PX && s.x <= p.x + p.w + SPIDER_WALL_MARGIN_PX) {
+      const distLeft = Math.abs(s.x - (p.x - SPIDER_WALL_MARGIN_PX - 2));
+      const distRight = Math.abs(s.x - (p.x + p.w + SPIDER_WALL_MARGIN_PX + 2));
+      const newX = distRight <= distLeft ? p.x + p.w + SPIDER_WALL_MARGIN_PX + 4 : p.x - SPIDER_WALL_MARGIN_PX - 4;
+      adjustments.push(`${label}: nudged spawn x ${s.x.toFixed(1)} -> ${newX.toFixed(1)} outside pillar [${p.x}..${p.x + p.w}]`);
+      s.x = Math.max(36, Math.min(worldW - 24, newX));
+    }
+  }
+
+  // Find clear corridor between nearest left & right solid pillars around s.x
+  let leftBound = 36;
+  let rightBound = worldW - 20;
+  for (const p of pillars) {
+    const pRight = p.x + p.w + SPIDER_WALL_MARGIN_PX;
+    const pLeft = p.x - SPIDER_WALL_MARGIN_PX;
+    if (pRight <= s.x && pRight > leftBound) leftBound = pRight;
+    if (pLeft >= s.x && pLeft < rightBound) rightBound = pLeft;
+  }
+
+  const nextX0 = Math.max(s.patrol_x0, leftBound);
+  const nextX1 = Math.min(s.patrol_x1, rightBound);
+  if (Math.abs(nextX0 - s.patrol_x0) > 0.5 || Math.abs(nextX1 - s.patrol_x1) > 0.5) {
+    adjustments.push(
+      `${label}: clamped patrol [${s.patrol_x0.toFixed(0)}..${s.patrol_x1.toFixed(0)}] -> [${nextX0.toFixed(0)}..${nextX1.toFixed(0)}]`,
+    );
+    s.patrol_x0 = nextX0;
+    s.patrol_x1 = Math.max(nextX0 + 16, nextX1);
+    s.x = Math.max(s.patrol_x0 + 4, Math.min(s.patrol_x1 - 4, s.x));
+  }
+}
+
+function resolveCollectible(
+  pt: Point2D,
+  label: string,
+  pillars: SolidBoxPx[],
+  floatRects: Array<{ x0: number; x1: number; yTop: number; yBot: number }>,
+  bridgeRects: Array<{ x0: number; x1: number; yTop: number; yBot: number }>,
+  adjustments: string[],
+): void {
+  // 1. Keep strictly outside solid pillars
+  for (const p of pillars) {
+    if (pt.x >= p.x - 6 && pt.x <= p.x + p.w + 6 && pt.y > p.y - COLLECTIBLE_MIN_CLEARANCE_PX && pt.y <= p.y + p.h) {
+      const targetY = p.y - COLLECTIBLE_TARGET_CLEARANCE_PX;
+      if (pt.y !== targetY) {
+        adjustments.push(`${label}: lifted y ${pt.y.toFixed(1)} -> ${targetY.toFixed(1)} above pillar [${p.x}..${p.x + p.w}]`);
+        pt.y = targetY;
+      }
+    }
+  }
+
+  // 2. Keep strictly above float platforms & bridges (no clipping into slab tops!)
+  for (const rect of [...floatRects, ...bridgeRects]) {
+    if (pt.x >= rect.x0 - 6 && pt.x <= rect.x1 + 6 && pt.y > rect.yTop - COLLECTIBLE_MIN_CLEARANCE_PX && pt.y <= rect.yBot + 8) {
+      const targetY = rect.yTop - COLLECTIBLE_TARGET_CLEARANCE_PX;
+      if (pt.y > targetY) {
+        adjustments.push(`${label}: lifted y ${pt.y.toFixed(1)} -> ${targetY.toFixed(1)} above platform`);
+        pt.y = targetY;
+      }
+    }
+  }
+}
+
+export function validateAndResolveWorldVolumes(level: LevelData, physics: PhysicsWorld): ValidationResult {
+  const resolved = cloneLevel(level);
+  const adjustments: string[] = [];
+  const overlaps: string[] = [];
+  const reachabilityIssues: string[] = [];
+
+  const pillars = physics.getSolidPillarBoxesPx();
+  const waters = physics.getWaterVolumes();
+  const interiorWaters: WaterVolume[] = waters.filter((w) => w.x0Px > 0);
+  const poolWaters = interiorWaters.length > 0 ? interiorWaters : waters;
+  const worldW = (resolved.screen_count || 4) * 400;
+
+  const floatRects = (resolved.float_platforms || []).map((fp) => ({
+    x0: fp.x,
+    x1: fp.x + Math.max(1, fp.tile_count || 1) * FLOAT_PLATFORM_PIECE_W,
+    yTop: fp.y,
+    yBot: fp.y + 18,
+  }));
+  const bridgeRects = (resolved.bridges || []).map((br) => ({
+    x0: br.x,
+    x1: br.x + Math.max(1, br.brick_count || 1) * BRIDGE_TILE_W,
+    yTop: br.y,
+    yBot: br.y + 12,
+  }));
+
+  // 1. Resolve stars & coins against solid pillars, float platforms, and bridges
+  (resolved.star_yellows || []).forEach((s, i) =>
+    resolveCollectible(s, `star_yellows[${i}]`, pillars, floatRects, bridgeRects, adjustments),
+  );
+  (resolved.star_greens || []).forEach((s, i) =>
+    resolveCollectible(s, `star_greens[${i}]`, pillars, floatRects, bridgeRects, adjustments),
+  );
+  (resolved.star_reds || []).forEach((s, i) =>
+    resolveCollectible(s, `star_reds[${i}]`, pillars, floatRects, bridgeRects, adjustments),
+  );
+  (resolved.coins || []).forEach((c, i) =>
+    resolveCollectible(c, `coins[${i}]`, pillars, floatRects, bridgeRects, adjustments),
+  );
+  if (resolved.last_star) {
+    resolveCollectible(resolved.last_star, 'last_star', pillars, floatRects, bridgeRects, adjustments);
+  }
+
+  // De-overlap any coin that shares space with a star
+  const allStars: Point2D[] = [
+    ...(resolved.star_yellows || []),
+    ...(resolved.star_greens || []),
+    ...(resolved.star_reds || []),
+  ];
+  (resolved.coins || []).forEach((c, i) => {
+    for (const s of allStars) {
+      if (Math.hypot(c.x - s.x, c.y - s.y) < 22) {
+        const nextY = s.y - 28;
+        adjustments.push(`coins[${i}]: de-overlapped from star y ${c.y.toFixed(1)} -> ${nextY.toFixed(1)}`);
+        c.y = nextY;
+      }
+    }
+  });
+
+  // 2. Clamp all spiders & jumping spiders outside solid pillars
+  (resolved.spiders || []).forEach((s, i) =>
+    clampSpiderCorridor(s, `spiders[${i}]`, pillars, worldW, adjustments),
+  );
+  (resolved.jumping_spiders || []).forEach((s, i) =>
+    clampSpiderCorridor(s, `jumping_spiders[${i}]`, pillars, worldW, adjustments),
+  );
+
+  // 3. Bind ALL fish strictly to real WaterVolume floor gaps (never solid ground!)
+  if (poolWaters.length > 0) {
+    const usedGaps = new Set<number>();
+    const bindFish = (f: { x: number; patrol_x0: number; patrol_x1: number }, label: string) => {
+      // Pick closest unused water gap, or closest water gap if all used
+      let best = poolWaters[0];
+      let bestDist = Infinity;
+      for (const w of poolWaters) {
+        const penalty = usedGaps.has(w.index) ? 10000 : 0;
+        const d = Math.abs(w.centerXPx - f.x) + penalty;
+        if (d < bestDist) {
+          bestDist = d;
+          best = w;
+        }
+      }
+      usedGaps.add(best.index);
+      const targetX0 = best.x0Px + 4;
+      const targetX1 = best.x1Px - 4;
+      if (
+        f.x < best.x0Px ||
+        f.x > best.x1Px ||
+        f.patrol_x0 < best.x0Px ||
+        f.patrol_x1 > best.x1Px
+      ) {
+        adjustments.push(
+          `${label}: bound strictly to water gap #${best.index} [${best.x0Px}..${best.x1Px}] (was x=${f.x})`,
+        );
+        f.x = best.centerXPx;
+        f.patrol_x0 = targetX0;
+        f.patrol_x1 = targetX1;
+      }
+    };
+    (resolved.fish || []).forEach((f, i) => bindFish(f, `fish[${i}]`));
+    (resolved.faster_fish || []).forEach((f, i) => bindFish(f, `faster_fish[${i}]`));
+  }
+
+  // 4. Verify all blue flames sit inside real WaterVolume gaps
+  if (waters.length > 0) {
+    (resolved.blue_flames || []).forEach((fl, i) => {
+      if (!physics.isInWaterGapPx(fl.x + 16, 0) && !physics.isInWaterGapPx(fl.x, 0)) {
+        let nearest = waters[0];
+        let bestD = Infinity;
+        for (const w of waters) {
+          const d = Math.abs(w.gapX - fl.x);
+          if (d < bestD) {
+            bestD = d;
+            nearest = w;
+          }
+        }
+        adjustments.push(`blue_flames[${i}]: snapped x ${fl.x} -> water gap ${nearest.gapX}`);
+        fl.x = nearest.gapX;
+      }
+    });
+  }
+
+  // 5. Post-resolution overlap audit (verify ZERO remaining illegal overlaps!)
+  for (const p of pillars) {
+    (resolved.coins || []).forEach((c, i) => {
+      if (c.x >= p.x && c.x <= p.x + p.w && c.y >= p.y && c.y <= p.y + p.h) {
+        overlaps.push(`coins[${i}] overlaps pillar [${p.x}..${p.x + p.w}]`);
+      }
+    });
+    allStars.forEach((s, i) => {
+      if (s.x >= p.x && s.x <= p.x + p.w && s.y >= p.y && s.y <= p.y + p.h) {
+        overlaps.push(`star[${i}] overlaps pillar [${p.x}..${p.x + p.w}]`);
+      }
+    });
+    for (const rect of floatRects) {
+      allStars.forEach((s, i) => {
+        if (s.x >= rect.x0 && s.x <= rect.x1 && s.y > rect.yTop - 16 && s.y <= rect.yBot) {
+          overlaps.push(`star[${i}] clips float platform [${rect.x0}..${rect.x1}]`);
+        }
+      });
+    }
+    [...(resolved.spiders || []), ...(resolved.jumping_spiders || [])].forEach((sp, i) => {
+      if (sp.x > p.x - 4 && sp.x < p.x + p.w + 4) {
+        overlaps.push(`spider[${i}] spawn x=${sp.x} overlaps pillar [${p.x}..${p.x + p.w}]`);
+      }
+    });
+  }
+
+  for (const f of [...(resolved.fish || []), ...(resolved.faster_fish || [])]) {
+    if (!physics.isInWaterGapPx(f.x, 0)) {
+      overlaps.push(`fish x=${f.x} is outside WaterVolume gaps`);
+    }
+  }
+
+  // 6. Solid-pillar traversal reachability verification (left-to-right progress!)
+  const climbables = [
+    ...(resolved.vines || []).map((v) => ({
+      x: v.x + 8,
+      top: v.y,
+      bottom: climbableBottomPx(v.y, v.tile_count, VINE_STEP, VINE_H),
+    })),
+    ...(resolved.ropes || []).map((r) => ({
+      x: r.x + 8,
+      top: r.y,
+      bottom: climbableBottomPx(r.y, r.tile_count, ROPE_STEP, ROPE_H),
+    })),
+    ...(resolved.ladders || []).map((l) => ({
+      x: l.x + 8,
+      top: l.y,
+      bottom: climbableBottomPx(l.y, l.tile_count, LADDER_STEP, LADDER_H),
+    })),
+  ];
+
+  const bouncepads = [
+    ...(resolved.bouncepads_small || []),
+    ...(resolved.bouncepads_medium || []),
+    ...(resolved.bouncepads_high || []),
+  ];
+
+  pillars.forEach((p, idx) => {
+    // 6a. Direct floor jump?
+    if (p.h <= MANGO_MAX_JUMP_PX) return;
+
+    // 6b. Climbable on or right next to pillar's left/front approach?
+    const hasClimb = climbables.some((cl) => {
+      const horizOk = cl.x >= p.x - 24 && cl.x <= p.x + 28;
+      const reachesTop = cl.top <= p.y + 12;
+      const reachableFromFloor = FLOOR_Y - cl.bottom <= MANGO_MAX_JUMP_PX + 12;
+      const reachableFromFloat = floatRects.some(
+        (fr) => fr.x1 >= p.x - 76 && fr.x0 <= p.x && fr.yTop - cl.bottom <= MANGO_MAX_JUMP_PX + 12,
+      );
+      return horizOk && reachesTop && (reachableFromFloor || reachableFromFloat);
+    });
+    if (hasClimb) return;
+
+    // 6c. Bridge or float platform leading cleanly onto pillar top?
+    const hasBridgeOrFloat = [...bridgeRects, ...floatRects].some(
+      (r) => r.x1 >= p.x - 72 && r.x1 <= p.x + 12 && r.yTop - p.y <= MANGO_MAX_JUMP_PX,
+    );
+    if (hasBridgeOrFloat) return;
+
+    // 6d. Bouncepad launching from left side over/onto pillar?
+    const hasBounce = bouncepads.some(
+      (bp) => bp.x >= p.x - 96 && bp.x <= p.x + 12 && bounceHeightPx(bp.launch_vy) >= p.h - 16,
+    );
+    if (hasBounce) return;
+
+    reachabilityIssues.push(
+      `pillar[${idx}] at x=${p.x}..${p.x + p.w} (h=${p.h}px) has no valid jump/climb/bridge/bouncepad path from the left`,
+    );
+  });
+
+  return { level: resolved, adjustments, overlaps, reachabilityIssues };
+}
+
+export default validateAndResolveWorldVolumes;

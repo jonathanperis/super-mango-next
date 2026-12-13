@@ -115,9 +115,10 @@ export const CREATORS_PLAYGROUND: LevelData = {
   bouncepads_high: [{ x: 1426.0, launch_vy: -700.0, pad_type: 'RED' }],
   vines: [
     { x: 88.0, y: 172.0, tile_count: 2 },
-    { x: 280.0, y: 124.0, tile_count: 3 },
+    { x: 264.0, y: 124.0, tile_count: 3 },
     { x: 688.0, y: 124.0, tile_count: 3 },
-    { x: 1074.0, y: 124.0, tile_count: 3 },
+    { x: 888.0, y: 172.0, tile_count: 2 },
+    { x: 1058.0, y: 124.0, tile_count: 3 },
     { x: 1308.0, y: 172.0, tile_count: 2 },
   ],
   ladders: [{ x: 1552.0, y: 0.0, tile_count: 30 }],

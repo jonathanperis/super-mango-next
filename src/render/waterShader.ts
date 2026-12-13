@@ -186,6 +186,150 @@ export function createWaterMesh(
   return mesh;
 }
 
+const VALLEY_RIVER_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vWorldPos;
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform vec3 uRiverShallow;
+  uniform vec3 uRiverDeep;
+  uniform vec3 uBankGrass;
+  uniform vec3 uBankMoss;
+  uniform vec3 uBankStone;
+  uniform vec3 uFoamColor;
+  uniform vec3 uHazeColor;
+  uniform vec3 uSkyColor;
+  uniform int uGapCount;
+  uniform float uGapXs[6];
+
+  varying vec3 vWorldPos;
+  varying vec2 vUv;
+
+  void main() {
+    float wx = vWorldPos.x;
+    float wz = vWorldPos.z;
+
+    // 1. Winding main alpine river snaking gracefully through the gorge (Z ~ -4.5 .. -8.8)
+    float riverCenterZ = -6.0 + sin(wx * 0.21) * 1.95 + cos(wx * 0.11 + 1.1) * 1.05;
+    float riverHalfW = 1.85 + 0.40 * sin(wx * 0.17 + 0.6);
+    float distMainRiver = abs(wz - riverCenterZ) / riverHalfW;
+
+    // 2. Feeder waterfall streams connecting EVERY foreground floor gap cleanly into the main river
+    float feederMask = 0.0;
+    for (int i = 0; i < 6; i++) {
+      if (i >= uGapCount) break;
+      float gx = uGapXs[i];
+      float meander = sin((wz + 1.2) * 1.15 + float(i) * 1.7) * 0.22;
+      float dx = abs(wx - (gx + meander));
+      float inCorridor = smoothstep(0.0, -0.8, wz) * (1.0 - smoothstep(riverCenterZ - 0.5, riverCenterZ - 2.2, wz));
+      float stream = (1.0 - smoothstep(0.32, 0.72, dx)) * inCorridor;
+      feederMask = max(feederMask, stream);
+    }
+
+    float mainWater = 1.0 - smoothstep(0.74, 1.06, distMainRiver);
+    float waterMask = clamp(max(mainWater, feederMask), 0.0, 1.0);
+
+    // 3. Lush layered alpine canyon floor banks (mossy meadow + warm slate shore pebbles)
+    float bankNoise = sin(wx * 0.65 + cos(wz * 0.55) * 1.4) * 0.5 + 0.5;
+    float fineNoise = sin(wx * 2.3 - wz * 1.9) * cos(wx * 1.4 + wz * 2.7) * 0.5 + 0.5;
+    vec3 bankCol = mix(uBankMoss, uBankGrass, smoothstep(0.2, 0.85, bankNoise));
+    // Stony riverbed margin hugging the water edge
+    float shoreDist = min(abs(distMainRiver - 1.0), 1.0 - feederMask);
+    float shoreBand = 1.0 - smoothstep(0.0, 0.34, shoreDist);
+    bankCol = mix(bankCol, uBankStone, shoreBand * (0.58 + 0.22 * fineNoise));
+    // Gentle valley depth shading
+    bankCol *= mix(0.96, 0.78, smoothstep(-2.0, -18.0, wz));
+
+    // 4. Shimmering turquoise river surface with flow ripples, caustics & edge foam
+    float flowX = wx * 1.65 - uTime * 1.35;
+    float rip1 = sin(flowX * 2.2 + wz * 3.1 + sin(wz * 1.8 - uTime * 0.9));
+    float rip2 = cos(flowX * 3.4 - wz * 2.6 + uTime * 1.6);
+    float ripVal = clamp((rip1 * 0.55 + rip2 * 0.45) * 0.5 + 0.5, 0.0, 1.0);
+    float deepFactor = clamp(1.0 - distMainRiver * 0.85, 0.0, 1.0);
+    vec3 waterCol = mix(uRiverShallow, uRiverDeep, deepFactor * 0.62);
+    waterCol += vec3(0.08, 0.34, 0.44) * pow(ripVal, 3.0) * 0.55;
+
+    // Sparkle glints & foamy rapids along banks and waterfall plunge pools
+    float sparkle = pow(clamp(sin(wx * 7.5 - uTime * 3.6 + wz * 5.2) * cos(wx * 5.1 + uTime * 2.8 - wz * 6.4), 0.0, 1.0), 7.0);
+    waterCol += vec3(0.95, 0.99, 1.0) * sparkle * 0.65;
+    float foamEdge = (1.0 - smoothstep(0.0, 0.16, abs(distMainRiver - 0.94))) * 0.58;
+    float plungeFoam = feederMask * smoothstep(-2.8, -0.8, wz) * (0.35 + 0.25 * ripVal);
+    waterCol = mix(waterCol, uFoamColor, clamp(max(foamEdge, plungeFoam), 0.0, 0.82));
+
+    // Subtle sky sheen
+    waterCol = mix(waterCol, uSkyColor, 0.14);
+
+    vec3 col = mix(bankCol, waterCol, waterMask);
+
+    // 5. Smooth atmospheric canyon mist blend + alpha feather so far edge melts invisibly into sky!
+    float farHaze = smoothstep(-7.0, -18.5, wz);
+    col = mix(col, uHazeColor, farHaze * 0.78);
+    float farAlpha = smoothstep(-21.0, -11.5, wz);
+    if (farAlpha < 0.005) discard;
+
+    gl_FragColor = vec4(col, farAlpha);
+  }
+`;
+
+/**
+ * Continuous shimmering misty alpine river gorge floor (`Z = -0.6..-22.0`)
+ * connecting every foreground floor-gap waterfall into a winding canyon river
+ * between verdant terraced banks (1 draw call, ~672 tris, feathered horizon).
+ */
+export function createValleyRiverMesh(
+  width: number,
+  depth = 22.0,
+  gapCentersX: number[] = []
+): THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> {
+  const safeW = Math.max(12, width);
+  const safeD = Math.max(10, depth);
+  const geo = new THREE.PlaneGeometry(safeW, safeD, 24, 14);
+  geo.rotateX(-Math.PI * 0.5);
+
+  const gapXs = [0, 0, 0, 0, 0, 0];
+  const gapCount = Math.min(6, gapCentersX.length);
+  for (let i = 0; i < gapCount; i++) {
+    gapXs[i] = gapCentersX[i];
+  }
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.FrontSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uRiverShallow: { value: new THREE.Color('#22BAE8') },
+      uRiverDeep: { value: new THREE.Color('#0C65A0') },
+      uBankGrass: { value: new THREE.Color('#57B03A') },
+      uBankMoss: { value: new THREE.Color('#3B8B38') },
+      uBankStone: { value: new THREE.Color('#7C848E') },
+      uFoamColor: { value: new THREE.Color('#EFFBFF') },
+      uHazeColor: { value: new THREE.Color('#9ED8FF') },
+      uSkyColor: { value: new THREE.Color('#6AC4FA') },
+      uGapCount: { value: gapCount },
+      uGapXs: { value: gapXs },
+    },
+    vertexShader: VALLEY_RIVER_VERTEX_SHADER,
+    fragmentShader: VALLEY_RIVER_FRAGMENT_SHADER,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'ValleyRiverGorgeFloor';
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.renderOrder = 1;
+  mesh.userData = { isWaterMesh: true, isValleyFloor: true, excludeFromAO: true };
+  return mesh;
+}
+
 export function updateWaterTime(meshes: THREE.Object3D[] | null | undefined, t: number): void {
   if (!Array.isArray(meshes)) return;
   const time = Number.isFinite(t) ? t : 0;

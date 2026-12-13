@@ -97,6 +97,7 @@ export function createContactShadowTexture() {
  */
 export class MangoPlayer {
   scene: THREE.Scene;
+  physicsWorld: any;
   particles: any;
   audio: any;
   callbacks: Record<string, any>;
@@ -141,6 +142,7 @@ export class MangoPlayer {
   _heroPoseOverride: boolean;
   _currentYaw: number;
   _currentLean: number;
+  _currentZ: number;
   _squashScale: THREE.Vector3;
   _stepDustTimer: number;
   _footstepSfxTimer: number;
@@ -159,6 +161,9 @@ export class MangoPlayer {
   _morphCurrent: Record<string, number>;
   _landAnimTimer: number;
   _idleTimer: number;
+  _nextFidgetTime: number;
+  _fidgetPlaying: boolean;
+  _fidgetTimer: number;
   _climbRegrabLock: number;
   _downPrev: boolean;
   isGroundPounding: boolean;
@@ -176,8 +181,9 @@ export class MangoPlayer {
   _feet3DOut: { x: number; y: number; z: number };
   _center3DOut: { x: number; y: number; z: number };
 
-  constructor(scene: THREE.Scene, { particles = null, audio = null, callbacks = {} }: any = {}) {
+  constructor(scene: THREE.Scene, { physics = null, particles = null, audio = null, callbacks = {} }: any = {}) {
     this.scene = scene;
+    this.physicsWorld = physics;
     this.particles = particles;
     this.audio = audio;
     this.callbacks = callbacks;
@@ -241,6 +247,7 @@ export class MangoPlayer {
     // Charming 3/4 turn angle (facing +X rotated toward +Z camera)
     this._currentYaw = RIGHT_YAW;
     this._currentLean = 0;
+    this._currentZ = ACTOR_Z;
     this._squashScale = new THREE.Vector3(1, 1, 1);
     this._stepDustTimer = 0;
     this._footstepSfxTimer = 0;
@@ -267,6 +274,9 @@ export class MangoPlayer {
     this._morphCurrent = { ...this._morphTargets };
     this._landAnimTimer = 0;
     this._idleTimer = 0;
+    this._nextFidgetTime = 32 + Math.random() * 16;
+    this._fidgetPlaying = false;
+    this._fidgetTimer = 0;
     this._climbRegrabLock = 0;
     this._downPrev = false;
     this.isGroundPounding = false;
@@ -322,7 +332,7 @@ export class MangoPlayer {
       this.visualPivot.add(model);
 
       // Bind all real Blender baked GLTF clips (6 core + 6 expressive clips)
-      const onceClips = new Set(['hurt', 'land', 'die', 'groundpound']);
+      const onceClips = new Set(['hurt', 'land', 'die', 'groundpound', 'idlefidget']);
       if (Array.isArray(gltf.animations) && gltf.animations.length > 0) {
         this.mixer = new THREE.AnimationMixer(model);
         this.actions = {};
@@ -336,7 +346,7 @@ export class MangoPlayer {
 
           if (onceClips.has(key)) {
             action.setLoop(THREE.LoopOnce, 1);
-            action.clampWhenFinished = true;
+            action.clampWhenFinished = key !== 'idlefidget';
           } else {
             action.setLoop(THREE.LoopRepeat, Infinity);
           }
@@ -429,6 +439,10 @@ export class MangoPlayer {
     this.resetToSpawn();
   }
 
+  setPhysicsWorld(physics: any) {
+    this.physicsWorld = physics;
+  }
+
   resetToSpawn(overridePos = null) {
     this._heroPoseOverride = false;
     const sx = overridePos ? overridePos.x : this.spawnX;
@@ -457,6 +471,7 @@ export class MangoPlayer {
     this.landedBouncepadIdx = -1;
     this._currentYaw = RIGHT_YAW;
     this._currentLean = 0;
+    this._currentZ = ACTOR_Z;
     this._squashScale.set(1, 1, 1);
     this._stepDustTimer = 0.04;
     this._footstepSfxTimer = 0.08;
@@ -466,6 +481,9 @@ export class MangoPlayer {
     this._jumpTrailBoost = false;
     this._landAnimTimer = 0;
     this._idleTimer = 0;
+    this._nextFidgetTime = 32 + Math.random() * 16;
+    this._fidgetPlaying = false;
+    this._fidgetTimer = 0;
     this._climbRegrabLock = 0;
     this._downPrev = false;
     this.isGroundPounding = false;
@@ -721,26 +739,63 @@ export class MangoPlayer {
       this._applyHorizontalMotion(dt, this.wasOnGround);
     }
 
-    this.wx += this.vx * dt;
-    this.wy += this.vy * dt;
-
     const floatPlatforms = entities ? entities.getFloatPlatforms() : [];
     const bridges = entities ? entities.getBridges() : [];
     const bouncepads = entities ? entities.getBouncepads() : [];
     const spikePlatforms = entities ? entities.getSpikePlatforms() : [];
 
-    this._resolvePlatformCollisions(floatPlatforms, prevBottom);
-    this._resolveBridgeCollision(bridges, prevBottom);
-    this._resolveSpikePlatformCollisions(spikePlatforms, prevBottom, prevTop);
-    this._resolveFloorAndBouncepads(bouncepads, prevCenterX, prevBottom);
-    this._resolveWorldBounds();
+    if (this.physicsWorld) {
+      // Allow jumping / bouncepad launching cleanly UP from beneath bridge planks while keeping
+      // intact planks 100% solid when standing, running, or landing on top!
+      entities?.syncBridgePassThrough?.(prevBottom, this.vy);
+
+      const halfW3 = ((PLAYER_FRAME_W - 2 * PLAYER_PHYS_PAD_X) * 0.5) / TILE_SIZE;
+      const halfH3 = ((PLAYER_FRAME_H - PLAYER_FLOOR_SINK - PLAYER_PHYS_PAD_TOP) * 0.5) / TILE_SIZE;
+      const curX3 = (this.wx + PLAYER_FRAME_W * 0.5) / TILE_SIZE;
+      const curY3 = (GAME_H - prevBottom) / TILE_SIZE + halfH3;
+      const dx3 = (this.vx * dt) / TILE_SIZE;
+      const dy3 = (-this.vy * dt) / TILE_SIZE;
+
+      const moveRes = this.physicsWorld.movePlayer(curX3, curY3, dx3, dy3, halfW3, halfH3);
+      this.wx = moveRes.x3 * TILE_SIZE - PLAYER_FRAME_W * 0.5;
+      const nextFeetY = GAME_H - (moveRes.y3 - halfH3) * TILE_SIZE;
+      this.wy = nextFeetY - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+
+      if ((moveRes.hitWallLeft && this.vx < 0) || (moveRes.hitWallRight && this.vx > 0)) {
+        this.vx = 0;
+      }
+      if (moveRes.hitCeiling && this.vy < 0) {
+        this.vy = 0;
+      }
+
+      if (moveRes.grounded && this.vy >= 0) {
+        this.vy = 0;
+        this.onGround = true;
+        this._detectGroundedSupport(floatPlatforms, bridges, bouncepads);
+      } else {
+        // Also check bouncepad contact right at floor level on the frame of touch
+        this._checkBouncepadLaunch(bouncepads);
+      }
+
+      this._resolveSpikePlatformCollisions(spikePlatforms, prevBottom, prevTop);
+      this._resolveWorldBounds();
+    } else {
+      this.wx += this.vx * dt;
+      this.wy += this.vy * dt;
+
+      this._resolvePlatformCollisions(floatPlatforms, prevBottom);
+      this._resolveBridgeCollision(bridges, prevBottom);
+      this._resolveSpikePlatformCollisions(spikePlatforms, prevBottom, prevTop);
+      this._resolveFloorAndBouncepads(bouncepads, prevCenterX, prevBottom);
+      this._resolveWorldBounds();
+    }
 
     if (this._updateJumpTimers(dt, this.wasOnGround)) {
       this._startJump();
     }
 
     // Validate retained support
-    const supportTol = 0.01;
+    const supportTol = 3.5;
     const feetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
     if (this.landedFpIdx >= 0 && this.landedFpIdx < floatPlatforms.length) {
       const fp = floatPlatforms[this.landedFpIdx];
@@ -791,9 +846,30 @@ export class MangoPlayer {
     }
 
     if (this.onGround && Math.abs(this.vx) < 8) {
-      this._idleTimer += dt;
+      if (this._fidgetPlaying) {
+        this._fidgetTimer -= dt;
+        if (this._fidgetTimer <= 0) {
+          this._fidgetPlaying = false;
+          this._idleTimer = 0;
+          this._nextFidgetTime = 32 + Math.random() * 16;
+        }
+      } else {
+        this._idleTimer += dt;
+        if (this._idleTimer >= this._nextFidgetTime) {
+          const fidgetAct = this._findAction('idlefidget');
+          if (fidgetAct) {
+            this._fidgetPlaying = true;
+            this._fidgetTimer = Math.max(0.8, fidgetAct.getClip().duration || 1.8);
+          } else {
+            this._idleTimer = 0;
+            this._nextFidgetTime = 32 + Math.random() * 16;
+          }
+        }
+      }
     } else {
       this._idleTimer = 0;
+      this._fidgetPlaying = false;
+      this._fidgetTimer = 0;
     }
 
     // Turnaround brake-skid dust burst & crisp skid foley when reversing hard at speed
@@ -1026,7 +1102,7 @@ export class MangoPlayer {
       desired = 'run';
       const speedNorm = Math.min(1.5, Math.abs(this.vx) / this.physics.walk_max_speed);
       timeScale = 0.58 + speedNorm * 0.68;
-    } else if (this._idleTimer > 3.6 && this._findAction('idlefidget')) {
+    } else if (this._fidgetPlaying && this._findAction('idlefidget')) {
       desired = 'idlefidget';
       timeScale = 1.0;
     } else {
@@ -1099,7 +1175,14 @@ export class MangoPlayer {
         }
       }
     }
-    this._currPos3.set(x3, y3, ACTOR_Z);
+    // Smoothly bring Mango to climbable front Z (+0.24 clear of vines/rungs/pillars!) while climbing
+    const pcy = this.wy + PLAYER_FRAME_H * 0.5;
+    const targetZ = this.onVine
+      ? (this.physicsWorld ? this.physicsWorld.getClimbableFrontZ(pcx, pcy) : 0.40) + 0.24
+      : ACTOR_Z;
+    this._currentZ += (targetZ - this._currentZ) * Math.min(1, dt * 16);
+
+    this._currPos3.set(x3, y3, this._currentZ);
     this.root.position.copy(this._currPos3);
 
     // Smooth camera-friendly 3/4 yaw slerp (-0.86 right / -2.28 left through front-facing -PI/2!)
@@ -1546,6 +1629,72 @@ export class MangoPlayer {
         }
       }
     }
+  }
+
+  _detectGroundedSupport(floatPlatforms: any[], bridges: any[], bouncepads: any[]) {
+    const feetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+    const pcx = this.wx + PLAYER_FRAME_W * 0.5;
+    const pLeft = this.wx + PLAYER_PHYS_PAD_X;
+    const pRight = this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X;
+
+    // 1. Float platforms
+    for (let i = 0; i < floatPlatforms.length; i++) {
+      const fp = floatPlatforms[i];
+      if (!fp.active) continue;
+      if (pRight > fp.x && pLeft < fp.x + fp.w && Math.abs(feetY - fp.y) <= 3.5) {
+        this.landedFpIdx = i;
+        return;
+      }
+    }
+
+    // 2. Bridges
+    for (let i = 0; i < bridges.length; i++) {
+      const br = bridges[i];
+      if (
+        pRight > br.x &&
+        pLeft < br.x + br.brickCount * BRIDGE_TILE_W &&
+        this._bridgeHasSolidAt(br, pcx) &&
+        Math.abs(feetY - br.baseY) <= 3.5
+      ) {
+        this.landedBridgeIdx = i;
+        return;
+      }
+    }
+
+    // 3. Floor bouncepads
+    this._checkBouncepadLaunch(bouncepads);
+  }
+
+  _checkBouncepadLaunch(bouncepads: any[]) {
+    const feetY = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
+    if (this.vy < 0 || Math.abs(feetY - FLOOR_Y) > 6.5) return false;
+    const pLeft = this.wx + PLAYER_PHYS_PAD_X;
+    const pRight = this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X;
+    for (let i = 0; i < bouncepads.length; i++) {
+      const bp = bouncepads[i];
+      const bpLeft = bp.x + BOUNCEPAD_ART_X;
+      const bpRight = bpLeft + BOUNCEPAD_ART_W;
+      if (pRight > bpLeft && pLeft < bpRight) {
+        const boost = this.isGroundPounding ? 1.22 : this.jumpHeld ? 1.15 : 1.0;
+        this.isGroundPounding = false;
+        this._gpWindupTimer = 0;
+        this.vy = bp.launchVy * boost;
+        this.onGround = false;
+        this._cancelJumpState();
+        this.landedBouncepadIdx = i;
+        this._squashScale.set(0.76, 1.30, 0.76);
+        this._jumpTrailBoost = true;
+        this._jumpTrailColor =
+          bp.tier === 'small' ? 0x9bff88 : bp.tier === 'high' ? 0xff8a96 : 0xffe86e;
+        this._jumpTrailTimer = 0.01;
+        const feet = this.getFeet3D();
+        this.particles?.emitDust(feet.x, feet.y, feet.z, 6, 1.0);
+        this.audio?.playBounce(bp.tier, this._pan(feet.x));
+        this.callbacks.onBounce?.(i, bp.tier);
+        return true;
+      }
+    }
+    return false;
   }
 
   _resolveFloorAndBouncepads(bouncepads, prevCenterX, prevBottom) {

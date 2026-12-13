@@ -18,6 +18,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id: string) {
+          if (id.includes('node_modules/@dimforge/rapier3d-compat')) {
+            return 'vendor-rapier';
+          }
           if (id.includes('node_modules/three/examples/jsm') || id.includes('node_modules/three/addons')) {
             return 'vendor-three-addons';
           }

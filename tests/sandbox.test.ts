@@ -69,7 +69,7 @@ describe("Creator's Playground Level & Coordinates", () => {
     expect(
       lvl.bouncepads_small.length + lvl.bouncepads_medium.length + lvl.bouncepads_high.length,
     ).toBe(3);
-    expect(lvl.vines.length).toBe(5);
+    expect(lvl.vines.length).toBe(6);
     expect(lvl.ladders.length).toBe(1);
     expect(lvl.ropes.length).toBe(1);
     expect(lvl.last_star?.x).toBe(1492);
@@ -123,7 +123,8 @@ describe('AudioManager, InputController & Storage', () => {
     const am = new AudioManager({ muted: false });
     expect(am.isMuted()).toBe(false);
 
-    // Ambient boot calls must NEVER construct AudioContext before user gesture
+    // Ambient boot calls & preloadRaw() must NEVER construct AudioContext before user gesture
+    void am.preloadRaw();
     am.startMusic();
     am.playBirdChirp(-0.3);
     am.playSpiderHop(0.2);
