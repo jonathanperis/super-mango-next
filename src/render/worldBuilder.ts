@@ -2633,12 +2633,13 @@ interface ContactAoSpec {
 }
 
 function createFluffyGrassShellGeometry(): THREE.BufferGeometry {
-  // 4 tightly stacked dome-hugging shell layers (+0.006m .. +0.031m) fusing into continuous plush felt turf
-  const layerHeights = [0.006, 0.014, 0.022, 0.031];
+  // 4 soft-feathered bottom-to-top dome-hugging shell layers (+0.005m .. +0.028m)
+  // Rendered in strict ascending layer order (0 -> 3) for silky anti-aliased velvety felt compositing!
+  const layerHeights = [0.005, 0.012, 0.020, 0.028];
   const layerTs = [0.22, 0.48, 0.74, 1.0];
   const segX = 2;
   const segZ = 10;
-  const maxZ = 0.748; // hugs cleanly right up to the rolled grass cap shoulder
+  const maxZ = 0.750; // hugs cleanly right up to the rolled grass cap shoulder
 
   const vertsPerLayer = (segX + 1) * (segZ + 1);
   const totalVerts = vertsPerLayer * layerHeights.length;
@@ -2760,8 +2761,8 @@ function buildFluffyGrassShells(
   ).normalize();
 
   const mat = new THREE.ShaderMaterial({
-    transparent: false,
-    depthWrite: true,
+    transparent: true,
+    depthWrite: false,
     depthTest: true,
     side: THREE.FrontSide,
     uniforms: {
@@ -2902,129 +2903,141 @@ function buildFluffyGrassShells(
           stashClear = max(stashClear, (1.0 - smoothstep(uClearZones[i].w * 0.55, uClearZones[i].w, dR)) * vG);
         }
 
-        // Organic wavy front/rear rim taper so plush turf rolls seamlessly onto the clay grass lip (zero straight seam!)
-        float edgeWave = sin(vWorldPos.x * 13.0) * 0.038 + cos(vWorldPos.x * 27.0 + vWorldPos.z * 7.0) * 0.020;
+        // Organic wavy front/rear rim taper so plush velvet rolls seamlessly onto the clay grass lip (zero hard seam!)
+        float edgeWave = sin(vWorldPos.x * 11.5) * 0.036 + cos(vWorldPos.x * 23.0 + vWorldPos.z * 6.5) * 0.018;
         float rimDistZ = abs(vUv.y * 2.0 - 1.0) + edgeWave;
-        float rimTrim = smoothstep(0.84, 1.02, rimDistZ) * 0.65;
+        float rimFade = 1.0 - smoothstep(0.80, 1.02, rimDistZ);
+        float rimTrim = (1.0 - rimFade) * 0.52;
 
-        float effShell = shellT + shoeTrim * 0.62 + stashClear * 0.72 + rimTrim;
+        float effShell = shellT + shoeTrim * 0.58 + stashClear * 0.75 + rimTrim;
         if (effShell > 1.04) discard;
 
-        // Domain-warped dual-rotated cellular micro-blade field (breaks all grid rows -> continuous Astro Bot velvet!)
+        // Soft domain-warped broader velvet felt micro-tufts (anti-aliased soft alpha, ZERO salt-and-pepper stipple!)
         vec2 p = vWorldPos.xz - dispXZ;
-        vec2 warp = vec2(sin(p.y * 10.5 + p.x * 2.3), cos(p.x * 10.5 - p.y * 2.7)) * 0.055;
+        vec2 warp = vec2(sin(p.y * 7.8 + p.x * 2.1), cos(p.x * 7.8 - p.y * 2.4)) * 0.068;
         vec2 pw = p + warp;
 
-        // Primary plush meadow micro-blades (~26 blades/m)
-        vec2 gA = pw * 26.0;
+        // Primary broad velvety meadow tufts (~14.5 tufts/m -> plush soft Astro Bot / Pixar felt pile!)
+        vec2 gA = pw * 14.5;
         vec2 idA = floor(gA);
         vec2 fA = fract(gA) - 0.5;
         vec2 rndA = hash22(idA);
         vec2 offA = (rndA - 0.5) * 0.30;
-        float hVarA = 0.80 + 0.26 * hash21(idA + vec2(17.3, 41.7));
+        float hVarA = 0.84 + 0.22 * hash21(idA + vec2(17.3, 41.7));
         float dA = length(fA - offA);
-        float rA = clamp((0.46 - effShell * 0.30) * hVarA, 0.0, 0.45);
+        float rA = clamp((0.49 - effShell * 0.27) * hVarA, 0.0, 0.48);
 
-        // Secondary fine velvety under-fuzz rotated 38 deg (~37 blades/m)
+        // Secondary fine plush velvet pile rotated 38 deg (~21.5 tufts/m)
         vec2 rotP = vec2(pw.x * 0.788 - pw.y * 0.616, pw.x * 0.616 + pw.y * 0.788) + vec2(0.37, 0.61);
-        vec2 gB = rotP * 37.0;
+        vec2 gB = rotP * 21.5;
         vec2 idB = floor(gB);
         vec2 fB = fract(gB) - 0.5;
         vec2 rndB = hash22(idB + vec2(73.1, 19.4));
         vec2 offB = (rndB - 0.5) * 0.30;
-        float hVarB = 0.78 + 0.26 * hash21(idB + vec2(5.9, 89.2));
+        float hVarB = 0.82 + 0.22 * hash21(idB + vec2(5.9, 89.2));
         float dB = length(fB - offB);
-        float rB = clamp((0.44 - effShell * 0.31) * hVarB, 0.0, 0.43);
+        float rB = clamp((0.47 - effShell * 0.28) * hVarB, 0.0, 0.46);
 
-        float bladeHit = max(rA - dA, rB - dB);
+        float bladeSdf = max(rA - dA, rB - dB);
+        // Silky soft-feathered alpha transition eliminates harsh binary pixel aliasing across all resolutions!
+        float bladeAlpha = smoothstep(-0.075, 0.135, bladeSdf) * mix(0.84, 0.52, shellT) * rimFade;
+        // Softly fade under Mango's soles & Secret Stash rings so shoes & rings stay 100% crisp
+        bladeAlpha *= (1.0 - shoeTrim * 0.72 * smoothstep(0.35, 0.90, shellT)) * (1.0 - stashClear * 0.92);
 
-        // Delicate embedded miniature white daisy & buttercup flecks nestled in upper turf (Layers 1-2)
-        float flowerMask = 0.0;
-        vec3 flowerCol = vec3(0.95, 0.93, 0.82);
-        if (shellT > 0.42 && shellT < 0.84 && shoeTrim < 0.1 && stashClear < 0.1 && rimTrim < 0.1 && vValleyBlend < 0.02) {
-          vec2 flGrid = p * 3.8;
+        // Crisp recognizable 5-petal miniature white daisies & golden buttercups nestled in upper velvet (Layer 2)
+        float flowerAlpha = 0.0;
+        vec3 flowerCol = vec3(0.96, 0.95, 0.86);
+        if (shellT > 0.60 && shellT < 0.86 && shoeTrim < 0.1 && stashClear < 0.1 && rimFade > 0.55 && vValleyBlend < 0.02) {
+          vec2 flGrid = p * 2.15;
           vec2 flId = floor(flGrid);
           vec2 flF = fract(flGrid) - 0.5;
           vec2 flRnd = hash22(flId + vec2(127.1, 311.7));
-          if (flRnd.x > 0.915) {
-            vec2 flCenter = (flRnd - 0.5) * 0.48;
-            float flD = length(flF - flCenter);
-            if (flD < 0.058) {
-              flowerMask = 1.0;
-              float isButtercup = step(0.962, flRnd.x);
-              vec3 petal = mix(vec3(0.96, 0.95, 0.86), vec3(0.98, 0.84, 0.16), isButtercup);
-              vec3 center = vec3(0.98, 0.70, 0.05);
-              flowerCol = mix(petal, center, 1.0 - smoothstep(0.016, 0.030, flD));
+          if (flRnd.x > 0.78) {
+            vec2 flCenter = (flRnd - 0.5) * 0.50;
+            vec2 fv = flF - flCenter;
+            float flD = length(fv);
+            float flAng = atan(fv.y, fv.x);
+            float petalR = 0.074 + 0.026 * cos(flAng * 5.0 + flRnd.y * 6.28318);
+            flowerAlpha = smoothstep(petalR + 0.016, petalR - 0.014, flD) * 0.94;
+            if (flowerAlpha > 0.02) {
+              float isButtercup = step(0.915, flRnd.x);
+              vec3 petal = mix(vec3(0.98, 0.97, 0.90), vec3(1.0, 0.86, 0.14), isButtercup);
+              vec3 center = mix(vec3(1.0, 0.76, 0.06), vec3(0.96, 0.52, 0.04), isButtercup);
+              flowerCol = mix(petal, center, 1.0 - smoothstep(0.022, 0.038, flD));
             }
           }
         }
 
-        if (bladeHit < 0.0 && flowerMask < 0.5) discard;
+        float finalAlpha = max(bladeAlpha, flowerAlpha);
+        if (finalAlpha < 0.015) discard;
 
         // World-space meadow sunlit/emerald patch harmony matching applyGrassClayVariation
         vec2 gp = vWorldPos.xz;
         float gBroad = sin(gp.x * 1.15 + sin(gp.y * 1.65) * 1.35) * 0.55 + cos(gp.x * 0.62 - gp.y * 0.95 + 0.8) * 0.45;
-        float gFine = sin(gp.x * 3.1 - gp.y * 2.7 + 1.4) * 0.6 + sin(gp.y * 5.3 + gp.x * 1.8) * 0.4;
-        float gn = clamp((gBroad * 0.72 + gFine * 0.28) * 0.5 + 0.5, 0.0, 1.0);
-        float microTint = 0.94 + 0.12 * hash21(idA + idB * 0.5);
+        float gFine = sin(gp.x * 2.4 - gp.y * 2.1 + 1.4) * 0.6 + sin(gp.y * 3.8 + gp.x * 1.5) * 0.4;
+        float gn = clamp((gBroad * 0.74 + gFine * 0.26) * 0.5 + 0.5, 0.0, 1.0);
+        // Gentle felt-tuft tonal variation (much softer than stipple noise!)
+        float microTint = 0.965 + 0.07 * hash21(idA + idB * 0.5);
 
-        // Calibrated linear-RGB Pixar velvet felt-turf vertical gradient (juicy emerald root -> warm sunlit lime tip)
-        vec3 rootDay = vec3(0.052, 0.240, 0.013);
-        vec3 midDay = vec3(0.118, 0.445, 0.023);
-        vec3 tipDay = vec3(0.275, 0.640, 0.039);
+        // Calibrated Pixar velvet meadow felt vertical gradient:
+        // Daylight: lush warm sunlit meadow emerald #4aa628 -> #82d945
+        vec3 rootDay = vec3(0.068, 0.355, 0.020);
+        vec3 midDay = vec3(0.125, 0.505, 0.032);
+        vec3 tipDay = vec3(0.222, 0.685, 0.058);
 
-        // Rich twilight emerald-jade turf harmony during Whimsy Mode (never chalky!)
-        vec3 rootWhimsy = vec3(0.010, 0.138, 0.105);
-        vec3 midWhimsy = vec3(0.024, 0.345, 0.260);
-        vec3 tipWhimsy = vec3(0.082, 0.640, 0.515);
+        // Whimsy Mode: rich velvety moonlit emerald-teal #1f6e4a -> #3db87a (ZERO chalky stipple!)
+        vec3 rootWhimsy = vec3(0.014, 0.156, 0.068);
+        vec3 midWhimsy = vec3(0.027, 0.296, 0.117);
+        vec3 tipWhimsy = vec3(0.047, 0.479, 0.194);
 
-        vec3 rootCol = mix(rootDay, rootWhimsy, uWonderMode * 0.82);
-        vec3 midCol = mix(midDay, midWhimsy, uWonderMode * 0.82);
-        vec3 tipCol = mix(tipDay, tipWhimsy, uWonderMode * 0.82);
+        vec3 rootCol = mix(rootDay, rootWhimsy, uWonderMode * 0.88);
+        vec3 midCol = mix(midDay, midWhimsy, uWonderMode * 0.88);
+        vec3 tipCol = mix(tipDay, tipWhimsy, uWonderMode * 0.88);
 
         vec3 bladeAlbedo = shellT < 0.55
           ? mix(rootCol, midCol, clamp((shellT - 0.20) / 0.35, 0.0, 1.0))
           : mix(midCol, tipCol, clamp((shellT - 0.55) / 0.45, 0.0, 1.0));
 
-        vec3 warmSunPatch = vec3(1.09, 1.05, 0.80);
-        vec3 lushEmeraldDip = vec3(0.84, 0.96, 0.88);
-        bladeAlbedo *= mix(lushEmeraldDip, warmSunPatch, smoothstep(0.12, 0.88, gn)) * microTint;
+        vec3 warmSunPatch = mix(vec3(1.07, 1.04, 0.84), vec3(0.92, 1.05, 0.98), uWonderMode * 0.75);
+        vec3 lushEmeraldDip = mix(vec3(0.88, 0.97, 0.90), vec3(0.76, 0.92, 0.88), uWonderMode * 0.75);
+        bladeAlbedo *= mix(lushEmeraldDip, warmSunPatch, smoothstep(0.14, 0.86, gn)) * microTint;
 
         // Wet waterfall-edge darkening
         float wetEdge = computeWetEdge(vWorldPos);
-        bladeAlbedo *= mix(1.0, 0.82, wetEdge);
+        bladeAlbedo *= mix(1.0, 0.84, wetEdge);
 
-        // Apply embedded wildflower fleck color where present
-        vec3 baseCol = mix(bladeAlbedo, flowerCol, flowerMask);
+        // Blend crisp recognizable daisy/buttercup blossoms cleanly over velvet blades
+        float flMix = clamp(flowerAlpha / max(finalAlpha, 0.001), 0.0, 1.0);
+        vec3 baseCol = mix(bladeAlbedo, flowerCol, flMix);
 
-        // Stylized Pixar sunlit wrap + soft backlit tip translucency + gentle velvet Fresnel sheen
+        // Stylized Pixar sunlit wrap + gentle backlit tip translucency + silky velvet Fresnel sheen
         vec3 N = normalize(vWorldNormal);
         vec3 L = normalize(uSunDir);
         vec3 V = normalize(cameraPosition - vWorldPos);
-        float ndotl = clamp((dot(N, L) + 0.36) / 1.36, 0.0, 1.0);
+        float ndotl = clamp((dot(N, L) + 0.38) / 1.38, 0.0, 1.0);
         float fresnel = pow(max(0.0, 1.0 - max(dot(N, V), 0.0)), 2.6);
         float backlit = smoothstep(-0.35, 0.85, dot(-V, L) * 0.5 + 0.5);
 
-        // Smooth plush self-shadowing across shell depth (soft dark root -> sunlit velvet tips)
-        float shellAO = mix(0.76, 1.04, smoothstep(0.18, 0.96, shellT)) * footContactAO;
+        // Gentle velvety self-shadowing across shell depth (soft lush roots -> sunlit felt tips)
+        float shellAO = mix(0.84, 1.04, smoothstep(0.18, 0.96, shellT)) * footContactAO;
 
-        vec3 sunKey = uSunColor * (0.76 + 0.30 * ndotl);
-        vec3 skyFill = uShadowTint * (0.24 + 0.12 * (1.0 - ndotl));
+        vec3 sunKey = uSunColor * (0.76 + 0.28 * ndotl);
+        vec3 skyFill = uShadowTint * (0.24 + 0.10 * (1.0 - ndotl));
         vec3 col = baseCol * (sunKey + skyFill) * shellAO;
 
-        // Delicate backlit tip translucency (warm golden-lime rim in daylight; jade-aqua glow in Whimsy Mode)
-        vec3 tipTransDay = mix(vec3(0.46, 0.78, 0.10), uWarmRim * vec3(1.02, 0.88, 0.42), 0.38 + 0.45 * uMoodWarmth);
-        vec3 tipTransWhimsy = vec3(0.14, 0.74, 0.66);
-        vec3 tipTransCol = mix(tipTransDay, tipTransWhimsy, uWonderMode * 0.78);
-        float tipMask = smoothstep(0.48, 1.0, shellT) * (1.0 - flowerMask * 0.65);
-        col += tipTransCol * (tipMask * (0.068 + 0.095 * fresnel + 0.055 * backlit) * footContactAO);
+        // Soft sunlit backlit tip sheen (warm golden-lime in daylight; subtle moonlit emerald-teal in Whimsy Mode)
+        vec3 tipTransDay = mix(vec3(0.38, 0.72, 0.10), uWarmRim * vec3(0.98, 0.86, 0.42), 0.36 + 0.44 * uMoodWarmth);
+        vec3 tipTransWhimsy = vec3(0.08, 0.46, 0.34);
+        vec3 tipTransCol = mix(tipTransDay, tipTransWhimsy, uWonderMode * 0.85);
+        float tipMask = smoothstep(0.50, 1.0, shellT) * (1.0 - flMix * 0.85);
+        col += tipTransCol * (tipMask * (0.045 + 0.068 * fresnel + 0.036 * backlit) * footContactAO);
 
         // Subtle alpine valley atmosphere blend for Tier A rear grassy shelf
         if (vValleyBlend > 0.001) {
           col = mix(col, col * uValleyTint, vValleyBlend);
         }
 
-        gl_FragColor = vec4(col, 1.0);
+        gl_FragColor = vec4(col, finalAlpha);
       }
     `,
   });
@@ -3035,6 +3048,7 @@ function buildFluffyGrassShells(
   inst.castShadow = false;
   inst.receiveShadow = false;
   inst.frustumCulled = false;
+  inst.renderOrder = 1;
   inst.userData = { excludeFromAO: true, isFluffyGrassShells: true };
 
   const tmpTint = new THREE.Color();
@@ -3165,43 +3179,58 @@ function buildGroundContactAO(
 }
 
 function createRiverBoulderGeometry(): THREE.BufferGeometry {
-  // Sculpted beveled blocky river-stone cobble (chunky fitted masonry faces, NOT glossy round spheres!)
-  const geo = new THREE.BoxGeometry(1.0, 1.0, 1.0, 4, 3, 2);
+  // Organic rounded sculpted wet river boulder with natural geological facets & smooth water-worn shoulders
+  const geo = new THREE.SphereGeometry(0.52, 12, 8);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
+
+  // Subtle planar rock-cleave normals so each boulder feels hand-carved organic stone (never a smooth ball or flat brick!)
+  const planes: Array<[number, number, number, number]> = [
+    [0.18, 0.96, 0.22, 0.39],
+    [-0.25, -0.92, 0.30, 0.40],
+    [0.86, 0.28, 0.42, 0.44],
+    [-0.84, 0.32, 0.44, 0.44],
+    [0.12, 0.24, 0.96, 0.43],
+  ];
 
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    // Superellipsoid chamfering: crisp flat masonry faces with hand-hewn rounded river-worn corners!
-    const len = Math.hypot(x, y, z) || 1;
-    const sphereX = (x / len) * 0.56;
-    const sphereY = (y / len) * 0.54;
-    const sphereZ = (z / len) * 0.54;
-    x = lerp(x, sphereX, 0.42);
-    y = lerp(y, sphereY, 0.36);
-    z = lerp(z, sphereZ, 0.38);
+    // Multi-frequency organic river-rock swell
+    const swell =
+      1.0 +
+      0.11 * Math.sin(x * 5.8 + y * 4.2 + 0.6) +
+      0.08 * Math.cos(z * 6.4 - x * 4.6) +
+      0.05 * Math.sin(y * 8.5 + z * 7.2);
+    x *= swell * 1.06;
+    y *= swell * 0.88;
+    z *= swell * 0.94;
 
-    // Subtle organic chiseled river-rock relief facets
-    const ridge =
-      0.048 * Math.sin(x * 7.8 + y * 5.2) +
-      0.036 * Math.cos(z * 6.4 - x * 5.6) +
-      0.025 * Math.sin(y * 9.0 + z * 7.5);
-    x *= 1.0 + ridge;
-    y *= 1.0 + ridge * 0.7;
-    z *= 1.0 + ridge * 0.8;
+    // Softly press against organic cleave planes (preserving rounded water-worn shoulders!)
+    for (let pi = 0; pi < planes.length; pi++) {
+      const [nx, ny, nz, limit] = planes[pi];
+      const d = x * nx + y * ny + z * nz;
+      if (d > limit) {
+        const push = (d - limit) * 0.58;
+        x -= nx * push;
+        y -= ny * push;
+        z -= nz * push;
+      }
+    }
     pos.setXYZ(i, x, y, z);
 
-    // Baked crevice AO + warm sunlit olive-moss kiss on upper stone ledges matching Act 1 vision!
-    const upT = clamp(y * 1.35 + 0.58, 0, 1);
-    const edgeAO = clamp(1.0 - (Math.abs(x) * 0.24 + Math.abs(y) * 0.16), 0.70, 1.0);
-    const mossMask = clamp((y - 0.18) * 2.8, 0, 1) * (0.45 + 0.55 * Math.sin(x * 7.5 + z * 5.0));
-    const shade = (0.64 + 0.36 * upT) * edgeAO;
-    colors[i * 3] = shade * (1.0 - mossMask * 0.18);
-    colors[i * 3 + 1] = shade * (1.0 + mossMask * 0.16);
-    colors[i * 3 + 2] = shade * (1.0 - mossMask * 0.32);
+    // Rich wet river-rock AO: deep dark crevices underneath, warm river-slate mid, subtle damp moss on upper shoulders!
+    const upT = clamp(y * 1.55 + 0.52, 0, 1);
+    const sideAO = clamp(1.0 - (Math.abs(x) * 0.26 + Math.max(0, -y) * 0.34), 0.56, 1.0);
+    const mossMask =
+      clamp((y - 0.14) * 3.0, 0, 1) *
+      clamp(0.42 + 0.58 * Math.sin(x * 7.2 + z * 5.4 + 0.9), 0, 1);
+    const shade = (0.52 + 0.48 * upT) * sideAO;
+    colors[i * 3] = shade * (1.0 - mossMask * 0.22);
+    colors[i * 3 + 1] = shade * (1.0 + mossMask * 0.20);
+    colors[i * 3 + 2] = shade * (1.0 - mossMask * 0.36);
   }
   pos.needsUpdate = true;
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -3224,76 +3253,79 @@ function buildWetRiverStoneFoundation(
   const deepMatrices: THREE.Matrix4[] = [];
   const deepColors: THREE.Color[] = [];
 
-  // Warm earthy grey-brown wet river-stone palette matching the Act 1 Nano Banana vision foundation!
+  // Dark wet mossy river-boulder palette matching Act 1 Nano Banana vision foundation!
   const stonePalette = [
-    new THREE.Color('#9E8D7B'),
-    new THREE.Color('#8D7E6E'),
-    new THREE.Color('#AA9885'),
-    new THREE.Color('#878572'),
-    new THREE.Color('#968270'),
+    new THREE.Color('#7A6E62'),
+    new THREE.Color('#6B6157'),
+    new THREE.Color('#86796B'),
+    new THREE.Color('#666A5D'),
+    new THREE.Color('#74675B'),
   ];
-  const deepTint = new THREE.Color('#665B50');
+  const deepTint = new THREE.Color('#47403A');
 
   // Row 0 terracotta brick ends at blockTopY - 1.0 = floorTopY - 0.045 - 0.04 - 1.0 = floorTopY - 1.085 (~ -0.085m).
-  // Seat the fitted wet river-stone foundation shelf snugly right beneath Row 0 brick (zero waterfall overlap!)
+  // Seat staggered organic rounded wet river boulders snugly beneath Row 0 brick (zero waterfall overlap!)
   const brickBaseY = floorTopY - GRASS_CAP_TOP_OFFSET - 0.04 - 1.0;
-  const frontZ = FLOOR_Z_CENTER + 0.65 * FLOOR_SCALE_Z;
+  const frontZ = FLOOR_Z_CENTER + 0.68 * FLOOR_SCALE_Z;
 
   for (let si = 0; si < floorSpans.length; si++) {
     const sp = floorSpans[si];
-    const x0 = clamp(wx(sp.a), -3.2, worldW3d + 3.2) + 0.18;
-    const x1 = clamp(wx(sp.b), -3.2, worldW3d + 3.2) - 0.18;
+    const x0 = clamp(wx(sp.a), -3.2, worldW3d + 3.2) + 0.22;
+    const x1 = clamp(wx(sp.b), -3.2, worldW3d + 3.2) - 0.22;
     const w = x1 - x0;
     if (w < 0.35) continue;
 
-    // Upper glistening fitted river-stone plinth visible right beneath Row 0 terracotta bricks (16:9 + portrait!)
-    const step = 0.72;
+    // Upper organic wet river-boulder shelf visible right under Row 0 terracotta bricks (16:9 + portrait!)
+    const step = 0.66;
     const count = Math.max(1, Math.round(w / step));
     const dx = w / count;
     for (let i = 0; i < count; i++) {
       const seed = 3100 + si * 97 + i * 13;
-      const bx = x0 + (i + 0.5) * dx + (hashUnit(seed, i, 3) - 0.5) * dx * 0.08;
-      const sx = dx * (0.98 + hashUnit(seed, i, 5) * 0.14);
-      const sy = 0.56 + hashUnit(seed, i, 7) * 0.12;
-      const sz = 0.38 + hashUnit(seed, i, 11) * 0.08;
-      const by = brickBaseY - 0.24 - hashUnit(seed, i, 13) * 0.05;
-      const bz = frontZ + (hashUnit(seed, i, 17) - 0.45) * 0.05;
-      const yaw = (hashUnit(seed, i, 19) - 0.5) * 0.16;
-      const roll = (hashUnit(seed, i, 23) - 0.5) * 0.06;
+      const isBig = hashUnit(seed, i, 2) > 0.42;
+      const bx = x0 + (i + 0.5) * dx + (hashUnit(seed, i, 3) - 0.5) * dx * 0.16;
+      const sx = dx * (isBig ? 1.28 + hashUnit(seed, i, 5) * 0.24 : 1.08 + hashUnit(seed, i, 5) * 0.20);
+      const sy = isBig ? 0.68 + hashUnit(seed, i, 7) * 0.16 : 0.56 + hashUnit(seed, i, 7) * 0.14;
+      const sz = isBig ? 0.54 + hashUnit(seed, i, 11) * 0.14 : 0.46 + hashUnit(seed, i, 11) * 0.12;
+      const by = brickBaseY - (isBig ? 0.22 : 0.26) - hashUnit(seed, i, 13) * 0.08;
+      const bz = frontZ + (hashUnit(seed, i, 17) - 0.35) * 0.12;
+      const pitch = 0.04 + (hashUnit(seed, i, 18) - 0.5) * 0.16;
+      const yaw = (hashUnit(seed, i, 19) - 0.5) * 1.45;
+      const roll = (hashUnit(seed, i, 23) - 0.5) * 0.22;
 
-      upperMatrices.push(composeMatrix(bx, by, bz, 0.03, yaw, roll, sx, sy, sz));
+      upperMatrices.push(composeMatrix(bx, by, bz, pitch, yaw, roll, sx, sy, sz));
       upperColors.push(stonePalette[Math.floor(hashUnit(seed, i, 29) * stonePalette.length)]);
     }
 
-    // Deeper portrait-only subterranean stacked river-stone bedrock (6 staggered courses culled on desktop landscape!)
+    // Deeper portrait-only subterranean stacked rounded river-boulder bedrock (6 staggered courses culled on desktop landscape!)
     const deepRows = [
-      { dy: -0.78, sy: 0.62, step: 0.88, darken: 0.22 },
-      { dy: -1.36, sy: 0.66, step: 0.96, darken: 0.36 },
-      { dy: -1.98, sy: 0.70, step: 1.04, darken: 0.48 },
-      { dy: -2.62, sy: 0.74, step: 1.12, darken: 0.58 },
-      { dy: -3.28, sy: 0.78, step: 1.18, darken: 0.66 },
-      { dy: -3.96, sy: 0.82, step: 1.24, darken: 0.72 },
+      { dy: -0.78, sy: 0.68, step: 0.84, darken: 0.22 },
+      { dy: -1.36, sy: 0.72, step: 0.92, darken: 0.34 },
+      { dy: -1.96, sy: 0.76, step: 1.00, darken: 0.46 },
+      { dy: -2.58, sy: 0.80, step: 1.08, darken: 0.56 },
+      { dy: -3.22, sy: 0.84, step: 1.14, darken: 0.64 },
+      { dy: -3.88, sy: 0.88, step: 1.20, darken: 0.70 },
     ];
     for (let ri = 0; ri < deepRows.length; ri++) {
       const dr = deepRows[ri];
       const dCount = Math.max(1, Math.round(w / dr.step));
       const ddx = w / dCount;
-      const stagger = ri % 2 === 0 ? 0.0 : ddx * 0.18;
+      const stagger = ri % 2 === 0 ? 0.0 : ddx * 0.22;
       for (let i = 0; i < dCount; i++) {
         const seed = 3700 + si * 89 + ri * 41 + i * 17;
         const bx = clamp(
-          x0 + (i + 0.5) * ddx + stagger + (hashUnit(seed, i, 3) - 0.5) * ddx * 0.08,
-          x0 + ddx * 0.35,
-          x1 - ddx * 0.35
+          x0 + (i + 0.5) * ddx + stagger + (hashUnit(seed, i, 3) - 0.5) * ddx * 0.14,
+          x0 + ddx * 0.32,
+          x1 - ddx * 0.32
         );
-        const sx = ddx * (1.02 + hashUnit(seed, i, 5) * 0.14);
-        const sy = dr.sy + hashUnit(seed, i, 7) * 0.10;
-        const sz = 0.40 + hashUnit(seed, i, 11) * 0.08;
-        const by = brickBaseY + dr.dy - hashUnit(seed, i, 13) * 0.05;
-        const bz = frontZ - 0.02 + (hashUnit(seed, i, 17) - 0.5) * 0.05;
-        const yaw = (hashUnit(seed, i, 19) - 0.5) * 0.18;
+        const sx = ddx * (1.32 + hashUnit(seed, i, 5) * 0.22);
+        const sy = dr.sy * 1.12 + hashUnit(seed, i, 7) * 0.12;
+        const sz = 0.52 + hashUnit(seed, i, 11) * 0.12;
+        const by = brickBaseY + dr.dy - hashUnit(seed, i, 13) * 0.06;
+        const bz = frontZ - 0.02 + (hashUnit(seed, i, 17) - 0.45) * 0.10;
+        const yaw = (hashUnit(seed, i, 19) - 0.5) * 1.6;
+        const roll = (hashUnit(seed, i, 23) - 0.5) * 0.20;
 
-        deepMatrices.push(composeMatrix(bx, by, bz, 0.02, yaw, 0, sx, sy, sz));
+        deepMatrices.push(composeMatrix(bx, by, bz, 0.04, yaw, roll, sx, sy, sz));
         const baseC = stonePalette[Math.floor(hashUnit(seed, i, 29) * stonePalette.length)];
         deepColors.push(baseC.clone().lerp(deepTint, dr.darken));
       }
@@ -3303,29 +3335,25 @@ function buildWetRiverStoneFoundation(
   if (upperMatrices.length === 0 && deepMatrices.length === 0) return;
 
   const geo = createRiverBoulderGeometry();
-  const hasStoneAlbedo = Boolean(textures.mossyStoneAlbedo);
-  const hasStoneRough = Boolean(textures.mossyStoneRough);
   const mat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(hasStoneAlbedo ? '#DFD4C4' : '#968878'),
-    map: textures.mossyStoneAlbedo || null,
+    // Pure organic river-stone mineral grain (zero brick-mortar lines!) + baked crevice AO & mossy shoulders
+    color: new THREE.Color('#9E9284'),
     vertexColors: true,
-    normalMap: textures.mossyStoneNormal || textures.clayNormal || null,
-    normalScale: new THREE.Vector2(0.58, 0.58),
-    roughnessMap: textures.mossyStoneRough || null,
-    // Natural satin-wet glistening river rock (damp mineral sheen without dark plastic specular glare!)
-    roughness: hasStoneRough ? 0.78 : 0.54,
-    metalness: 0.02,
-    envMapIntensity: 0.68,
+    normalMap: textures.clayNormal || null,
+    normalScale: new THREE.Vector2(0.48, 0.48),
+    roughness: 0.44,
+    metalness: 0.04,
+    envMapIntensity: 0.86,
   });
   applyWonderStylizedShading(mat, {
-    wrap: 0.30,
-    shadowTint: '#5A94BE',
-    shadowTintStrength: 0.16,
-    rimColor: '#FFEEC8',
-    coolRimColor: '#98D8FF',
-    rimStrength: 0.22,
-    rimPower: 2.8,
-    bottomBounceColor: '#566454',
+    wrap: 0.28,
+    shadowTint: '#4C8AB8',
+    shadowTintStrength: 0.18,
+    rimColor: '#EAF6FF',
+    coolRimColor: '#90D4FF',
+    rimStrength: 0.24,
+    rimPower: 2.6,
+    bottomBounceColor: '#485A4A',
     bottomBounceStrength: 0.06,
   });
   disposables.push(geo, mat);
