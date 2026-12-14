@@ -1290,4 +1290,175 @@ describe('Movement & Game-Feel Foundations', () => {
       physics.dispose();
     }
   });
+
+  test('Goal Star victory celebration drives rhythmic bounce, beaming morphs, front-facing yaw, and leaf wiggle while keeping idle pure', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(CREATORS_PLAYGROUND);
+      player.configureLevel(CREATORS_PLAYGROUND);
+      // Attach fallback mesh so _leafNode stem wiggle is exercised cleanly in headless Bun
+      player.modelRoot = player._buildFallbackMango();
+      player.visualPivot.add(player.modelRoot);
+      expect(player._leafNode).not.toBeNull();
+
+      // Idle frame stays pure (zero leaf wiggle, zero victory bounce)
+      player.step(DT, EMPTY_INPUT, entities);
+      expect(player._victoryMode).toBe(false);
+      expect(player._leafNode!.rotation.z).toBeCloseTo(player._leafBaseRotZ, 5);
+      expect(player.visualPivot.position.y).toBe(0);
+
+      // Trigger Goal Star victory celebration
+      player.startVictoryCelebration();
+      let maxBounceY = 0;
+      let maxLeafDelta = 0;
+      let groundedWy: number | null = null;
+      for (let i = 0; i < 90; i++) {
+        player.stepVictory(DT, entities);
+        if (player.onGround) {
+          if (groundedWy === null) groundedWy = player.wy;
+          // Physical wy stays locked on surface while visualPivot bounces joyously!
+          expect(player.wy).toBeCloseTo(groundedWy, 4);
+          maxBounceY = Math.max(maxBounceY, player.visualPivot.position.y);
+          maxLeafDelta = Math.max(maxLeafDelta, Math.abs(player._leafNode!.rotation.z - player._leafBaseRotZ));
+        }
+      }
+
+      expect(player._victoryJumpDone).toBe(true);
+      expect(player.onGround).toBe(true);
+      expect(maxBounceY).toBeGreaterThan(0.10);
+      expect(maxLeafDelta).toBeGreaterThan(0.12);
+      expect(player._morphTargets.EyeHappyArc).toBe(1.0);
+      expect(player._morphTargets.MouthSmile).toBe(1.0);
+      // Facing front-camera (-PI/2) within sway range (not pulled back to RIGHT_YAW -0.86)
+      expect(Math.abs(player._currentYaw - -Math.PI * 0.5)).toBeLessThan(0.28);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('gold-master continuous movement chain: sprint -> skid -> side-flip -> roll-jump -> fast-fall -> spring super-boost -> vine mantle -> 600-tick zero-drift soak', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      const tick = (inp: Partial<typeof EMPTY_INPUT>) => {
+        player.step(DT, { ...EMPTY_INPUT, ...inp }, entities, player.getCenterX() / TILE_SIZE);
+        physics.step(DT);
+        entities.step(DT, player, 3, 2000, player.getCenterX() / TILE_SIZE);
+        expect(Number.isFinite(player.wx)).toBe(true);
+        expect(Number.isFinite(player.wy)).toBe(true);
+        expect(Number.isFinite(player.vx)).toBe(true);
+        expect(Number.isFinite(player.vy)).toBe(true);
+      };
+
+      // 1. Sprint right in Act 1 open meadow (x=305 -> 355, clear of Terrace 0 & Gap 1)
+      player.wx = 305 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      let peakSprintVx = 0;
+      for (let i = 0; i < 16; i++) {
+        tick({ right: true, run: true });
+        peakSprintVx = Math.max(peakSprintVx, player.vx);
+        if (player.getCenterX() > 356) break;
+      }
+      expect(peakSprintVx).toBeGreaterThan(150);
+
+      // 2. Skid hard left -> 3. Skid Side-Flip!
+      tick({ left: true, run: true });
+      expect(player.isSkidding).toBe(true);
+      tick({ left: true, run: true, jump: true });
+      expect(player.isSideFlipping).toBe(true);
+      for (let i = 0; i < 55; i++) {
+        tick({ left: true });
+        if (player.onGround) break;
+      }
+      expect(player.onGround).toBe(true);
+      expect(player.isSideFlipping).toBe(false);
+
+      // 4. Crouch-Roll -> Roll-Jump right toward small bouncepad (x=334, center=358)
+      // Position at open Act 1 meadow left of bouncepad with rollCooldown ready
+      player.rollCooldown = 0;
+      tick({ right: true, down: true, run: true });
+      expect(player.isRolling).toBe(true);
+      tick({ right: true, jump: true, run: true });
+      expect(player.isRollJumping).toBe(true);
+      expect(player.vx).toBeGreaterThan(player.physics.run_max_speed + 10);
+
+      // Rise past apex, then 5. Fast-Fall straight onto small bouncepad (x=334..350)
+      for (let i = 0; i < 10; i++) {
+        tick({ right: true, jump: true });
+      }
+      const smallPad = validated.level.bouncepads_small[0];
+      player.wx = smallPad.x + 24 - PLAYER_FRAME_W * 0.5;
+      player.vx = 0;
+      player.vy = 20;
+      let sawFastFall = false;
+      let sawSuperBoost = false;
+      for (let i = 0; i < 45; i++) {
+        const nearPad = FLOOR_Y - player.getFeetY() < 26;
+        // Fast-fall down, then hold Jump on spring contact for 6. Hold-Jump Spring Super-Boost!
+        tick(nearPad ? { jump: true } : { down: true });
+        if (player.isFastFalling) sawFastFall = true;
+        if (player.lastBounceSuperBoosted) {
+          sawSuperBoost = true;
+          break;
+        }
+      }
+      expect(sawFastFall).toBe(true);
+      expect(sawSuperBoost).toBe(true);
+      expect(player.airChainCount).toBeGreaterThanOrEqual(1);
+      expect(player.vy).toBeLessThan(smallPad.launch_vy * 1.05);
+
+      // 7. Vine Top Mantle on Act 2 Vine 0 (x=476, y=172 -> Pillar 1 top y=172)
+      player.wx = 476 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wy = 190 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.vy = 0;
+      player._climbRegrabLock = 0;
+      let grabbedVine = false;
+      let mantledVine = false;
+      for (let i = 0; i < 35; i++) {
+        tick({ up: true });
+        if (player.onVine) grabbedVine = true;
+        if (player.lastVineMantled) {
+          mantledVine = true;
+          break;
+        }
+      }
+      expect(grabbedVine).toBe(true);
+      expect(mantledVine).toBe(true);
+
+      // Settle cleanly onto Pillar 1 top (y = 172)
+      for (let i = 0; i < 30; i++) {
+        tick({});
+        if (player.onGround) break;
+      }
+      expect(player.onGround).toBe(true);
+      expect(player.airChainCount).toBe(0);
+      expect(Math.abs(player.getFeetY() - 172)).toBeLessThan(1.2);
+
+      // 8. 600-tick zero-drift idle soak right on Pillar 1 top!
+      const settleWx = player.wx;
+      for (let i = 0; i < 600; i++) {
+        tick({});
+        expect(player.onGround).toBe(true);
+        expect(Math.abs(player.wx - settleWx)).toBeLessThan(0.001);
+        expect(player.getFeetY()).toBeLessThanOrEqual(172 + 0.05);
+        expect(player.getFeetY()).toBeGreaterThanOrEqual(172 - 1.0);
+      }
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
 });
