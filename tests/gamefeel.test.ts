@@ -24,6 +24,7 @@ import {
   GROUND_POUND_SHOCK_RADIUS_PX,
   JUMP_BUFFER_TIME,
   JUMP_VY,
+  LEDGE_AUTO_VAULT_TOL_PX,
   MangoPlayer,
   PLAYER_FLOOR_SINK,
   PLAYER_FRAME_H,
@@ -34,6 +35,12 @@ import {
   ROLL_BURST_SPEED,
   SIDE_FLIP_VY_MULT,
   SPRING_HOLD_BOOST,
+  TWIRL_LIFT_VY,
+  WALL_JUMP_VX,
+  WALL_JUMP_VY,
+  WALL_SLIDE_MAX_VY,
+  WATER_SKIM_VY,
+  WATER_SKIM_WINDOW,
 } from '../src/gameplay/player';
 import { SandboxEntities } from '../src/gameplay/entities/index';
 
@@ -2291,6 +2298,272 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
       expect(goalStarCollected).toBe(true);
     } finally {
       entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+});
+
+describe('Track C Signature Movement Expansions (Wall-Slide/Jump, Mid-Air Twirl, Ledge Auto-Vault & Water-Skim)', () => {
+  test('Wall-Slide caps descent with wall dust & Wall-Jump kicks cleanly off solid pillars with 100ms wall-coyote', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    let dustCount = 0;
+    let sparkleCount = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      particles: {
+        emitDust: () => dustCount++,
+        emitSparkle: () => sparkleCount++,
+        emitJumpTrail: () => {},
+      },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Airborne falling beside Pillar #1 left face (x=468, collider left=463.2, top y=172) at feetY=205
+      player.wx = 445.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = 205 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vx = 60;
+      player.vy = 180;
+
+      let sawWallSlide = false;
+      for (let i = 0; i < 6; i++) {
+        player.step(DT, { ...EMPTY_INPUT, right: true }, null);
+        if (player.isWallSliding) {
+          sawWallSlide = true;
+          expect(player.wallSlideDir).toBe(1);
+          expect(player.vy).toBeLessThanOrEqual(WALL_SLIDE_MAX_VY + 0.1);
+        }
+      }
+      expect(sawWallSlide).toBe(true);
+      expect(dustCount).toBeGreaterThan(0);
+
+      // (b) Press Jump while Wall-Sliding -> crisp outward Wall-Jump with 120ms kick steer grace!
+      sparkleCount = 0;
+      player.step(DT, { ...EMPTY_INPUT, right: true, jump: true }, null);
+      expect(player.isWallJumping).toBe(true);
+      expect(player.isWallSliding).toBe(false);
+      expect(player.vx).toBe(-WALL_JUMP_VX);
+      expect(player.vy).toBeCloseTo(WALL_JUMP_VY + GRAVITY * DT, 1);
+      expect(sparkleCount).toBeGreaterThan(0);
+
+      // Outward kick velocity stays intact during 120ms kick-lock even while player still holds Right!
+      player.step(DT, { ...EMPTY_INPUT, right: true, jump: true }, null);
+      expect(player.vx).toBe(-WALL_JUMP_VX);
+
+      // (c) 100ms wall-coyote: release direction off wall for 3 frames (~50ms), then press Jump -> Wall-Jump fires!
+      player.resetToSpawn();
+      player.wx = 445.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = 205 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vx = 60;
+      player.vy = 120;
+      player.step(DT, { ...EMPTY_INPUT, right: true }, null);
+      expect(player.isWallSliding).toBe(true);
+      for (let i = 0; i < 3; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+      }
+      expect(player.isWallSliding).toBe(false);
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+      expect(player.isWallJumping).toBe(true);
+      expect(player.vx).toBe(-WALL_JUMP_VX);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Mid-Air Spin-Twirl triggers once per airtime on Run tap with hang lift & 360-deg yaw spin, resets on ground, and preserves Down+Run Ground-Pound', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    let sparkleCount = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      particles: {
+        emitDust: () => {},
+        emitSparkle: () => sparkleCount++,
+        emitJumpTrail: () => {},
+      },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // Airborne falling in open Act 1 meadow (x=80, feetY=160)
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = 160 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vy = 140;
+      player.step(DT, EMPTY_INPUT, null); // prime _runPrev = false
+
+      // Tap Run mid-air -> triggers joyful Mid-Air Spin-Twirl!
+      sparkleCount = 0;
+      player.step(DT, { ...EMPTY_INPUT, run: true }, null);
+      expect(player.isMidAirTwirling).toBe(true);
+      expect(player.vy).toBeLessThanOrEqual(TWIRL_LIFT_VY + GRAVITY * 0.3 * DT + 1);
+      expect(sparkleCount).toBeGreaterThan(0);
+
+      // Mid-twirl spins visualPivot.rotation.y cleanly away from base _currentYaw
+      player.step(DT, EMPTY_INPUT, null);
+      expect(Math.abs(player.visualPivot.rotation.y - player._currentYaw)).toBeGreaterThan(0.5);
+
+      // Wait for 140ms twirl to finish, then tap Run a 2nd time mid-air -> MUST NOT re-trigger!
+      for (let i = 0; i < 10; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+      }
+      expect(player.isMidAirTwirling).toBe(false);
+      player.vy = 120;
+      player.step(DT, { ...EMPTY_INPUT, run: true }, null);
+      expect(player.isMidAirTwirling).toBe(false);
+
+      // Land on ground -> jump again -> Twirl resets cleanly and fires once more!
+      for (let i = 0; i < 40; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        if (player.onGround) break;
+      }
+      expect(player.onGround).toBe(true);
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+      player.step(DT, EMPTY_INPUT, null);
+      player.step(DT, { ...EMPTY_INPUT, run: true }, null);
+      expect(player.isMidAirTwirling).toBe(true);
+
+      // Down + Run mid-air STILL triggers Ground-Pound (never hijacked by Twirl!)
+      player.resetToSpawn();
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = 150 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vy = 20;
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true }, null);
+      expect(player.isGroundPounding).toBe(true);
+      expect(player.isMidAirTwirling).toBe(false);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Generous Hands-On Ledge Auto-Vault smoothly catches near-miss jumps up to ~10.5px below terrace lips while respecting overhead headroom', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+      expect(LEDGE_AUTO_VAULT_TOL_PX).toBeGreaterThanOrEqual(10);
+
+      // (a) Approach Terrace #0 (x=144, yTop=220) with toes 8.5px below the lip (228.5px) while pressing Right -> smooth auto-vault!
+      player.wx = 121 - PLAYER_FRAME_W * 0.5;
+      player.wy = platformTopY(1) + 8.5 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vx = 140;
+      player.vy = 10;
+      player.step(DT, { ...EMPTY_INPUT, right: true }, null);
+      expect(player.onGround).toBe(true);
+      expect(player.lastLedgeVaulted).toBe(true);
+      expect(player.getFeetY()).toBeCloseTo(platformTopY(1), 1);
+
+      // (b) Block headroom directly above Terrace #0 left lip -> auto-vault MUST NOT clip into overhead solid ceiling!
+      physics.registerKinematicBox(
+        'low_ceiling_blocker',
+        wx(148),
+        wy(platformTopY(1) - 10),
+        FRONT_LANE_Z,
+        20 / TILE_SIZE,
+        8 / TILE_SIZE,
+        0.54,
+        LAYER_TERRAIN_SOLID,
+      );
+      player.resetToSpawn();
+      player.wx = 121 - PLAYER_FRAME_W * 0.5;
+      player.wy = platformTopY(1) + 8.0 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vx = 140;
+      player.vy = 10;
+      player.step(DT, { ...EMPTY_INPUT, right: true }, null);
+      expect(player.lastLedgeVaulted).toBe(false);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Emergency Water-Skim Recovery grants 1-chance 180ms splash-hop rescue and falls back to normal drowning if missed or repeated', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    let splashStarts = 0;
+    let fellInGaps = 0;
+    let splashFx = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      particles: {
+        emitSplash: () => splashFx++,
+        emitWaterRipple: () => {},
+        emitSparkle: () => {},
+        emitJumpTrail: () => {},
+      },
+      callbacks: {
+        onSplashStart: () => splashStarts++,
+        onFellInGap: () => fellInGaps++,
+      },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Drop into Waterfall Gap 1 (x=384..416, center=400) past water surface (GAME_H - WATER_ART_H = 269 -> wy > 245)
+      player.wx = 400 - PLAYER_FRAME_W * 0.5;
+      player.wy = 248;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vx = 0;
+      player.vy = 120;
+      expect(player.canWaterSkim).toBe(true);
+
+      // Tick 1: enters 180ms Water-Skim window (NOT immediately drowning!)
+      player.step(DT, EMPTY_INPUT, null);
+      expect(player.isDrowning).toBe(false);
+      expect(player._waterSkimTimer).toBeGreaterThan(0);
+      expect(splashFx).toBeGreaterThan(0);
+
+      // Press Jump 3 frames later (~50ms < 180ms) -> Emergency Water-Skim launches Mango cleanly out!
+      for (let i = 0; i < 3; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+      }
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+      expect(player.lastWaterSkimmed).toBe(true);
+      expect(player.isDrowning).toBe(false);
+      expect(player.canWaterSkim).toBe(false); // strictly 1-chance until solid ground!
+      expect(player.vy).toBeLessThanOrEqual(WATER_SKIM_VY + GRAVITY * DT + 2);
+
+      // (b) Falling straight back into water WITHOUT landing on solid ground -> drowns immediately (no infinite bounce!)
+      player.wx = 400 - PLAYER_FRAME_W * 0.5;
+      player.wy = 248;
+      player.vy = 80;
+      player.step(DT, EMPTY_INPUT, null);
+      expect(player.isDrowning).toBe(true);
+      expect(splashStarts).toBe(1);
+
+      // (c) Fresh respawn restores canWaterSkim; missing the 180ms window cleanly falls back to drowning + onFellInGap!
+      player.resetToSpawn();
+      expect(player.canWaterSkim).toBe(true);
+      player.wx = 400 - PLAYER_FRAME_W * 0.5;
+      player.wy = 248;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vy = 90;
+
+      const totalTicks = Math.ceil((WATER_SKIM_WINDOW + 0.55) / DT);
+      for (let i = 0; i < totalTicks && fellInGaps === 0; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+      }
+      expect(splashStarts).toBe(2);
+      expect(fellInGaps).toBe(1);
+    } finally {
       player.dispose();
       physics.dispose();
     }
