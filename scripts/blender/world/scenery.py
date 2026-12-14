@@ -365,7 +365,7 @@ def _add_fluted_pine_tier(
     mat_idx: int,
     rounded_tip: bool = False,
 ) -> None:
-    segs = n_lobes * 4  # lean pre-subsurf ring (Subsurf 1 smooths into silky flutes at -60% tris!)
+    segs = n_lobes * 3  # lean 3-vert-per-flute silhouette (-25% tris, identical fluted outline!)
     if rounded_tip:
         prof = [
             (0.06, 0.36, 0.05, 0.00),
@@ -542,7 +542,7 @@ def build_cloud_puff() -> Dict[str, object]:
             (-0.12, -0.05, -0.25, 0.38, 0.30, 0.30),
         ],
         dims=(2.35, 1.00, 0.96),
-        decimate_ratio=0.20,
+        decimate_ratio=0.088,
     )
 
 
@@ -563,7 +563,7 @@ def build_cloud_puff_wide() -> Dict[str, object]:
         ],
         dims=(3.10, 0.88, 0.92),
         flatten_y=-0.32,
-        decimate_ratio=0.17,
+        decimate_ratio=0.082,
     )
 
 
@@ -583,7 +583,7 @@ def build_cloud_puff_tall() -> Dict[str, object]:
         ],
         dims=(1.88, 1.28, 0.98),
         flatten_y=-0.38,
-        decimate_ratio=0.18,
+        decimate_ratio=0.086,
     )
 
 
@@ -751,7 +751,7 @@ def build_stone_arch() -> Dict[str, object]:
         o = link_mesh(name, bm_b, materials=all_mats, smooth=True)
         bev = o.modifiers.new("Bevel", "BEVEL")
         bev.width = bw
-        bev.segments = 2
+        bev.segments = 1
         apply_modifiers(o)
         o.location = g2b(*center_g)
         # glTF Z rotation == Blender -Y rotation
@@ -791,7 +791,7 @@ def build_stone_arch() -> Dict[str, object]:
         (-0.36, 1.32, -0.02, 0.15, 0.09, 0.19),
         ( 0.48, 1.24,  0.05, 0.16, 0.10, 0.21),
     ]:
-        add_ellipsoid(bm_m, (mx, my, mz), (rx, ry, rz), u_segs=8, v_rings=5, mat_idx=1)
+        add_ellipsoid(bm_m, (mx, my, mz), (rx, ry, rz), u_segs=7, v_rings=4, mat_idx=1)
 
     # 4. Art Pass 5: Delicate sculpted trailing ivy vines & miniature sunlit leaf clusters draping the voussoirs!
     def add_sculpted_ivy_leaf(
@@ -1006,11 +1006,11 @@ def build_waterwheel() -> Dict[str, object]:
 
     for rim_z in (-0.20, 0.20):
         pts, rads = [], []
-        for k in range(32):
-            th = 2.0 * math.pi * k / 32
+        for k in range(24):
+            th = 2.0 * math.pi * k / 24
             pts.append(Vector((0.72 * math.cos(th), 0.72 * math.sin(th), rim_z)))
             rads.append(0.056)
-        add_tube_along_points(bm, pts, rads, ring_segs=8, closed_loop=True, cap_ends=False, mat_idx=0, scale_x_z=(1.15, 0.75))
+        add_tube_along_points(bm, pts, rads, ring_segs=7, closed_loop=True, cap_ends=False, mat_idx=0, scale_x_z=(1.15, 0.75))
 
     for k in range(8):
         th = 2.0 * math.pi * k / 8
@@ -1056,7 +1056,7 @@ def build_waterwheel() -> Dict[str, object]:
         o_p = link_mesh(f"Paddle_{k}", bm_p, materials=[mat_wood, mat_iron], smooth=True)
         bev = o_p.modifiers.new("Bevel", "BEVEL")
         bev.width = 0.014
-        bev.segments = 2
+        bev.segments = 1
         apply_modifiers(o_p)
         set_smooth(o_p, True)
         # Assign local paddle-aligned BR Cedar quadrant UVs (u[0.53..0.97], v[0.03..0.47]) BEFORE rotating!
@@ -1129,30 +1129,30 @@ def build_butterfly() -> Dict[str, object]:
     """
     reset_scene()
     mat_body = make_material("ButterflyBody", "#5A3E2B", roughness=0.58)
-    mat_wing = make_material("ButterflyWing", "#FFE066", roughness=0.34, coat_weight=0.25)
-    mat_tip = make_material("ButterflyTip", "#FF8466", roughness=0.32, coat_weight=0.25)
+    mat_wing = make_material("ButterflyWing", "#FFE066", roughness=0.34, coat_weight=0.0)
+    mat_tip = make_material("ButterflyTip", "#FF8466", roughness=0.32, coat_weight=0.0)
+    mat_wing_unified = make_material("ButterflyWingUnified", "#FFFFFF", roughness=0.32, coat_weight=0.0)
 
     # Body + antennae
     bm_b = bmesh.new()
-    add_ellipsoid(bm_b, (0.00, 0.00, 0.0), (0.068, 0.020, 0.020), u_segs=12, v_rings=8, mat_idx=0)
-    add_ellipsoid(bm_b, (0.062, 0.008, 0.0), (0.022, 0.020, 0.020), u_segs=10, v_rings=6, mat_idx=0)
+    add_ellipsoid(bm_b, (0.00, 0.00, 0.0), (0.068, 0.020, 0.020), u_segs=10, v_rings=6, mat_idx=0)
+    add_ellipsoid(bm_b, (0.062, 0.008, 0.0), (0.022, 0.020, 0.020), u_segs=8, v_rings=5, mat_idx=0)
     for sz in (-1.0, 1.0):
         pts = [Vector((0.072, 0.016, sz * 0.008)), Vector((0.095, 0.036, sz * 0.024)), Vector((0.106, 0.042, sz * 0.032))]
-        add_tube_along_points(bm_b, pts, [0.004, 0.003, 0.0055], ring_segs=6, mat_idx=0)
+        add_tube_along_points(bm_b, pts, [0.004, 0.003, 0.0055], ring_segs=5, mat_idx=0)
     obj_body = link_mesh("Body", bm_b, material=mat_body, smooth=True)
     ensure_uv_box(obj_body, scale=4.0)
 
     def make_wing(side_z: float, name: str) -> bpy.types.Object:
         bm_w = bmesh.new()
         # Forewing (plump sculpted rounded teardrop extending along side_z)
-        add_ellipsoid(bm_w, (0.022, 0.005, side_z * 0.075), (0.056, 0.007, 0.072), (0.0, -side_z * 0.22, 0.0), 14, 6, 0)
+        add_ellipsoid(bm_w, (0.022, 0.005, side_z * 0.075), (0.056, 0.007, 0.072), (0.0, -side_z * 0.22, 0.0), 12, 5, 0)
         # Cute coral accent spot near forewing tip
-        add_ellipsoid(bm_w, (0.038, 0.007, side_z * 0.108), (0.026, 0.008, 0.026), (0.0, 0.0, 0.0), 10, 6, 1)
+        add_ellipsoid(bm_w, (0.038, 0.007, side_z * 0.108), (0.026, 0.008, 0.026), (0.0, 0.0, 0.0), 8, 4, 1)
         # Hindwing (rounder smaller lobe behind)
-        add_ellipsoid(bm_w, (-0.042, -0.002, side_z * 0.052), (0.042, 0.006, 0.048), (0.0, side_z * 0.20, 0.0), 12, 6, 0)
+        add_ellipsoid(bm_w, (-0.042, -0.002, side_z * 0.052), (0.042, 0.006, 0.048), (0.0, side_z * 0.20, 0.0), 10, 5, 0)
         o = link_mesh(name, bm_w, materials=[mat_wing, mat_tip], smooth=True)
         ensure_uv_box(o, scale=4.0)
-        mat_wing_unified = make_material(f"ButterflyWingUnified_{name}", "#FFFFFF", roughness=0.33, coat_weight=0.25)
         merge_materials_to_vertex_color(o, mat_wing_unified)
         return o
 
@@ -1232,12 +1232,12 @@ def build_lilypad() -> Dict[str, object]:
     """
     reset_scene()
     mat_pad = make_material("LilypadClay", "#4CB242", roughness=0.52)
-    mat_petal = make_material("LotusPetal", "#FF7B94", roughness=0.30, coat_weight=0.40)
-    mat_gold = make_material("LotusCenter", "#FFD23F", roughness=0.28, coat_weight=0.40)
+    mat_petal = make_material("LotusPetal", "#FF7B94", roughness=0.34, coat_weight=0.0)
+    mat_gold = make_material("LotusCenter", "#FFD23F", roughness=0.32, coat_weight=0.0)
 
     bm = bmesh.new()
     # V-notched lilypad disc spanning angles from +0.26 rad to 2*pi - 0.26 rad!
-    n_arc = 28
+    n_arc = 20
     a0, a1 = 0.26, 2.0 * math.pi - 0.26
     r_outer = 0.27
     # Build 3 rings (center-notch, mid, rounded upturned outer rim) on top & bottom
@@ -1273,12 +1273,12 @@ def build_lilypad() -> Dict[str, object]:
 
     # Cute off-center mini coral-pink & gold lotus flower bud!
     lc = Vector((-0.075, 0.036, -0.045))
-    add_ellipsoid(bm, (lc.x, lc.y + 0.014, lc.z), (0.026, 0.022, 0.026), u_segs=10, v_rings=6, mat_idx=2)
+    add_ellipsoid(bm, (lc.x, lc.y + 0.014, lc.z), (0.026, 0.022, 0.026), u_segs=8, v_rings=4, mat_idx=2)
     for k in range(6):
         ang = 2.0 * math.pi * k / 6.0
         px = lc.x + 0.036 * math.cos(ang)
         pz = lc.z + 0.036 * math.sin(ang)
-        add_ellipsoid(bm, (px, lc.y + 0.018, pz), (0.028, 0.022, 0.018), (0.0, -ang, 0.48), 10, 6, 1)
+        add_ellipsoid(bm, (px, lc.y + 0.018, pz), (0.028, 0.022, 0.018), (0.0, -ang, 0.48), 7, 4, 1)
 
     obj = link_mesh("Lilypad", bm, materials=[mat_pad, mat_petal, mat_gold], smooth=True)
     ensure_uv_box(obj, scale=2.0)
@@ -1294,6 +1294,6 @@ def build_lilypad() -> Dict[str, object]:
         return lerp_rgb((1.0, 1.0, 0.94), (0.36, 0.58, 0.30), min(1.0, vein + center_sh + under))
 
     bake_vertex_ao(obj, pad_ao)
-    mat_pad_unified = make_material("LilypadUnified", "#FFFFFF", roughness=0.44, coat_weight=0.18)
+    mat_pad_unified = make_material("LilypadUnified", "#FFFFFF", roughness=0.42, coat_weight=0.0)
     merge_materials_to_vertex_color(obj, mat_pad_unified)
     return export_glb("lilypad.glb", has_vertex_color=True)

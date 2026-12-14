@@ -139,6 +139,10 @@ def _front_biased_z(n: int) -> List[float]:
     Generate n+1 coordinates in [-1, +1] concentrating bevel/relief rings near the camera-facing
     front (+1) and minimal clean bevel rings at the occluded back (-1).
     """
+    if n == 3:
+        return [-1.0, 0.0, 0.78, 1.0]
+    if n == 2:
+        return [-1.0, 0.72, 1.0]
     # Map t in [0..1] via asymmetric clustering: 2 rings at back (-1..-0.76), wide mid span, dense front (+0.6..+1.0)
     raw = [-1.0, -0.92, -0.82, -0.35, 0.25, 0.62, 0.76, 0.85, 0.91, 0.96, 1.0]
     if n == len(raw) - 1:
@@ -179,7 +183,7 @@ def build_grass_cap(variant: str) -> Dict[str, object]:
     x_min = -0.50 - (overhang_x if open_left else 0.0)
     x_max = 0.50 + (overhang_x if open_right else 0.0)
 
-    nx, nz, ny = 20, 8, 6
+    nx, nz, ny = 18, 5, 5
     us = [-1.0 + 2.0 * (i / nx) for i in range(nx + 1)]
     vs = _edge_clustered_1d(nz, edge_focus=0.72)  # dense on front/back rolled lips, lean across flat roof!
     ws = [-math.cos(math.pi * (i / ny)) for i in range(ny + 1)]
@@ -326,10 +330,25 @@ def build_grass_cap(variant: str) -> Dict[str, object]:
         f.smooth = not is_flush
         return f
 
+    # Top cushion (+Y) keeps full smooth dome grid; buried underside (-Y) uses a watertight perimeter fan!
     for ix in range(nx):
         for iz in range(nz):
             add_q(get_v(ix, iz, ny), get_v(ix, iz + 1, ny), get_v(ix + 1, iz + 1, ny), get_v(ix + 1, iz, ny))
-            add_q(get_v(ix, iz, 0), get_v(ix + 1, iz, 0), get_v(ix + 1, iz + 1, 0), get_v(ix, iz + 1, 0))
+
+    bot_perim = (
+        [get_v(ix, 0, 0) for ix in range(nx)]
+        + [get_v(nx, iz, 0) for iz in range(nz)]
+        + [get_v(ix, nz, 0) for ix in range(nx, 0, -1)]
+        + [get_v(0, iz, 0) for iz in range(nz, 0, -1)]
+    )
+    bot_c = bm.verts.new(g2b(0.5 * (x_min + x_max), -0.175, 0.0))
+    n_bp = len(bot_perim)
+    for k in range(n_bp):
+        nk = (k + 1) % n_bp
+        f = bm.faces.new((bot_c, bot_perim[k], bot_perim[nk]))
+        f.material_index = 0
+        f.smooth = True
+
     for ix in range(nx):
         for iy in range(ny):
             add_q(get_v(ix, nz, iy), get_v(ix + 1, nz, iy), get_v(ix + 1, nz, iy + 1), get_v(ix, nz, iy + 1))
@@ -340,20 +359,38 @@ def build_grass_cap(variant: str) -> Dict[str, object]:
             for iy in range(ny):
                 add_q(get_v(nx, iz + 1, iy), get_v(nx, iz, iy), get_v(nx, iz, iy + 1), get_v(nx, iz + 1, iy + 1))
     else:
-        fr = {(iz, iy): bm.verts.new(get_v(nx, iz, iy).co.copy()) for iz in range(nz + 1) for iy in range(ny + 1)}
-        for iz in range(nz):
-            for iy in range(ny):
-                add_q(fr[(iz + 1, iy)], fr[(iz, iy)], fr[(iz, iy + 1)], fr[(iz + 1, iy + 1)], is_flush=True)
+        pr_ring = (
+            [bm.verts.new(get_v(nx, iz, 0).co.copy()) for iz in range(nz, 0, -1)]
+            + [bm.verts.new(get_v(nx, 0, iy).co.copy()) for iy in range(ny)]
+            + [bm.verts.new(get_v(nx, iz, ny).co.copy()) for iz in range(nz)]
+            + [bm.verts.new(get_v(nx, nz, iy).co.copy()) for iy in range(ny, 0, -1)]
+        )
+        cr = bm.verts.new(g2b(0.50, -0.08, 0.0))
+        n_pr = len(pr_ring)
+        for k in range(n_pr):
+            nk = (k + 1) % n_pr
+            f = bm.faces.new((cr, pr_ring[k], pr_ring[nk]))
+            f.material_index = 0
+            f.smooth = False
 
     if open_left:
         for iz in range(nz):
             for iy in range(ny):
                 add_q(get_v(0, iz, iy), get_v(0, iz + 1, iy), get_v(0, iz + 1, iy + 1), get_v(0, iz, iy + 1))
     else:
-        fl = {(iz, iy): bm.verts.new(get_v(0, iz, iy).co.copy()) for iz in range(nz + 1) for iy in range(ny + 1)}
-        for iz in range(nz):
-            for iy in range(ny):
-                add_q(fl[(iz, iy)], fl[(iz + 1, iy)], fl[(iz + 1, iy + 1)], fl[(iz, iy + 1)], is_flush=True)
+        pl_ring = (
+            [bm.verts.new(get_v(0, iz, 0).co.copy()) for iz in range(nz, 0, -1)]
+            + [bm.verts.new(get_v(0, 0, iy).co.copy()) for iy in range(ny)]
+            + [bm.verts.new(get_v(0, iz, ny).co.copy()) for iz in range(nz)]
+            + [bm.verts.new(get_v(0, nz, iy).co.copy()) for iy in range(ny, 0, -1)]
+        )
+        cl = bm.verts.new(g2b(-0.50, -0.08, 0.0))
+        n_pl = len(pl_ring)
+        for k in range(n_pl):
+            nk = (k + 1) % n_pl
+            f = bm.faces.new((cl, pl_ring[nk], pl_ring[k]))
+            f.material_index = 0
+            f.smooth = False
 
     uv_layer = bm.loops.layers.uv.verify()
     bm.normal_update()
@@ -530,11 +567,25 @@ def _build_sculpted_clay_block(
             add_q(get_v(ix, ny, iz), get_v(ix, ny, iz + 1), get_v(ix + 1, ny, iz + 1), get_v(ix + 1, ny, iz))
             add_q(get_v(ix, 0, iz), get_v(ix + 1, 0, iz), get_v(ix + 1, 0, iz + 1), get_v(ix, 0, iz + 1))
 
-    # Front (+Z) & Back (-Z)
+    # Front (+Z) keeps full displaced grid; occluded Back (-Z) uses a watertight perimeter fan!
     for ix in range(nx):
         for iy in range(ny):
             add_q(get_v(ix, iy, nz), get_v(ix + 1, iy, nz), get_v(ix + 1, iy + 1, nz), get_v(ix, iy + 1, nz))
-            add_q(get_v(ix, iy, 0), get_v(ix, iy + 1, 0), get_v(ix + 1, iy + 1, 0), get_v(ix + 1, iy, 0))
+
+    back_perim = (
+        [get_v(ix, 0, 0) for ix in range(nx)]
+        + [get_v(nx, iy, 0) for iy in range(ny)]
+        + [get_v(ix, ny, 0) for ix in range(nx, 0, -1)]
+        + [get_v(0, iy, 0) for iy in range(ny, 0, -1)]
+    )
+    back_c = bm.verts.new(g2b(0.0, -0.50, -hz))
+    ao_map[back_c] = 0.45
+    n_bp = len(back_perim)
+    for k in range(n_bp):
+        nk = (k + 1) % n_bp
+        f = bm.faces.new((back_c, back_perim[nk], back_perim[k]))
+        f.material_index = 0
+        f.smooth = True
 
     # Right (+X) & Left (-X)
     for iz in range(nz):
@@ -629,7 +680,7 @@ def build_dirt_zigzag_block() -> Dict[str, object]:
         relief_fn=artisan_clay_relief_a,
         ao_dark_rgb=(0.50, 0.34, 0.24),
         top_overhang_ao=0.28,
-        nx=18, ny=20, nz=4,
+        nx=15, ny=16, nz=3,
         seam_strength=0.52,
         seam_width=0.048,
         pillow=0.011,
@@ -657,7 +708,7 @@ def build_dirt_zigzag_block_b() -> Dict[str, object]:
         relief_fn=artisan_clay_relief_b,
         ao_dark_rgb=(0.50, 0.34, 0.24),
         top_overhang_ao=0.28,
-        nx=18, ny=20, nz=4,
+        nx=15, ny=16, nz=3,
         seam_strength=0.52,
         seam_width=0.048,
         pillow=0.012,
@@ -685,7 +736,7 @@ def build_dirt_deep_block() -> Dict[str, object]:
         relief_fn=deep_clay_relief,
         ao_dark_rgb=(0.48, 0.32, 0.22),
         top_overhang_ao=0.14,
-        nx=16, ny=18, nz=4,
+        nx=14, ny=14, nz=3,
         seam_strength=0.54,
         seam_width=0.060,
         pillow=0.012,
@@ -713,7 +764,7 @@ def build_dirt_slab_wide() -> Dict[str, object]:
         relief_fn=slab_relief,
         ao_dark_rgb=(0.48, 0.32, 0.22),
         top_overhang_ao=0.14,
-        nx=22, ny=16, nz=4,
+        nx=18, ny=14, nz=3,
         seam_strength=0.54,
         seam_width=0.060,
         pillow=0.012,
@@ -782,7 +833,7 @@ def build_dirt_stone_inlay() -> Dict[str, object]:
     sx_h, sy_h, sz_h = hx - pillow, hy - pillow, hz - pillow
     inner_x, inner_y, inner_z = sx_h - bevel_r, sy_h - bevel_r, sz_h - bevel_r
 
-    nx, ny, nz = 16, 16, 6
+    nx, ny, nz = 14, 14, 3
     us = _edge_clustered_1d(nx, edge_focus=0.22)
     vs = _edge_clustered_1d(ny, edge_focus=0.22)
     ws = _front_biased_z(nz)
@@ -857,7 +908,19 @@ def build_dirt_stone_inlay() -> Dict[str, object]:
     for ix in range(nx):
         for iy in range(ny):
             bm.faces.new((get_v(ix, iy, nz), get_v(ix + 1, iy, nz), get_v(ix + 1, iy + 1, nz), get_v(ix, iy + 1, nz))).smooth = True
-            bm.faces.new((get_v(ix, iy, 0), get_v(ix, iy + 1, 0), get_v(ix + 1, iy + 1, 0), get_v(ix + 1, iy, 0))).smooth = True
+    back_perim = (
+        [get_v(ix, 0, 0) for ix in range(nx)]
+        + [get_v(nx, iy, 0) for iy in range(ny)]
+        + [get_v(ix, ny, 0) for ix in range(nx, 0, -1)]
+        + [get_v(0, iy, 0) for iy in range(ny, 0, -1)]
+    )
+    back_c = bm.verts.new(g2b(0.0, -0.50, -hz))
+    ao_map[back_c] = 0.45
+    cobble_map[back_c] = 0.0
+    n_bp = len(back_perim)
+    for k in range(n_bp):
+        nk = (k + 1) % n_bp
+        bm.faces.new((back_c, back_perim[nk], back_perim[k])).smooth = True
     for iz in range(nz):
         for iy in range(ny):
             bm.faces.new((get_v(nx, iy, iz + 1), get_v(nx, iy, iz), get_v(nx, iy + 1, iz), get_v(nx, iy + 1, iz + 1))).smooth = True
@@ -938,7 +1001,7 @@ def build_river_cliff_base() -> Dict[str, object]:
 
     hx, hz_back, hz_max = 0.50, -0.86, 0.86
     z_edge = 0.775  # flush front perimeter plane so adjacent slabs join with 0.000m seam gap
-    nx, ny = 22, 22
+    nx, ny = 19, 19
 
     # Pre-evaluate front grid heights & displacements so max peak hits exact +0.860m!
     raw_disp = [[0.0 for _ in range(nx + 1)] for _ in range(ny + 1)]
@@ -1006,17 +1069,14 @@ def build_river_cliff_base() -> Dict[str, object]:
             f.smooth = True
             front_faces.append(f)
 
-    # Build clean perimeter loop (CCW around +Z looking from front) for flush side walls & back cap.
-    # Split side-wall front vertices from the smooth boulder surface so 90-deg side caps stay crisp!
-    perim_coords: List[Tuple[float, float]] = []
-    for ix in range(nx):  # top edge: left -> right
-        perim_coords.append((-hx + 2.0 * hx * (ix / nx), 0.0))
-    for iy in range(ny):  # right edge: top -> bottom
-        perim_coords.append((hx, -(iy / ny)))
-    for ix in range(nx, 0, -1):  # bottom edge: right -> left
-        perim_coords.append((-hx + 2.0 * hx * (ix / nx), -1.0))
-    for iy in range(ny, 0, -1):  # left edge: bottom -> top
-        perim_coords.append((-hx, -(iy / ny)))
+    # Build lean 4-corner flush side walls & back cap (front perimeter lies strictly on the planar
+    # rectangle x in [-0.5, 0.5], y in [-1.0, 0.0], z = z_edge = 0.775 -> 10 tris instead of 264!).
+    perim_coords: List[Tuple[float, float]] = [
+        (-hx,  0.0),  # top-left
+        ( hx,  0.0),  # top-right
+        ( hx, -1.0),  # bottom-right
+        (-hx, -1.0),  # bottom-left
+    ]
 
     p_front: List[bmesh.types.BMVert] = []
     p_back: List[bmesh.types.BMVert] = []
@@ -1029,22 +1089,17 @@ def build_river_cliff_base() -> Dict[str, object]:
         ao_map[vf] = side_ao
         ao_map[vb] = min(0.65, side_ao + 0.14)
 
-    n_perim = len(perim_coords)
-    for k in range(n_perim):
-        nk = (k + 1) % n_perim
+    for k in range(4):
+        nk = (k + 1) % 4
         # Outward-facing side quad along perimeter (top, right, bottom, left)
         f = bm.faces.new((p_front[k], p_front[nk], p_back[nk], p_back[k]))
         f.material_index = 0
         f.smooth = False
 
-    # Closed back (-Z) cap fan from center vertex (88 tris)
-    back_center = bm.verts.new(g2b(0.0, -0.5, hz_back))
-    ao_map[back_center] = 0.55
-    for k in range(n_perim):
-        nk = (k + 1) % n_perim
-        f = bm.faces.new((back_center, p_back[k], p_back[nk]))
-        f.material_index = 0
-        f.smooth = False
+    # Closed back (-Z) cap quad (2 tris)
+    f_back = bm.faces.new((p_back[0], p_back[1], p_back[2], p_back[3]))
+    f_back.material_index = 0
+    f_back.smooth = False
 
     uv_layer = bm.loops.layers.uv.verify()
     col_layer = bm.loops.layers.float_color.new("Color")

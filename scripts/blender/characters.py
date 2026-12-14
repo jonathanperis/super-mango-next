@@ -82,11 +82,13 @@ def make_material(
     coat_roughness: float = 0.07,
     specular: float = 0.55,
     emission_strength: float = 0.0,
+    double_sided: bool = False,
 ) -> bpy.types.Material:
     existing = bpy.data.materials.get(name)
     if existing is not None:
         return existing
     mat = bpy.data.materials.new(name=name)
+    mat.use_backface_culling = not double_sided
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is None:
         bsdf = mat.node_tree.nodes.new("ShaderNodeBsdfPrincipled")
@@ -96,10 +98,11 @@ def make_material(
     bsdf.inputs["Roughness"].default_value = roughness
     if "Specular IOR Level" in bsdf.inputs:
         bsdf.inputs["Specular IOR Level"].default_value = specular
-    if "Coat Weight" in bsdf.inputs:
-        bsdf.inputs["Coat Weight"].default_value = coat
-    if "Coat Roughness" in bsdf.inputs:
-        bsdf.inputs["Coat Roughness"].default_value = coat_roughness
+    if coat > 0.0:
+        if "Coat Weight" in bsdf.inputs:
+            bsdf.inputs["Coat Weight"].default_value = coat
+        if "Coat Roughness" in bsdf.inputs:
+            bsdf.inputs["Coat Roughness"].default_value = coat_roughness
     if emission_strength > 0.0 and "Emission Color" in bsdf.inputs and "Emission Strength" in bsdf.inputs:
         bsdf.inputs["Emission Color"].default_value = rgba
         bsdf.inputs["Emission Strength"].default_value = emission_strength
@@ -2995,7 +2998,7 @@ def build_coin() -> dict:
 
     mat_gold = make_material("CoinGold", "#FFD136", roughness=0.14, metallic=0.92, coat=0.38, coat_roughness=0.06)
 
-    n_seg = 24
+    n_seg = 16
     R_OUT = 0.230
     PW, PH = 0.038, 0.062
 
@@ -3013,22 +3016,14 @@ def build_coin() -> dict:
         return (c * t_arc, s * t_arc)
 
     face_profile = [
-        (0.0, PW * 0.50, PH * 0.50, 0.025, True),
-        (0.0, PW * 0.82, PH * 0.84, 0.026, True),
-        (0.0, PW * 0.88, PH * 0.90, 0.038, True),
-        (0.0, PW * 0.96, PH * 0.97, 0.054, False),
-        (0.0, PW * 1.03, PH * 1.03, 0.058, False),  # crisp raised specular inner bevel lip!
-        (0.0, PW * 1.16, PH * 1.08, 0.056, False),
-        (0.0, PW * 1.24, PH * 1.12, 0.045, False),
-        (0.0, PW * 1.34, PH * 1.17, 0.034, False),
-        (0.55, 0.134, 0.0, 0.033, False),
-        (1.0, 0.158, 0.0, 0.033, False),
-        (1.0, 0.166, 0.0, 0.042, False),
-        (1.0, 0.174, 0.0, 0.056, False),
-        (1.0, 0.184, 0.0, 0.062, False),
-        (1.0, 0.204, 0.0, 0.062, False),
-        (1.0, 0.219, 0.0, 0.056, False),
-        (1.0, 0.228, 0.0, 0.043, False),
+        (0.0, PW * 0.80, PH * 0.82, 0.025, True),
+        (0.0, PW * 0.89, PH * 0.91, 0.038, True),
+        (0.0, PW * 1.02, PH * 1.02, 0.058, False),  # crisp raised specular inner bevel lip!
+        (0.0, PW * 1.22, PH * 1.11, 0.048, False),
+        (0.75, 0.152, 0.0, 0.033, False),
+        (1.0, 0.173, 0.0, 0.055, False),
+        (1.0, 0.194, 0.0, 0.062, False),
+        (1.0, 0.222, 0.0, 0.052, False),
         (1.0, R_OUT, 0.0, 0.018, False),
     ]
 

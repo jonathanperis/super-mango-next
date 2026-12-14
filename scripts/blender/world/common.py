@@ -93,13 +93,16 @@ def make_material(
     coat_roughness: float = 0.14,
     emission_hex: Optional[str] = None,
     emission_strength: float = 0.0,
+    double_sided: bool = False,
 ) -> bpy.types.Material:
     """
     Create a Blender 5.3 Principled BSDF material.
+    Defaults to `use_backface_culling = True` (glTF `doubleSided: false`) for closed solid clay meshes.
     Only touches Coat Weight when coat_weight > 0 so matte clay/wood/rock meshes stay lightweight
     MeshStandardMaterial in Three.js without emitting unnecessary KHR_materials_clearcoat!
     """
     mat = bpy.data.materials.new(name=name)
+    mat.use_backface_culling = not double_sided
     if mat.node_tree is None:
         mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
@@ -121,14 +124,49 @@ def make_material(
     return mat
 
 
+def _recalc_closed_component_normals(bm: bmesh.types.BMesh) -> None:
+    """
+    Run `bmesh.ops.recalc_face_normals` on every closed (zero-boundary) connected component
+    so closed solids are guaranteed outward normals under hardware backface culling while
+    intentionally open decorative fans (e.g. inset crystal gems/stars) keep authored winding.
+    """
+    visited = set()
+    closed_faces: List[bmesh.types.BMFace] = []
+    for f in bm.faces:
+        if f in visited:
+            continue
+        stack = [f]
+        comp: List[bmesh.types.BMFace] = []
+        has_boundary = False
+        while stack:
+            cf = stack.pop()
+            if cf in visited:
+                continue
+            visited.add(cf)
+            comp.append(cf)
+            for e in cf.edges:
+                if e.is_boundary:
+                    has_boundary = True
+                for nf in e.link_faces:
+                    if nf not in visited:
+                        stack.append(nf)
+        if not has_boundary:
+            closed_faces.extend(comp)
+    if closed_faces:
+        bmesh.ops.recalc_face_normals(bm, faces=closed_faces)
+
+
 def link_mesh(
     name: str,
     bm: bmesh.types.BMesh,
     material: Optional[bpy.types.Material] = None,
     materials: Optional[Sequence[bpy.types.Material]] = None,
     smooth: bool = True,
+    recalc_normals: bool = True,
 ) -> bpy.types.Object:
     mesh = bpy.data.meshes.new(name)
+    if recalc_normals:
+        _recalc_closed_component_normals(bm)
     bm.normal_update()
     bm.to_mesh(mesh)
     bm.free()

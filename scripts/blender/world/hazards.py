@@ -192,7 +192,7 @@ def build_bridge_post() -> Dict[str, object]:
             v.co = g2b(gx * flute, gy, gz * flute)
 
     for r_idx, ry in enumerate([0.392, 0.439, 0.486]):
-        ring_rad, strand_r, n_pts = 0.095, 0.020, 20
+        ring_rad, strand_r, n_pts = 0.095, 0.020, 14
         for strand in (0, 1):
             pts, rads = [], []
             phase_s = strand * math.pi + r_idx * 0.7
@@ -203,7 +203,7 @@ def build_bridge_post() -> Dict[str, object]:
                 yy = ry + 0.010 * math.sin(twist) + 0.005 * math.sin(th + r_idx)
                 pts.append(Vector((rr * math.cos(th), yy, rr * math.sin(th))))
                 rads.append(strand_r)
-            add_tube_along_points(bm, pts, rads, ring_segs=6, closed_loop=True, cap_ends=False, mat_idx=1)
+            add_tube_along_points(bm, pts, rads, ring_segs=5, closed_loop=True, cap_ends=False, mat_idx=1)
 
     obj = link_mesh("BridgePost", bm, materials=[mat_post, mat_rope], smooth=True)
     # Assign shared hero_props_atlas UVs BEFORE merging materials:
@@ -274,10 +274,9 @@ def build_float_platform() -> Dict[str, object]:
     mat_rune = make_material(
         "FloatCrystalRune",
         "#32F0E8",
-        roughness=0.14,
+        roughness=0.10,
         metallic=0.10,
-        coat_weight=0.78,
-        coat_roughness=0.06,
+        coat_weight=0.0,
         emission_hex="#20ECFA",
         emission_strength=1.35,
     )
@@ -297,7 +296,7 @@ def build_float_platform() -> Dict[str, object]:
         o_b = link_mesh(f"FloatCurb_{idx}", bm_b, materials=mats, smooth=True)
         bev = o_b.modifiers.new("Bevel", "BEVEL")
         bev.width = 0.026
-        bev.segments = 2
+        bev.segments = 1
         apply_modifiers(o_b)
         set_smooth(o_b, True)
         parts.append(o_b)
@@ -308,7 +307,7 @@ def build_float_platform() -> Dict[str, object]:
     o_h = link_mesh("FloatHearth", bm_h, materials=mats, smooth=True)
     bev_h = o_h.modifiers.new("Bevel", "BEVEL")
     bev_h.width = 0.018
-    bev_h.segments = 2
+    bev_h.segments = 1
     apply_modifiers(o_h)
     set_smooth(o_h, True)
     parts.append(o_h)
@@ -325,7 +324,7 @@ def build_float_platform() -> Dict[str, object]:
     o_u = link_mesh("FloatUnder", bm_u, materials=mats, smooth=True)
     bev_u = o_u.modifiers.new("Bevel", "BEVEL")
     bev_u.width = 0.044
-    bev_u.segments = 2
+    bev_u.segments = 1
     apply_modifiers(o_u)
     set_smooth(o_u, True)
     parts.append(o_u)
@@ -338,15 +337,15 @@ def build_float_platform() -> Dict[str, object]:
             m_c = Matrix.Translation(g2b(sx * 0.425, -0.076, sz * 0.465)) @ Matrix.Diagonal((0.146, 0.146, 0.146, 1.0))
             res_c = bmesh.ops.create_cube(bm_g, size=1.0, matrix=m_c)
             # Domed gold rivet sitting cleanly at Y = -0.002 on top corner
-            add_ellipsoid(bm_g, (sx * 0.425, -0.010, sz * 0.465), (0.036, 0.010, 0.036), u_segs=10, v_rings=5, mat_idx=1)
+            add_ellipsoid(bm_g, (sx * 0.425, -0.010, sz * 0.465), (0.036, 0.010, 0.036), u_segs=8, v_rings=4, mat_idx=1)
             # Front/back side bolt head
-            add_ellipsoid(bm_g, (sx * 0.425, -0.080, sz * 0.526), (0.024, 0.024, 0.013), u_segs=8, v_rings=4, mat_idx=1)
+            add_ellipsoid(bm_g, (sx * 0.425, -0.080, sz * 0.526), (0.024, 0.024, 0.013), u_segs=7, v_rings=4, mat_idx=1)
     for f in bm_g.faces:
         f.material_index = 1
     o_g = link_mesh("FloatGoldCorners", bm_g, materials=mats, smooth=True)
     bev_g = o_g.modifiers.new("Bevel", "BEVEL")
     bev_g.width = 0.016
-    bev_g.segments = 2
+    bev_g.segments = 1
     bev_g.limit_method = "ANGLE"
     bev_g.angle_limit = math.radians(40.0)
     apply_modifiers(o_g)
@@ -505,20 +504,20 @@ def build_bouncepad() -> Dict[str, object]:
     reset_scene()
     mat_base = make_material("BounceBaseSteel", "#566478", roughness=0.32, metallic=0.74)
     mat_spring = make_material("BounceSpringCoil", "#E4EDF8", roughness=0.18, metallic=0.88)
-    mat_cap = make_material("BounceCapVinyl", "#FFFFFF", roughness=0.14, metallic=0.0, coat_weight=0.82, coat_roughness=0.05)
+    mat_cap = make_material("BounceCapVinyl", "#FFFFFF", roughness=0.12, metallic=0.05, coat_weight=0.0)
 
     bm_base = bmesh.new()
     base_prof = [
         (0.245, 0.000), (0.272, 0.012), (0.276, 0.032), (0.260, 0.052),
         (0.218, 0.058), (0.208, 0.072), (0.186, 0.076), (0.155, 0.070), (0.145, 0.052),
     ]
-    add_lathe_profile(bm_base, base_prof, segs=24, mat_idx=0)
+    add_lathe_profile(bm_base, base_prof, segs=20, mat_idx=0)
     obj_base = link_mesh("Base", bm_base, material=mat_base, smooth=True)
     ensure_uv_box(obj_base, scale=1.5)
 
     bm_spring = bmesh.new()
     spring_y0, spring_h = 0.05, 0.31
-    coil_r, wire_r, turns, n_pts = 0.172, 0.025, 4.25, 96
+    coil_r, wire_r, turns, n_pts = 0.172, 0.025, 4.25, 68
     pts, rads = [], []
     for k in range(n_pts):
         t = k / (n_pts - 1)
@@ -532,7 +531,7 @@ def build_bouncepad() -> Dict[str, object]:
         ly = wire_r + (spring_h - 2.0 * wire_r) * y_frac
         pts.append(Vector((coil_r * math.cos(ang), ly, coil_r * math.sin(ang))))
         rads.append(wire_r)
-    add_tube_along_points(bm_spring, pts, rads, ring_segs=9, closed_loop=False, cap_ends=True, mat_idx=0)
+    add_tube_along_points(bm_spring, pts, rads, ring_segs=7, closed_loop=False, cap_ends=True, mat_idx=0)
     obj_spring = link_mesh("Spring", bm_spring, material=mat_spring, smooth=True)
     obj_spring.location = g2b(0.0, spring_y0, 0.0)
     ensure_uv_box(obj_spring, scale=1.5)
@@ -543,7 +542,7 @@ def build_bouncepad() -> Dict[str, object]:
         (0.185, 0.000), (0.246, 0.006), (0.298, 0.022), (0.312, 0.048),
         (0.310, 0.076), (0.296, 0.104), (0.264, 0.126), (0.208, 0.136), (0.105, 0.140),
     ]
-    add_lathe_profile(bm_cap, cap_prof, segs=28, mat_idx=0)
+    add_lathe_profile(bm_cap, cap_prof, segs=22, mat_idx=0)
     obj_cap = link_mesh("Cap", bm_cap, material=mat_cap, smooth=True)
     obj_cap.location = g2b(0.0, 0.36, 0.0)
     ensure_uv_box(obj_cap, scale=1.5)
@@ -667,7 +666,7 @@ def build_spike_block() -> Dict[str, object]:
     reset_scene()
     mat_iron = make_material("SpikeBlockIron", "#445064", roughness=0.34, metallic=0.76)
     mat_spike = make_material("SpikeBlockSteel", "#DCE6F2", roughness=0.22, metallic=0.90)
-    mat_core = make_material("SpikeBlockRedCore", "#E83640", roughness=0.16, coat_weight=0.70, coat_roughness=0.08, emission_hex="#E83640", emission_strength=0.42)
+    mat_core = make_material("SpikeBlockRedCore", "#E83640", roughness=0.14, metallic=0.10, coat_weight=0.0, emission_hex="#E83640", emission_strength=0.42)
 
     bm_cube = bmesh.new()
     bmesh.ops.create_cube(bm_cube, size=0.54)
@@ -722,7 +721,7 @@ def build_circular_saw() -> Dict[str, object]:
     """Centered XY D=0.72 razor-clean 8-tooth hooked brushed-silver saw + glossy crimson enamel hub + gunmetal axle + baked `Spin` clip!"""
     reset_scene()
     mat_steel = make_material("SawBladeSteel", "#DCE6F2", roughness=0.22, metallic=0.90)
-    mat_hub = make_material("SawRedHub", "#E83640", roughness=0.16, coat_weight=0.70, coat_roughness=0.08)
+    mat_hub = make_material("SawRedHub", "#E83640", roughness=0.14, metallic=0.10, coat_weight=0.0)
     mat_axle = make_material("SawAxleDark", "#445064", roughness=0.34, metallic=0.78)
 
     bm = bmesh.new()
@@ -799,7 +798,7 @@ def build_axe_trap() -> Dict[str, object]:
     """Pivot at (0,0,0) glossy crimson enamel rivet, dark gunmetal shaft & gleaming brushed-silver crescent blade down to Y = -1.25!"""
     reset_scene()
     mat_iron = make_material("AxeShaftIron", "#445064", roughness=0.34, metallic=0.76)
-    mat_rivet = make_material("AxePivotRivet", "#E83640", roughness=0.16, coat_weight=0.70, coat_roughness=0.08)
+    mat_rivet = make_material("AxePivotRivet", "#E83640", roughness=0.14, metallic=0.10, coat_weight=0.0)
     mat_blade = make_material("AxeBladeSteel", "#DCE6F2", roughness=0.22, metallic=0.90)
 
     bm = bmesh.new()
@@ -862,8 +861,8 @@ def build_flame() -> Dict[str, object]:
     lively multi-axis baked `Flicker` NLA clip!
     """
     reset_scene()
-    mat_outer = make_material("FlameOuter", "#E6F8FF", roughness=0.14, coat_weight=0.70, emission_hex="#8CE8FF", emission_strength=0.95)
-    mat_inner = make_material("FlameInnerCore", "#FFFFFF", roughness=0.08, coat_weight=0.55, emission_hex="#FFFFFF", emission_strength=1.95)
+    mat_outer = make_material("FlameOuter", "#E6F8FF", roughness=0.14, coat_weight=0.0, emission_hex="#8CE8FF", emission_strength=0.95)
+    mat_inner = make_material("FlameInnerCore", "#FFFFFF", roughness=0.08, coat_weight=0.0, emission_hex="#FFFFFF", emission_strength=1.95)
 
     bm = bmesh.new()
 

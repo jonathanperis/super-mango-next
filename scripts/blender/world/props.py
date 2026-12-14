@@ -130,25 +130,25 @@ def build_daisy() -> Dict[str, object]:
     """Cute glazed-center clay daisy (base Y = 0, H ~0.20), golden ceramic center + 6 plump white petals."""
     reset_scene()
     mat_stem = make_material("DaisyStem", "#4FB53E", roughness=0.58)
-    mat_center = make_material("DaisyCenter", "#FFC826", roughness=0.26, coat_weight=0.45, coat_roughness=0.10)
-    mat_petal = make_material("DaisyPetal", "#FFFFFF", roughness=0.42, coat_weight=0.20, coat_roughness=0.16)
+    mat_center = make_material("DaisyCenter", "#FFC826", roughness=0.30, coat_weight=0.0)
+    mat_petal = make_material("DaisyPetal", "#FFFFFF", roughness=0.38, coat_weight=0.0)
 
     bm = bmesh.new()
     stem_pts = [Vector((0, 0, 0)), Vector((0.004, 0.048, 0.004)), Vector((0.006, 0.098, 0.012)), Vector((0.002, 0.145, 0.022))]
-    add_tube_along_points(bm, stem_pts, [0.016, 0.014, 0.013, 0.012], ring_segs=7, mat_idx=0)
-    add_ellipsoid(bm, (-0.038, 0.028, 0.012), (0.036, 0.014, 0.022), (0.0, 0.2, 0.45), 10, 6, 0)
-    add_ellipsoid(bm, ( 0.040, 0.032, -0.008), (0.034, 0.014, 0.020), (0.0, -0.2, -0.45), 10, 6, 0)
+    add_tube_along_points(bm, stem_pts, [0.016, 0.014, 0.013, 0.012], ring_segs=6, mat_idx=0)
+    add_ellipsoid(bm, (-0.038, 0.028, 0.012), (0.036, 0.014, 0.022), (0.0, 0.2, 0.45), 7, 4, 0)
+    add_ellipsoid(bm, ( 0.040, 0.032, -0.008), (0.034, 0.014, 0.020), (0.0, -0.2, -0.45), 7, 4, 0)
 
     head_pos = Vector((0.002, 0.155, 0.025))
     tilt_x = math.radians(24.0)
     head_rot = Euler((tilt_x, 0.0, 0.0), "XYZ").to_matrix()
-    add_ellipsoid(bm, (head_pos.x, head_pos.y + 0.008, head_pos.z + 0.004), (0.035, 0.025, 0.035), (tilt_x, 0.0, 0.0), 14, 8, 1)
+    add_ellipsoid(bm, (head_pos.x, head_pos.y + 0.008, head_pos.z + 0.004), (0.035, 0.025, 0.035), (tilt_x, 0.0, 0.0), 10, 5, 1)
 
     for k in range(6):
         ang = 2.0 * math.pi * k / 6.0 + 0.25
         p_world = head_pos + head_rot @ Vector((math.cos(ang) * 0.056, -0.002, math.sin(ang) * 0.056))
         petal_m = head_rot @ Euler((0.0, -ang, 0.0), "XYZ").to_matrix()
-        u_segs, v_rings = 10, 6
+        u_segs, v_rings = 7, 4
         rx, ry, rz = 0.039, 0.015, 0.027
         top_v = bm.verts.new(g2b(*(p_world + petal_m @ Vector((0, ry, 0)))))
         bot_v = bm.verts.new(g2b(*(p_world + petal_m @ Vector((0, -ry, 0)))))
@@ -175,15 +175,15 @@ def build_daisy() -> Dict[str, object]:
     ensure_uv_box(obj, scale=2.0)
     bake_vertex_ao(obj, lambda gx, gy, gz, *_: lerp_rgb((0.76, 0.80, 0.74), (1.0, 1.0, 1.0), smoothstep(0.0, 0.07, gy)))
     # Merge DaisyStem + DaisyCenter -> 1 prim while preserving DaisyPetal for runtime petalOnly multi-color tinting!
-    mat_stem_center = make_material("DaisyStemCenter", "#FFFFFF", roughness=0.44, coat_weight=0.22, coat_roughness=0.14)
+    mat_stem_center = make_material("DaisyStemCenter", "#FFFFFF", roughness=0.40, coat_weight=0.0)
     merge_materials_to_vertex_color(obj, mat_stem_center, keep_mat_indices=[2])
     return export_glb("daisy.glb", has_vertex_color=True)
 
 
 def build_mushroom(variant: str) -> Dict[str, object]:
     """
-    mushroom_tan.glb: Ceramic-glazed caramel-tan plump dome mushroom (#BD7E48, r=0.28, cc=0.45).
-    mushroom_red.glb: Spotted crimson-red glazed mushroom (#DE483E, r=0.28, cc=0.45, raised cream polka dots).
+    mushroom_tan.glb: Satin caramel-tan plump dome mushroom (#BD7E48, r=0.28, zero clearcoat).
+    mushroom_red.glb: Spotted crimson-red plump dome mushroom (#DE483E, r=0.26, zero clearcoat, raised cream polka dots).
     """
     reset_scene()
     is_red = (variant == "red")
@@ -192,28 +192,25 @@ def build_mushroom(variant: str) -> Dict[str, object]:
         f"MushroomCap_{variant}",
         "#DE483E" if is_red else "#BD7E48",
         roughness=0.28,
-        coat_weight=0.45,
-        coat_roughness=0.12,
+        coat_weight=0.0,
     )
-    mat_spot = make_material("MushroomSpot", "#FFF8EC", roughness=0.40, coat_weight=0.25, coat_roughness=0.14)
+    mat_spot = make_material("MushroomSpot", "#FFF8EC", roughness=0.38, coat_weight=0.0)
 
     bm = bmesh.new()
-    stem_prof = [(0.052, 0.000), (0.056, 0.018), (0.051, 0.052), (0.044, 0.098), (0.042, 0.135), (0.056, 0.148)]
-    add_lathe_profile(bm, stem_prof, segs=16, mat_idx=0)
+    stem_prof = [(0.052, 0.000), (0.055, 0.022), (0.047, 0.075), (0.042, 0.132), (0.056, 0.148)]
+    add_lathe_profile(bm, stem_prof, segs=10, mat_idx=0)
 
     cap_tilt = (0.04, 0.0, -0.06)
     cap_center = (0.003, 0.114, 0.002)
     cap_prof = [
         (0.046, 0.015),
-        (0.102, 0.000),
-        (0.125, 0.009),
-        (0.128, 0.030),
-        (0.116, 0.064),
-        (0.090, 0.096),
-        (0.054, 0.117),
-        (0.018, 0.126),
+        (0.106, 0.000),
+        (0.128, 0.026),
+        (0.114, 0.068),
+        (0.080, 0.104),
+        (0.032, 0.124),
     ]
-    add_lathe_profile(bm, cap_prof, segs=22, center=cap_center, rot_euler_gltf=cap_tilt, mat_idx=1)
+    add_lathe_profile(bm, cap_prof, segs=14, center=cap_center, rot_euler_gltf=cap_tilt, mat_idx=1)
 
     if is_red:
         rot_m = Euler(cap_tilt, "XYZ").to_matrix()
@@ -224,7 +221,7 @@ def build_mushroom(variant: str) -> Dict[str, object]:
             nw = (rot_m @ Vector((math.cos(el) * math.cos(az), math.sin(el), math.cos(el) * math.sin(az)))).normalized()
             sc = wp - nw * (sr * 0.12)
             eul = Vector((0.0, 1.0, 0.0)).rotation_difference(nw).to_euler("XYZ")
-            add_ellipsoid(bm, (sc.x, sc.y, sc.z), (sr, sr * 0.42, sr), (eul.x, eul.y, eul.z), 10, 5, 2)
+            add_ellipsoid(bm, (sc.x, sc.y, sc.z), (sr, sr * 0.42, sr), (eul.x, eul.y, eul.z), 6, 3, 2)
 
     mats = [mat_stem, mat_cap, mat_spot] if is_red else [mat_stem, mat_cap]
     obj = link_mesh(f"Mushroom_{variant}", bm, materials=mats, smooth=True)
@@ -243,9 +240,8 @@ def build_mushroom(variant: str) -> Dict[str, object]:
     mat_mush_unified = make_material(
         f"MushroomUnified_{variant}",
         "#FFFFFF",
-        roughness=0.34 if is_red else 0.36,
-        coat_weight=0.32 if is_red else 0.30,
-        coat_roughness=0.12,
+        roughness=0.28 if is_red else 0.30,
+        coat_weight=0.0,
     )
     merge_materials_to_vertex_color(obj, mat_mush_unified)
     return export_glb(f"mushroom_{variant}.glb", has_vertex_color=True)
@@ -506,7 +502,7 @@ def build_rope_segment() -> Dict[str, object]:
     mat_rope = make_material("ClimbRopeHemp", "#DEC28C", roughness=0.84)
 
     bm = bmesh.new()
-    n_pts = 31  # 10 segments per full turn (3 full turns)
+    n_pts = 22  # lean 3 full turns (still smooth braided helix, -38% tris!)
     turns = 3.0
     r_helix = 0.026
     r_strand = 0.022
@@ -520,7 +516,7 @@ def build_rope_segment() -> Dict[str, object]:
             ang = 2.0 * math.pi * turns * t + phase
             pts.append(Vector((r_helix * math.cos(ang), t, r_helix * math.sin(ang))))
             rads.append(r_strand)
-        add_tube_along_points(bm, pts, rads, ring_segs=6, cap_ends=True, mat_idx=0)
+        add_tube_along_points(bm, pts, rads, ring_segs=5, cap_ends=True, mat_idx=0)
 
     # Coiled anchor knot wrap collar near top (Y ~ 0.945, stays within tileable Y in [0, 1]!)
     for ky in (0.932, 0.956):
@@ -780,8 +776,8 @@ def build_checkpoint_flag() -> Dict[str, object]:
     """
     reset_scene()
     mat_pole_base = make_material("FlagPoleAndBase", "#ECE4D8", roughness=0.74)
-    mat_gold = make_material("FlagGoldMetal", "#FFD036", roughness=0.24, metallic=0.45, coat_weight=0.45, coat_roughness=0.10)
-    mat_cloth = make_material("FlagBannerCoral", "#EB3F44", roughness=0.46, coat_weight=0.18, coat_roughness=0.18)
+    mat_gold = make_material("FlagGoldMetal", "#FFD036", roughness=0.22, metallic=0.65, coat_weight=0.0)
+    mat_cloth = make_material("FlagBannerCoral", "#EB3F44", roughness=0.44, coat_weight=0.0)
 
     # --- 1. Grounded stone & cedar pedestal + flagpole (`FlagPole`, Y in [0.0, 1.18]) ---
     bm_pole = bmesh.new()
@@ -1164,7 +1160,7 @@ def build_meadow_bush() -> Dict[str, object]:
         ( 0.00, 0.20, -0.15, 0.22, 0.20, 0.18),  # back body
     ]
     for cx, cy, cz, rx, ry, rz in lobes:
-        add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=12, v_rings=7, mat_idx=0, flatten_bottom_y=0.0)
+        add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=10, v_rings=6, mat_idx=0, flatten_bottom_y=0.0)
 
     # 5 tiny tucked coral-pink & butter-yellow blossom/berry buds on front face (tinted via COLOR_0!)
     buds = [
@@ -1175,7 +1171,7 @@ def build_meadow_bush() -> Dict[str, object]:
         ( 0.09, 0.20, 0.27),
     ]
     for bx, by, bz in buds:
-        add_ellipsoid(bm, (bx, by, bz), (0.040, 0.038, 0.036), u_segs=8, v_rings=5, mat_idx=0)
+        add_ellipsoid(bm, (bx, by, bz), (0.040, 0.038, 0.036), u_segs=6, v_rings=3, mat_idx=0)
 
     for v in bm.verts:
         gx, gy, gz = b2g(v.co)
@@ -1212,14 +1208,14 @@ def build_flower_cluster() -> Dict[str, object]:
     """
     reset_scene()
     mat_leaf = make_material("FlowerClusterLeaf", "#58C242", roughness=0.58)
-    mat_bloom = make_material("FlowerClusterBloom", "#FFFFFF", roughness=0.28, coat_weight=0.45, coat_roughness=0.10)
+    mat_bloom = make_material("FlowerClusterBloom", "#FFFFFF", roughness=0.34, coat_weight=0.0)
 
     bm = bmesh.new()
     # 5 lush heart-clover base leaves hugging Y = 0.02..0.06
     for k in range(5):
         ang = 2.0 * math.pi * k / 5.0 + 0.3
         lx, lz = 0.11 * math.cos(ang), 0.11 * math.sin(ang)
-        add_ellipsoid(bm, (lx, 0.036, lz), (0.068, 0.020, 0.052), (0.12, -ang, 0.22), 8, 5, mat_idx=0)
+        add_ellipsoid(bm, (lx, 0.036, lz), (0.068, 0.020, 0.052), (0.12, -ang, 0.22), 6, 4, mat_idx=0)
 
     # 3 cheerful varied-height blossoms (coral-pink, butter-yellow, pastel-sky via COLOR_0!)
     blossoms = [
@@ -1229,15 +1225,15 @@ def build_flower_cluster() -> Dict[str, object]:
     ]
     for bx, bh, bz, rx, rz, _col in blossoms:
         pts = [Vector((bx * 0.4, 0.0, bz * 0.4)), Vector((bx * 0.8, bh * 0.52, bz * 0.8)), Vector((bx, bh, bz))]
-        add_tube_along_points(bm, pts, [0.014, 0.012, 0.010], ring_segs=6, cap_ends=True, mat_idx=0)
+        add_tube_along_points(bm, pts, [0.014, 0.012, 0.010], ring_segs=5, cap_ends=True, mat_idx=0)
         head_rot = Euler((rx, 0.0, rz), "XYZ").to_matrix()
         # Golden center button
-        add_ellipsoid(bm, (bx, bh + 0.010, bz), (0.026, 0.020, 0.026), (rx, 0.0, rz), 10, 5, mat_idx=1)
+        add_ellipsoid(bm, (bx, bh + 0.010, bz), (0.026, 0.020, 0.026), (rx, 0.0, rz), 7, 4, mat_idx=1)
         # 5 plump petals
         for p in range(5):
             pa = 2.0 * math.pi * p / 5.0
             off = head_rot @ Vector((0.044 * math.cos(pa), 0.0, 0.044 * math.sin(pa)))
-            add_ellipsoid(bm, (bx + off.x, bh + off.y, bz + off.z), (0.028, 0.013, 0.024), (rx, -pa, rz), 8, 5, mat_idx=1)
+            add_ellipsoid(bm, (bx + off.x, bh + off.y, bz + off.z), (0.028, 0.013, 0.024), (rx, -pa, rz), 6, 3, mat_idx=1)
 
     for v in bm.verts:
         gx, gy, gz = b2g(v.co)
@@ -1263,7 +1259,7 @@ def build_flower_cluster() -> Dict[str, object]:
         return (best_c[0], best_c[1], best_c[2], 1.0)
 
     bake_vertex_ao(obj, flw_ao)
-    mat_flw_unified = make_material("FlowerClusterClay", "#FFFFFF", roughness=0.40, coat_weight=0.24, coat_roughness=0.12)
+    mat_flw_unified = make_material("FlowerClusterClay", "#FFFFFF", roughness=0.38, coat_weight=0.0)
     merge_materials_to_vertex_color(obj, mat_flw_unified)
     return export_glb("flower_cluster.glb", has_vertex_color=True)
 
@@ -1371,7 +1367,7 @@ def build_dewdrop_leaf() -> Dict[str, object]:
     """
     reset_scene()
     mat_leaf = make_material("DewCloverLeaf", "#5EC846", roughness=0.54)
-    mat_dew = make_material("DewdropBead", "#D8F6FF", roughness=0.06, metallic=0.05, coat_weight=0.90, coat_roughness=0.03)
+    mat_dew = make_material("DewdropBead", "#D8F6FF", roughness=0.05, metallic=0.08, coat_weight=0.0)
 
     bm = bmesh.new()
     # 3 plump rounded clover leaflets fanning out from tiny stem
