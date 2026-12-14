@@ -31,13 +31,24 @@ from .common import (
 )
 
 TMP_HEIGHT_DIR = Path("/tmp/nb_heights")
+BRAIN_DIR = Path(
+    "/Users/jonathanperis/.t3/userdata/providers/antigravity/"
+    "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/"
+    "antigravity-acp/brain/25abdeaa-f28e-49ed-be3f-d28d959101f0"
+)
+NB3_DEPTH_SOURCES: Dict[str, str] = {
+    "river_boulders": "nb_river_boulders_depth_1797257717054.jpg",
+    "terracotta_clay": "nb_clay_bricks_depth_1797257713848.jpg",
+}
 _HEIGHTMAP_CACHE: Dict[str, np.ndarray] = {}
 
 
 def _load_heightmap(name: str) -> np.ndarray:
     """
-    Load a grayscale [0..1] heightmap (row 0 = top of image / gy=0, col 0 = left / u=0)
-    from `/tmp/nb_heights/{name}_height.png` (fallback: luminance of `public/textures/{name}_albedo.webp`).
+    Load a grayscale [0..1] true NB3 depth heightmap (row 0 = top of image / gy=0, col 0 = left / u=0):
+      1. Prefer `/tmp/nb_heights/{name}_height.png` (seamlessly tiled NB3 depth baked by `bake_nb_pbr.py`).
+      2. Fall back to the direct true NB3 depth plate in `BRAIN_DIR` if present.
+      3. Final CI fallback: luminance of `public/textures/{name}_albedo.webp`.
     Frees temporary Blender image datablocks immediately so zero image data leaks into GLB exports.
     """
     cached = _HEIGHTMAP_CACHE.get(name)
@@ -45,21 +56,39 @@ def _load_heightmap(name: str) -> np.ndarray:
         return cached
 
     png_path = TMP_HEIGHT_DIR / f"{name}_height.png"
-    src_path = png_path if png_path.exists() else (REPO_ROOT / "public" / "textures" / f"{name}_albedo.webp")
-    if not src_path.exists():
+    depth_jpg_name = NB3_DEPTH_SOURCES.get(name)
+    depth_jpg_path = (BRAIN_DIR / depth_jpg_name) if depth_jpg_name else None
+    fallback_path = REPO_ROOT / "public" / "textures" / f"{name}_albedo.webp"
+
+    if png_path.exists():
+        src_path = png_path
+        src_kind = "baked_nb3_height"
+    elif depth_jpg_path is not None and depth_jpg_path.exists():
+        src_path = depth_jpg_path
+        src_kind = "raw_nb3_depth"
+    elif fallback_path.exists():
+        src_path = fallback_path
+        src_kind = "albedo_fallback"
+    else:
         raise FileNotFoundError(
-            f"[terrain.py] Missing heightmap '{png_path}' and fallback '{src_path}'. "
+            f"[terrain.py] Missing heightmap '{png_path}', NB3 depth '{depth_jpg_path}', and fallback '{fallback_path}'. "
             "Run `python3 scripts/textures/bake_nb_pbr.py` first."
         )
 
     img = bpy.data.images.load(str(src_path), check_existing=False)
     try:
+        # Ensure raw linear depth values (avoid sRGB transfer curve darkening mid-heights!)
+        img.colorspace_settings.name = "Non-Color" if src_kind != "albedo_fallback" else "sRGB"
         w, h = img.size[0], img.size[1]
         px = np.empty(w * h * 4, dtype=np.float32)
         img.pixels.foreach_get(px)
         rgba = px.reshape((h, w, 4))[::-1, :, :]  # flip vertically so row 0 = image top
-        if png_path.exists():
-            arr = rgba[:, :, 0].copy()
+        if src_kind == "baked_nb3_height":
+            arr = np.clip(rgba[:, :, 0], 0.0, 1.0).astype(np.float32)
+        elif src_kind == "raw_nb3_depth":
+            gray = (rgba[:, :, 0] + rgba[:, :, 1] + rgba[:, :, 2]) / 3.0
+            lo, hi = float(np.percentile(gray, 1)), float(np.percentile(gray, 99.5))
+            arr = np.clip((gray - lo) / max(hi - lo, 1e-5), 0.0, 1.0).astype(np.float32)
         else:
             lum = 0.299 * rgba[:, :, 0] + 0.587 * rgba[:, :, 1] + 0.114 * rgba[:, :, 2]
             lo, hi = float(np.percentile(lum, 3)), float(np.percentile(lum, 97))
@@ -67,6 +96,7 @@ def _load_heightmap(name: str) -> np.ndarray:
     finally:
         bpy.data.images.remove(img)
 
+    print(f"  [terrain.py] Loaded heightmap '{name}' ({src_kind}: {src_path.name}, {w}x{h})")
     _HEIGHTMAP_CACHE[name] = arr
     return arr
 
@@ -557,12 +587,12 @@ def _clay_brick_height_relief(
     v: float,
     tag: str,
     u_repeat: float = 1.0,
-    amp: float = 0.022,
+    amp: float = 0.025,
     phase_u: float = 0.0,
 ) -> Tuple[float, float]:
     """
-    Genuine 3D pillowed running-bond brick displacement driven directly by the Nano Banana
-    `terracotta_clay_height.png` heightmap (zero V-gouge, smoothly tapered at tile edges).
+    Genuine 3D pillowed running-bond brick displacement driven directly by the true NB3
+    `terracotta_clay` depth map (zero V-gouge, smoothly tapered at tile edges).
     """
     edge_taper = (
         smoothstep(0.03, 0.11, u)
@@ -572,23 +602,23 @@ def _clay_brick_height_relief(
     )
     if tag == "+Z":
         h = _sample_height_bilinear(clay_h, u * u_repeat + phase_u, v)
-        # Mortar channels (~0.10) recess cleanly; brick faces (~0.80) sit gently pillowed & proud!
-        disp = ((h - 0.72) * amp + 0.0020 * math.sin(u * math.pi) * math.sin(v * math.pi)) * edge_taper
-        mortar_ao = 0.26 * (1.0 - smoothstep(0.18, 0.56, h)) * edge_taper
+        # True NB3 depth: mortar channels (~0.02) recess cleanly; brick faces (~0.84) sit gently pillowed & proud!
+        disp = ((h - 0.74) * amp + 0.0020 * math.sin(u * math.pi) * math.sin(v * math.pi)) * edge_taper
+        mortar_ao = 0.24 * (1.0 - smoothstep(0.12, 0.52, h)) * edge_taper
         return disp, mortar_ao
     # Side faces carry gentler mortar indentation matching the brick courses horizontally
     h_side = _sample_height_bilinear(clay_h, u + phase_u, v)
-    disp = ((h_side - 0.72) * (amp * 0.55)) * edge_taper
-    mortar_ao = 0.16 * (1.0 - smoothstep(0.18, 0.56, h_side)) * edge_taper
+    disp = ((h_side - 0.74) * (amp * 0.55)) * edge_taper
+    mortar_ao = 0.15 * (1.0 - smoothstep(0.12, 0.52, h_side)) * edge_taper
     return disp, mortar_ao
 
 
 def build_dirt_zigzag_block() -> Dict[str, object]:
-    """Heightmap-displaced artisan terracotta block A (pillowed running-bond brick relief from Nano Banana heightmap)."""
+    """Heightmap-displaced artisan terracotta block A (pillowed running-bond brick relief from true NB3 depth)."""
     clay_h = _load_heightmap("terracotta_clay")
 
     def artisan_clay_relief_a(u: float, v: float, tag: str) -> Tuple[float, float]:
-        return _clay_brick_height_relief(clay_h, u, v, tag, u_repeat=1.0, amp=0.022, phase_u=0.0)
+        return _clay_brick_height_relief(clay_h, u, v, tag, u_repeat=1.0, amp=0.025, phase_u=0.0)
 
     return _build_sculpted_clay_block(
         name="DirtZigzagBlock",
@@ -616,7 +646,7 @@ def build_dirt_zigzag_block_b() -> Dict[str, object]:
     clay_h = _load_heightmap("terracotta_clay")
 
     def artisan_clay_relief_b(u: float, v: float, tag: str) -> Tuple[float, float]:
-        return _clay_brick_height_relief(clay_h, u, v, tag, u_repeat=1.0, amp=0.022, phase_u=0.0)
+        return _clay_brick_height_relief(clay_h, u, v, tag, u_repeat=1.0, amp=0.025, phase_u=0.0)
 
     return _build_sculpted_clay_block(
         name="DirtZigzagBlockB",
@@ -926,8 +956,8 @@ def build_river_cliff_base() -> Dict[str, object]:
                 * smoothstep(0.0, 0.11, v_td)
                 * smoothstep(0.0, 0.11, 1.0 - v_td)
             )
-            # Centered around ~0.38 so crevices recess cleanly and boulder domes protrude strongly
-            d = (h_val - 0.36) * 0.135 * edge_t
+            # True NB3 boulder depth: crevices (~0.05) recess cleanly; all boulder domes (~0.70..0.98) protrude strongly
+            d = (h_val - 0.34) * 0.145 * edge_t
             raw_disp[iy][ix] = d
             if d > max_pos:
                 max_pos = d
@@ -953,9 +983,9 @@ def build_river_cliff_base() -> Dict[str, object]:
             v = bm.verts.new(g2b(gx, gy, gz))
             row.append(v)
 
-            # Crevice & bottom grounding AO in COLOR_0 (keeps wet boulder domes bright!)
+            # Crevice & bottom grounding AO in COLOR_0 from true NB3 depth (keeps wet boulder domes bright!)
             h_val = raw_h[iy][ix]
-            crevice_ao = 0.58 * (1.0 - smoothstep(0.10, 0.46, h_val))
+            crevice_ao = 0.54 * (1.0 - smoothstep(0.08, 0.42, h_val))
             edge_seam = 0.14 * (1.0 - smoothstep(0.0, 0.08, min(u, 1.0 - u, v_td, 1.0 - v_td)))
             bot_grad = 0.16 * smoothstep(-0.35, -1.0, gy)
             ao_map[v] = min(0.82, crevice_ao + edge_seam + bot_grad)

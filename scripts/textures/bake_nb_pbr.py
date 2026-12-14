@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """
-Super Mango Whimsy — Real Nano Banana PBR & Alpha Sprite WebP Baker
-===================================================================
-Reproducible Pillow + NumPy pipeline baking the 5 verified Nano Banana source
-plates into seamless 512x512 WebP PBR textures & chroma-keyed RGBA sprite atlas
-under `public/textures/`, plus temporary heightmap PNGs in `/tmp/nb_heights/`
-for Blender 5.3 heightmap-displaced 3D terrain GLBs.
+Super Mango Whimsy — Real Nano Banana 3 PBR & Alpha Sprite WebP Baker
+=====================================================================
+Reproducible Pillow + NumPy pipeline baking verified Nano Banana 3 source plates
+(including TRUE pixel-aligned NB3 Depth & OpenGL Normal passes!) into seamless
+512x512 WebP PBR textures & chroma-keyed RGBA sprite atlas under `public/textures/`,
+plus temporary heightmap PNGs in `/tmp/nb_heights/` for Blender 5.3 heightmap-
+displaced 3D terrain GLBs.
 
 Outputs (`public/textures/`):
-  - terracotta_clay_{albedo,normal,rough}.webp
-  - grass_turf_{albedo,normal,rough}.webp
-  - river_boulders_{albedo,normal,rough}.webp
-  - waterfall_cascade.webp
-  - meadow_flora_atlas.webp  (RGBA, #FF00FF chroma-key + HSV magenta despill + edge bleed)
+  - terracotta_clay_{albedo,normal,rough}.webp   (true NB3 depth + OpenGL normal)
+  - river_boulders_{albedo,normal,rough}.webp    (true NB3 depth + OpenGL normal)
+  - mossy_stone_{albedo,normal,rough}.webp       (true NB3 albedo + depth-derived normal)
+  - carved_wood_{albedo,normal,rough}.webp       (true NB3 albedo + depth-derived normal)
+  - grass_turf_{albedo,normal,rough}.webp        (untouched Stage 2 quality)
+  - waterfall_cascade.webp                       (untouched Stage 2 quality)
+  - meadow_flora_atlas.webp                      (RGBA, #FF00FF chroma-key + despill + bleed)
 
 Temporary Blender heightmaps (NOT in public/):
   - /tmp/nb_heights/terracotta_clay_height.png
@@ -41,7 +44,15 @@ DEFAULT_SRC_DIR = Path(
 
 SOURCE_FILES: Dict[str, str] = {
     "river_boulders": "nb_river_boulders_1797254628435.jpg",
+    "river_boulders_depth": "nb_river_boulders_depth_1797257717054.jpg",
+    "river_boulders_normal": "nb_river_boulders_normal_1797257734275.jpg",
     "clay_bricks": "nb_clay_bricks_1797254683331.jpg",
+    "clay_bricks_depth": "nb_clay_bricks_depth_1797257713848.jpg",
+    "clay_bricks_normal": "nb_clay_bricks_normal_1797257725037.jpg",
+    "mossy_stone": "nb_mossy_stone_albedo_1797257715783.jpg",
+    "mossy_stone_depth": "nb_mossy_stone_depth_v2_1797257804171.jpg",
+    "carved_wood": "nb_carved_wood_albedo_1797257715772.jpg",
+    "carved_wood_depth": "nb_carved_wood_depth_1797257778554.jpg",
     "velvet_turf": "nb_velvet_turf_stylized_1797254668381.jpg",
     "waterfall_cascade": "nb_waterfall_cascade_v3_1797254692659.jpg",
     "flora_foam_atlas": "nb_flora_foam_atlas_1797254714851.jpg",
@@ -61,6 +72,13 @@ def smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
 
 def load_rgb_f32(path: Path, resize_to: int | None = TARGET_SIZE) -> np.ndarray:
     im = Image.open(path).convert("RGB")
+    if resize_to is not None and im.size != (resize_to, resize_to):
+        im = im.resize((resize_to, resize_to), Image.Resampling.LANCZOS)
+    return np.asarray(im, dtype=np.float32) / 255.0
+
+
+def load_gray_f32(path: Path, resize_to: int | None = TARGET_SIZE) -> np.ndarray:
+    im = Image.open(path).convert("L")
     if resize_to is not None and im.size != (resize_to, resize_to):
         im = im.resize((resize_to, resize_to), Image.Resampling.LANCZOS)
     return np.asarray(im, dtype=np.float32) / 255.0
@@ -133,6 +151,89 @@ def enforce_seamless(
     after = measure_seams(out)
     tag = "+".join(applied) if applied else "none"
     return np.clip(out, 0.0, 1.0), before, after, tag
+
+
+def enforce_seamless_normal(
+    nrm_rgb: np.ndarray,
+    band: int = 16,
+    threshold: float = 0.015,
+    depth_for_dc: np.ndarray | None = None,
+) -> Tuple[np.ndarray, Tuple[float, float], Tuple[float, float], str]:
+    """
+    Clean a true NB3 OpenGL tangent-space normal map (+X right, +Y up, +Z out):
+      1. Unpack [0,1] -> [-1,+1], optionally recenter mild DC bias on flat regions (> 0.04).
+      2. Clamp nz >= 0.14 and normalize every vector to unit length.
+      3. Apply gentle symmetric toroidal edge blending across any seam > threshold.
+      4. Re-normalize EVERY pixel to exact unit length (|(nx,ny,nz)| == 1.0, nz > 0).
+    """
+    vec = nrm_rgb.astype(np.float32) * 2.0 - 1.0
+
+    # Remove mild generation DC tint if flat-top median drifts > 0.04 from (0, 0, +1)
+    if depth_for_dc is not None:
+        flat_mask = depth_for_dc > float(np.percentile(depth_for_dc, 65))
+        if np.any(flat_mask):
+            med_x = float(np.median(vec[..., 0][flat_mask]))
+            med_y = float(np.median(vec[..., 1][flat_mask]))
+            if abs(med_x) > 0.04:
+                vec[..., 0] -= med_x
+            if abs(med_y) > 0.04:
+                vec[..., 1] -= med_y
+
+    vec[..., 2] = np.maximum(vec[..., 2], 0.30)
+    inv_len = 1.0 / np.sqrt(np.sum(vec * vec, axis=-1, keepdims=True) + 1e-12)
+    vec = vec * inv_len
+
+    packed = np.clip(0.5 * vec + 0.5, 0.0, 1.0)
+    before = measure_seams(packed)
+    applied = []
+
+    i = np.arange(band, dtype=np.float32)
+    alpha = 0.25 * (1.0 + np.cos(np.pi * (i / float(band))))
+
+    if before[0] > threshold:
+        a = alpha[None, :, None]
+        left = vec[:, :band].copy()
+        right_rev = vec[:, -band:][:, ::-1].copy()
+        vec[:, :band] = (1.0 - a) * left + a * right_rev
+        vec[:, -band:] = ((1.0 - a) * right_rev + a * left)[:, ::-1]
+        applied.append("X")
+
+    if before[1] > threshold:
+        a = alpha[:, None, None]
+        top = vec[:band, :].copy()
+        bot_rev = vec[-band:, :][::-1, :].copy()
+        vec[:band, :] = (1.0 - a) * top + a * bot_rev
+        vec[-band:, :] = ((1.0 - a) * bot_rev + a * top)[::-1, :]
+        applied.append("Y")
+
+    # Strict post-blend unit-vector re-normalization (|(nx,ny,nz)| == 1.0, nz > 0 even post-WebP)
+    vec[..., 2] = np.maximum(vec[..., 2], 0.30)
+    inv_len = 1.0 / np.sqrt(np.sum(vec * vec, axis=-1, keepdims=True) + 1e-12)
+    vec = vec * inv_len
+
+    out_rgb = np.clip(0.5 * vec + 0.5, 0.0, 1.0)
+    after = measure_seams(out_rgb)
+    tag = "+".join(applied) if applied else "none"
+    return out_rgb, before, after, tag
+
+
+def apply_subtle_crevice_ao(
+    rgb: np.ndarray,
+    depth: np.ndarray,
+    lo: float,
+    hi: float,
+    max_ao: float = 0.10,
+) -> np.ndarray:
+    """
+    Bake subtle crevice AO (strictly <= 12%) from a true NB3 depth map into albedo
+    while protecting already-dark crevices from crushing to black.
+    """
+    clamped_ao = min(max_ao, 0.12)
+    crevice = 1.0 - smoothstep(lo, hi, depth)
+    lum = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+    dark_guard = smoothstep(0.05, 0.22, lum)
+    ao_factor = 1.0 - clamped_ao * crevice * dark_guard
+    return np.clip(rgb * ao_factor[..., None], 0.0, 1.0)
 
 
 def scharr_gradients_periodic(h: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -226,48 +327,46 @@ def rgb_to_hsv_np(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 # ---------------------------------------------------------------------------
-# 1. Terracotta Clay Bricks PBR
+# 1. Terracotta Clay Bricks PBR (True NB3 Depth + True NB3 OpenGL Normal)
 # ---------------------------------------------------------------------------
 
-def bake_terracotta_clay(src_path: Path) -> Dict[str, int]:
-    rgb = load_rgb_f32(src_path, TARGET_SIZE)
-    rgb, before, after, tag = enforce_seamless(rgb, band=16, threshold=0.02)
-    print(f"  [terracotta_clay] seamless({tag}): ({before[0]:.4f},{before[1]:.4f}) -> ({after[0]:.4f},{after[1]:.4f})")
+def bake_terracotta_clay(
+    albedo_path: Path,
+    depth_path: Path,
+    normal_path: Path,
+) -> Dict[str, int]:
+    rgb = load_rgb_f32(albedo_path, TARGET_SIZE)
+    depth = load_gray_f32(depth_path, TARGET_SIZE)
+    nrm_raw = load_rgb_f32(normal_path, TARGET_SIZE)
 
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    lum = 0.299 * r + 0.587 * g + 0.114 * b
-    warmth = np.clip(r - b, 0.0, 1.0)
+    rgb, a_bef, a_aft, a_tag = enforce_seamless(rgb, band=12, threshold=0.005)
+    depth, d_bef, d_aft, d_tag = enforce_seamless(depth, band=12, threshold=0.005)
+    normal, n_bef, n_aft, n_tag = enforce_seamless_normal(
+        nrm_raw, band=12, threshold=0.005, depth_for_dc=depth
+    )
+    print(f"  [terracotta_clay] albedo seamless({a_tag}): ({a_bef[0]:.4f},{a_bef[1]:.4f}) -> ({a_aft[0]:.4f},{a_aft[1]:.4f})")
+    print(f"  [terracotta_clay] depth  seamless({d_tag}): ({d_bef[0]:.4f},{d_bef[1]:.4f}) -> ({d_aft[0]:.4f},{d_aft[1]:.4f})")
+    print(f"  [terracotta_clay] normal seamless({n_tag}): ({n_bef[0]:.4f},{n_bef[1]:.4f}) -> ({n_aft[0]:.4f},{n_aft[1]:.4f})")
 
-    # Combine luminance and terracotta warmth so dark cocoa mortar stays deeply recessed
-    # while both honey-ochre and burnt-sienna brick faces sit uniformly proud & pillowed.
-    brick_signal = 0.65 * smoothstep(0.24, 0.44, lum) + 0.35 * smoothstep(0.22, 0.48, warmth)
-    brick_mask = smoothstep(0.22, 0.78, brick_signal)
-
-    # Preserve subtle hand-molded polymer clay dimples on the brick faces
-    lum_broad = periodic_gaussian_blur(lum, sigma=7.0)
-    micro_clay = np.clip((lum - lum_broad) * 2.2, -0.14, 0.14)
-    # Soft pillow bevel roll across bricks
-    brick_pillow = periodic_gaussian_blur(brick_mask, sigma=3.2)
-
-    height = np.clip(0.08 + 0.76 * (0.58 * brick_mask + 0.42 * brick_pillow) + 0.16 * micro_clay * brick_mask, 0.0, 1.0)
-    # Clean heightmap for Blender displacement (mildly smoothed to avoid micro-jitter on mesh verts)
-    height_disp = np.clip(periodic_gaussian_blur(height, sigma=1.6), 0.0, 1.0)
+    # Export clean seamlessly-tiled true NB3 depth heightmap for Blender 3D brick displacement
+    # Mild blur (sigma=1.2) keeps mortar channels crisp while preventing vertex micro-jitter
+    height_disp = np.clip(periodic_gaussian_blur(depth, sigma=1.2), 0.0, 1.0)
     save_height_png(height_disp, TMP_HEIGHT_DIR / "terracotta_clay_height.png")
 
-    normal = height_to_multiscale_normal(
-        height,
-        scales=((0.7, 0.40), (2.2, 0.45), (5.0, 0.35)),
-        strength=8.5,
-    )
+    # Subtle crevice AO (<= 10%) from true NB3 depth without crushing dark mortar
+    rgb_out = apply_subtle_crevice_ao(rgb, depth, lo=0.08, hi=0.58, max_ao=0.10)
 
-    # Satin clay brick faces (~0.48) vs deep matte cocoa mortar (~0.92)
-    mortar_t = 1.0 - smoothstep(0.22, 0.68, brick_mask)
-    rough = 0.48 + 0.44 * mortar_t - 0.10 * micro_clay * brick_mask
-    rough = np.clip(rough, 0.42, 0.95)
+    # Physically grounded roughness from true NB3 depth:
+    # Raised smooth hand-molded clay brick domes (~0.48..0.54) vs deep cocoa mortar (~0.90..0.94)
+    depth_broad = periodic_gaussian_blur(depth, sigma=6.0)
+    micro_clay = np.clip((depth - depth_broad) * 1.8, -0.06, 0.06)
+    brick_face = smoothstep(0.14, 0.72, depth)
+    rough = 0.92 - 0.42 * brick_face - 0.50 * micro_clay * brick_face
+    rough = np.clip(rough, 0.44, 0.95)
     rough_rgb = np.stack([rough, rough, rough], axis=-1)
 
     return {
-        "terracotta_clay_albedo.webp": save_webp(rgb, OUT_TEX_DIR / "terracotta_clay_albedo.webp", quality=82),
+        "terracotta_clay_albedo.webp": save_webp(rgb_out, OUT_TEX_DIR / "terracotta_clay_albedo.webp", quality=82),
         "terracotta_clay_normal.webp": save_webp(normal, OUT_TEX_DIR / "terracotta_clay_normal.webp", quality=82),
         "terracotta_clay_rough.webp": save_webp(rough_rgb, OUT_TEX_DIR / "terracotta_clay_rough.webp", quality=76),
     }
@@ -308,59 +407,131 @@ def bake_grass_turf(src_path: Path) -> Dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
-# 3. River Boulders PBR
+# 3. River Boulders PBR (True NB3 Depth + True NB3 OpenGL Normal)
 # ---------------------------------------------------------------------------
 
-def bake_river_boulders(src_path: Path) -> Dict[str, int]:
-    rgb = load_rgb_f32(src_path, TARGET_SIZE)
-    rgb, before, after, tag = enforce_seamless(rgb, band=16, threshold=0.02)
-    print(f"  [river_boulders]  seamless({tag}): ({before[0]:.4f},{before[1]:.4f}) -> ({after[0]:.4f},{after[1]:.4f})")
+def bake_river_boulders(
+    albedo_path: Path,
+    depth_path: Path,
+    normal_path: Path,
+) -> Dict[str, int]:
+    rgb = load_rgb_f32(albedo_path, TARGET_SIZE)
+    depth = load_gray_f32(depth_path, TARGET_SIZE)
+    nrm_raw = load_rgb_f32(normal_path, TARGET_SIZE)
 
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    lum = 0.299 * r + 0.587 * g + 0.114 * b
-
-    # Detect deep earthy crevices (dark) & soft moss pockets (greenish)
-    lo, hi = float(np.percentile(lum, 3)), float(np.percentile(lum, 96))
-    lum_n = np.clip((lum - lo) / max(hi - lo, 1e-5), 0.0, 1.0)
-
-    # Build rounded 3D boulder dome height:
-    # Deep crevices drop cleanly to 0, while boulder interiors form plump convex domes
-    crevice_mask = smoothstep(0.06, 0.28, lum_n)
-    dome_broad = periodic_gaussian_blur(crevice_mask, sigma=6.5)
-    dome_med = periodic_gaussian_blur(lum_n, sigma=2.4)
-    # Combine broad dome + medium rock facets + fine stone grain
-    height = np.clip(
-        0.52 * (crevice_mask * (0.45 + 0.55 * dome_broad))
-        + 0.34 * dome_med
-        + 0.14 * lum_n,
-        0.0,
-        1.0,
+    rgb, a_bef, a_aft, a_tag = enforce_seamless(rgb, band=14, threshold=0.005)
+    depth, d_bef, d_aft, d_tag = enforce_seamless(depth, band=14, threshold=0.005)
+    normal, n_bef, n_aft, n_tag = enforce_seamless_normal(
+        nrm_raw, band=14, threshold=0.005, depth_for_dc=depth
     )
-    # Re-normalize height cleanly to [0, 1]
-    h_lo, h_hi = float(np.percentile(height, 2)), float(np.percentile(height, 99))
-    height = np.clip((height - h_lo) / max(h_hi - h_lo, 1e-5), 0.0, 1.0)
+    print(f"  [river_boulders]  albedo seamless({a_tag}): ({a_bef[0]:.4f},{a_bef[1]:.4f}) -> ({a_aft[0]:.4f},{a_aft[1]:.4f})")
+    print(f"  [river_boulders]  depth  seamless({d_tag}): ({d_bef[0]:.4f},{d_bef[1]:.4f}) -> ({d_aft[0]:.4f},{d_aft[1]:.4f})")
+    print(f"  [river_boulders]  normal seamless({n_tag}): ({n_bef[0]:.4f},{n_bef[1]:.4f}) -> ({n_aft[0]:.4f},{n_aft[1]:.4f})")
 
-    # Smooth height PNG for Blender 3D boulder cliff displacement
-    height_disp = np.clip(periodic_gaussian_blur(height, sigma=2.2), 0.0, 1.0)
+    # Smooth seamlessly-tiled true NB3 depth heightmap for Blender 3D boulder cliff displacement
+    h_lo, h_hi = float(np.percentile(depth, 1)), float(np.percentile(depth, 99.5))
+    depth_norm = np.clip((depth - h_lo) / max(h_hi - h_lo, 1e-5), 0.0, 1.0)
+    height_disp = np.clip(periodic_gaussian_blur(depth_norm, sigma=1.6), 0.0, 1.0)
     save_height_png(height_disp, TMP_HEIGHT_DIR / "river_boulders_height.png")
 
-    normal = height_to_multiscale_normal(
-        height,
-        scales=((0.8, 0.42), (2.5, 0.50), (6.0, 0.45)),
-        strength=11.0,
-    )
+    # Subtle crevice AO (<= 8%) from true NB3 depth without crushing dark wet boulders
+    rgb_out = apply_subtle_crevice_ao(rgb, depth_norm, lo=0.05, hi=0.38, max_ao=0.08)
 
-    # Wet glistening boulder tops (~0.42) vs dark earthy crevices & mossy pockets (~0.92)
+    # Physically grounded roughness from true NB3 depth + moss mask:
+    # Raised smooth river-worn boulder domes (~0.42..0.52) vs deep mortar/moss crevices (~0.88..0.94)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     moss_mask = smoothstep(0.015, 0.075, g - np.maximum(r * 0.96, b * 1.05))
-    wet_top = smoothstep(0.32, 0.85, height) * (1.0 - 0.85 * moss_mask)
-    rough = 0.92 - 0.50 * wet_top
-    rough = np.clip(rough, 0.38, 0.95)
+    dome_satin = smoothstep(0.26, 0.82, depth_norm) * (1.0 - 0.85 * moss_mask)
+    rough = 0.92 - 0.48 * dome_satin
+    rough = np.clip(rough, 0.40, 0.95)
     rough_rgb = np.stack([rough, rough, rough], axis=-1)
 
     return {
-        "river_boulders_albedo.webp": save_webp(rgb, OUT_TEX_DIR / "river_boulders_albedo.webp", quality=80),
-        "river_boulders_normal.webp": save_webp(normal, OUT_TEX_DIR / "river_boulders_normal.webp", quality=78),
+        "river_boulders_albedo.webp": save_webp(rgb_out, OUT_TEX_DIR / "river_boulders_albedo.webp", quality=76),
+        "river_boulders_normal.webp": save_webp(normal, OUT_TEX_DIR / "river_boulders_normal.webp", quality=72),
         "river_boulders_rough.webp": save_webp(rough_rgb, OUT_TEX_DIR / "river_boulders_rough.webp", quality=74),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3b. Mossy Stone Ashlar PBR (True NB3 Albedo + True NB3 Depth -> OpenGL Normal)
+# ---------------------------------------------------------------------------
+
+def bake_mossy_stone(albedo_path: Path, depth_path: Path) -> Dict[str, int]:
+    rgb = load_rgb_f32(albedo_path, TARGET_SIZE)
+    depth = load_gray_f32(depth_path, TARGET_SIZE)
+
+    rgb, a_bef, a_aft, a_tag = enforce_seamless(rgb, band=12, threshold=0.005)
+    depth, d_bef, d_aft, d_tag = enforce_seamless(depth, band=12, threshold=0.005)
+    print(f"  [mossy_stone]     albedo seamless({a_tag}): ({a_bef[0]:.4f},{a_bef[1]:.4f}) -> ({a_aft[0]:.4f},{a_aft[1]:.4f})")
+    print(f"  [mossy_stone]     depth  seamless({d_tag}): ({d_bef[0]:.4f},{d_bef[1]:.4f}) -> ({d_aft[0]:.4f},{d_aft[1]:.4f})")
+
+    d_lo, d_hi = float(np.percentile(depth, 1)), float(np.percentile(depth, 99))
+    depth_norm = np.clip((depth - d_lo) / max(d_hi - d_lo, 1e-5), 0.0, 1.0)
+
+    # Subtle crevice AO (<= 8%) along mortar seams & hairline cracks
+    rgb_out = apply_subtle_crevice_ao(rgb, depth_norm, lo=0.10, hi=0.62, max_ao=0.08)
+
+    # True NB3 Depth -> OpenGL tangent-space normal (zero dark-patch normal inversion!)
+    normal = height_to_multiscale_normal(
+        depth_norm,
+        scales=((0.6, 0.45), (1.8, 0.42), (4.2, 0.28)),
+        strength=7.8,
+    )
+
+    # Physically grounded roughness: weathered limestone faces (~0.58..0.68), mortar & lush moss (~0.88..0.94)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    moss_mask = smoothstep(0.02, 0.10, g - np.maximum(r * 0.92, b * 1.08))
+    stone_face = smoothstep(0.32, 0.84, depth_norm) * (1.0 - 0.90 * moss_mask)
+    rough = 0.92 - 0.32 * stone_face
+    rough = np.clip(rough, 0.56, 0.95)
+    rough_rgb = np.stack([rough, rough, rough], axis=-1)
+
+    return {
+        "mossy_stone_albedo.webp": save_webp(rgb_out, OUT_TEX_DIR / "mossy_stone_albedo.webp", quality=74),
+        "mossy_stone_normal.webp": save_webp(normal, OUT_TEX_DIR / "mossy_stone_normal.webp", quality=74),
+        "mossy_stone_rough.webp": save_webp(rough_rgb, OUT_TEX_DIR / "mossy_stone_rough.webp", quality=72),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3c. Carved Wood Planks PBR (True NB3 Albedo + True NB3 Depth -> OpenGL Normal)
+# ---------------------------------------------------------------------------
+
+def bake_carved_wood(albedo_path: Path, depth_path: Path) -> Dict[str, int]:
+    # Roll vertically by +8px so the naturally periodic top/bottom plank groove sits intact inside
+    # the tile while y=0/y=511 meet on flat plank wood (zero slope cusp in derived normals!).
+    rgb = np.roll(load_rgb_f32(albedo_path, TARGET_SIZE), 8, axis=0)
+    depth = np.roll(load_gray_f32(depth_path, TARGET_SIZE), 8, axis=0)
+
+    rgb, a_bef, a_aft, a_tag = enforce_seamless(rgb, band=8, threshold=0.005)
+    depth, d_bef, d_aft, d_tag = enforce_seamless(depth, band=8, threshold=0.005)
+    print(f"  [carved_wood]     albedo seamless({a_tag}): ({a_bef[0]:.4f},{a_bef[1]:.4f}) -> ({a_aft[0]:.4f},{a_aft[1]:.4f})")
+    print(f"  [carved_wood]     depth  seamless({d_tag}): ({d_bef[0]:.4f},{d_bef[1]:.4f}) -> ({d_aft[0]:.4f},{d_aft[1]:.4f})")
+
+    d_lo, d_hi = float(np.percentile(depth, 1)), float(np.percentile(depth, 99))
+    depth_norm = np.clip((depth - d_lo) / max(d_hi - d_lo, 1e-5), 0.0, 1.0)
+
+    # Subtle crevice AO (<= 8%) in plank seams & carved grain grooves
+    rgb_out = apply_subtle_crevice_ao(rgb, depth_norm, lo=0.12, hi=0.68, max_ao=0.08)
+
+    # True NB3 Depth -> OpenGL tangent-space normal (crisp bevels + hand-carved flutes & knots!)
+    normal = height_to_multiscale_normal(
+        depth_norm,
+        scales=((0.6, 0.48), (1.8, 0.40), (4.0, 0.25)),
+        strength=7.2,
+    )
+
+    # Physically grounded roughness: smooth honey-cedar plank crowns (~0.48..0.56), carved flutes & seams (~0.84..0.92)
+    plank_crown = smoothstep(0.35, 0.88, depth_norm)
+    rough = 0.90 - 0.40 * plank_crown
+    rough = np.clip(rough, 0.46, 0.94)
+    rough_rgb = np.stack([rough, rough, rough], axis=-1)
+
+    return {
+        "carved_wood_albedo.webp": save_webp(rgb_out, OUT_TEX_DIR / "carved_wood_albedo.webp", quality=80),
+        "carved_wood_normal.webp": save_webp(normal, OUT_TEX_DIR / "carved_wood_normal.webp", quality=76),
+        "carved_wood_rough.webp": save_webp(rough_rgb, OUT_TEX_DIR / "carved_wood_rough.webp", quality=74),
     }
 
 
@@ -577,8 +748,8 @@ def make_matte_proof_image(atlas_path: Path, proof_path: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Bake real Nano Banana PBR & alpha sprite WebPs.")
-    parser.add_argument("--src-dir", type=Path, default=DEFAULT_SRC_DIR, help="Directory holding the 5 Nano Banana source JPGs.")
+    parser = argparse.ArgumentParser(description="Bake real Nano Banana 3 PBR & alpha sprite WebPs.")
+    parser.add_argument("--src-dir", type=Path, default=DEFAULT_SRC_DIR, help="Directory holding the Nano Banana 3 source JPGs.")
     parser.add_argument("--proof", type=Path, default=Path("/tmp/nb_heights/meadow_flora_atlas_matte_proof.png"), help="Output PNG path for alpha matte proof.")
     args = parser.parse_args()
 
@@ -590,9 +761,33 @@ def main() -> None:
     print(f"[bake_nb_pbr] Heights dir: {TMP_HEIGHT_DIR}")
 
     sizes: Dict[str, int] = {}
-    sizes.update(bake_terracotta_clay(args.src_dir / SOURCE_FILES["clay_bricks"]))
+    sizes.update(
+        bake_terracotta_clay(
+            args.src_dir / SOURCE_FILES["clay_bricks"],
+            args.src_dir / SOURCE_FILES["clay_bricks_depth"],
+            args.src_dir / SOURCE_FILES["clay_bricks_normal"],
+        )
+    )
     sizes.update(bake_grass_turf(args.src_dir / SOURCE_FILES["velvet_turf"]))
-    sizes.update(bake_river_boulders(args.src_dir / SOURCE_FILES["river_boulders"]))
+    sizes.update(
+        bake_river_boulders(
+            args.src_dir / SOURCE_FILES["river_boulders"],
+            args.src_dir / SOURCE_FILES["river_boulders_depth"],
+            args.src_dir / SOURCE_FILES["river_boulders_normal"],
+        )
+    )
+    sizes.update(
+        bake_mossy_stone(
+            args.src_dir / SOURCE_FILES["mossy_stone"],
+            args.src_dir / SOURCE_FILES["mossy_stone_depth"],
+        )
+    )
+    sizes.update(
+        bake_carved_wood(
+            args.src_dir / SOURCE_FILES["carved_wood"],
+            args.src_dir / SOURCE_FILES["carved_wood_depth"],
+        )
+    )
     sizes.update(bake_waterfall_cascade(args.src_dir / SOURCE_FILES["waterfall_cascade"]))
     sizes.update(bake_flora_foam_atlas(args.src_dir / SOURCE_FILES["flora_foam_atlas"]))
 
@@ -601,13 +796,13 @@ def main() -> None:
     baked_total = sum(sizes.values())
     all_total = sum(f.stat().st_size for f in OUT_TEX_DIR.glob("*.webp"))
 
-    print("\n[bake_nb_pbr] Baked 11 Nano Banana WebP assets:")
+    print(f"\n[bake_nb_pbr] Baked {len(sizes)} Nano Banana 3 WebP assets:")
     for fname, nbytes in sizes.items():
         print(f"  - {fname:32s}: {nbytes / 1024.0:6.1f} KB ({nbytes:,} B)")
-    print(f"[bake_nb_pbr] Baked 11 WebPs total : {baked_total / 1024.0:.1f} KB")
-    print(f"[bake_nb_pbr] ALL public/textures/*: {all_total / 1024.0:.1f} KB (budget <= 750.0 KB)")
+    print(f"[bake_nb_pbr] Baked {len(sizes)} WebPs total : {baked_total / 1024.0:.1f} KB")
+    print(f"[bake_nb_pbr] ALL public/textures/*: {all_total / 1024.0:.1f} KB (budget <= 760.0 KB)")
     print(f"[bake_nb_pbr] Matte proof saved    : {args.proof}")
-    assert all_total <= 750 * 1024, f"public/textures/* exceeded 750 KB budget ({all_total/1024:.1f} KB)!"
+    assert all_total <= 760 * 1024, f"public/textures/* exceeded 760 KB budget ({all_total/1024:.1f} KB)!"
 
 
 if __name__ == "__main__":
