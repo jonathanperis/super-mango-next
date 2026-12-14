@@ -135,11 +135,13 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     vec3 cascadeGlow = (aquaRibbonCol * celRibbonAqua * (0.34 + 0.16 * wonder)
                       + specRibbonCol * celRibbonSpec * (0.48 + 0.06 * wonder)) * cascadeDepthFade * isFrontFace;
 
-    // Gentle frothy misty aerated sheen toward waterfall plunge base
+    // Gentle frothy misty aerated sheen & animated base splash collar toward waterfall plunge base
     float plungeFroth = sin(vWorldPos.x * 16.0 - uTime * 4.5 + sin(vWorldPos.y * 6.0) * 0.9) * 0.5 + 0.5;
+    float baseWave = sin(vWorldPos.x * 19.0 + uTime * 5.4) * 0.08 + cos(vWorldPos.x * 11.0 - uTime * 3.8) * 0.06;
+    float baseCollar = smoothstep(uHeight * 0.72 + baseWave, uHeight * 0.96, distTop) * isFrontFace * (0.34 + 0.24 * plungeFroth);
     float plungeMistBand = smoothstep(1.10, 3.2, distTop) * isFrontFace * (0.16 + 0.09 * sheetSurge + 0.06 * plungeFroth) * (1.0 - 0.28 * wonder);
     vec3 plungeCol = mix(vec3(0.72, 0.96, 1.0), vec3(0.68, 0.72, 0.98), wonder * 0.8);
-    waterCol = mix(waterCol, plungeCol, plungeMistBand);
+    waterCol = mix(waterCol, plungeCol, clamp(plungeMistBand + baseCollar * 0.65, 0.0, 0.68));
 
     vec3 causticCol = mix(vec3(0.10, 0.54, 0.66), vec3(0.34, 0.72, 1.0), wonder * 0.75);
     vec3 causticGlow = causticCol * causticNet * (0.44 + 0.30 * isTopFace)
@@ -395,10 +397,18 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     vec3 sparkleCol = mix(vec3(0.86, 0.98, 1.0), vec3(0.84, 0.94, 1.0), wonder);
     waterCol += sparkleCol * (celRibbon * 0.38 + sunSparkle * 0.52);
 
-    float foamEdge = (1.0 - smoothstep(0.0, 0.16, abs(distMainRiver - 0.94))) * 0.62;
-    float plungeFoam = max(feederMask * smoothstep(-2.8, -0.8, wz) * (0.40 + 0.25 * ripVal), plungePoolRing);
+    float foamEdgeWave = sin(wx * 4.6 - uTime * 3.6 + wz * 2.2) * 0.045;
+    float foamEdge = (1.0 - smoothstep(0.0, 0.16 + foamEdgeWave, abs(distMainRiver - 0.94))) * (0.58 + 0.18 * ripVal);
+    // Crisp animated splash-apron foam rim where each waterfall feeder meets the main canyon river
+    float feederShoreEdge = smoothstep(0.18, 0.44, feederMask) * (1.0 - smoothstep(0.55, 0.92, feederMask))
+                          * (0.48 + 0.32 * sin(wz * 10.0 + uTime * 5.2 + wx * 3.5));
+    float riverJunctionFoam = feederMask * (1.0 - smoothstep(0.65, 1.15, distMainRiver)) * (0.42 + 0.28 * ripVal);
+    float plungeFoam = max(
+      max(feederMask * smoothstep(-2.8, -0.8, wz) * (0.42 + 0.26 * ripVal), plungePoolRing),
+      max(feederShoreEdge * 0.72, riverJunctionFoam)
+    );
     vec3 foamCol = mix(uFoamColor, vec3(0.92, 0.94, 1.0), wonder * 0.45);
-    waterCol = mix(waterCol, foamCol, clamp(max(foamEdge, plungeFoam), 0.0, 0.88));
+    waterCol = mix(waterCol, foamCol, clamp(max(foamEdge, plungeFoam), 0.0, 0.90));
 
     // Subtle sky reflection sheen
     waterCol = mix(waterCol, uSkyColor, 0.14 + 0.12 * riverFresnel);

@@ -1012,15 +1012,15 @@ export class ParticleSystem {
       p.b = _tmpColor.b;
       p.isMist = true;
     }
-    // Subtle sunlit (or Whimsy cyan-violet) spray sparkle catching the waterfall mist
-    if (this._rand() < 0.42) {
+    // Subtle sunlit (or Whimsy cyan-violet) spray sparkle + soft rising mist wisp
+    if (this._rand() < 0.48) {
       const spCol = wonderW > 0.35 ? (this._rand() < 0.5 ? 0x7ef8ff : 0xf49eff) : 0xe8fdff;
       this.emitGlint(
         x3 + this._randRange(-halfW * 0.85, halfW * 0.85),
-        y3 + this._randRange(0.02, 0.22),
-        z3 + this._randRange(0.58, 0.82),
+        y3 + this._randRange(0.02, 0.24),
+        z3 + this._randRange(0.58, 0.84),
         spCol,
-        this._randRange(0.14, 0.21)
+        this._randRange(0.15, 0.22)
       );
     }
   }
@@ -1512,31 +1512,58 @@ export class ParticleSystem {
   }
 
   /**
-   * Crisp 4-point radial trail glint behind energetic jumps & bouncepad launches.
+   * Crisp 4-point radial golden shimmer trail & delicate speed-wisp puff behind energetic jumps,
+   * bouncepad launches, roll-jumps, and skid side-flips (reuses preallocated pools -> 0 extra draw calls).
    */
   emitJumpTrail(x3, y3, z3, color = 0xffe87a) {
     const idx = this._acquire(this._glintPool, '_glintCursor', GLINT_POOL_SIZE);
     const p = this._glintPool[idx];
     p.active = true;
     p.age = 0;
-    p.life = this._randRange(0.26, 0.40);
-    p.size = this._randRange(0.18, 0.27);
-    p.maxOpacity = 0.86;
-    p.drag = 2.2;
+    p.life = this._randRange(0.28, 0.42);
+    p.size = this._randRange(0.20, 0.30);
+    p.maxOpacity = 0.90;
+    p.drag = 2.1;
     p.ax = 0;
-    p.ay = 0;
+    p.ay = 0.12;
     p.rot = this._randRange(-0.35, 0.35);
-    p.spin = this._randRange(-2.5, 2.5);
+    p.spin = this._randRange(-2.8, 2.8);
     p.x = x3 + this._randRange(-0.08, 0.08);
     p.y = y3 + this._randRange(-0.06, 0.08);
     p.z = z3 + 0.06;
     p.vx = this._randRange(-0.18, 0.18);
-    p.vy = this._randRange(-0.10, 0.14);
+    p.vy = this._randRange(-0.08, 0.16);
     p.vz = this._randRange(-0.06, 0.08);
     _tmpColor.set(color);
     p.r = _tmpColor.r;
     p.g = _tmpColor.g;
     p.b = _tmpColor.b;
+
+    // Companion crisp ivory-gold micro-shimmer speck for a richer storybook motion trail
+    if (this._rand() < 0.55) {
+      const idx2 = this._acquire(this._glintPool, '_glintCursor', GLINT_POOL_SIZE);
+      const q = this._glintPool[idx2];
+      q.active = true;
+      q.age = 0;
+      q.life = this._randRange(0.18, 0.28);
+      q.size = this._randRange(0.11, 0.17);
+      q.maxOpacity = 0.76;
+      q.drag = 2.6;
+      q.ax = 0;
+      q.ay = 0.20;
+      q.rot = this._randRange(0, Math.PI * 0.5);
+      q.spin = this._randRange(-3.4, 3.4);
+      q.x = x3 + this._randRange(-0.14, 0.14);
+      q.y = y3 + this._randRange(-0.10, 0.10);
+      q.z = z3 + 0.07;
+      q.vx = this._randRange(-0.24, 0.24);
+      q.vy = this._randRange(-0.06, 0.18);
+      q.vz = 0.04;
+      _tmpColor2.copy(_tmpColor).lerp(_whiteColor, 0.52);
+      q.r = _tmpColor2.r;
+      q.g = _tmpColor2.g;
+      q.b = _tmpColor2.b;
+    }
   }
 
   /**
@@ -2017,6 +2044,9 @@ export class ParticleSystem {
     const wonderW = typeof this._scene?.userData?.getWonderMode === 'function'
       ? Math.max(0, Math.min(1, Number(this._scene.userData.getWonderMode()) || 0))
       : 0;
+    const pulseW = typeof this._scene?.userData?.getWonderPulse === 'function'
+      ? Math.max(0, Math.min(1, Number(this._scene.userData.getWonderPulse()) || 0))
+      : 0;
     if (Math.abs(wonderW - this._lastPollenWonderMix) > 0.0004) {
       this._lastPollenWonderMix = wonderW;
       this._pollenMat.uniforms.uWonderMix.value = wonderW;
@@ -2037,23 +2067,23 @@ export class ParticleSystem {
 
       const spiral = isButterfly
         ? Math.sin(this._time * (m.bobFreq * 0.7) + m.phase) * 0.28
-        : wonderW * Math.sin(this._time * (m.bobFreq * 1.45) + m.phase * 1.7) * 0.22;
+        : (wonderW + pulseW * 0.85) * Math.sin(this._time * (m.bobFreq * 1.45) + m.phase * 1.7) * 0.24;
       const x = camFocusX + m.offsetX + spiral;
       const yWave = isButterfly
         ? Math.sin(this._time * m.bobFreq + m.phase) * m.bobAmp + Math.cos(this._time * m.bobFreq * 0.45 + m.phase * 1.3) * 0.12
         : Math.sin(this._time * (m.bobFreq * (1.0 + 0.35 * wonderW)) + m.phase) * (m.bobAmp * (1.0 + 0.55 * wonderW));
-      const y = m.baseY + yWave;
+      const y = m.baseY + yWave + pulseW * 0.18;
       const z = m.baseZ + Math.cos(this._time * m.bobFreq * 0.72 + m.phase) * 0.16;
 
-      // Butterflies keep steady scale with crisp wing-flap; motes shimmer gently in sun & pulse in Whimsy Mode
+      // Butterflies keep steady scale with crisp wing-flap; motes flare softly during Whimsy transition pulse!
       const dayPulse = isButterfly ? 1.0 : (0.78 + 0.28 * Math.sin(this._time * 2.0 + m.phase));
       const fireflyTwinkle = 0.58 + 0.68 * (0.5 + 0.5 * Math.sin(this._time * (3.6 + m.bobFreq) + m.phase * 2.3));
       const pulse = dayPulse * (1.0 - wonderW) + fireflyTwinkle * wonderW;
-      const s = m.baseScale * (1.0 + (isButterfly ? 0.22 : 0.42) * wonderW) * pulse;
+      const s = m.baseScale * (1.0 + (isButterfly ? 0.22 : 0.42) * wonderW + pulseW * 0.36) * pulse;
 
       // Edge-fade near horizontal wrap boundary so motes/butterflies never pop in/out abruptly
       const edgeFade = Math.min(1.0, (wrapHalf - Math.abs(m.offsetX)) * 0.75);
-      const baseAlpha = m.dayOpacity * (1.0 - wonderW) + (0.72 + 0.26 * fireflyTwinkle) * wonderW;
+      const baseAlpha = m.dayOpacity * (1.0 - wonderW) + (0.72 + 0.26 * fireflyTwinkle) * wonderW + pulseW * 0.22;
 
       pPos[o] = x;
       pPos[o + 1] = y;

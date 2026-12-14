@@ -102,6 +102,7 @@ const _wonderSharedUniforms = {
   uWonderMoodWarmRim: { value: new THREE.Color('#FFF3C4') },
   uWonderGroundBounce: { value: new THREE.Color('#74CE52') },
   uWonderMode: { value: 0 },
+  uWonderPulse: { value: 0 },
   uWonderTime: { value: 0 },
 };
 
@@ -138,7 +139,7 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
 
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
-  const wonderKey = `wonder-style-v4-${wrap.toFixed(2)}-${shadowTintStrength.toFixed(2)}-${rimStrength.toFixed(2)}-${rimPower.toFixed(1)}-${dappledLight.toFixed(2)}`;
+  const wonderKey = `wonder-style-v5-${wrap.toFixed(2)}-${shadowTintStrength.toFixed(2)}-${rimStrength.toFixed(2)}-${rimPower.toFixed(1)}-${dappledLight.toFixed(2)}`;
 
   const shadowTintCol = new THREE.Color(shadowTint);
   const warmRimCol = new THREE.Color(rimColor);
@@ -155,6 +156,7 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
     shader.uniforms.uWonderMoodWarmRim = _wonderSharedUniforms.uWonderMoodWarmRim;
     shader.uniforms.uWonderGroundBounce = _wonderSharedUniforms.uWonderGroundBounce;
     shader.uniforms.uWonderMode = _wonderSharedUniforms.uWonderMode;
+    shader.uniforms.uWonderPulse = _wonderSharedUniforms.uWonderPulse;
     shader.uniforms.uWonderTime = _wonderSharedUniforms.uWonderTime;
     shader.uniforms.uWonderWrap = { value: wrap };
     shader.uniforms.uWonderShadowTint = { value: shadowTintCol };
@@ -204,6 +206,7 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             'uniform vec3 uWonderMoodWarmRim;',
             'uniform vec3 uWonderGroundBounce;',
             'uniform float uWonderMode;',
+            'uniform float uWonderPulse;',
             'uniform float uWonderTime;',
             'uniform float uWonderWrap;',
             'uniform vec3 uWonderShadowTint;',
@@ -269,9 +272,13 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '    vec3 wDappleTint = mix( vec3( 1.14, 1.05, 0.74 ), vec3( 0.58, 0.96, 1.12 ), uWonderMode * 0.72 );',
             '    outgoingLight += diffuseColor.rgb * wDappleTint * ( wDapple * wTopMask * uWonderDappleStrength * ( 1.0 + 0.22 * wCloudDrift ) );',
             '  }',
-            '  if ( uWonderMode > 0.002 ) {',
+            '  // Soft pastel sunlit rim-glow on distant alpine mountain snowcaps & horizon hills (Z < -3.5)',
+            '  float wFarPeakRim = smoothstep( -3.5, -10.5, vWonderWorldPos.z ) * wFresnel * smoothstep( 0.12, 0.78, wNdotUp );',
+            '  vec3 wPeakGlowCol = mix( wWarmCol, vec3( 0.86, 0.94, 1.0 ), 0.36 );',
+            '  outgoingLight += wPeakGlowCol * wFarPeakRim * ( 0.24 + 0.14 * wSunMask );',
+            '  if ( uWonderMode > 0.002 || uWonderPulse > 0.002 ) {',
             '    vec3 wAuroraRim = mix( vec3( 0.40, 0.96, 1.0 ), vec3( 1.0, 0.54, 0.92 ), 0.5 + 0.5 * sin( vWonderWorldPos.x * 0.42 + uWonderTime * 1.25 ) );',
-            '    outgoingLight += wAuroraRim * wFresnel * ( uWonderMode * 0.13 * ( 0.45 + 0.55 * wUpBias ) );',
+            '    outgoingLight += wAuroraRim * wFresnel * ( ( uWonderMode * 0.13 + uWonderPulse * 0.26 ) * ( 0.45 + 0.55 * wUpBias ) );',
             '  }',
             '}',
             '#include <opaque_fragment>',
@@ -640,6 +647,8 @@ function createSkyDome(
       uSunGlowStrength: { value: skyCfg.sunGlowStrength },
       uSunDir: { value: new THREE.Vector3(...skyCfg.sunDir).normalize() },
       uWonderMix: { value: 0.0 },
+      uWonderPulse: { value: 0.0 },
+      uWonderPulseProgress: { value: 0.0 },
       uTime: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
@@ -659,6 +668,8 @@ function createSkyDome(
       uniform float uSunGlowStrength;
       uniform vec3 uSunDir;
       uniform float uWonderMix;
+      uniform float uWonderPulse;
+      uniform float uWonderPulseProgress;
       uniform float uTime;
       varying vec3 vDir;
 
@@ -707,14 +718,19 @@ function createSkyDome(
         vec3 warmHorizonCol = mix(uSunGlowColor, vec3(1.0, 0.92, 0.72), 0.45);
         col = mix(col, warmHorizonCol, horizonGlowBand * sunAzBias * 0.24 * (1.0 - uWonderMix * 0.85));
 
-        // Soft painterly sunlit horizon cloud-bank mist band with warm cream ridge top
+        // Soft painterly sunlit horizon cloud-bank mist band with luminous pastel rim-light ridge
         float bankWave = sin(d.x * 11.0 + uTime * 0.05) * 0.018 + cos(d.x * 23.0 - uTime * 0.03) * 0.010;
         float bankTop = 1.0 - smoothstep(-0.16 + bankWave, -0.02 + bankWave, h);
         float bankBand = bankTop * smoothstep(-0.32, -0.19, h);
         float bankCrest = smoothstep(-0.19 + bankWave, -0.10 + bankWave, h) * bankTop;
+        // Crisp backlit sunlit silver-gold cloud rim hugging the top edge of the horizon cloud bank
+        float rimDist = (h - (-0.095 + bankWave)) * 24.0;
+        float cloudRimGlow = exp(-rimDist * rimDist) * (0.55 + 0.45 * sunDotSq);
         vec3 cloudBankCol = mix(uHorizonColor, vec3(0.96, 0.98, 1.0), 0.54);
-        cloudBankCol = mix(cloudBankCol, vec3(1.0, 0.97, 0.88), bankCrest * 0.42);
+        cloudBankCol = mix(cloudBankCol, vec3(1.0, 0.97, 0.88), bankCrest * 0.46);
         col = mix(col, cloudBankCol, bankBand * 0.36 * (1.0 - uWonderMix * 0.76));
+        vec3 rimGlowCol = mix(vec3(1.0, 0.96, 0.84), vec3(0.92, 0.78, 1.0), uWonderMix * 0.75);
+        col += rimGlowCol * cloudRimGlow * (0.14 * (1.0 - uWonderMix * 0.45));
 
         // Fast multiply-chain sun halo & core (replaces 2 pow() calls per sky pixel!)
         float sunDot4 = sunDotSq * sunDotSq;
@@ -768,7 +784,17 @@ function createSkyDome(
           float midStars = skyStarLayer(skyUv + 0.37, 18.5, uTime * 1.25, 0.76) * 1.08;
           float dustStars = skyStarLayer(skyUv + 0.71, 31.0, uTime * 1.55, 0.84) * 0.58;
           vec3 starTint = mix(vec3(0.84, 0.97, 1.0), vec3(1.0, 0.94, 0.68), 0.5 + 0.5 * sin(az * 9.0 + el * 6.0));
-          col += starTint * (heroStars + midStars + dustStars) * starMask * uWonderMix;
+          col += starTint * (heroStars + midStars + dustStars) * starMask * (uWonderMix + uWonderPulse * 0.45);
+        }
+
+        // Silky iridescent aurora transformation wave sweeping up across sky on non-immediate Whimsy transitions!
+        if (uWonderPulse > 0.002) {
+          float waveH = -0.26 + uWonderPulseProgress * 0.58;
+          float waveDist = (h - waveH) * 9.5;
+          float sweepBand = exp(-waveDist * waveDist);
+          float shimmer = 0.65 + 0.35 * sin(d.x * 18.0 + uTime * 4.5);
+          vec3 pulseCol = mix(vec3(0.32, 0.98, 1.0), vec3(1.0, 0.56, 0.92), 0.5 + 0.5 * sin(d.x * 4.0 + uTime * 3.0));
+          col += pulseCol * (sweepBand * 0.42 * shimmer + exp(-pow((h + 0.14) * 7.5, 2.0)) * 0.18) * uWonderPulse;
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -931,13 +957,16 @@ export function createDioramaScene(
   };
   syncWonderMoodUniforms(initPreset);
 
-  // ---- Whimsy Mode Smooth Visual Transformation (~0.8s spring transition) ----
+  // ---- Whimsy Mode Smooth Visual Transformation (~0.8s spring transition + silky aurora pulse) ----
   const wonderState = {
     active: false,
     target: 0,
     startVal: 0,
     current: 0,
+    pulse: 0,
+    pulseProgress: 0,
     lastApplied: -1,
+    lastPulseApplied: -1,
     startMs: -10000,
     durationMs: 800,
   };
@@ -1022,7 +1051,7 @@ export function createDioramaScene(
     }
   };
 
-  const applyWonderBlend = (w: number): void => {
+  const applyWonderBlend = (w: number, pulse = 0, pulseProgress = 0): void => {
     const p = LIGHTING_PRESETS[activePresetName];
     const su = skyDome.material.uniforms;
 
@@ -1034,8 +1063,10 @@ export function createDioramaScene(
     su.uHorizonColor.value.set(p.sky.horizon).lerp(wonderPalette.horizon, w);
     su.uValleyColor.value.set(p.sky.valley).lerp(wonderPalette.valley, w);
     su.uSunGlowColor.value.set(p.sky.sunGlow).lerp(wonderPalette.sunGlow, w);
-    su.uSunGlowStrength.value = p.sky.sunGlowStrength + (0.24 - p.sky.sunGlowStrength) * w;
+    su.uSunGlowStrength.value = p.sky.sunGlowStrength + (0.24 - p.sky.sunGlowStrength) * w + pulse * 0.12;
     su.uWonderMix.value = w;
+    su.uWonderPulse.value = pulse;
+    su.uWonderPulseProgress.value = pulseProgress;
 
     sunLight.color.set(p.sun.color).lerp(wonderPalette.sunLight, w);
     sunLight.intensity = p.sun.intensity - 0.18 * w;
@@ -1054,6 +1085,7 @@ export function createDioramaScene(
     _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color).lerp(wonderPalette.moodWarmRim, w);
     _wonderSharedUniforms.uWonderGroundBounce.value.set(p.hemi.ground).lerp(wonderPalette.hemiGround, w);
     _wonderSharedUniforms.uWonderMode.value = w;
+    _wonderSharedUniforms.uWonderPulse.value = pulse;
 
     const refs = refreshSceneFxRefs();
     _wBaseColor.set(p.mistNear).lerp(wonderPalette.mistNear, w);
@@ -1083,17 +1115,37 @@ export function createDioramaScene(
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const elapsed = now - wonderState.startMs;
     let nextW = wonderState.target;
+    let nextPulse = 0;
+    let nextProg = 0;
     if (elapsed >= 0 && elapsed < wonderState.durationMs) {
       const t = elapsed / wonderState.durationMs;
       const smooth = t * t * (3 - 2 * t);
       nextW = wonderState.startVal + (wonderState.target - wonderState.startVal) * smooth;
+      const deltaMag = Math.abs(wonderState.target - wonderState.startVal);
+      if (deltaMag > 0.05) {
+        const bell = Math.sin(t * Math.PI);
+        nextPulse = bell * bell * Math.min(1, deltaMag);
+        nextProg = t;
+      }
     }
     wonderState.current = nextW;
-    if (forceApply || Math.abs(nextW - wonderState.lastApplied) > 0.0005) {
+    wonderState.pulse = nextPulse;
+    wonderState.pulseProgress = nextProg;
+    if (
+      forceApply ||
+      Math.abs(nextW - wonderState.lastApplied) > 0.0005 ||
+      Math.abs(nextPulse - wonderState.lastPulseApplied) > 0.0005
+    ) {
       wonderState.lastApplied = nextW;
-      applyWonderBlend(nextW);
+      wonderState.lastPulseApplied = nextPulse;
+      applyWonderBlend(nextW, nextPulse, nextProg);
     }
     return nextW;
+  };
+
+  const getWonderPulse = (): number => {
+    getWonderMode(false);
+    return wonderState.pulse;
   };
 
   function setWonderMode(active: boolean, intensity = 1.0, immediate = false): void {
@@ -1105,8 +1157,11 @@ export function createDioramaScene(
       wonderState.startVal = nextTarget;
       wonderState.target = nextTarget;
       wonderState.current = nextTarget;
+      wonderState.pulse = 0;
+      wonderState.pulseProgress = 0;
       wonderState.startMs = -1e9;
       wonderState.lastApplied = -1;
+      wonderState.lastPulseApplied = -1;
     } else {
       wonderState.startVal = cur;
       wonderState.target = nextTarget;
@@ -1130,6 +1185,7 @@ export function createDioramaScene(
   scene.userData.triggerSparkleRush = triggerSparkleRush;
   scene.userData.setWonderMode = setWonderMode;
   scene.userData.getWonderMode = () => getWonderMode(false);
+  scene.userData.getWonderPulse = getWonderPulse;
   scene.userData.syncForegroundFraming = syncForegroundFramingVisibility;
   scene.userData.prewarmWhimsyShaders = prewarmWhimsyShaders;
   scene.userData.isWonderModeActive = false;
@@ -1240,9 +1296,14 @@ export function createDioramaScene(
     return p;
   }
 
+  let lastAppliedW = lastW;
+  let lastAppliedH = lastH;
+  let lastAppliedDpr = renderer.getPixelRatio();
+
   function setQuality(tier: QualityTier | string): QualityTier {
     const key: QualityTier = tier in QUALITY_PROFILES ? (tier as QualityTier) : 'high';
-    if (key === activeQuality && renderer.getPixelRatio() === getEffectiveDpr()) {
+    const nextDpr = getEffectiveDpr();
+    if (key === activeQuality && renderer.getPixelRatio() === nextDpr) {
       return activeQuality;
     }
     activeQuality = key;
@@ -1257,20 +1318,35 @@ export function createDioramaScene(
     }
     sunLight.shadow.radius = prof.shadowRadius;
     syncForegroundFramingVisibility();
-    renderer.setPixelRatio(getEffectiveDpr());
+    const effDpr = getEffectiveDpr();
+    renderer.setPixelRatio(effDpr);
     renderer.setSize(lastW, lastH, false);
+    lastAppliedW = lastW;
+    lastAppliedH = lastH;
+    lastAppliedDpr = effDpr;
     updateShadowFocus(lastFocusX, lastFocusY);
     return activeQuality;
   }
 
   function resize(w?: number, h?: number): void {
-    lastW = Math.max(1, Math.floor(w || window.innerWidth || 1280));
-    lastH = Math.max(1, Math.floor(h || window.innerHeight || 720));
-    camera.aspect = lastW / lastH;
+    const rawW = Number.isFinite(w) && (w as number) > 0 ? (w as number) : (window.innerWidth || 1280);
+    const rawH = Number.isFinite(h) && (h as number) > 0 ? (h as number) : (window.innerHeight || 720);
+    const nextW = Math.max(1, Math.min(4096, Math.floor(rawW)));
+    const nextH = Math.max(1, Math.min(4096, Math.floor(rawH)));
+    lastW = nextW;
+    lastH = nextH;
+    const nextDpr = getEffectiveDpr();
+    if (nextW === lastAppliedW && nextH === lastAppliedH && Math.abs(nextDpr - lastAppliedDpr) < 1e-4) {
+      return;
+    }
+    lastAppliedW = nextW;
+    lastAppliedH = nextH;
+    lastAppliedDpr = nextDpr;
+    camera.aspect = nextW / nextH;
     camera.updateProjectionMatrix();
     syncForegroundFramingVisibility();
-    renderer.setPixelRatio(getEffectiveDpr());
-    renderer.setSize(lastW, lastH, false);
+    renderer.setPixelRatio(nextDpr);
+    renderer.setSize(nextW, nextH, false);
   }
 
   // ---- WebGL Context Loss & Restoration Recovery ----------------------------

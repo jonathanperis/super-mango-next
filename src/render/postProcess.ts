@@ -141,8 +141,9 @@ class DioramaScenePass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
-    const w = Math.max(1, Math.floor(width));
-    const h = Math.max(1, Math.floor(height));
+    const w = Math.max(1, Math.min(4096, Math.floor(Number.isFinite(width) ? width : 1280)));
+    const h = Math.max(1, Math.min(4096, Math.floor(Number.isFinite(height) ? height : 720)));
+    if (this.sceneRT.width === w && this.sceneRT.height === h) return;
     this.sceneRT.setSize(w, h);
     if (this.depthTexture.image) {
       this.depthTexture.image.width = w;
@@ -176,6 +177,7 @@ class DioramaScenePass extends Pass {
   }
 
   override dispose(): void {
+    this._copyMat.uniforms.tDiffuse.value = null;
     this.sceneRT.dispose();
     this.depthTexture.dispose();
     this._copyMat.dispose();
@@ -398,6 +400,7 @@ const FusedOutputGradeShader = {
     uVignetteStrength: { value: 0.12 },
     uSparkleRush: { value: 0.0 },
     uWonderMode: { value: 0.0 },
+    uWonderPulse: { value: 0.0 },
     uTime: { value: 0.0 },
     tBloom: { value: null as THREE.Texture | null },
     uBloomStrength: { value: 0.0 },
@@ -419,6 +422,7 @@ const FusedOutputGradeShader = {
     uniform float uVignetteStrength;
     uniform float uSparkleRush;
     uniform float uWonderMode;
+    uniform float uWonderPulse;
     uniform float uTime;
     uniform sampler2D tBloom;
     uniform float uBloomStrength;
@@ -487,13 +491,14 @@ const FusedOutputGradeShader = {
       vec3 wHigh = mix(uHighlightTint, vec3(1.08, 1.02, 0.94), wonder * 0.55);
       col *= mix(wShadow, wHigh, smoothstep(0.18, 0.82, luma));
 
-      // Joyful iridescent Whimsy aurora edge shimmer + Sparkle Rush golden highlight kiss
-      if (wonder > 0.001) {
+      // Joyful iridescent Whimsy aurora edge shimmer + transformation pulse halo + Sparkle Rush golden highlight kiss
+      float pulse = clamp(uWonderPulse, 0.0, 1.0);
+      if (wonder > 0.001 || pulse > 0.001) {
         float waveA = 0.5 + 0.5 * sin(vUv.x * 7.5 + uTime * 2.1 + sin(vUv.y * 4.8 - uTime * 1.4));
         float edgeGlow = smoothstep(0.34, 0.94, length((vUv - 0.5) * vec2(1.15, 1.05)));
         vec3 irid = mix(vec3(0.34, 0.94, 1.0), vec3(1.0, 0.52, 0.90), waveA);
-        col += irid * (wonder * edgeGlow * 0.062);
-        col += vec3(1.0, 0.93, 0.74) * (wonder * smoothstep(0.54, 0.98, luma) * 0.052);
+        col += irid * ((wonder * 0.062 + pulse * 0.125) * edgeGlow);
+        col += vec3(1.0, 0.93, 0.74) * ((wonder * 0.052 + pulse * 0.085) * smoothstep(0.54, 0.98, luma));
       }
       if (rush > 0.001) {
         float hiMask = smoothstep(0.32, 0.94, luma);
@@ -788,13 +793,14 @@ class FastQuarterBloomPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
-    const w = Math.max(1, Math.floor(width));
-    const h = Math.max(1, Math.floor(height));
+    const w = Math.max(1, Math.min(4096, Math.floor(Number.isFinite(width) ? width : 1280)));
+    const h = Math.max(1, Math.min(4096, Math.floor(Number.isFinite(height) ? height : 720)));
     const qw = Math.max(1, Math.floor(w * 0.25));
     const qh = Math.max(1, Math.floor(h * 0.25));
+    this._threshMat.uniforms.uTexel.value.set(1 / w, 1 / h);
+    if (this.rtA.width === qw && this.rtA.height === qh) return;
     this.rtA.setSize(qw, qh);
     this.rtB.setSize(qw, qh);
-    this._threshMat.uniforms.uTexel.value.set(1 / w, 1 / h);
   }
 
   override render(
@@ -834,6 +840,8 @@ class FastQuarterBloomPass extends Pass {
   }
 
   override dispose(): void {
+    this._threshMat.uniforms.tDiffuse.value = null;
+    this._blurMat.uniforms.tDiffuse.value = null;
     this.rtA.dispose();
     this.rtB.dispose();
     this._threshMat.dispose();
@@ -868,8 +876,12 @@ class FusedOutputGradePass extends ShaderPass {
     const wonderVal = typeof this._scene?.userData?.getWonderMode === 'function'
       ? Number(this._scene.userData.getWonderMode()) || 0
       : 0;
+    const pulseVal = typeof this._scene?.userData?.getWonderPulse === 'function'
+      ? Number(this._scene.userData.getWonderPulse()) || 0
+      : 0;
     this.uniforms.uSparkleRush.value = rushVal;
     this.uniforms.uWonderMode.value = wonderVal;
+    this.uniforms.uWonderPulse.value = pulseVal;
     this.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
     if (this._fastBloom && this._fastBloom.enabled) {
       this.uniforms.tBloom.value = this._fastBloom.outputTexture;
@@ -1011,10 +1023,30 @@ export function createDioramaComposer(
     fastBloomPass.enabled = allowBloom && activeQuality !== 'ultra';
   }
 
+  let lastSyncedW = -1;
+  let lastSyncedH = -1;
+  let lastSyncedDpr = -1;
+  let lastSyncedQuality: QualityTier | '' = '';
+
   function syncSizes(w?: number, h?: number): void {
-    lastW = Math.max(1, Math.floor(w || window.innerWidth || 1280));
-    lastH = Math.max(1, Math.floor(h || window.innerHeight || 720));
+    const rawW = Number.isFinite(w) && (w as number) > 0 ? (w as number) : (window.innerWidth || 1280);
+    const rawH = Number.isFinite(h) && (h as number) > 0 ? (h as number) : (window.innerHeight || 720);
+    lastW = Math.max(1, Math.min(4096, Math.floor(rawW)));
+    lastH = Math.max(1, Math.min(4096, Math.floor(rawH)));
     const curDpr = renderer.getPixelRatio();
+    if (
+      lastW === lastSyncedW &&
+      lastH === lastSyncedH &&
+      Math.abs(curDpr - lastSyncedDpr) < 1e-4 &&
+      activeQuality === lastSyncedQuality
+    ) {
+      return;
+    }
+    lastSyncedW = lastW;
+    lastSyncedH = lastH;
+    lastSyncedDpr = curDpr;
+    lastSyncedQuality = activeQuality;
+
     const effW = Math.max(1, Math.floor(lastW * curDpr));
     const effH = Math.max(1, Math.floor(lastH * curDpr));
     const cfg = COMPOSER_QUALITY[activeQuality];
@@ -1087,8 +1119,11 @@ export function createDioramaComposer(
     const wonderVal = typeof scene?.userData?.getWonderMode === 'function'
       ? Number(scene.userData.getWonderMode()) || 0
       : 0;
-    const bloomStr = BASE_BLOOM_STRENGTH + wonderVal * 0.11 + rushVal * 0.14;
-    const bloomThresh = BASE_BLOOM_THRESHOLD - wonderVal * 0.05;
+    const pulseVal = typeof scene?.userData?.getWonderPulse === 'function'
+      ? Number(scene.userData.getWonderPulse()) || 0
+      : 0;
+    const bloomStr = BASE_BLOOM_STRENGTH + wonderVal * 0.11 + pulseVal * 0.14 + rushVal * 0.14;
+    const bloomThresh = BASE_BLOOM_THRESHOLD - wonderVal * 0.05 - pulseVal * 0.05;
     bloomPass.strength = bloomStr;
     bloomPass.threshold = bloomThresh;
     fastBloomPass.strength = bloomStr;
@@ -1097,6 +1132,8 @@ export function createDioramaComposer(
   }
 
   function dispose(): void {
+    bokehPass.uniforms.tDepth.value = null;
+    outputGradePass.uniforms.tBloom.value = null;
     renderPass.dispose();
     gtaoPass.dispose();
     bokehPass.dispose();
