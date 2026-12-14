@@ -29,11 +29,17 @@ const GAME_KEYS = new Set([
 
 const LEFT_KEYS = new Set(['ArrowLeft', 'KeyA']);
 const RIGHT_KEYS = new Set(['ArrowRight', 'KeyD']);
+const DOWN_KEYS = new Set(['ArrowDown', 'KeyS']);
+const JUMP_KEYS = new Set(['Space', 'KeyZ', 'KeyK']);
+const RUN_KEYS = new Set(['ShiftLeft', 'ShiftRight', 'KeyX', 'KeyJ']);
 
 export class InputController {
   private _keys = new Set<string>();
   private _lastHorizKey: 'left' | 'right' | null = null;
   private _pendingTapDir: 'left' | 'right' | null = null;
+  private _pendingJumpTap = false;
+  private _pendingDownTap = false;
+  private _pendingRunTap = false;
   private _gpStartPrev = false;
   private _disposed = false;
   private _scratchGpInput: PlayerInput = {
@@ -66,6 +72,8 @@ export class InputController {
     this._onGameplayActivity = options.onGameplayActivity ?? null;
 
     this._onKeyDown = (e: KeyboardEvent) => {
+      // Never hijack or stick browser shortcuts (Cmd/Ctrl/Alt + key)
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (this._isPaused()) return;
       if (GAME_KEYS.has(e.code)) {
         e.preventDefault();
@@ -78,6 +86,12 @@ export class InputController {
         } else if (RIGHT_KEYS.has(e.code)) {
           this._lastHorizKey = 'right';
           this._pendingTapDir = 'right';
+        } else if (JUMP_KEYS.has(e.code)) {
+          this._pendingJumpTap = true;
+        } else if (DOWN_KEYS.has(e.code)) {
+          this._pendingDownTap = true;
+        } else if (RUN_KEYS.has(e.code)) {
+          this._pendingRunTap = true;
         }
       }
       this._keys.add(e.code);
@@ -120,6 +134,41 @@ export class InputController {
     this._keys.clear();
     this._lastHorizKey = null;
     this._pendingTapDir = null;
+    this._pendingJumpTap = false;
+    this._pendingDownTap = false;
+    this._pendingRunTap = false;
+  }
+
+  /**
+   * Poll connected gamepads for Start (`btn(9)`) rising edge unconditionally
+   * (called even while paused so gamepad Start cleanly pauses AND unpauses!).
+   * Invokes `onStartButton` internally on rising edge and returns `true`.
+   */
+  pollPauseButton(): boolean {
+    if (this._disposed || typeof navigator === 'undefined') return false;
+    try {
+      const pads = navigator.getGamepads?.();
+      if (!pads) {
+        this._gpStartPrev = false;
+        return false;
+      }
+      for (let i = 0; i < pads.length; i++) {
+        const gp = pads[i];
+        if (!gp || !gp.connected) continue;
+        const startPressed = Boolean(gp.buttons?.[9]?.pressed);
+        const justPressed = startPressed && !this._gpStartPrev;
+        this._gpStartPrev = startPressed;
+        if (justPressed) {
+          this._onStartButton?.();
+          return true;
+        }
+        return false;
+      }
+      this._gpStartPrev = false;
+    } catch {
+      // ignore
+    }
+    return false;
   }
 
   triggerRumble(durationMs = 70, weak = 0.25, strong = 0.45): void {
@@ -140,7 +189,7 @@ export class InputController {
             ) => Promise<unknown> | undefined;
           };
         }) | null;
-        if (!gp?.vibrationActuator) continue;
+        if (!gp || !gp.connected || !gp.vibrationActuator) continue;
         gp.vibrationActuator
           .playEffect?.('dual-rumble', {
             duration: safeDur,
@@ -168,7 +217,7 @@ export class InputController {
       if (!pads) return out;
       for (let i = 0; i < pads.length; i++) {
         const gp = pads[i];
-        if (!gp) continue;
+        if (!gp || !gp.connected) continue;
         const axX = gp.axes?.[0] || 0;
         const axY = gp.axes?.[1] || 0;
         const btn = (idx: number) => Boolean(gp.buttons?.[idx]?.pressed);
@@ -178,12 +227,6 @@ export class InputController {
         if (axY > 0.45 || btn(13)) out.down = true;
         if (btn(0) || btn(1)) out.jump = true;
         if (btn(2) || btn(3) || btn(5) || btn(7)) out.run = true;
-
-        const startPressed = btn(9);
-        if (startPressed && !this._gpStartPrev) {
-          this._onStartButton?.();
-        }
-        this._gpStartPrev = startPressed;
 
         if (out.left || out.right || out.up || out.down || out.jump) {
           this._onGameplayActivity?.();
@@ -202,7 +245,13 @@ export class InputController {
     const keyLeftRaw = this._keys.has('ArrowLeft') || this._keys.has('KeyA');
     const keyRightRaw = this._keys.has('ArrowRight') || this._keys.has('KeyD');
     const pendingTap = this._pendingTapDir;
+    const pendingJump = this._pendingJumpTap;
+    const pendingDown = this._pendingDownTap;
+    const pendingRun = this._pendingRunTap;
     this._pendingTapDir = null;
+    this._pendingJumpTap = false;
+    this._pendingDownTap = false;
+    this._pendingRunTap = false;
 
     // Last-pressed horizontal priority + 1-tick micro-tap latch so rapid left-right taps never drop a turn!
     let keyLeft = keyLeftRaw && !(keyRightRaw && this._lastHorizKey === 'right');
@@ -222,12 +271,14 @@ export class InputController {
     out.down =
       this._keys.has('ArrowDown') ||
       this._keys.has('KeyS') ||
+      pendingDown ||
       gp.down ||
       (hasTouch && Boolean(touchState.down));
     out.jump =
       this._keys.has('Space') ||
       this._keys.has('KeyZ') ||
       this._keys.has('KeyK') ||
+      pendingJump ||
       gp.jump ||
       (hasTouch && Boolean(touchState.jump));
     out.run =
@@ -235,6 +286,7 @@ export class InputController {
       this._keys.has('ShiftRight') ||
       this._keys.has('KeyX') ||
       this._keys.has('KeyJ') ||
+      pendingRun ||
       gp.run ||
       (hasTouch && Boolean(touchState.run));
     return out;

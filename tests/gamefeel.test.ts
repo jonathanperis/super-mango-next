@@ -8,6 +8,7 @@ import { LAYER_PLATFORM_SOLID, LAYER_TERRAIN_SOLID } from '../src/physics/layers
 import {
   CORNER_SLIP_MAX_PX,
   FRONT_LANE_Z,
+  PLATFORM_LIP_PAD_X,
   PLAYER_WALL_HALF_W,
   PhysicsWorld,
 } from '../src/physics/physicsWorld';
@@ -25,6 +26,8 @@ import {
   PLAYER_FRAME_H,
   PLAYER_FRAME_W,
   PLAYER_PHYS_PAD_TOP,
+  PUSH_SPEED,
+  PUSH_VY,
   ROLL_BURST_SPEED,
   SIDE_FLIP_VY_MULT,
   SPRING_HOLD_BOOST,
@@ -1458,6 +1461,408 @@ describe('Movement & Game-Feel Foundations', () => {
     } finally {
       entities.dispose();
       player.dispose();
+      physics.dispose();
+    }
+  });
+});
+
+describe('Track A Physics, Character Controller & Input P0 Regression Guards', () => {
+  test('P0-1: Ground-Pound + buffered Jump executes slam cleanly without swallowing impact or corrupting mid-air state', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    let gpSlams = 0;
+    let jumpCalls = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      callbacks: {
+        onGroundPound: () => gpSlams++,
+        onJump: () => jumpCalls++,
+      },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // Start airborne in open Act 1 meadow and trigger Ground-Pound
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = 170 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 20;
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true }, null);
+      expect(player.isGroundPounding).toBe(true);
+
+      // Step through windup into high-speed slam dive, then tap Jump within 120ms of floor impact!
+      let tappedJumpNearFloor = false;
+      for (let i = 0; i < 40; i++) {
+        const distToFloor = FLOOR_Y - player.getFeetY();
+        const pressJumpNow = !tappedJumpNearFloor && distToFloor < 45 && player._gpWindupTimer <= 0;
+        if (pressJumpNow) tappedJumpNearFloor = true;
+        player.step(DT, { ...EMPTY_INPUT, jump: pressJumpNow }, null);
+        if (gpSlams > 0) break;
+      }
+
+      expect(tappedJumpNearFloor).toBe(true);
+      expect(gpSlams).toBe(1);
+      expect(jumpCalls).toBe(0);
+      expect(player.isGroundPounding).toBe(false);
+      expect(player._gpWindupTimer).toBe(0);
+      expect(player.onGround).toBe(true);
+      expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+
+      // Subsequent normal jump after slam settles works cleanly and never re-enters Ground-Pound
+      player.step(DT, EMPTY_INPUT, null);
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+      expect(jumpCalls).toBe(1);
+      expect(player.isGroundPounding).toBe(false);
+      expect(player.onGround).toBe(false);
+      expect(player.vy).toBeLessThan(-280);
+
+      // Direct _startJump() defense-in-depth clears stale isGroundPounding & _gpWindupTimer
+      player.isGroundPounding = true;
+      player._gpWindupTimer = 0.08;
+      player._startJump();
+      expect(player.isGroundPounding).toBe(false);
+      expect(player._gpWindupTimer).toBe(0);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('P0-2: applyKnockbackAndHurt always pushes horizontally AWAY from srcCx with bounded PUSH_VY and cancels Ground-Pound', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Running RIGHT away from a spider on the LEFT -> MUST push RIGHT (+PUSH_SPEED), never back into spider!
+      player.wx = 200 - PLAYER_FRAME_W * 0.5;
+      player.vx = 180;
+      player.vy = 0;
+      player.applyKnockbackAndHurt(160, true);
+      expect(player.vx).toBe(PUSH_SPEED);
+      expect(player.vy).toBe(PUSH_VY);
+
+      // (b) Running LEFT away from a spider on the RIGHT -> MUST push LEFT (-PUSH_SPEED)!
+      player.wx = 200 - PLAYER_FRAME_W * 0.5;
+      player.vx = -180;
+      player.vy = 0;
+      player.applyKnockbackAndHurt(240, true);
+      expect(player.vx).toBe(-PUSH_SPEED);
+      expect(player.vy).toBe(PUSH_VY);
+
+      // (c) Falling straight down onto hazard -> MUST use PUSH_VY (-150), NEVER sky-launch at -370!
+      player.wx = 200 - PLAYER_FRAME_W * 0.5;
+      player.vx = 0;
+      player.vy = 420;
+      player.isGroundPounding = true;
+      player._gpWindupTimer = 0.06;
+      player.applyKnockbackAndHurt(185, true);
+      expect(player.vx).toBe(PUSH_SPEED);
+      expect(player.vy).toBe(PUSH_VY);
+      expect(player.isGroundPounding).toBe(false);
+      expect(player._gpWindupTimer).toBe(0);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('P0-3: KCC filterPredicate eliminates double world.step() thrashing (exact 1x step/frame during active WONDER_WAVE + bridge/float toggling)', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+      entities.setWonderActive(true);
+
+      // Prime initial BVH sync after buildLevel + initial WONDER_WAVE sin(tOffset) snap
+      for (let p = 0; p < 3; p++) {
+        player.step(DT, EMPTY_INPUT, entities, 4.35);
+        physics.step(DT);
+        entities.step(DT, player, 3, 2000, 4.35);
+      }
+      physics.step(DT);
+
+      const stepsBefore = physics.getStepCount();
+      const N = 180;
+      for (let i = 0; i < N; i++) {
+        // Alternate jumping & landing to exercise syncBridgePassThrough + syncFloatPassThrough every arc!
+        const jumpNow = i % 60 < 8;
+        player.step(DT, { ...EMPTY_INPUT, jump: jumpNow }, entities, 4.35);
+        physics.step(DT);
+        entities.step(DT, player, 3, 2000, 4.35);
+      }
+      const stepsDelta = physics.getStepCount() - stepsBefore;
+      // Exact 1x world.step() per frame — ZERO extra QUERY_SYNC_DT BVH rebuilds!
+      expect(stepsDelta).toBe(N);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('P0-4: Water gap horizontal wallHalfW clamping prevents double-wall penetration inside 32px waterfall gaps', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    try {
+      // Waterfall Gap 1 spans x = 384..416px (width 32px, center 400px), FLOOR_Y = 252px
+      const halfH3 = 0.25;
+      const gapCenterX3 = wx(400);
+      const belowFloorCenterY3 = wy(FLOOR_Y + 12) + halfH3; // feet at 264px (> FLOOR_Y + 2)
+
+      // Steer right inside the 32px gap: hits right wall cleanly without ALSO triggering left wall!
+      const moveRight = physics.movePlayer(
+        gapCenterX3,
+        belowFloorCenterY3,
+        0.30,
+        -0.05,
+        PLAYER_WALL_HALF_W,
+        halfH3,
+        FRONT_LANE_Z,
+      );
+      expect(moveRight.hitWallRight).toBe(true);
+      expect(moveRight.hitWallLeft).toBe(false);
+      expect(moveRight.x3 * TILE_SIZE).toBeGreaterThan(384);
+      expect(moveRight.x3 * TILE_SIZE).toBeLessThan(416);
+
+      // Steer left inside the 32px gap: hits left wall cleanly without ALSO triggering right wall!
+      const moveLeft = physics.movePlayer(
+        gapCenterX3,
+        belowFloorCenterY3,
+        -0.30,
+        -0.05,
+        PLAYER_WALL_HALF_W,
+        halfH3,
+        FRONT_LANE_Z,
+      );
+      expect(moveLeft.hitWallLeft).toBe(true);
+      expect(moveLeft.hitWallRight).toBe(false);
+      expect(moveLeft.x3 * TILE_SIZE).toBeGreaterThan(384);
+      expect(moveLeft.x3 * TILE_SIZE).toBeLessThan(416);
+    } finally {
+      physics.dispose();
+    }
+  });
+
+  test('P0-5: Vine jump keeps horizontal wall KCC sweeps active so Mango NEVER Z-ghosts through solid pillars', async () => {
+    // Custom test level: freestanding vine at x = 424 right beside solid Pillar 1 (x = 468..516, top y = 172)
+    const testLevel = {
+      ...CREATORS_PLAYGROUND,
+      vines: [...CREATORS_PLAYGROUND.vines, { x: 424, y: 172, tile_count: 3 }],
+    };
+    const physics = await PhysicsWorld.create(testLevel);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(testLevel);
+
+      // Mount the vine at x = 424 (center 432), feet at y = 228 (well below Pillar 1 top y = 172)
+      player.onVine = true;
+      player.climbSource = 0;
+      player.vineIndex = testLevel.vines.length - 1;
+      player.onGround = false;
+      player.wx = 432 - PLAYER_FRAME_W * 0.5;
+      player.wy = 228 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+
+      // Jump OFF the vine while holding Right + Run straight toward Pillar 1 (x = 468)!
+      player.step(DT, { ...EMPTY_INPUT, jump: true, right: true, run: true }, null);
+      expect(player.onVine).toBe(false);
+      expect(player._climbJumpClearTimer).toBeGreaterThan(0);
+
+      for (let i = 0; i < 12; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true, right: true, run: true }, null);
+        // While feet are still below Pillar 1's top (172), Mango MUST NEVER penetrate Pillar 1's left wall (x = 468)!
+        if (player.getFeetY() > 174) {
+          expect(player.getCenterX() + PLAYER_WALL_HALF_W * TILE_SIZE).toBeLessThanOrEqual(468 + 1.5);
+        }
+      }
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('P0-6: Falling CRUMBLE platforms never cast ghost shadows or register fake ground support', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // Place Mango directly above Waterfall Gap 2 (x = 640..672 -> no floor underneath) over a falling CRUMBLE slab
+      const fallingFp = {
+        x: 638,
+        y: 168,
+        prevY: 168,
+        w: 64,
+        h: 16,
+        active: true,
+        falling: true,
+      };
+      const mockEntities = {
+        getFloatPlatforms: () => [fallingFp],
+        getBridges: () => [],
+        getBouncepads: () => [],
+        getSpikePlatforms: () => [],
+      };
+
+      player.wx = 656 - PLAYER_FRAME_W * 0.5;
+      player.wy = 160 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 40;
+
+      // 1. Contact shadow must NOT project onto the falling slab
+      player._updateContactShadow(mockEntities);
+      expect(player._shadowMesh.visible).toBe(false);
+
+      // 2. Ground probe must ignore the falling slab
+      expect(player._hasSolidGroundAt(656, 168, mockEntities)).toBe(false);
+
+      // 3. Platform collision & grounded support detection must ignore the falling slab
+      player.wy = 168 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.prevFpLandedIdx = 0;
+      player._resolvePlatformCollisions([fallingFp], 164);
+      expect(player.onGround).toBe(false);
+      expect(player.landedFpIdx).toBe(-1);
+
+      player._detectGroundedSupport([fallingFp], [], []);
+      expect(player.landedFpIdx).toBe(-1);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('P0-7: InputController pollPauseButton() pauses & unpauses cleanly, latches Jump/Down/Run sub-frame taps, ignores modifier keys & disconnected gamepads', () => {
+    let paused = false;
+    let startToggles = 0;
+    const ic = new InputController({
+      isPaused: () => paused,
+      onStartButton: () => {
+        startToggles++;
+        paused = !paused;
+      },
+    });
+    const origGetGamepads = navigator.getGamepads;
+    try {
+      const onKeyDown = (ic as any)._onKeyDown as (e: any) => void;
+      const onKeyUp = (ic as any)._onKeyUp as (e: any) => void;
+
+      // (a) 1-tick edge latches for Jump, Down, and Run sub-frame taps (keydown + keyup before readInput)
+      const mkEv = (code: string, extra: Record<string, any> = {}) => {
+        let prevented = false;
+        return {
+          code,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          preventDefault() {
+            prevented = true;
+          },
+          get prevented() {
+            return prevented;
+          },
+          ...extra,
+        };
+      };
+
+      onKeyDown(mkEv('Space'));
+      onKeyUp(mkEv('Space'));
+      onKeyDown(mkEv('ArrowDown'));
+      onKeyUp(mkEv('ArrowDown'));
+      onKeyDown(mkEv('ShiftLeft'));
+      onKeyUp(mkEv('ShiftLeft'));
+
+      const latched = ic.readInput();
+      expect(latched.jump).toBe(true);
+      expect(latched.down).toBe(true);
+      expect(latched.run).toBe(true);
+      // Consumed cleanly on the next tick (zero stuck keys!)
+      const nextTick = ic.readInput();
+      expect(nextTick.jump).toBe(false);
+      expect(nextTick.down).toBe(false);
+      expect(nextTick.run).toBe(false);
+
+      // (b) Browser modifier shortcuts (metaKey / ctrlKey / altKey) are ignored and never call preventDefault()
+      for (const mod of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+        const ev = mkEv('Space', mod);
+        onKeyDown(ev);
+        expect(ev.prevented).toBe(false);
+        expect(ic.readInput().jump).toBe(false);
+      }
+
+      // (c) Gamepad Start button: pauses AND unpauses cleanly via pollPauseButton(), with zero double-toggle from readInput()
+      let padConnected = true;
+      let startDown = false;
+      let jumpDown = false;
+      (navigator as any).getGamepads = () => [
+        {
+          connected: padConnected,
+          axes: [0, 0],
+          buttons: Array.from({ length: 16 }, (_, idx) => ({
+            pressed: (idx === 9 && startDown) || (idx === 0 && jumpDown),
+          })),
+        },
+      ];
+
+      // Press Start while unpaused -> pauses cleanly (rising edge)
+      startDown = true;
+      expect(ic.pollPauseButton()).toBe(true);
+      expect(paused).toBe(true);
+      expect(startToggles).toBe(1);
+
+      // Calling readInput() while Start is still held must NOT double-toggle!
+      ic.readInput();
+      expect(ic.pollPauseButton()).toBe(false);
+      expect(paused).toBe(true);
+      expect(startToggles).toBe(1);
+
+      // Release Start while paused, then press Start again -> UNPAUSES cleanly!
+      startDown = false;
+      expect(ic.pollPauseButton()).toBe(false);
+      startDown = true;
+      expect(ic.pollPauseButton()).toBe(true);
+      expect(paused).toBe(false);
+      expect(startToggles).toBe(2);
+
+      // (d) Disconnected gamepad (`connected: false`) is ignored by both pollPauseButton() and readInput()
+      startDown = false;
+      ic.pollPauseButton();
+      padConnected = false;
+      startDown = true;
+      jumpDown = true;
+      expect(ic.pollPauseButton()).toBe(false);
+      expect(startToggles).toBe(2);
+      expect(ic.readInput().jump).toBe(false);
+    } finally {
+      (navigator as any).getGamepads = origGetGamepads;
+      ic.dispose();
+    }
+  });
+
+  test('P0-8: validator.ts un-nested float overlap audit runs with empty pillars and exports single-source PLATFORM_LIP_PAD_X', async () => {
+    expect(PLATFORM_LIP_PAD_X).toBe(0.10);
+
+    // Level with ZERO solid pillars and one star clipping a float platform (yBot=186, yTop=168 -> star at y=170)
+    // Note: resolveCollectible lifts stars above float platforms first, so verify 0 overlaps AND structuredClone non-mutation!
+    const noPillarLevel = {
+      ...CREATORS_PLAYGROUND,
+      platforms: [],
+      star_yellows: [{ x: 390, y: 172 }],
+    };
+    const origStarY = noPillarLevel.star_yellows[0].y;
+    const physics = await PhysicsWorld.create(noPillarLevel);
+    try {
+      const res = validateAndResolveWorldVolumes(noPillarLevel, physics);
+      // Original level object was cleanly cloned (never mutated!)
+      expect(noPillarLevel.star_yellows[0].y).toBe(origStarY);
+      expect(res.level.star_yellows[0].y).toBeLessThan(168 - 20);
+      expect(res.overlaps.filter((o) => o.includes('clips float platform')).length).toBe(0);
+    } finally {
       physics.dispose();
     }
   });

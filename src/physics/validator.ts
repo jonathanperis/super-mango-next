@@ -34,7 +34,7 @@ const COLLECTIBLE_MIN_CLEARANCE_PX = 24;
 const COLLECTIBLE_TARGET_CLEARANCE_PX = 28;
 
 function cloneLevel(level: LevelData): LevelData {
-  return JSON.parse(JSON.stringify(level)) as LevelData;
+  return structuredClone(level);
 }
 
 function climbableBottomPx(y: number, tileCount: number, stepPx: number, tileHPx: number): number {
@@ -214,13 +214,13 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
         overlaps.push(`star[${i}] overlaps pillar [${p.x}..${p.x + p.w}]`);
       }
     });
-    for (const rect of floatRects) {
-      allStars.forEach((s, i) => {
-        if (s.x >= rect.x0 && s.x <= rect.x1 && s.y > rect.yTop - 16 && s.y <= rect.yBot) {
-          overlaps.push(`star[${i}] clips float platform [${rect.x0}..${rect.x1}]`);
-        }
-      });
-    }
+  }
+  for (const rect of floatRects) {
+    allStars.forEach((s, i) => {
+      if (s.x >= rect.x0 && s.x <= rect.x1 && s.y > rect.yTop - 16 && s.y <= rect.yBot) {
+        overlaps.push(`star[${i}] clips float platform [${rect.x0}..${rect.x1}]`);
+      }
+    });
   }
 
   // 5b. Coins vs Big Whimsy Coins 3D clearance audit (coin r=11px + whimsy coin r=17px -> min center dist >= 28px)

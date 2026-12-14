@@ -109,6 +109,9 @@ interface KinematicEntry {
   cx: number;
   cy: number;
   cz: number;
+  bvhX: number;
+  bvhY: number;
+  bvhZ: number;
   enabled: boolean;
   playerSolid: boolean;
 }
@@ -130,14 +133,17 @@ export const LADDER_FRONT_Z = 0.54;
 export const PLAYER_WALL_HALF_W = 0.36;
 export const PLAYER_FOOT_HALF_W = 0.20;
 export const CORNER_SLIP_MAX_PX = 8;
+export const PLATFORM_LIP_PAD_X = 0.10;
 
 const GRAVITY_Y = -800 / TILE_SIZE; // -16.6667 m/s²
 const QUERY_SYNC_DT = 1e-6;
+const BVH_SYNC_DRIFT_M = 0.032;
 const FLOOR_Z_CENTER = 0.08;
 const FLOOR_HALF_Z = 0.84;
 const PLATFORM_HALF_Z = 0.82;
 const PLAYER_COLLIDER_HZ = 0.16;
-const PLATFORM_LIP_PAD_X = 0.10;
+const WATER_GAP_CLAMP_FEET_Y3 = wy(FLOOR_Y + 2);
+const WATER_GAP_WALL_HALF_W = Math.min(PLAYER_FOOT_HALF_W, (FLOOR_GAP_W * 0.5 - 2.5) / TILE_SIZE);
 
 let _rapierInitPromise: Promise<void> | null = null;
 
@@ -158,12 +164,17 @@ export class PhysicsWorld {
 
   private _kinematics = new Map<string, KinematicEntry>();
   private _colliderIds = new Map<number, string>();
+  private _playerPassThroughHandles = new Set<number>();
   private _debris = new Set<InternalDebris>();
   private _waterVolumes: WaterVolume[] = [];
   private _solidPillarsPx: SolidBoxPx[] = [];
   private _ladderBoxesPx: Array<{ x: number; y: number; w: number; h: number }> = [];
   private _queryDirty = false;
+  private _positionsDirty = false;
+  private _stepCount = 0;
   private _disposed = false;
+  private readonly _kccPlayerFilter = (col: RAPIER.Collider): boolean =>
+    !this._playerPassThroughHandles.has(col.handle);
 
   // Reusable scratch vectors to guarantee zero per-frame allocations in hot loops
   private _scratchPos = { x: 0, y: 0, z: 0 };
@@ -336,16 +347,41 @@ export class PhysicsWorld {
     this._flushQueries();
   }
 
+  private _syncBvhTracking(): void {
+    for (const entry of this._kinematics.values()) {
+      entry.bvhX = entry.cx;
+      entry.bvhY = entry.cy;
+      entry.bvhZ = entry.cz;
+    }
+  }
+
+  private _getPlayerFilterPredicate(): ((collider: RAPIER.Collider) => boolean) | undefined {
+    return this._playerPassThroughHandles.size > 0 ? this._kccPlayerFilter : undefined;
+  }
+
+  getStepCount(): number {
+    return this._stepCount;
+  }
+
   private _flushQueries(): void {
-    if (this._disposed || !this._queryDirty) return;
-    this._queryDirty = false;
-    this._world.propagateModifiedBodyPositionsToColliders();
-    // Never pass timestep = 0 to Rapier 0.21 step(): dt=0 corrupts broad-phase KCC sweeps
-    // and causes periodic floor misses while idle. A tiny positive epsilon syncs the BVH cleanly.
-    const prevDt = this._world.timestep;
-    this._world.timestep = QUERY_SYNC_DT;
-    this._world.step();
-    this._world.timestep = prevDt;
+    if (this._disposed) return;
+    if (this._queryDirty) {
+      this._queryDirty = false;
+      this._positionsDirty = false;
+      this._world.propagateModifiedBodyPositionsToColliders();
+      // Never pass timestep = 0 to Rapier 0.21 step(): dt=0 corrupts broad-phase KCC sweeps
+      // and causes periodic floor misses while idle. A tiny positive epsilon syncs the BVH cleanly
+      // ONLY on initial world build, collider add/toggle, or large kinematic teleports (> 2.4cm).
+      const prevDt = this._world.timestep;
+      this._world.timestep = QUERY_SYNC_DT;
+      this._world.step();
+      this._stepCount++;
+      this._world.timestep = prevDt;
+      this._syncBvhTracking();
+    } else if (this._positionsDirty) {
+      this._positionsDirty = false;
+      this._world.propagateModifiedBodyPositionsToColliders();
+    }
   }
 
   /**
@@ -359,12 +395,14 @@ export class PhysicsWorld {
     halfW3: number,
     halfH3: number,
     curZ3: number = FRONT_LANE_Z,
+    vertZ3: number = curZ3,
   ): PlayerMoveResult {
     if (
       this._disposed ||
       !Number.isFinite(curX3) ||
       !Number.isFinite(curY3) ||
-      !Number.isFinite(curZ3)
+      !Number.isFinite(curZ3) ||
+      !Number.isFinite(vertZ3)
     ) {
       return {
         x3: Number.isFinite(curX3) ? curX3 : 0,
@@ -378,9 +416,14 @@ export class PhysicsWorld {
 
     const safeDx3 = Number.isFinite(dx3) ? Math.max(-2.0, Math.min(2.0, dx3)) : 0;
     const safeDy3 = Number.isFinite(dy3) ? Math.max(-2.0, Math.min(2.0, dy3)) : 0;
-    const wallHalfW = Math.max(0.05, Number.isFinite(halfW3) ? halfW3 : PLAYER_WALL_HALF_W);
-    const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
     const safeHalfH = Math.max(0.05, Number.isFinite(halfH3) ? halfH3 : 0.32);
+    let wallHalfW = Math.max(0.05, Number.isFinite(halfW3) ? halfW3 : PLAYER_WALL_HALF_W);
+    // Clamp horizontal half-width inside 32px water gaps once feet drop below FLOOR_Y + 2px
+    // so steering inside a waterfall gap never penetrates both walls simultaneously!
+    if (curY3 - safeHalfH < WATER_GAP_CLAMP_FEET_Y3 && this.isInWaterGapPx(curX3 * TILE_SIZE, -2)) {
+      wallHalfW = Math.min(wallHalfW, WATER_GAP_WALL_HALF_W);
+    }
+    const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
 
     this._flushQueries();
 
@@ -391,6 +434,7 @@ export class PhysicsWorld {
     this._world.propagateModifiedBodyPositionsToColliders();
 
     const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
+    const filterPredicate = this._getPlayerFilterPredicate();
 
     let nextX3 = curX3;
     let nextY3 = curY3;
@@ -399,7 +443,7 @@ export class PhysicsWorld {
     let hitWallLeft = false;
     let hitWallRight = false;
 
-    // Pass 1: Horizontal sweep using full visual body+arms half-width (0.36m) so Mango never clips brick walls!
+    // Pass 1: Horizontal sweep using visual body+arms half-width (0.36m, clamped inside water gaps) on curZ3
     if (Math.abs(safeDx3) > 1e-6) {
       if (Math.abs(wallHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
         this._playerHalfW = wallHalfW;
@@ -413,7 +457,13 @@ export class PhysicsWorld {
       this._scratchDelta.x = safeDx3;
       this._scratchDelta.y = 0;
       this._scratchDelta.z = 0;
-      this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
+      this._kcc.computeColliderMovement(
+        this._playerCollider,
+        this._scratchDelta,
+        undefined,
+        filterGroups,
+        filterPredicate,
+      );
       const corrX = this._kcc.computedMovement();
       nextX3 = curX3 + corrX.x;
 
@@ -427,14 +477,14 @@ export class PhysicsWorld {
       }
       if (safeDx3 < -1e-4 && corrX.x > safeDx3 + 1e-3) hitWallLeft = true;
       if (safeDx3 > 1e-4 && corrX.x < safeDx3 - 1e-3) hitWallRight = true;
+    }
 
-      if (Math.abs(corrX.x) > 1e-6) {
-        this._scratchPos.x = nextX3;
-        this._scratchPos.y = curY3;
-        this._scratchPos.z = curZ3;
-        this._playerBody.setTranslation(this._scratchPos, true);
-        this._world.propagateModifiedBodyPositionsToColliders();
-      }
+    if (Math.abs(nextX3 - curX3) > 1e-6 || Math.abs(vertZ3 - curZ3) > 1e-6) {
+      this._scratchPos.x = nextX3;
+      this._scratchPos.y = curY3;
+      this._scratchPos.z = vertZ3;
+      this._playerBody.setTranslation(this._scratchPos, true);
+      this._world.propagateModifiedBodyPositionsToColliders();
     }
 
     // Pass 2: Vertical sweep using exact shoe-stance half-width (0.20m) so Mango stands crisply on corners
@@ -451,7 +501,13 @@ export class PhysicsWorld {
     this._scratchDelta.x = 0;
     this._scratchDelta.y = safeDy3;
     this._scratchDelta.z = 0;
-    this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
+    this._kcc.computeColliderMovement(
+      this._playerCollider,
+      this._scratchDelta,
+      undefined,
+      filterGroups,
+      filterPredicate,
+    );
     const corrY = this._kcc.computedMovement();
     nextY3 = curY3 + corrY.y;
 
@@ -519,6 +575,7 @@ export class PhysicsWorld {
     const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
     const safeHalfH = Math.max(0.05, halfH3);
     const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
+    const filterPredicate = this._getPlayerFilterPredicate();
 
     this._flushQueries();
 
@@ -526,85 +583,147 @@ export class PhysicsWorld {
     const secondDir = -firstDir;
     const steps = 8;
 
-    for (let s = 1; s <= steps; s++) {
-      const shift3 = (s / steps) * maxSlip3;
-      for (let dIdx = 0; dIdx < 2; dIdx++) {
-        const dir = dIdx === 0 ? firstDir : secondDir;
+    const testUpClear = (testX3: number): number | null => {
+      if (Math.abs(footHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
+        this._playerHalfW = footHalfW;
+        this._playerHalfH = safeHalfH;
+        this._playerCollider.setHalfExtents({
+          x: this._playerHalfW,
+          y: this._playerHalfH,
+          z: PLAYER_COLLIDER_HZ,
+        });
+      }
+      this._scratchPos.x = testX3;
+      this._scratchPos.y = curY3;
+      this._scratchPos.z = curZ3;
+      this._playerBody.setTranslation(this._scratchPos, true);
+      this._world.propagateModifiedBodyPositionsToColliders();
 
-        // 1. Verify horizontal nudge from (curX3, curY3) does NOT clip into any side wall
-        if (Math.abs(wallHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
-          this._playerHalfW = wallHalfW;
-          this._playerHalfH = safeHalfH;
-          this._playerCollider.setHalfExtents({
-            x: this._playerHalfW,
-            y: this._playerHalfH,
-            z: PLAYER_COLLIDER_HZ,
-          });
+      this._scratchDelta.x = 0;
+      this._scratchDelta.y = dy3;
+      this._scratchDelta.z = 0;
+      this._kcc.computeColliderMovement(
+        this._playerCollider,
+        this._scratchDelta,
+        undefined,
+        filterGroups,
+        filterPredicate,
+      );
+      const corrY = this._kcc.computedMovement();
+      if (corrY.y < dy3 - 1e-3) return null;
+      const countY = this._kcc.numComputedCollisions();
+      for (let i = 0; i < countY; i++) {
+        const col = this._kcc.computedCollision(i);
+        const n = col?.normal1;
+        if (n && n.y < -0.55) return null;
+      }
+      return curY3 + corrY.y;
+    };
+
+    const testHorizReach = (dir: number, shift3: number): number => {
+      if (Math.abs(wallHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
+        this._playerHalfW = wallHalfW;
+        this._playerHalfH = safeHalfH;
+        this._playerCollider.setHalfExtents({
+          x: this._playerHalfW,
+          y: this._playerHalfH,
+          z: PLAYER_COLLIDER_HZ,
+        });
+      }
+      this._scratchPos.x = curX3;
+      this._scratchPos.y = curY3;
+      this._scratchPos.z = curZ3;
+      this._playerBody.setTranslation(this._scratchPos, true);
+      this._world.propagateModifiedBodyPositionsToColliders();
+
+      this._scratchDelta.x = dir * shift3;
+      this._scratchDelta.y = 0;
+      this._scratchDelta.z = 0;
+      this._kcc.computeColliderMovement(
+        this._playerCollider,
+        this._scratchDelta,
+        undefined,
+        filterGroups,
+        filterPredicate,
+      );
+      return this._kcc.computedMovement().x;
+    };
+
+    // Coarse-first rejection at s = steps (maxSlip3): rejects flat ceiling head-bonks in <= 4 KCC sweeps instead of 32!
+    let firstDirViable = false;
+    let secondDirViable = false;
+    let firstMaxReach = 0;
+    let secondMaxReach = 0;
+    let firstMaxNextY: number | null = null;
+    let secondMaxNextY: number | null = null;
+
+    for (let dIdx = 0; dIdx < 2; dIdx++) {
+      const dir = dIdx === 0 ? firstDir : secondDir;
+      const corrX = testHorizReach(dir, maxSlip3);
+      const absReach = Math.abs(corrX);
+      if (absReach < 1e-3) continue;
+      const upY = testUpClear(curX3 + corrX);
+      if (upY !== null) {
+        if (dIdx === 0) {
+          firstDirViable = true;
+          firstMaxReach = absReach;
+          firstMaxNextY = upY;
+        } else {
+          secondDirViable = true;
+          secondMaxReach = absReach;
+          secondMaxNextY = upY;
         }
-        this._scratchPos.x = curX3;
-        this._scratchPos.y = curY3;
-        this._scratchPos.z = curZ3;
-        this._playerBody.setTranslation(this._scratchPos, true);
-        this._world.propagateModifiedBodyPositionsToColliders();
+      }
+    }
 
-        this._scratchDelta.x = dir * shift3;
-        this._scratchDelta.y = 0;
-        this._scratchDelta.z = 0;
-        this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
-        const corrX = this._kcc.computedMovement();
-        if (Math.abs(corrX.x) < shift3 - 1e-3) {
-          continue;
-        }
-        const testX3 = curX3 + corrX.x;
+    if (firstDirViable || secondDirViable) {
+      for (let s = 1; s <= steps; s++) {
+        const shift3 = (s / steps) * maxSlip3;
+        for (let dIdx = 0; dIdx < 2; dIdx++) {
+          const viable = dIdx === 0 ? firstDirViable : secondDirViable;
+          if (!viable) continue;
+          const maxReach = dIdx === 0 ? firstMaxReach : secondMaxReach;
+          if (shift3 > maxReach + 1e-3) continue;
+          const dir = dIdx === 0 ? firstDir : secondDir;
 
-        // 2. Verify full upward sweep dy3 from (testX3, curY3) clears the ceiling cleanly
-        if (Math.abs(footHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
-          this._playerHalfW = footHalfW;
-          this._playerHalfH = safeHalfH;
-          this._playerCollider.setHalfExtents({
-            x: this._playerHalfW,
-            y: this._playerHalfH,
-            z: PLAYER_COLLIDER_HZ,
-          });
-        }
-        this._scratchPos.x = testX3;
-        this._scratchPos.y = curY3;
-        this._scratchPos.z = curZ3;
-        this._playerBody.setTranslation(this._scratchPos, true);
-        this._world.propagateModifiedBodyPositionsToColliders();
-
-        this._scratchDelta.x = 0;
-        this._scratchDelta.y = dy3;
-        this._scratchDelta.z = 0;
-        this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
-        const corrY = this._kcc.computedMovement();
-
-        let blockedUp = corrY.y < dy3 - 1e-3;
-        if (!blockedUp) {
-          const countY = this._kcc.numComputedCollisions();
-          for (let i = 0; i < countY; i++) {
-            const col = this._kcc.computedCollision(i);
-            const n = col?.normal1;
-            if (n && n.y < -0.55) {
-              blockedUp = true;
-              break;
+          // Reuse cached s = steps probe result when full maxSlip3 was unobstructed
+          if (s === steps && maxReach >= maxSlip3 - 1e-3) {
+            const cachedY = dIdx === 0 ? firstMaxNextY : secondMaxNextY;
+            if (cachedY !== null) {
+              const testX3 = curX3 + dir * maxReach;
+              this._scratchPos.x = testX3;
+              this._scratchPos.y = cachedY;
+              this._scratchPos.z = curZ3;
+              this._playerBody.setTranslation(this._scratchPos, true);
+              this._world.propagateModifiedBodyPositionsToColliders();
+              out.slipped = true;
+              out.x3 = testX3;
+              out.y3 = cachedY;
+              out.dir = dir;
+              out.offset3 = maxReach;
+              return out;
             }
           }
-        }
 
-        if (!blockedUp) {
-          const nextY3 = curY3 + corrY.y;
-          this._scratchPos.x = testX3;
-          this._scratchPos.y = nextY3;
-          this._scratchPos.z = curZ3;
-          this._playerBody.setTranslation(this._scratchPos, true);
-          this._world.propagateModifiedBodyPositionsToColliders();
-          out.slipped = true;
-          out.x3 = testX3;
-          out.y3 = nextY3;
-          out.dir = dir;
-          out.offset3 = Math.abs(corrX.x);
-          return out;
+          const corrX = testHorizReach(dir, shift3);
+          if (Math.abs(corrX) < shift3 - 1e-3) {
+            continue;
+          }
+          const testX3 = curX3 + corrX;
+          const nextY3 = testUpClear(testX3);
+          if (nextY3 !== null) {
+            this._scratchPos.x = testX3;
+            this._scratchPos.y = nextY3;
+            this._scratchPos.z = curZ3;
+            this._playerBody.setTranslation(this._scratchPos, true);
+            this._world.propagateModifiedBodyPositionsToColliders();
+            out.slipped = true;
+            out.x3 = testX3;
+            out.y3 = nextY3;
+            out.dir = dir;
+            out.offset3 = Math.abs(corrX);
+            return out;
+          }
         }
       }
     }
@@ -671,7 +790,13 @@ export class PhysicsWorld {
     this._scratchDelta.x = 0;
     this._scratchDelta.y = 0.04;
     this._scratchDelta.z = 0;
-    this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
+    this._kcc.computeColliderMovement(
+      this._playerCollider,
+      this._scratchDelta,
+      undefined,
+      filterGroups,
+      this._getPlayerFilterPredicate(),
+    );
     const corr = this._kcc.computedMovement();
     return corr.y >= 0.032;
   }
@@ -703,6 +828,7 @@ export class PhysicsWorld {
     if (this._disposed) return;
     const prev = this._kinematics.get(id);
     if (prev) {
+      this._playerPassThroughHandles.delete(prev.collider.handle);
       this._colliderIds.delete(prev.collider.handle);
       this._world.removeRigidBody(prev.body);
       this._kinematics.delete(id);
@@ -728,6 +854,9 @@ export class PhysicsWorld {
       cx,
       cy,
       cz,
+      bvhX: cx,
+      bvhY: cy,
+      bvhZ: cz,
       enabled: true,
       playerSolid: true,
     });
@@ -753,7 +882,17 @@ export class PhysicsWorld {
     this._scratchPos.y = cy;
     this._scratchPos.z = cz;
     entry.body.setTranslation(this._scratchPos, true);
-    this._queryDirty = true;
+    this._positionsDirty = true;
+    // Small per-frame displacements (e.g. WONDER_WAVE/RAIL) stay inside Rapier's BVH fat-AABB margin
+    // and are refreshed by propagateModifiedBodyPositionsToColliders() + the single frame world.step().
+    // Only request an immediate BVH sync if the box drifted beyond the margin (teleports/resets).
+    if (
+      Math.abs(cx - entry.bvhX) > BVH_SYNC_DRIFT_M ||
+      Math.abs(cy - entry.bvhY) > BVH_SYNC_DRIFT_M ||
+      Math.abs(cz - entry.bvhZ) > BVH_SYNC_DRIFT_M
+    ) {
+      this._queryDirty = true;
+    }
   }
 
   setColliderEnabled(id: string, enabled: boolean): void {
@@ -768,8 +907,9 @@ export class PhysicsWorld {
   }
 
   /**
-   * Toggle whether a kinematic platform collider blocks the player KCC while
-   * keeping LAYER_PLATFORM_SOLID active for fish upward raycasts and debris.
+   * Toggle whether a kinematic platform collider blocks the player KCC via the KCC filterPredicate
+   * (zero mid-frame collider-group mutations, zero QUERY_SYNC_DT BVH rebuilds!) while keeping
+   * LAYER_PLATFORM_SOLID active for fish upward raycasts and dynamic debris.
    */
   setKinematicPlayerSolid(id: string, playerSolid: boolean): void {
     if (this._disposed) return;
@@ -778,9 +918,11 @@ export class PhysicsWorld {
     const nextSolid = Boolean(playerSolid);
     if (entry.playerSolid === nextSolid) return;
     entry.playerSolid = nextSolid;
-    const filter = nextSolid ? LAYER_ALL : LAYER_ALL & ~LAYER_PLAYER;
-    entry.collider.setCollisionGroups(makeCollisionGroups(LAYER_PLATFORM_SOLID, filter));
-    this._queryDirty = true;
+    if (nextSolid) {
+      this._playerPassThroughHandles.delete(entry.collider.handle);
+    } else {
+      this._playerPassThroughHandles.add(entry.collider.handle);
+    }
   }
 
   spawnDynamicDebris(
@@ -982,10 +1124,14 @@ export class PhysicsWorld {
 
   step(dt: number): void {
     if (this._disposed || !Number.isFinite(dt) || dt <= 0) return;
-    this._world.timestep = Math.min(dt, 0.05);
+    const stepDt = Math.min(dt, 0.05);
+    this._world.timestep = stepDt;
 
-    // Gentle buoyant water drag on submerged dynamic debris planks/blocks
+    // Frame-rate independent buoyant water drag on submerged dynamic debris planks/blocks
     if (this._debris.size > 0) {
+      const dragXZ = Math.exp(-5.0 * stepDt);
+      const dragY = Math.exp(-9.05 * stepDt);
+      const buoyDy = 15.0 * stepDt;
       for (const rec of this._debris) {
         if (rec.disposed) continue;
         const t = rec.body.translation();
@@ -993,7 +1139,10 @@ export class PhysicsWorld {
           const w = this._waterVolumes[i];
           if (t.x >= w.x0 && t.x <= w.x1 && t.y <= w.yTop) {
             const v = rec.body.linvel();
-            rec.body.setLinvel({ x: v.x * 0.92, y: v.y * 0.86 + 0.25, z: v.z * 0.92 }, true);
+            rec.body.setLinvel(
+              { x: v.x * dragXZ, y: v.y * dragY + buoyDy, z: v.z * dragXZ },
+              true,
+            );
             break;
           }
         }
@@ -1001,7 +1150,10 @@ export class PhysicsWorld {
     }
 
     this._queryDirty = false;
+    this._positionsDirty = false;
     this._world.step();
+    this._stepCount++;
+    this._syncBvhTracking();
   }
 
   dispose(): void {
@@ -1013,6 +1165,7 @@ export class PhysicsWorld {
     this._debris.clear();
     this._kinematics.clear();
     this._colliderIds.clear();
+    this._playerPassThroughHandles.clear();
     try {
       this._world.removeCharacterController(this._kcc);
     } catch {}
