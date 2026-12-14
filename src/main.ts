@@ -41,8 +41,11 @@ declare global {
 }
 
 const FIXED_DT = 1 / 60;
-const CAM_LOOKAHEAD_VX_FACTOR = 0.20;
-const CAM_LOOKAHEAD_MAX = 50.0;
+const CAM_LOOKAHEAD_VX_FACTOR = 0.24;
+const CAM_LOOKAHEAD_MAX = 56.0;
+const CAM_LOOKAHEAD_DEADZONE_VX = 38.0;
+const CAM_RUN_COMMIT_DELAY = 0.14;
+const CAM_RUN_COMMIT_RAMP = 0.34;
 const CAM_SMOOTHING = 8.0;
 
 const BASE_CAM_OFFSET_Y = 2.88;
@@ -301,10 +304,39 @@ async function boot(): Promise<void> {
     }
   }
 
+  function triggerHitstop(durationSec: number): void {
+    if (durationSec <= 0) return;
+    state.hitstopTimer = Math.max(state.hitstopTimer, durationSec);
+  }
+
+  function addCamImpulse(opts: {
+    dipVel?: number;
+    punchZ?: number;
+    fovPunch?: number;
+    shake?: number;
+  }): void {
+    const motionScale = settings.reducedShake ? 0.55 : 1.0;
+    if (opts.dipVel) {
+      camFx.dipVel = clamp(camFx.dipVel + opts.dipVel * motionScale, -1.6, 1.4);
+    }
+    if (opts.punchZ) {
+      camFx.punchZ = clamp(camFx.punchZ + opts.punchZ * motionScale, -0.35, 0.72);
+    }
+    if (opts.fovPunch) {
+      camFx.fovPunch = clamp(camFx.fovPunch + opts.fovPunch * motionScale, -0.6, 1.65);
+      camFx.fovDirty = true;
+    }
+    if (opts.shake) {
+      const scaledShake = settings.reducedShake ? opts.shake * 0.25 : opts.shake;
+      camFx.shake = Math.max(camFx.shake, scaledShake);
+    }
+  }
+
   function loseLife(): void {
     state.lives = Math.max(0, state.lives - 1);
     hud.pulseHurt();
     inputCtrl.triggerRumble(160, 0.5, 0.85);
+    audio.resetCoinCombo?.();
     if (state.lives <= 0) {
       state.hearts = 0;
       state.phase = 'gameover';
@@ -322,13 +354,21 @@ async function boot(): Promise<void> {
     state.wonderActive = false;
     diorama.setWonderMode(false, 0, true);
     (audio as any).setWonderTempo?.(false);
+    camFx.dipY = 0;
+    camFx.dipVel = 0;
+    camFx.punchZ = 0;
+    camFx.kineticZ = 0;
+    camFx.fovPunch = 0;
+    camFx.fovPunchVel = 0;
+    camFx.fovDirty = true;
+    camFx.shake = 0;
     syncHud();
     entities.resetToCheckpoint();
     const cp = entities.getActiveCheckpointSpawn();
     player.resetToSpawn(cp);
     particles.clearDynamic();
     snapCameraToPlayer();
-    hud.showToast(cp ? `Checkpoint Respawn · ×${state.lives}` : `Lives left: ×${state.lives}`, 1500);
+    hud.showToast(cp ? `Checkpoint Respawn · ×${state.lives}` : `Lives left: ×${state.lives}`, 1500, cp ? 'checkpoint' : 'default');
   }
 
   function restartGame(silent = false): void {
@@ -347,9 +387,14 @@ async function boot(): Promise<void> {
     state.wonderCoinsCollected = 0;
     diorama.setWonderMode(false, 0, true);
     (audio as any).setWonderTempo?.(false);
+    audio.resetCoinCombo?.();
     camFx.dipY = 0;
     camFx.dipVel = 0;
     camFx.punchZ = 0;
+    camFx.kineticZ = 0;
+    camFx.fovPunch = 0;
+    camFx.fovPunchVel = 0;
+    camFx.fovDirty = true;
     camFx.shake = 0;
     audio.setSawProximity?.(0, 0);
     audio.setMusicIntensity?.(0.35);
@@ -396,16 +441,20 @@ async function boot(): Promise<void> {
           hud.popHearts();
           const c3 = player.getCenter3D();
           particles.emitPopup(c3.x, c3.y + 0.5, ACTOR_Z, '1-UP!', '#7effa1', 1.2);
-          hud.showToast('1-UP! Extra Life!', 1600);
+          hud.showToast('1-UP! Extra Life!', 1600, 'life');
         }
         syncHud();
         hud.popScore();
       },
       onEnemyStomped(combo: number, points: number) {
         state.score += points;
-        state.hitstopTimer = 0.045;
-        camFx.punchZ += 0.22;
-        camFx.dipVel -= 0.42;
+        triggerHitstop(Math.min(0.052, 0.034 + combo * 0.004));
+        addCamImpulse({
+          punchZ: 0.18,
+          dipVel: -(0.36 + Math.min(0.18, combo * 0.05)),
+          fovPunch: 0.32 + Math.min(0.35, combo * 0.08),
+          shake: 0.045,
+        });
         if (combo >= 2) {
           (diorama as any).triggerSparkleRush?.(Math.min(1.0, 0.45 + combo * 0.15));
         }
@@ -414,7 +463,7 @@ async function boot(): Promise<void> {
           state.lives += 1;
           audio.playExtraLife?.();
           hud.popHearts();
-          hud.showToast('COMBO 1-UP!', 1500);
+          hud.showToast('COMBO 1-UP!', 1500, 'life');
         }
         if (state.score >= state.nextLifeScore) {
           state.lives += 1;
@@ -426,9 +475,10 @@ async function boot(): Promise<void> {
         hud.popScore();
       },
       onCheckpointReached() {
+        addCamImpulse({ dipVel: 0.16, fovPunch: 0.24 });
         (diorama as any).triggerSparkleRush?.(0.65);
         inputCtrl.triggerRumble(90, 0.4, 0.3);
-        hud.showToast('Checkpoint Reached!', 1500);
+        hud.showToast('Checkpoint Reached!', 1600, 'checkpoint');
       },
       onHealthStarCollected() {
         state.hearts = Math.min(state.maxHearts, state.hearts + 1);
@@ -439,6 +489,8 @@ async function boot(): Promise<void> {
         state.score += 500;
         state.wonderCoinsCollected = collected;
         state.wonderCoinsTotal = total;
+        triggerHitstop(0.03);
+        addCamImpulse({ punchZ: 0.16, dipVel: 0.2, fovPunch: 0.42 });
         (diorama as any).triggerSparkleRush?.(0.55);
         inputCtrl.triggerRumble(80, 0.35, 0.55);
         if (state.score >= state.nextLifeScore) {
@@ -449,16 +501,20 @@ async function boot(): Promise<void> {
         }
         syncHud();
         hud.popScore();
-        hud.showToast(`Whimsy Coin ${collected}/${total}!`, 1600);
+        hud.showToast(`Whimsy Coin ${collected}/${total}!`, 1600, 'whimsy');
       },
       onWonderBudTriggered(reward: 'coins' | 'bounce' | 'sparkle') {
         if (reward === 'coins') {
           state.score += 500;
+          triggerHitstop(0.024);
+          addCamImpulse({ punchZ: 0.14, dipVel: 0.18, fovPunch: 0.3 });
         } else if (reward === 'sparkle') {
           state.score += 300;
+          triggerHitstop(0.024);
+          addCamImpulse({ punchZ: 0.14, dipVel: 0.18, fovPunch: 0.3 });
         } else if (reward === 'bounce') {
-          camFx.punchZ += 0.34;
-          camFx.dipVel += 0.52;
+          triggerHitstop(0.032);
+          addCamImpulse({ punchZ: 0.3, dipVel: 0.46, fovPunch: 0.48 });
         }
         (diorama as any).triggerSparkleRush?.(0.45);
         inputCtrl.triggerRumble(60, 0.3, 0.45);
@@ -473,19 +529,21 @@ async function boot(): Promise<void> {
       },
       onWonderFlowerCollected() {
         state.wonderActive = true;
-        camFx.fovPunch = Math.min(1.6, camFx.fovPunch + 1.0);
-        camFx.fovDirty = true;
+        triggerHitstop(0.052);
+        addCamImpulse({ punchZ: 0.32, dipVel: 0.26, fovPunch: 1.15, shake: 0.08 });
         (diorama as any).setWonderMode?.(true, 1);
         (diorama as any).triggerSparkleRush?.(0.85);
         (audio as any).setWonderTempo?.(true);
         inputCtrl.triggerRumble(140, 0.45, 0.72);
         syncHud();
-        hud.showToast('✨ WHIMSY BLOOM! Ride the Wave!', 2200);
+        hud.showToast('✨ WHIMSY BLOOM! Ride the Wave!', 2200, 'whimsy');
       },
       onWonderSeedCollected() {
         state.wonderActive = false;
         state.wonderSeedCollected = true;
         state.score += 1000;
+        triggerHitstop(0.046);
+        addCamImpulse({ punchZ: 0.22, dipVel: 0.24, fovPunch: 0.85 });
         (diorama as any).setWonderMode?.(false, 0);
         (diorama as any).triggerSparkleRush?.(1.0);
         (audio as any).setWonderTempo?.(false);
@@ -498,7 +556,7 @@ async function boot(): Promise<void> {
         }
         syncHud();
         hud.popScore();
-        hud.showToast('✨ WHIMSY SEED! +1000', 2200);
+        hud.showToast('✨ WHIMSY SEED! +1000', 2200, 'whimsy');
       },
       onLastStarCollected() {
         if (shotMode === 'anim_frame') return;
@@ -569,24 +627,20 @@ async function boot(): Promise<void> {
         camFx.dipVel -= 0.72 * strength;
       },
       onGroundPound() {
-        state.hitstopTimer = 0.045;
-        camFx.dipVel -= 1.15;
-        camFx.fovPunch = Math.min(1.6, camFx.fovPunch + 1.2);
-        camFx.fovDirty = true;
-        camFx.shake = settings.reducedShake ? 0.05 : 0.18;
+        triggerHitstop(0.045);
+        addCamImpulse({ dipVel: -1.12, fovPunch: 1.05, shake: 0.16 });
         inputCtrl.triggerRumble(95, 0.4, 0.75);
       },
       onBounce(padIndex: number, tier: string) {
         entities.triggerBouncepad(padIndex);
-        camFx.punchZ += tier === 'high' ? 0.52 : tier === 'medium' ? 0.36 : 0.24;
-        if (tier === 'high') {
-          camFx.fovPunch = Math.min(1.6, camFx.fovPunch + 1.2);
-          camFx.fovDirty = true;
-        } else if (tier === 'medium') {
-          camFx.fovPunch = Math.min(1.2, camFx.fovPunch + 0.6);
-          camFx.fovDirty = true;
-        }
-        camFx.dipVel += 0.58;
+        const isHigh = tier === 'high';
+        const isMed = tier === 'medium';
+        triggerHitstop(isHigh ? 0.036 : isMed ? 0.028 : 0.02);
+        addCamImpulse({
+          punchZ: isHigh ? 0.44 : isMed ? 0.3 : 0.18,
+          dipVel: isHigh ? 0.66 : isMed ? 0.5 : 0.36,
+          fovPunch: isHigh ? 0.95 : isMed ? 0.52 : 0.24,
+        });
         inputCtrl.triggerRumble(75, 0.3, 0.55);
       },
       onSplashStart() {
@@ -622,18 +676,46 @@ async function boot(): Promise<void> {
   const _interpCamTarget = new THREE.Vector3();
   let camPx = 0;
   let camLookaheadPx = 0;
+  let camRunCommitDir = 0;
+  let camRunCommitTime = 0;
   let camVertAnchorY = 1.35;
+  let camVerticalLeadY = 0;
   let camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
 
   function computeFollowTargetPx(dt = 0): number {
     const pcx = player.getCenterX();
-    const rawLookahead = clamp(player.vx * CAM_LOOKAHEAD_VX_FACTOR, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX);
-    if (dt > 0) {
-      const lookAlpha = 1 - Math.exp(-5.0 * dt);
-      camLookaheadPx += (rawLookahead - camLookaheadPx) * lookAlpha;
-    } else {
-      camLookaheadPx = rawLookahead;
+    if (dt <= 0) {
+      camLookaheadPx = clamp(player.vx * 0.2, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX);
+      return clamp(pcx + camLookaheadPx - GAME_W * 0.5, 0, Math.max(0, worldWPx - GAME_W));
     }
+    // Committed-run horizontal lookahead: quick direction taps stay calm (no camera whip!),
+    // while sustained runs smoothly glide forward to reveal upcoming ledges & collectibles.
+    const dir = Math.abs(player.vx) > CAM_LOOKAHEAD_DEADZONE_VX ? Math.sign(player.vx) : 0;
+    if (dir !== 0) {
+      if (dir === camRunCommitDir) {
+        camRunCommitTime = Math.min(1.0, camRunCommitTime + dt);
+      } else {
+        camRunCommitDir = dir;
+        camRunCommitTime = 0;
+      }
+    } else {
+      camRunCommitTime = Math.max(0, camRunCommitTime - dt * 2.4);
+      if (camRunCommitTime <= 0.01) camRunCommitDir = 0;
+    }
+
+    const rawT = clamp((camRunCommitTime - CAM_RUN_COMMIT_DELAY) / CAM_RUN_COMMIT_RAMP, 0, 1);
+    const commitEase = rawT * rawT * (3 - 2 * rawT);
+    const commitScale = 0.16 + 0.84 * commitEase;
+    const desiredLookahead =
+      dir !== 0
+        ? clamp(player.vx * CAM_LOOKAHEAD_VX_FACTOR, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX) * commitScale
+        : 0;
+
+    // Asymmetric exponential glide: smoother advancing glide, gentle settle when slowing/reversing
+    const advancingSameSide =
+      dir !== 0 && Math.sign(desiredLookahead) === Math.sign(camLookaheadPx || desiredLookahead);
+    const lookRate = advancingSameSide ? 3.8 : 2.5;
+    camLookaheadPx += (desiredLookahead - camLookaheadPx) * (1 - Math.exp(-lookRate * dt));
     return clamp(pcx + camLookaheadPx - GAME_W * 0.5, 0, Math.max(0, worldWPx - GAME_W));
   }
 
@@ -658,7 +740,10 @@ async function boot(): Promise<void> {
 
   function snapCameraToPlayer(): void {
     camLookaheadPx = 0;
+    camRunCommitDir = 0;
+    camRunCommitTime = 0;
     camVertAnchorY = 1.35;
+    camVerticalLeadY = 0;
     camPx = computeFollowTargetPx(0);
     const tx = (camPx + GAME_W * 0.5) / TILE_SIZE;
     camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
@@ -1168,24 +1253,36 @@ async function boot(): Promise<void> {
 
       const targetX3 = (camPx + GAME_W * 0.5) / TILE_SIZE;
       const playerY3 = player.getFeet3D().y;
-      // Gentle vertical deadzone around anchor so small hops stay steady while climbing/bouncing tracks smoothly
-      const vertDeadzone = player.onVine ? 0.12 : 0.30;
+      // Gentle vertical deadzone keeps small hops calm while tracking high routes & bouncepad launches early
+      const vertDeadzone = player.onVine ? 0.12 : 0.28;
       const dyAnchor = playerY3 - camVertAnchorY;
+      const risingHigh = !player.onGround && (player.vy < -180 || playerY3 > 2.35);
       if (Math.abs(dyAnchor) > vertDeadzone) {
         const pullTarget = playerY3 - Math.sign(dyAnchor) * vertDeadzone;
-        const anchorRate = player.onVine ? 5.2 : player.onGround ? 5.8 : 2.6;
+        const anchorRate = player.onVine ? 5.2 : player.onGround ? 5.6 : risingHigh ? 4.4 : 2.8;
         camVertAnchorY += (pullTarget - camVertAnchorY) * (1 - Math.exp(-anchorRate * dt));
       } else if (player.onGround && Math.abs(playerY3 - 1.35) < 0.35) {
         camVertAnchorY += (1.35 - camVertAnchorY) * (1 - Math.exp(-2.8 * dt));
       }
 
-      const climbWeight = player.onVine ? 0.24 : 0.16;
+      // Anticipatory vertical lead: lift gently on bouncepad launches & settle downward on high descents
+      let desiredVertLead = 0;
+      if (player.onVine) {
+        desiredVertLead = 0.14;
+      } else if (!player.onGround && player.vy < -150) {
+        desiredVertLead = clamp((-player.vy - 150) / 360, 0, 1) * 0.42;
+      } else if (!player.onGround && player.vy > 130 && playerY3 > 2.2) {
+        desiredVertLead = -clamp((player.vy - 130) / 360, 0, 1) * 0.16;
+      }
+      camVerticalLeadY += (desiredVertLead - camVerticalLeadY) * (1 - Math.exp(-4.2 * dt));
+
+      const climbWeight = player.onVine ? 0.30 : playerY3 > 2.25 ? 0.25 : 0.18;
       const desiredTargetY =
         BASE_TARGET_Y +
-        clamp((camVertAnchorY - 1.35) * climbWeight, -0.10, 0.72) +
+        clamp((camVertAnchorY - 1.35) * climbWeight + camVerticalLeadY, -0.14, 1.15) +
         Math.sin(elapsed * 1.1) * 0.012;
 
-      const alphaY = 1 - Math.exp(-4.6 * dt);
+      const alphaY = 1 - Math.exp(-4.8 * dt);
       camTarget.x = targetX3 + shakeX;
       camTarget.y += (desiredTargetY - camTarget.y) * alphaY;
 
@@ -1194,10 +1291,11 @@ async function boot(): Promise<void> {
       );
       camYawRad += (liveYaw - camYawRad) * (1 - Math.exp(-3.0 * dt));
 
-      // Nintendo kinetic camera framing: +0.55u sprint/high-climb pull-back & -0.45u Goal Star zoom-in
-      const sprintPull = clamp((Math.abs(player.vx) - 165) / 85, 0, 1);
-      const highClimbPull = player.onVine ? clamp((playerY3 - 2.2) / 2.4, 0, 1) : 0;
-      let desiredKineticZ = Math.max(sprintPull, highClimbPull) * 0.55;
+      // Kinetic camera framing: gentle sprint / high-route / bouncepad pull-back & Goal Star zoom-in
+      const sprintPull = clamp((Math.abs(player.vx) - 165) / 85, 0, 1) * 0.55;
+      const highClimbPull = player.onVine ? clamp((playerY3 - 2.2) / 2.4, 0, 1) * 0.55 : 0;
+      const highAirPull = !player.onGround ? clamp((playerY3 - 2.35) / 2.2, 0, 1) * 0.62 : 0;
+      let desiredKineticZ = Math.max(sprintPull, highClimbPull, highAirPull);
       if (level.last_star) {
         const distGoalPx = Math.hypot(
           player.getCenterX() - (level.last_star.x + 12),

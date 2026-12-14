@@ -42,8 +42,10 @@ export interface TouchInputState {
   run: boolean;
 }
 
+export type ToastVariant = 'default' | 'checkpoint' | 'whimsy' | 'life';
+
 /**
- * Glossy translucent glass HUD, Pause/Settings drawer,
+ * Handcrafted storybook clay-and-parchment HUD, Pause/Settings drawer,
  * 3-Star Mastery medals, and multi-touch mobile controls for Sunpetal Meadow.
  */
 export class HudUI {
@@ -79,6 +81,7 @@ export class HudUI {
   private _timerEl!: HTMLSpanElement;
   private _menuBtn!: HTMLButtonElement;
   private _wonderStrip!: HTMLDivElement;
+  private _wonderPill!: HTMLDivElement;
   private _wonderCoinSlots: HTMLSpanElement[] = [];
   private _wonderSeedSlot!: HTMLSpanElement;
   private _wonderActiveBadge!: HTMLSpanElement;
@@ -244,6 +247,7 @@ export class HudUI {
 
     const wonderPill = document.createElement('div');
     wonderPill.className = 'hud-wonder-pill';
+    this._wonderPill = wonderPill;
 
     this._wonderCoinSlots = [];
     for (let i = 0; i < 3; i++) {
@@ -275,7 +279,7 @@ export class HudUI {
     wonderStrip.appendChild(wonderBadge);
     this._wonderStrip = wonderStrip;
 
-    // 2. Compact Sunlit Wonder Welcome Ribbon (auto-dismisses on first input)
+    // 2. Compact Sunlit Storybook Welcome Ribbon (auto-dismisses on first input)
     const welcome = document.createElement('div');
     welcome.className = 'title-badge';
     welcome.innerHTML = `
@@ -767,25 +771,32 @@ export class HudUI {
     this._hasWonderSeed = Boolean(hasWonderSeed);
     this._wonderActive = Boolean(wonderActive);
 
+    let anyCoinEarned = false;
     for (let i = 0; i < this._wonderCoinSlots.length; i++) {
       const slot = this._wonderCoinSlots[i];
       slot.style.display = i < total ? '' : 'none';
       const earned = i < collected;
       slot.classList.toggle('earned', earned);
       if (earned && i >= prevCoins) {
-        this._bumpEl(slot);
+        anyCoinEarned = true;
+        this._triggerAnim(slot, 'bloom-pop');
       }
     }
 
     this._wonderSeedSlot.classList.toggle('earned', this._hasWonderSeed);
     if (this._hasWonderSeed && !prevSeed) {
-      this._bumpEl(this._wonderSeedSlot);
+      this._triggerAnim(this._wonderSeedSlot, 'bloom-pop');
+      this._triggerAnim(this._wonderPill, 'pop');
+    } else if (anyCoinEarned) {
+      this._triggerAnim(this._wonderPill, 'pop');
     }
 
     this._wonderActiveBadge.classList.toggle('hidden', !this._wonderActive);
     this._wonderStrip.classList.toggle('wonder-live', this._wonderActive);
+    this._topBar.classList.toggle('whimsy-live', this._wonderActive);
     if (this._wonderActive && !prevActive) {
-      this._bumpEl(this._wonderActiveBadge);
+      this._triggerAnim(this._wonderActiveBadge, 'bloom-in');
+      this._triggerAnim(this._wonderPill, 'pop');
     }
   }
 
@@ -810,23 +821,33 @@ export class HudUI {
     }
   }
 
-  private _bumpEl(el: HTMLElement | null | undefined): void {
+  private _triggerAnim(el: HTMLElement | null | undefined, cls: string): void {
     if (!el) return;
-    el.classList.remove('bump');
+    el.classList.remove(cls);
     void el.offsetWidth;
-    el.classList.add('bump');
+    el.classList.add(cls);
+  }
+
+  private _bumpEl(el: HTMLElement | null | undefined): void {
+    this._triggerAnim(el, 'bump');
   }
 
   updateStats({ hearts, maxHearts, lives, score, coinsCollected, totalCoins }: HudStatsUpdate): void {
     if (typeof maxHearts === 'number') this._maxHearts = maxHearts;
     if (typeof hearts === 'number') {
+      const prevHearts = this._hearts;
       const nextHearts = Math.max(0, Math.min(this._maxHearts, hearts));
-      const changed = nextHearts !== this._hearts;
+      const changed = nextHearts !== prevHearts;
+      const gained = nextHearts > prevHearts;
       this._hearts = nextHearts;
       for (let i = 0; i < this._heartImgs.length; i++) {
-        this._heartImgs[i].classList.toggle('lost', i >= this._hearts);
-        if (changed && i < this._hearts) {
-          this._bumpEl(this._heartImgs[i]);
+        const img = this._heartImgs[i];
+        img.classList.toggle('lost', i >= this._hearts);
+        img.classList.toggle('low-health', this._hearts === 1 && i === 0);
+        if (gained && i >= prevHearts && i < this._hearts) {
+          this._triggerAnim(img, 'heart-pulse');
+        } else if (changed && i < this._hearts) {
+          this._bumpEl(img);
         }
       }
     }
@@ -844,10 +865,15 @@ export class HudUI {
       if (changed) this._bumpEl(this._scoreVal);
     }
     if (typeof coinsCollected === 'number') {
-      const changed = coinsCollected !== this._coinsCollected;
+      const prevCoins = this._coinsCollected;
+      const changed = coinsCollected !== prevCoins;
       this._coinsCollected = coinsCollected;
       if (changed) {
-        this._bumpEl(this._coinImg);
+        if (coinsCollected > prevCoins) {
+          this._triggerAnim(this._coinImg, 'coin-pop');
+        } else {
+          this._bumpEl(this._coinImg);
+        }
         this._bumpEl(this._coinsCount);
       }
     }
@@ -858,29 +884,41 @@ export class HudUI {
   }
 
   popScore(): void {
-    this._rightPill.classList.remove('pop');
-    void this._rightPill.offsetWidth;
-    this._rightPill.classList.add('pop');
+    this._triggerAnim(this._rightPill, 'pop');
   }
 
   pulseHurt(): void {
-    this._leftPill.classList.remove('hurt');
-    void this._leftPill.offsetWidth;
-    this._leftPill.classList.add('hurt');
+    this._triggerAnim(this._leftPill, 'hurt');
   }
 
   popHearts(): void {
-    this._leftPill.classList.remove('pop');
-    void this._leftPill.offsetWidth;
-    this._leftPill.classList.add('pop');
+    this._triggerAnim(this._leftPill, 'pop');
+    for (let i = 0; i < this._heartImgs.length; i++) {
+      if (i < this._hearts) {
+        this._triggerAnim(this._heartImgs[i], 'heart-pulse');
+      }
+    }
   }
 
-  showToast(message: string, durationMs = 1800): void {
+  popWonderStrip(): void {
+    this._triggerAnim(this._wonderPill, 'pop');
+  }
+
+  showToast(message: string, durationMs = 1800, variant: ToastVariant = 'default'): void {
     this._toastEl.textContent = message;
-    this._toastEl.classList.add('visible');
+    this._toastEl.classList.remove(
+      'hud-toast--default',
+      'hud-toast--checkpoint',
+      'hud-toast--whimsy',
+      'hud-toast--life',
+      'toast-pop',
+    );
+    this._toastEl.classList.add(`hud-toast--${variant}`);
+    void this._toastEl.offsetWidth;
+    this._toastEl.classList.add('visible', 'toast-pop');
     if (this._toastTimer) clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => {
-      this._toastEl.classList.remove('visible');
+      this._toastEl.classList.remove('visible', 'toast-pop');
       this._toastTimer = null;
     }, durationMs);
   }
@@ -900,12 +938,13 @@ export class HudUI {
       ['★ No Damage', Boolean(mastery?.noDamage)],
       [`★ Par <${mastery?.parTime ?? 28}s`, Boolean(mastery?.underPar)],
     ];
-    for (const [lbl, earned] of badges) {
+    badges.forEach(([lbl, earned], idx) => {
       const b = document.createElement('span');
       b.className = `mastery-badge${earned ? ' earned' : ''}`;
+      b.style.setProperty('--badge-idx', String(idx));
       b.textContent = lbl;
       this._masteryRow.appendChild(b);
-    }
+    });
 
     this._modalBtn.textContent = 'Play Again (R / Enter)';
     this._modalEl.classList.remove('hidden');

@@ -61,6 +61,9 @@ const BGM_STEMS = ['bgm_rhythm_bass', 'bgm_melody_flute', 'bgm_sparkle_perc'] as
 const CRITICAL_SFX_STEMS = ['mango_jump', 'mango_step_grass', 'coin_pickup', 'mango_land_grass'] as const;
 const STAGGERED_LOOP_STEMS = [...BGM_STEMS, 'amb_meadow_breeze'] as const;
 const LOOP_KEYS = new Set<string>([...BGM_STEMS, 'amb_meadow_breeze', 'saw_whir']);
+// Joyful rising major pentatonic scale (C-D-E-G-A-C'-D'-E'-G') for consecutive coin pickups
+const COIN_COMBO_SEMITONES = [0, 2, 4, 7, 9, 12, 14, 16, 19] as const;
+const COIN_COMBO_RESET_MS = 1400;
 
 export interface AudioManagerOptions {
   baseUrl?: string;
@@ -109,6 +112,8 @@ export class AudioManager {
   private _warmth: BiquadFilterNode | null = null;
   private _sfxBus: GainNode | null = null;
   private _musicBus: GainNode | null = null;
+  private _musicFilter: BiquadFilterNode | null = null;
+  private _musicShimmer: BiquadFilterNode | null = null;
   private _musicDuck: GainNode | null = null;
   private _ambienceBus: GainNode | null = null;
   private _stemGains = new Map<string, GainNode>();
@@ -155,6 +160,8 @@ export class AudioManager {
 
   private _lastPlayedMs = new Map<string, number>();
   private _hopVoiceCounter = 0;
+  private _coinComboStep = 0;
+  private _lastCoinPickupMs = -Infinity;
 
   constructor(options: AudioManagerOptions = {}) {
     this._baseUrl = String(options.baseUrl ?? './audio/').replace(/\/?$/, '/');
@@ -261,8 +268,9 @@ export class AudioManager {
   }
 
   /**
-   * Wonder Mode tempo shift: smoothly lifts BGM playbackRate to 1.12x with a bright chime,
-   * and glides back to 1.0x when Wonder Mode ends (zero AudioContext construction pre-gesture).
+   * Whimsy Mode pitch & filter bloom transition: smoothly lifts BGM playbackRate to 1.12x
+   * with a velvety lowpass bloom + sparkle high-shelf lift, and glides warmly back to 1.0x
+   * when Whimsy Mode ends (zero AudioContext construction pre-gesture, zero audio pops).
    */
   setWonderTempo(active: boolean): void {
     const next = Boolean(active);
@@ -270,31 +278,82 @@ export class AudioManager {
     this._wonderTempo = next;
     const rate = next ? 1.12 : 1.0;
     const ctx = this._ctx;
-    if (ctx && this._bgmSources.size > 0) {
+    if (ctx && ctx.state !== 'closed') {
       const now = ctx.currentTime;
-      for (const src of this._bgmSources.values()) {
+      if (this._bgmSources.size > 0) {
+        for (const src of this._bgmSources.values()) {
+          try {
+            src.playbackRate.cancelScheduledValues(now);
+            src.playbackRate.setValueAtTime(src.playbackRate.value, now);
+            src.playbackRate.setTargetAtTime(rate, now, next ? 0.28 : 0.34);
+          } catch {}
+        }
+      }
+      if (this._musicFilter) {
         try {
-          src.playbackRate.setTargetAtTime(rate, now, 0.22);
+          const f = this._musicFilter.frequency;
+          const q = this._musicFilter.Q;
+          f.cancelScheduledValues(now);
+          q.cancelScheduledValues(now);
+          const curF = clamp(f.value || 18000, 800, 20000);
+          f.setValueAtTime(curF, now);
+          q.setValueAtTime(clamp(q.value || 0.7, 0.5, 4.0), now);
+          if (changed && next) {
+            // Soft velvet dip then wide radiant bloom open
+            f.exponentialRampToValueAtTime(2600, now + 0.08);
+            f.exponentialRampToValueAtTime(18500, now + 0.62);
+            q.linearRampToValueAtTime(1.85, now + 0.14);
+            q.setTargetAtTime(0.85, now + 0.24, 0.24);
+          } else if (changed && !next) {
+            // Warm gentle exhale back to sunlit clarity
+            f.exponentialRampToValueAtTime(4200, now + 0.09);
+            f.exponentialRampToValueAtTime(18000, now + 0.56);
+            q.setTargetAtTime(0.7, now + 0.1, 0.22);
+          } else {
+            f.setTargetAtTime(next ? 18500 : 18000, now, 0.18);
+            q.setTargetAtTime(next ? 0.85 : 0.7, now, 0.18);
+          }
         } catch {}
       }
+      if (this._musicShimmer) {
+        try {
+          const sg = this._musicShimmer.gain;
+          sg.cancelScheduledValues(now);
+          sg.setValueAtTime(sg.value, now);
+          sg.setTargetAtTime(next ? 3.2 : 0.0, now, next ? 0.28 : 0.32);
+        } catch {}
+      }
+      this._applyStemMix(0.32);
     }
     if (changed && this._gestureUnlocked && !this._muted) {
       if (next) {
-        this._playBuffer('sfx_star', { gain: 0.72, rate: 1.18 });
+        if (!this._playBuffer('star_pickup', { gain: 0.72, rate: 1.15 })) {
+          this._synthStar();
+        }
+        this._synthWhimsyBloom(true);
       } else {
-        this._playBuffer('sfx_checkpoint', { gain: 0.68, rate: 1.1 });
+        if (!this._playBuffer('checkpoint_flag', { gain: 0.66, rate: 1.08 })) {
+          this._synthStar();
+        }
+        this._synthWhimsyBloom(false);
       }
     }
+  }
+
+  resetCoinCombo(): void {
+    this._coinComboStep = 0;
+    this._lastCoinPickupMs = -Infinity;
   }
 
   private _applyStemMix(tau = 0.25): void {
     if (!this._ctx || this._stemGains.size === 0) return;
     const now = this._ctx.currentTime;
     const x = this._musicIntensity;
+    const whimsyBoost = this._wonderTempo ? 0.18 : 0;
     const targets: Record<string, number> = {
       bgm_rhythm_bass: 0.78 + 0.16 * x,
       bgm_melody_flute: 0.45 + 0.55 * Math.min(1, x * 1.45),
-      bgm_sparkle_perc: 0.06 + 0.92 * Math.pow(x, 1.25),
+      bgm_sparkle_perc: clamp(0.06 + 0.92 * Math.pow(x, 1.25) + whimsyBoost, 0.06, 1.08),
     };
     for (const [stem, val] of Object.entries(targets)) {
       const node = this._stemGains.get(stem);
@@ -381,9 +440,21 @@ export class AudioManager {
         musicDuck.gain.value = 1.0;
         musicDuck.connect(warmth);
 
+        const musicShimmer = ctx.createBiquadFilter();
+        musicShimmer.type = 'highshelf';
+        musicShimmer.frequency.value = 2600;
+        musicShimmer.gain.value = this._wonderTempo ? 3.2 : 0.0;
+        musicShimmer.connect(musicDuck);
+
+        const musicFilter = ctx.createBiquadFilter();
+        musicFilter.type = 'lowpass';
+        musicFilter.frequency.value = this._wonderTempo ? 18500 : 18000;
+        musicFilter.Q.value = this._wonderTempo ? 0.85 : 0.7;
+        musicFilter.connect(musicShimmer);
+
         const musicBus = ctx.createGain();
         musicBus.gain.value = this._musicVolume;
-        musicBus.connect(musicDuck);
+        musicBus.connect(musicFilter);
 
         for (const stem of BGM_STEMS) {
           const g = ctx.createGain();
@@ -401,6 +472,8 @@ export class AudioManager {
         this._warmth = warmth;
         this._sfxBus = sfxBus;
         this._musicDuck = musicDuck;
+        this._musicShimmer = musicShimmer;
+        this._musicFilter = musicFilter;
         this._musicBus = musicBus;
         this._ambienceBus = ambienceBus;
         this._noiseBuffer = this._createNoiseBuffer(ctx);
@@ -1001,13 +1074,29 @@ export class AudioManager {
     this._playBuffer('mango_voice_ouch', { gain: 0.58, rate: jitterRate(0.05), pan });
   }
 
-  playCoin(streak = 0, pan = 0): void {
+  playCoin(streak?: number, pan = 0): void {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this._lastCoinPickupMs > COIN_COMBO_RESET_MS) {
+      this._coinComboStep = 0;
+    }
+    const maxStep = COIN_COMBO_SEMITONES.length - 1;
+    const explicitStep =
+      typeof streak === 'number' && Number.isFinite(streak) ? clamp(Math.round(streak), 0, maxStep) : 0;
+    const step = clamp(Math.max(this._coinComboStep, explicitStep), 0, maxStep);
+    this._coinComboStep = Math.min(maxStep, step + 1);
+    this._lastCoinPickupMs = nowMs;
+
     if (!this._gestureUnlocked) return;
-    const clampedStreak = clamp(Number(streak) || 0, 0, 8);
-    const semiScale = Math.pow(2, clampedStreak / 12);
-    const rate = semiScale * jitterRate(0.015);
-    if (!this._playBuffer('coin_pickup', { gain: 0.64, rate, pan })) {
-      this._synthCoin(clampedStreak);
+    const semis = COIN_COMBO_SEMITONES[step];
+    const scaleFactor = Math.pow(2, semis / 12);
+    const rate = scaleFactor * jitterRate(0.01);
+    const gain = clamp(0.64 + step * 0.014, 0.64, 0.76);
+    if (!this._playBuffer('coin_pickup', { gain, rate, pan })) {
+      this._synthCoin(step);
+    }
+    // High-streak joyful harmonic bell shimmer (octave sparkle, soft attack = zero pops)
+    if (step >= 5) {
+      this._synthCoinShimmer(semis, pan);
     }
   }
 
@@ -1195,11 +1284,12 @@ export class AudioManager {
     osc.stop(now + 0.095);
   }
 
-  private _synthCoin(clampedStreak: number): void {
+  private _synthCoin(stepIndex: number): void {
     const ctx = this._ready();
     if (!ctx || !this._sfxBus) return;
     const now = ctx.currentTime;
-    const semiScale = Math.pow(2, clampedStreak / 12);
+    const idx = clamp(Math.round(stepIndex) || 0, 0, COIN_COMBO_SEMITONES.length - 1);
+    const semiScale = Math.pow(2, COIN_COMBO_SEMITONES[idx] / 12);
     for (const n of [
       { freq: 987.77 * semiScale, start: 0.0, dur: 0.09, peak: 0.24 },
       { freq: 1318.51 * semiScale, start: 0.062, dur: 0.24, peak: 0.26 },
@@ -1216,6 +1306,56 @@ export class AudioManager {
       osc.start(now + n.start);
       osc.stop(now + n.start + n.dur + 0.02);
     }
+  }
+
+  private _synthCoinShimmer(semitones: number, pan = 0): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime + 0.028;
+    const freq = Math.min(3520, 1046.5 * Math.pow(2, semitones / 12));
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.008, now + 0.16);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.085, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.19);
+    osc.connect(gain);
+    const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;
+    if (panner) {
+      gain.connect(panner);
+      panner.connect(this._sfxBus);
+    } else {
+      gain.connect(this._sfxBus);
+    }
+    osc.start(now);
+    osc.stop(now + 0.21);
+  }
+
+  private _synthWhimsyBloom(entering: boolean): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    // Ascending radiant major-9th arpeggio entering Whimsy; warm settling triad leaving Whimsy
+    const notes = entering
+      ? [523.25, 659.25, 783.99, 987.77, 1174.66]
+      : [1046.5, 783.99, 659.25, 523.25];
+    notes.forEach((freq, idx) => {
+      const t = now + idx * (entering ? 0.045 : 0.052);
+      const dur = idx === notes.length - 1 ? 0.36 : 0.18;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = entering ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(entering ? 0.10 : 0.085, t + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.0006, t + dur);
+      osc.connect(gain);
+      gain.connect(this._sfxBus!);
+      osc.start(t);
+      osc.stop(t + dur + 0.025);
+    });
   }
 
   private _synthStar(): void {
@@ -1352,6 +1492,9 @@ export class AudioManager {
       this._master = null;
       this._sfxBus = null;
       this._musicBus = null;
+      this._musicFilter = null;
+      this._musicShimmer = null;
+      this._musicDuck = null;
       this._ambienceBus = null;
       this._stemGains.clear();
     }
