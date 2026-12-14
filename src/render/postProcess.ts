@@ -257,13 +257,13 @@ const DioramaBokehShader = {
     uTapCount: { value: 8 },
     uDofEnabled: { value: 1.0 },
     uMicroAO: { value: 1.0 },
-    uHazeColor: { value: new THREE.Color('#ACD8F8') },
-    uHorizonGlowColor: { value: new THREE.Color('#FFF0CC') },
-    uHazeStart: { value: 3.6 },
-    uHazeRange: { value: 29.0 },
-    uHazeStrength: { value: 0.29 },
-    uSunShaftColor: { value: new THREE.Color('#FFF7DE') },
-    uSunShaftStrength: { value: 0.145 },
+    uHazeColor: { value: new THREE.Color('#A8D6F8') },
+    uHorizonGlowColor: { value: new THREE.Color('#FFF0CA') },
+    uHazeStart: { value: 4.8 },
+    uHazeRange: { value: 30.0 },
+    uHazeStrength: { value: 0.22 },
+    uSunShaftColor: { value: new THREE.Color('#FFF6D8') },
+    uSunShaftStrength: { value: 0.205 },
     uWonderMix: { value: 0.0 },
     uTime: { value: 0.0 },
   },
@@ -341,8 +341,8 @@ const DioramaBokehShader = {
       float t = clamp((behind - uHazeStart) / max(0.001, uHazeRange), 0.0, 1.0);
       // Fast hardware sqrt curve matching pow(t, 0.72) within <0.015 without exp2/log2!
       float distCurve = sqrt(t) * (0.72 + 0.28 * t);
-      float valleyBoost = mix(1.30, 0.16, smoothstep(0.08, 0.76, uv.y));
-      float hazeAmt = clamp(distCurve * valleyBoost * uHazeStrength, 0.0, 0.56);
+      float valleyBoost = mix(1.26, 0.14, smoothstep(0.08, 0.74, uv.y));
+      float hazeAmt = clamp(distCurve * valleyBoost * uHazeStrength, 0.0, 0.46);
       float horizonWarmBand = smoothstep(0.06, 0.34, uv.y) * (1.0 - smoothstep(0.36, 0.70, uv.y));
       float sunDiagBias = 0.78 + 0.34 * smoothstep(0.10, 0.92, (1.0 - uv.x) * 0.56 + uv.y * 0.44);
       float warmMix = horizonWarmBand * sunDiagBias * (0.50 - 0.16 * t);
@@ -362,19 +362,22 @@ const DioramaBokehShader = {
       float dist = length(rel);
       float ang = atan(rel.y, rel.x);
 
-      float r1 = 0.5 + 0.5 * sin(ang * 23.0 + uTime * 0.16);
-      float r2 = 0.5 + 0.5 * sin(ang * 39.0 - uTime * 0.11 + 1.3);
-      float r3 = 0.5 + 0.5 * cos(ang * 13.5 + uTime * 0.08 + 0.7);
-      // Crisp shaft separation with clean inter-beam contrast so sky blue stays richly saturated!
-      float rays = (r1 * r1 * r1) * 0.56 + (r2 * r2 * r2) * 0.32 + (r3 * r3) * 0.12;
+      // Broad, velvety North-Star diagonal sunbeams (4-6 crisp cream shafts fanning from upper-left
+      // across the sky & left meadow hills while keeping upper-right cerulean sky richly saturated!)
+      float r1 = 0.5 + 0.5 * sin(ang * 13.0 + uTime * 0.11);
+      float r2 = 0.5 + 0.5 * sin(ang * 22.0 - uTime * 0.08 + 1.15);
+      float r1sq = r1 * r1;
+      float r2sq = r2 * r2;
+      float rays = (r1sq * r1sq) * 0.68 + (r2sq * r2sq) * 0.32;
 
-      float radialDecay = exp(-dist * 0.96);
-      float verticalMask = smoothstep(0.06, 0.40, uv.y);
+      float radialDecay = exp(-dist * 0.86);
+      float leftFanBias = smoothstep(0.92, 0.04, uv.x * 0.74 + (1.0 - uv.y) * 0.26);
+      float verticalMask = smoothstep(0.06, 0.34, uv.y);
       float depthWeight = rawDepth >= 0.9999
-        ? 0.66
-        : mix(0.16, 0.98, smoothstep(-0.6, 10.5, zEye - uFocusDist));
+        ? 0.78
+        : mix(0.14, 0.98, smoothstep(-0.4, 10.5, zEye - uFocusDist));
 
-      float scatter = rays * radialDecay * verticalMask * depthWeight * dayGate * 1.50;
+      float scatter = rays * radialDecay * verticalMask * depthWeight * (0.28 + 0.72 * leftFanBias) * dayGate * 1.78;
       return col + uSunShaftColor * scatter;
     }
 
@@ -398,7 +401,7 @@ const DioramaBokehShader = {
       occ += smoothstep(0.04, 0.24, d1) * (1.0 - smoothstep(0.35, 1.15, d1));
       occ += smoothstep(0.04, 0.24, d2) * (1.0 - smoothstep(0.35, 1.15, d2));
       occ += smoothstep(0.04, 0.24, d3) * (1.0 - smoothstep(0.35, 1.15, d3));
-      return 1.0 - clamp(occ * 0.055, 0.0, 0.18);
+      return 1.0 - clamp(occ * 0.068, 0.0, 0.22);
     }
 
     void main() {
@@ -494,11 +497,11 @@ const FusedOutputGradeShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
     uFxaaEnabled: { value: 1.0 },
-    uExposure: { value: 1.03 },
-    uShadowTint: { value: new THREE.Vector3(0.955, 0.980, 1.045) },
-    uHighlightTint: { value: new THREE.Vector3(1.055, 1.022, 0.952) },
-    uShadowLift: { value: new THREE.Vector3(0.005, 0.007, 0.014) },
-    uSaturation: { value: 1.08 },
+    uExposure: { value: 1.02 },
+    uShadowTint: { value: new THREE.Vector3(0.945, 0.976, 1.052) },
+    uHighlightTint: { value: new THREE.Vector3(1.062, 1.024, 0.944) },
+    uShadowLift: { value: new THREE.Vector3(0.003, 0.005, 0.011) },
+    uSaturation: { value: 1.09 },
     uVignetteStrength: { value: 0.12 },
     uSparkleRush: { value: 0.0 },
     uWonderMode: { value: 0.0 },
@@ -720,9 +723,9 @@ const FusedOutputGradeShader = {
       }
       vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(hdr, uExposure + rush * 0.085 + wonder * 0.01));
 
-      // Gentle filmic S-curve micro-contrast (enhances miniature clay & sculpted brick relief without crushing darks)
+      // Gentle filmic S-curve micro-contrast (enhances miniature clay, 5x6 bricks & boulder relief without crushing darks)
       vec3 sCurve = col * col * (3.0 - 2.0 * col);
-      col = mix(col, sCurve, 0.14);
+      col = mix(col, sCurve, mix(0.17, 0.13, wonder));
 
       // Luminous pastel sky-lavender shadow lift + warm-gold highlight kiss
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
