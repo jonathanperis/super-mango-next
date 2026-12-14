@@ -86,12 +86,15 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float distFrontZ = halfD - vLocalPos.z;
     float wonder = clamp(uWonderMix, 0.0, 1.0);
 
-    // 1. Luminous Beer-Lambert optical absorption (bright shallow turquoise -> rich jewel sapphire,
-    // shifting smoothly into luminous starlight-cyan -> velvety amethyst-indigo in Whimsy Mode)
+    // 1. Luminous 3-stop Beer-Lambert optical absorption (crystalline shallow turquoise -> lush alpine emerald ->
+    // rich jewel sapphire; shifting smoothly into starlight-cyan -> iridescent orchid-teal -> amethyst-indigo in Whimsy)
     vec3 shallowCol = mix(uShallowColor, vec3(0.16, 0.76, 0.96), wonder * 0.72);
+    vec3 midEmerald = mix(vec3(0.05, 0.56, 0.64), vec3(0.22, 0.42, 0.86), wonder * 0.78);
     vec3 deepCol = mix(uDeepColor, vec3(0.12, 0.08, 0.44), wonder * 0.85);
     vec3 absorption = exp(-distTop * vec3(1.65, 0.46, 0.16));
-    vec3 waterCol = mix(deepCol, shallowCol, clamp(absorption.g * 0.74 + absorption.r * 0.34, 0.0, 1.0));
+    float shallowT = clamp(absorption.g * 0.74 + absorption.r * 0.34, 0.0, 1.0);
+    vec3 waterCol = mix(deepCol, midEmerald, smoothstep(0.05, 0.58, shallowT));
+    waterCol = mix(waterCol, shallowCol, smoothstep(0.45, 0.96, shallowT));
 
     // 2. Subtle underwater ripple refraction of wet terracotta cliff walls near gap sides
     float refractWobble = sin(vWorldPos.y * 12.0 - uTime * 3.8 + vWorldPos.x * 7.0) * 0.028;
@@ -149,8 +152,11 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     waterCol *= (0.86 + 0.24 * ndotl);
 
     float ndotv = max(dot(N, V), 0.0);
-    float fresnel = pow(1.0 - ndotv, 2.8);
-    float fresnelSharp = pow(1.0 - ndotv, 4.2);
+    // Fast multiply-chain Fresnel (eliminates 2 pow() calls per water pixel!)
+    float f1 = 1.0 - ndotv;
+    float f2 = f1 * f1;
+    float fresnel = f2 * f1;
+    float fresnelSharp = f2 * f2;
     vec3 skyReflectCol = mix(uSkyColor, iridTint, wonder * 0.62);
     waterCol = mix(waterCol, skyReflectCol, clamp(fresnel * (0.16 + 0.24 * isTopFace), 0.0, 0.36));
 
@@ -196,7 +202,12 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float ndoth = max(dot(N, H), 0.0);
     float celSpecSoft = smoothstep(0.83, 0.89, ndoth) * 0.26 * isTopFace;
     float celSpecCrisp = smoothstep(0.950, 0.978, ndoth) * 0.74 * (0.38 + 0.62 * isTopFace);
-    float smoothGlint = pow(ndoth, 56.0) * 0.34 * isFrontFace;
+    // Fast repeated-squaring specular (ndoth^48 in 6 muls, replaces pow(ndoth, 56.0)!)
+    float h2 = ndoth * ndoth;
+    float h4 = h2 * h2;
+    float h8 = h4 * h4;
+    float h16 = h8 * h8;
+    float smoothGlint = (h16 * h16 * h16) * 0.34 * isFrontFace;
     float fresnelSpec = fresnelSharp * (0.32 + 0.48 * isTopFace) * (0.55 + 0.45 * smoothstep(0.0, 0.038, vWaveHeight + 0.015));
 
     // Two-tier crisp 4-point diamond star sparkles dancing on calm top water pools (ZERO polka-dots on vertical waterfall!)
@@ -207,9 +218,12 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float spDiamond = smoothstep(0.21, 0.0, abs(spGv.x) + abs(spGv.y));
     float topStarGlint = spDiamond * smoothstep(0.76, 0.98, spPhase) * smoothstep(0.65, 0.92, isTopFace) * 0.92;
 
-    // Secondary sunlit Fresnel shimmer glints along wave crests & spillover lip
+    // Tiny animated sunlit sparkles hugging the curved waterfall crest & spillover lip
+    float lipGlintBand = isFrontFace * (1.0 - smoothstep(0.02, 0.24, distTop));
     float crestSparkleWave = sin(vWorldPos.x * 19.0 + uTime * 5.2) * cos(vWorldPos.z * 14.0 - uTime * 3.9);
-    float crestSparkle = smoothstep(0.78, 0.96, crestSparkleWave) * (topFrontRim * 0.75 + fresnel * isTopFace * 0.65) * 0.58;
+    float lipTwinkle = sin(vWorldPos.x * 27.0 - uTime * 6.4) * sin(vWorldPos.y * 18.0 + uTime * 4.8);
+    float crestSparkle = smoothstep(0.76, 0.96, crestSparkleWave) * (topFrontRim * 0.78 + fresnel * isTopFace * 0.65) * 0.62
+                       + smoothstep(0.78, 0.97, lipTwinkle) * lipGlintBand * 0.54;
 
     vec3 glintCol = mix(vec3(1.0, 0.98, 0.92), mix(vec3(0.78, 0.98, 1.0), vec3(1.0, 0.88, 1.0), 0.5 + 0.5 * sin(vWorldPos.x * 5.0 + uTime * 3.0)), wonder * 0.72);
     waterCol += glintCol * (celSpecSoft + celSpecCrisp + smoothGlint + fresnelSpec + topStarGlint + crestSparkle);
@@ -351,9 +365,12 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     float deepFactor = clamp(1.0 - distMainRiver * 0.85, 0.0, 1.0);
 
     vec3 shallowCol = mix(uRiverShallow, vec3(0.24, 0.90, 1.00), wonder * 0.65);
+    vec3 emeraldMid = mix(vec3(0.06, 0.56, 0.60), vec3(0.22, 0.44, 0.86), wonder * 0.75);
     vec3 deepCol = mix(uRiverDeep, vec3(0.20, 0.14, 0.56), wonder * 0.78);
-    vec3 waterCol = mix(shallowCol, deepCol, deepFactor * 0.62);
-    waterCol += mix(vec3(0.08, 0.36, 0.46), vec3(0.32, 0.68, 1.0), wonder * 0.7) * pow(ripVal, 3.0) * 0.58;
+    vec3 waterCol = mix(shallowCol, emeraldMid, smoothstep(0.08, 0.56, deepFactor));
+    waterCol = mix(waterCol, deepCol, smoothstep(0.48, 0.96, deepFactor) * 0.68);
+    float ripCube = ripVal * ripVal * ripVal;
+    waterCol += mix(vec3(0.08, 0.36, 0.46), vec3(0.32, 0.68, 1.0), wonder * 0.7) * ripCube * 0.58;
 
     // Soft animated caustic shimmer bands dancing along river flow & waterfall plunge pools
     float cBandA = 1.0 - abs(sin(flowX * 2.8 + wz * 2.2 + sin(wz * 2.6 - uTime * 1.8) * 0.75));
@@ -363,9 +380,10 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     vec3 riverCausticCol = mix(vec3(0.18, 0.72, 0.86), vec3(0.46, 0.86, 1.0), wonder * 0.75);
     waterCol += riverCausticCol * riverCaustic * causticBoost;
 
-    // Grazing Fresnel sky sheen & iridescent cyan-violet aurora reflection across river bends
+    // Grazing Fresnel sky sheen (fast multiply replaces pow!) & iridescent aurora reflection across river bends
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    float riverFresnel = pow(1.0 - clamp(viewDir.y, 0.0, 1.0), 2.4);
+    float rf = 1.0 - clamp(viewDir.y, 0.0, 1.0);
+    float riverFresnel = rf * rf;
     if (wonder > 0.002) {
       vec3 riverIrid = mix(vec3(0.26, 0.96, 1.0), vec3(0.90, 0.46, 1.0), 0.5 + 0.5 * sin(wx * 0.55 - uTime * 1.4 + wz * 0.4));
       waterCol += riverIrid * (0.22 + 0.38 * ripVal) * (0.45 + 0.55 * riverFresnel) * wonder;

@@ -20,6 +20,12 @@ const _tmpColor = new THREE.Color();
 const _tmpColor2 = new THREE.Color();
 const _whiteColor = new THREE.Color(0xffffff);
 
+const PUFF_PALETTE = [0xfff7e6, 0xf7e6ca, 0xfff0d0];
+const WHIMSY_PETAL_PALETTE = [0x5cf2ff, 0xff78d4, 0xffe458, 0xb886ff, 0x72f6a8, 0xffffff];
+const CELEBRATION_PALETTE = [0xffe054, 0xffd23f, 0xff6b7a, 0x56df84, 0x55d4ff, 0xfff6d2];
+const CHECKPOINT_PALETTE = [0x4de680, 0xffe45e, 0x7ceeff, 0xffffff];
+const STOMP_PALETTE = [0xffe44d, 0xff6b8b, 0x56e8ff, 0x6ef08c];
+
 /**
  * Generates a crisp-edged storybook puffy toon cloud texture
  * (warm sunlit cream highlight, soft cel-shaded lower crescent, crisp warm rim outline).
@@ -930,37 +936,41 @@ export class ParticleSystem {
   emitDust(x3, y3, z3, count = 5, intensity = 1.0) {
     const n = Math.max(1, count | 0);
     const clamped = Math.min(1.35, Math.max(0.55, intensity));
-    const puffPalette = [0xfff7e6, 0xf7e6ca, 0xfff0d0];
+    const isHeavy = clamped >= 1.05;
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
       const p = this._dustPool[idx];
-      const angle = (i / n) * Math.PI * 2 + this._randRange(-0.28, 0.28);
-      const speed = this._randRange(0.42, 0.94) * clamped;
+      const angle = (i / n) * Math.PI * 2 + this._randRange(-0.22, 0.22);
+      const ringBias = isHeavy && i % 2 === 0 ? 1.18 : 1.0;
+      const speed = this._randRange(0.44, 0.96) * clamped * ringBias;
       p.active = true;
       p.age = 0;
       p.life = this._randRange(0.36, 0.58);
-      p.size = this._randRange(0.20, 0.33) * clamped;
-      p.maxOpacity = this._randRange(0.54, 0.72);
+      p.size = this._randRange(0.20, 0.34) * clamped;
+      p.maxOpacity = this._randRange(0.54, 0.74);
       p.rot = this._randRange(0, Math.PI * 2);
       p.spin = this._randRange(-2.8, 2.8);
       p.drag = 2.85;
       p.buoyancy = 0.26;
-      p.x = x3 + Math.cos(angle) * (0.09 + 0.03 * clamped);
+      p.x = x3 + Math.cos(angle) * (0.10 + 0.04 * clamped);
       p.y = y3 + 0.055;
-      p.z = z3 + Math.sin(angle) * 0.045 + 0.02;
+      p.z = z3 + Math.sin(angle) * 0.048 + 0.02;
       p.vx = Math.cos(angle) * speed;
       p.vy = this._randRange(0.14, 0.44) * clamped;
       p.vz = Math.sin(angle) * speed * 0.26 - 0.02;
-      _tmpColor.setHex(puffPalette[i % puffPalette.length]);
+      _tmpColor.setHex(PUFF_PALETTE[i % PUFF_PALETTE.length]);
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
       p.isMist = false;
     }
-    // Tactile tiny golden landing/jump-pop sparkle flecks on energetic footfalls
+    // Tactile golden landing/roll/fast-fall radial sparkle flecks on energetic footfalls
     if (clamped >= 0.85 && n >= 5) {
-      this.emitGlint(x3 - 0.14, y3 + 0.09, z3 + 0.06, 0xfff0b0, 0.16 * clamped);
-      this.emitGlint(x3 + 0.14, y3 + 0.09, z3 + 0.06, 0xffe490, 0.15 * clamped);
+      this.emitGlint(x3 - 0.16, y3 + 0.09, z3 + 0.06, 0xfff0b0, 0.17 * clamped);
+      this.emitGlint(x3 + 0.16, y3 + 0.09, z3 + 0.06, 0xffe490, 0.16 * clamped);
+      if (isHeavy) {
+        this.emitGlint(x3, y3 + 0.14, z3 + 0.08, 0xffffff, 0.20 * clamped);
+      }
     }
   }
 
@@ -1238,80 +1248,86 @@ export class ParticleSystem {
   }
 
   /**
-   * Iridescent Wonder Flower / Pop-Up Bud / Wonder Seed petal & star-glint burst!
-   * Reuses existing preallocated `InstancedSparkles` + `InstancedStarGlints` pools (0 extra draw calls).
+   * Iridescent Whimsy Flower / Pop-Up Bud / Whimsy Seed dual-tier confetti-petal & star-glint celebration arc!
+   * Reuses existing preallocated `InstancedSparkles` + `InstancedStarGlints` pools (0 extra draw calls, 0 allocs).
    */
   emitWonderPetalBurst(x3, y3, z3, count = 18) {
-    const n = Math.max(6, Math.min(32, count | 0));
-    const glintCount = Math.max(5, Math.min(12, Math.round(n * 0.45)));
-    this.emitStarBurstGlints(x3, y3 + 0.12, z3, glintCount, 0x86f6ff, 1.18);
-    this.emitShockwave(x3, y3 - 0.05, z3, 0xff7ae0, 0.92, 0.25);
+    const n = Math.max(6, Math.min(34, count | 0));
+    const glintCount = Math.max(6, Math.min(14, Math.round(n * 0.48)));
+    this.emitStarBurstGlints(x3, y3 + 0.14, z3, glintCount, 0x86f6ff, 1.22);
+    this.emitShockwave(x3, y3 - 0.05, z3, 0xff7ae0, 0.94, 0.28);
 
-    const wonderPalette = [0x5cf2ff, 0xff78d4, 0xffe458, 0xb886ff, 0x72f6a8, 0xffffff];
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
       const p = this._sparklePool[idx];
-      const ang = (i / n) * Math.PI * 2 + this._randRange(-0.15, 0.15);
-      const speed = this._randRange(1.25, 2.85);
+      // Dual-tier celebration arc: half high-arching fountain petals, half radiant radial bloom!
+      const isFountain = i % 2 === 0;
+      const ang = isFountain
+        ? (0.18 + (i / n) * 0.64) * Math.PI + this._randRange(-0.14, 0.14)
+        : (i / n) * Math.PI * 2 + this._randRange(-0.15, 0.15);
+      const speed = isFountain ? this._randRange(1.75, 3.25) : this._randRange(1.15, 2.45);
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.62, 1.05);
-      p.size = this._randRange(0.054, 0.088);
-      p.gravity = 1.45;
-      p.drag = 1.65;
+      p.life = this._randRange(0.68, 1.16);
+      p.size = this._randRange(0.056, 0.092);
+      p.gravity = isFountain ? 1.85 : 1.35;
+      p.drag = 1.55;
       p.x = x3 + Math.cos(ang) * 0.06;
       p.y = y3 + 0.08;
       p.z = z3 + 0.10;
       p.vx = Math.cos(ang) * speed;
-      p.vy = Math.sin(ang) * speed * 0.72 + 1.05;
-      p.vz = this._randRange(-0.42, 0.56);
+      p.vy = Math.sin(ang) * speed * (isFountain ? 0.92 : 0.68) + (isFountain ? 1.25 : 0.85);
+      p.vz = this._randRange(-0.42, 0.58);
       p.rotX = this._randRange(0, 3);
       p.rotY = this._randRange(0, 3);
-      p.rx = this._randRange(6.5, 13.0);
-      p.ry = this._randRange(7.5, 14.0);
+      p.rx = this._randRange(6.5, 13.5);
+      p.ry = this._randRange(7.5, 14.5);
       p.curlFreq = this._randRange(5.8, 9.8);
-      p.curlAmp = this._randRange(0.36, 0.72);
+      p.curlAmp = this._randRange(0.38, 0.76);
       p.phase = this._randRange(0, Math.PI * 2);
       p.isConfetti = true;
-      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(wonderPalette[i % wonderPalette.length]));
+      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(WHIMSY_PETAL_PALETTE[i % WHIMSY_PETAL_PALETTE.length]));
     }
     if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
   }
 
   /**
-   * Celebratory radial golden star-glint & festive Pixar confetti starburst on Last Star clear!
+   * Celebratory golden starburst, shockwave halo & festive storybook confetti arcs on Goal Star / Whimsy Seed clear!
    */
   emitCelebrationBurst(x3, y3, z3) {
-    this.emitStarBurstGlints(x3, y3, z3, 12, 0xffe97d, 1.32);
+    this.emitStarBurstGlints(x3, y3, z3, 12, 0xffe97d, 1.35);
+    this.emitShockwave(x3, y3 - 0.18, z3, 0xffe46b, 1.15, 0.22);
 
-    const palette = [0xffe054, 0xffd23f, 0xff6b7a, 0x56df84, 0x55d4ff, 0xfff6d2];
-    const confettiCount = 24;
+    const confettiCount = 28;
     for (let i = 0; i < confettiCount; i++) {
       const idx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
       const p = this._sparklePool[idx];
-      const ang = (i / confettiCount) * Math.PI * 2 + this._randRange(-0.14, 0.14);
-      const speed = this._randRange(1.55, 3.15);
+      const isArc = i % 2 === 0;
+      const ang = isArc
+        ? (0.14 + (i / confettiCount) * 0.72) * Math.PI + this._randRange(-0.12, 0.12)
+        : (i / confettiCount) * Math.PI * 2 + this._randRange(-0.14, 0.14);
+      const speed = isArc ? this._randRange(1.95, 3.55) : this._randRange(1.45, 2.85);
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.75, 1.18);
-      p.size = this._randRange(0.056, 0.092);
-      p.gravity = 1.95;
-      p.drag = 1.55;
+      p.life = this._randRange(0.82, 1.28);
+      p.size = this._randRange(0.058, 0.096);
+      p.gravity = isArc ? 2.15 : 1.75;
+      p.drag = 1.48;
       p.x = x3;
       p.y = y3;
-      p.z = z3 + 0.06;
+      p.z = z3 + 0.08;
       p.vx = Math.cos(ang) * speed;
-      p.vy = Math.sin(ang) * speed + 0.95;
-      p.vz = this._randRange(-0.48, 0.62);
+      p.vy = Math.sin(ang) * speed + (isArc ? 1.15 : 0.85);
+      p.vz = this._randRange(-0.48, 0.64);
       p.rotX = this._randRange(0, 3);
       p.rotY = this._randRange(0, 3);
       p.rx = this._randRange(6.5, 13.5);
       p.ry = this._randRange(7.5, 14.5);
       p.curlFreq = this._randRange(5.5, 9.5);
-      p.curlAmp = this._randRange(0.32, 0.65);
+      p.curlAmp = this._randRange(0.36, 0.72);
       p.phase = this._randRange(0, Math.PI * 2);
       p.isConfetti = true;
-      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(palette[i % palette.length]));
+      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(CELEBRATION_PALETTE[i % CELEBRATION_PALETTE.length]));
     }
     if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
   }
@@ -1321,7 +1337,6 @@ export class ParticleSystem {
    */
   emitCheckpointBurst(x3, y3, z3) {
     this.emitStarBurstGlints(x3, y3 + 0.35, z3, 7, 0x8dffb0, 1.05);
-    const palette = [0x4de680, 0xffe45e, 0x7ceeff, 0xffffff];
     for (let i = 0; i < 14; i++) {
       const idx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
       const p = this._sparklePool[idx];
@@ -1347,13 +1362,13 @@ export class ParticleSystem {
       p.curlAmp = 0.35;
       p.phase = i * 0.7;
       p.isConfetti = true;
-      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(palette[i % palette.length]));
+      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(CHECKPOINT_PALETTE[i % CHECKPOINT_PALETTE.length]));
     }
     if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
   }
 
   /**
-   * Crisp Super Mario Bros. Wonder comic multi-hue star-burst & toon puff ring on enemy stomp!
+   * Crisp storybook comic multi-hue star-burst & toon puff ring on enemy stomp!
    */
   emitStompPop(x3, y3, z3, combo = 1) {
     const col = combo >= 3 ? 0xff7ae0 : combo === 2 ? 0x5beeff : 0xffe86b;
@@ -1362,7 +1377,6 @@ export class ParticleSystem {
     this.emitShockwave(x3, y3 - 0.14, z3, col, 0.76);
 
     // Comic multi-hue sparkle pop gems (gold, coral-pink, aqua, mint)
-    const stompPalette = [0xffe44d, 0xff6b8b, 0x56e8ff, 0x6ef08c];
     for (let i = 0; i < 8; i++) {
       const idx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
       const p = this._sparklePool[idx];
@@ -1388,7 +1402,7 @@ export class ParticleSystem {
       p.curlAmp = 0;
       p.phase = 0;
       p.isConfetti = false;
-      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(stompPalette[i % stompPalette.length]));
+      this._sparkleMesh.setColorAt(idx, _tmpColor.setHex(STOMP_PALETTE[i % STOMP_PALETTE.length]));
     }
     if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
   }

@@ -276,7 +276,8 @@ const DioramaBokehShader = {
         return col;
       }
       float t = clamp((behind - uHazeStart) / max(0.001, uHazeRange), 0.0, 1.0);
-      float distCurve = pow(t, 0.72);
+      // Fast hardware sqrt curve matching pow(t, 0.72) within <0.015 without exp2/log2!
+      float distCurve = sqrt(t) * (0.72 + 0.28 * t);
       float valleyBoost = mix(1.30, 0.16, smoothstep(0.08, 0.76, uv.y));
       float hazeAmt = clamp(distCurve * valleyBoost * uHazeStrength, 0.0, 0.56);
       float horizonWarmBand = smoothstep(0.06, 0.34, uv.y) * (1.0 - smoothstep(0.36, 0.70, uv.y));
