@@ -87,7 +87,7 @@ def build_grass_cap(variant: str) -> Dict[str, object]:
     x_min = -0.50 - (overhang_x if open_left else 0.0)
     x_max = 0.50 + (overhang_x if open_right else 0.0)
 
-    nx, nz, ny = 28, 12, 8
+    nx, nz, ny = 20, 8, 6
     us = [-1.0 + 2.0 * (i / nx) for i in range(nx + 1)]
     vs = _edge_clustered_1d(nz, edge_focus=0.72)  # dense on front/back rolled lips, lean across flat roof!
     ws = [-math.cos(math.pi * (i / ny)) for i in range(ny + 1)]
@@ -517,7 +517,7 @@ def build_dirt_zigzag_block() -> Dict[str, object]:
         relief_fn=zigzag_relief,
         ao_dark_rgb=(0.28, 0.16, 0.09),
         top_overhang_ao=0.22,
-        nx=24, ny=24, nz=10,
+        nx=18, ny=18, nz=6,
         seam_strength=0.92,
         seam_width=0.058,
         pillow=0.010,
@@ -562,7 +562,7 @@ def build_dirt_zigzag_block_b() -> Dict[str, object]:
         relief_fn=zigzag_relief_b,
         ao_dark_rgb=(0.28, 0.16, 0.09),
         top_overhang_ao=0.22,
-        nx=24, ny=24, nz=10,
+        nx=18, ny=18, nz=6,
         seam_strength=0.92,
         seam_width=0.058,
         pillow=0.011,
@@ -593,7 +593,7 @@ def build_dirt_deep_block() -> Dict[str, object]:
         relief_fn=deep_clay_relief,
         ao_dark_rgb=(0.30, 0.18, 0.11),
         top_overhang_ao=0.14,
-        nx=16, ny=16, nz=10,
+        nx=12, ny=12, nz=6,
         seam_strength=0.96,
         seam_width=0.082,
         pillow=0.015,
@@ -624,7 +624,7 @@ def build_dirt_slab_wide() -> Dict[str, object]:
         relief_fn=slab_relief,
         ao_dark_rgb=(0.30, 0.18, 0.11),
         top_overhang_ao=0.14,
-        nx=28, ny=16, nz=10,
+        nx=18, ny=12, nz=6,
         seam_strength=0.96,
         seam_width=0.082,
         pillow=0.015,
@@ -693,7 +693,7 @@ def build_dirt_stone_inlay() -> Dict[str, object]:
     sx_h, sy_h, sz_h = hx - pillow, hy - pillow, hz - pillow
     inner_x, inner_y, inner_z = sx_h - bevel_r, sy_h - bevel_r, sz_h - bevel_r
 
-    nx, ny, nz = 22, 22, 10
+    nx, ny, nz = 16, 16, 6
     us = _edge_clustered_1d(nx, edge_focus=0.22)
     vs = _edge_clustered_1d(ny, edge_focus=0.22)
     ws = _front_biased_z(nz)

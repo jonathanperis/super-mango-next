@@ -1289,4 +1289,51 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       physics.dispose();
     }
   });
+
+  test('Track B world-eng GPU optimization: procedural collectibles skip AnimationMixers and idle bouncepad mixers sleep until triggered', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    try {
+      const dummyClip = new THREE.AnimationClip('Float', 1.0, [
+        new THREE.NumberKeyframeTrack('.scale[0]', [0, 1], [1, 1.05]),
+      ]);
+      const bounceClip = new THREE.AnimationClip('Bounce', 0.5, [
+        new THREE.NumberKeyframeTrack('.scale[1]', [0, 0.5], [1, 1.2]),
+      ]);
+      const walkClip = new THREE.AnimationClip('Walk', 1.0, [
+        new THREE.NumberKeyframeTrack('.position[1]', [0, 1], [0, 0.1]),
+      ]);
+      const makeProto = (clips: THREE.AnimationClip[]) => ({
+        scene: new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshStandardMaterial())),
+        animations: clips,
+      });
+
+      // Seed collectibles + bouncepad + 1 skinned enemy with real AnimationClips
+      for (const k of ['star', 'last_star', 'wonder_coin', 'wonder_bud', 'wonder_flower', 'wonder_seed']) {
+        entities._assets[k] = makeProto([dummyClip]);
+      }
+      entities._assets.bouncepad = makeProto([bounceClip]);
+      entities._assets.spider = makeProto([walkClip]);
+      entities._assets.checkpoint_flag = makeProto([walkClip]);
+
+      entities.buildLevel(CREATORS_PLAYGROUND);
+      // Only 2 spiders + 1 checkpoint register active mixers (0 for all 11 collectibles, 0 for 4 idle bouncepads!)
+      expect(entities._mixers.length).toBe(3);
+
+      // Bouncepad mixer sleeps when idle, steps ONLY when triggered!
+      const bp0 = (entities as any)._bouncepads[0];
+      expect(bp0.mixer).toBeDefined();
+      const tBefore = bp0.mixer.time;
+      updateBouncepads(entities, 1 / 60, null);
+      expect(bp0.mixer.time).toBe(tBefore);
+
+      entities.triggerBouncepad(0);
+      updateBouncepads(entities, 1 / 60, null);
+      expect(bp0.mixer.time).toBeGreaterThan(tBefore);
+    } finally {
+      entities.dispose();
+      physics.dispose();
+    }
+  });
 });

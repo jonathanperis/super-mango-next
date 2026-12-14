@@ -1347,10 +1347,7 @@ export function spawnBouncepads(ctx, level) {
 
       const idleAct = findAction(inst.actions, 'idle');
       const bounceAct = findAction(inst.actions, 'bounce');
-      if (idleAct) {
-        idleAct.setLoop(THREE.LoopRepeat, Infinity);
-        idleAct.play();
-      }
+      // Sleep idle bouncepad mixers until actively triggered (procedural breathe runs when Mango approaches!)
       if (bounceAct) {
         bounceAct.setLoop(THREE.LoopOnce, 1);
         bounceAct.clampWhenFinished = false;
@@ -1406,6 +1403,9 @@ export function updateBouncepads(ctx, dt, player = null) {
     const bp = ctx._bouncepads[i];
     if (bp.bounceTimer > 0) {
       bp.bounceTimer = Math.max(0, bp.bounceTimer - dt);
+      if (bp.mixer && bp.bounceAction) {
+        bp.mixer.update(dt);
+      }
       const progress = 1 - bp.bounceTimer / BOUNCE_DUR;
       // Snappy compression -> tall elastic spring launch -> 3-cycle damped coil ring-out (rooted at y=0!)
       let springY: number;
@@ -1441,6 +1441,7 @@ export function updateBouncepads(ctx, dt, player = null) {
       }
       if (bp.bounceTimer === 0) {
         bp.node.scale.set(1, 1, 1);
+        if (bp.bounceAction) bp.bounceAction.stop();
       }
     } else if (bp.node) {
       // Subtle inviting spring breathe when Mango approaches within 2.4m (0 drift at ground base!)

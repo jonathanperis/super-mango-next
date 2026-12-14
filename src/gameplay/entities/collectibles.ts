@@ -285,6 +285,7 @@ export function spawnLastStar(ctx, lsRaw) {
     });
   }
 
+  const orbitals = node.getObjectByName('LastStarOrbitals') || null;
   ctx._lastStar = {
     x: lx,
     y: ly,
@@ -292,6 +293,7 @@ export function spawnLastStar(ctx, lsRaw) {
     collected: false,
     basePos,
     node,
+    orbitals,
     haloGroup,
     haloStars,
     shimmerMats,
@@ -401,6 +403,9 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
         st.basePos.y + Math.sin(ctx._time * 2.8 + st.phase) * 0.06,
         st.basePos.z
       );
+      st.node.rotation.z = Math.sin(ctx._time * 2.8 + st.phase) * 0.09;
+      const hb = 1 + Math.sin(ctx._time * 5.6 + st.phase) * 0.045;
+      st.node.scale.set(1 / Math.sqrt(hb), hb, 1 / Math.sqrt(hb));
     }
     st.node.rotation.y = ctx._time * 1.85 + st.phase;
   }
@@ -413,6 +418,10 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
         ls.basePos.y + Math.sin(ctx._time * 2.4) * 0.075,
         ls.basePos.z
       );
+      if (ls.orbitals) {
+        ls.orbitals.rotation.y = -ctx._time * 2.1;
+        ls.orbitals.rotation.x = Math.sin(ctx._time * 2.4) * 0.16;
+      }
     }
     ls.node.rotation.y = ctx._time * 1.35;
     ls.node.rotation.z = Math.sin(ctx._time * 1.9) * 0.065;

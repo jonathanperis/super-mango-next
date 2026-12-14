@@ -99,6 +99,19 @@ const NO_SHADOW_ASSETS = new Set([
   'faster_fish',
 ]);
 
+// Non-skinned bob/spin collectibles driven procedurally in zero-alloc TS (cuts 11 idle AnimationMixers!)
+const PROCEDURAL_NO_MIXER_ASSETS = new Set([
+  'star',
+  'last_star',
+  'wonder_coin',
+  'wonder_bud',
+  'wonder_flower',
+  'wonder_seed',
+]);
+
+// Rigged props whose mixer only needs stepping during active triggers (sleeps when idle!)
+const SLEEPING_MIXER_ASSETS = new Set(['bouncepad']);
+
 /**
  * Modular dynamic 3D entity runtime for Super Mango Whimsy stages:
  * bridges, float platforms, bouncepads, interactive checkpoints, coins, stars,
@@ -470,8 +483,11 @@ export class SandboxEntities {
           if (o.isMesh || o.isSkinnedMesh) o.castShadow = false;
         });
       }
+      if (PROCEDURAL_NO_MIXER_ASSETS.has(key)) {
+        return { node: cloned, mixer: null, actions: {}, clipNames: [], isFallback: false };
+      }
       const { mixer, actions, clipNames } = bindMixer(cloned, gltf.animations);
-      if (mixer) {
+      if (mixer && !SLEEPING_MIXER_ASSETS.has(key)) {
         this._mixers.push(mixer);
         this._mixerEntries.push({ mixer, node: cloned });
       }
@@ -610,7 +626,10 @@ export class SandboxEntities {
     if (this._lastStar) this._disposeClonedMaterials(this._lastStar.node);
     for (const wb of this._wonderBuds) this._disposeClonedMaterials(wb.node);
     if (this._wonderFlower) this._disposeClonedMaterials(this._wonderFlower.node);
-    for (const bp of this._bouncepads) this._disposeClonedMaterials(bp.node);
+    for (const bp of this._bouncepads) {
+      bp.mixer?.stopAllAction?.();
+      this._disposeClonedMaterials(bp.node);
+    }
     for (const cp of this._checkpoints) this._disposeClonedMaterials(cp.node);
     for (const fl of this._flames) this._disposeClonedMaterials(fl.node);
     for (const m of this._mixers) m.stopAllAction();

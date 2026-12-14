@@ -35,6 +35,7 @@ from .common import (
     lerp_rgb,
     link_mesh,
     make_material,
+    merge_materials_to_vertex_color,
     push_object_nla_clip,
     reset_scene,
     set_smooth,
@@ -118,6 +119,8 @@ def build_bridge_plank() -> Dict[str, object]:
         return lerp_rgb((1.0, 1.0, 0.96), (0.62, 0.50, 0.36), smoothstep(0.1, -0.7, gny) * 0.55)
 
     bake_vertex_ao(obj, plank_ao)
+    mat_plank_unified = make_material("BridgePlankClay", "#FFFFFF", roughness=0.75)
+    merge_materials_to_vertex_color(obj, mat_plank_unified)
     return export_glb("bridge_plank.glb", has_vertex_color=True)
 
 
@@ -132,7 +135,7 @@ def build_bridge_post() -> Dict[str, object]:
     add_lathe_profile(bm, post_prof, segs=16, mat_idx=0)
 
     for r_idx, ry in enumerate([0.392, 0.439, 0.486]):
-        ring_rad, strand_r, n_pts = 0.095, 0.020, 32
+        ring_rad, strand_r, n_pts = 0.095, 0.020, 20
         for strand in (0, 1):
             pts, rads = [], []
             phase_s = strand * math.pi + r_idx * 0.7
@@ -156,6 +159,8 @@ def build_bridge_post() -> Dict[str, object]:
         return lerp_rgb((1.0, 1.0, 0.96), (0.64, 0.52, 0.38), smoothstep(0.2, -0.7, gny) * 0.55)
 
     bake_vertex_ao(obj, post_ao)
+    mat_post_unified = make_material("BridgePostClay", "#FFFFFF", roughness=0.78)
+    merge_materials_to_vertex_color(obj, mat_post_unified)
     return export_glb("bridge_post.glb", has_vertex_color=True)
 
 

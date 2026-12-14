@@ -187,6 +187,74 @@ def bake_vertex_ao(
             ca.data[li].color = color_fn(gx, gy, gz, gnx, gny, gnz, midx)
 
 
+def merge_materials_to_vertex_color(
+    obj: bpy.types.Object,
+    unified_mat: bpy.types.Material,
+    attr_name: str = "Color",
+    keep_mat_indices: Sequence[int] = (),
+) -> None:
+    """
+    Collapse multi-material static meshes into a single draw-call primitive by baking each
+    material's linear Principled BSDF Base Color into COLOR_0 (multiplying any existing AO).
+    Optionally preserve specific material indices (e.g. `DaisyPetal` for runtime `petalOnly` tinting).
+    """
+    mesh = obj.data
+    src_mats = list(mesh.materials)
+    if not src_mats:
+        return
+
+    mat_rgb: List[Tuple[float, float, float]] = []
+    for m in src_mats:
+        rgb = (1.0, 1.0, 1.0)
+        if m and m.use_nodes and m.node_tree:
+            bsdf = m.node_tree.nodes.get("Principled BSDF")
+            if bsdf is not None:
+                bc = bsdf.inputs["Base Color"].default_value
+                rgb = (float(bc[0]), float(bc[1]), float(bc[2]))
+        mat_rgb.append(rgb)
+
+    ca = mesh.color_attributes.get(attr_name)
+    had_ca = ca is not None
+    if ca is None:
+        ca = mesh.color_attributes.new(attr_name, "FLOAT_COLOR", "CORNER")
+        mesh.color_attributes.active_color = ca
+        if hasattr(mesh.color_attributes, "render_color_index"):
+            mesh.color_attributes.render_color_index = 0
+
+    keep_set = set(keep_mat_indices)
+    new_mats: List[bpy.types.Material] = [unified_mat]
+    kept_remap: Dict[int, int] = {}
+    for k in keep_mat_indices:
+        if 0 <= k < len(src_mats):
+            kept_remap[k] = len(new_mats)
+            new_mats.append(src_mats[k])
+
+    target_indices: List[int] = []
+    for poly in mesh.polygons:
+        midx = poly.material_index
+        if midx in keep_set:
+            target_indices.append(kept_remap[midx])
+            if not had_ca:
+                for li in poly.loop_indices:
+                    ca.data[li].color = (1.0, 1.0, 1.0, 1.0)
+            continue
+        mr, mg, mb = mat_rgb[midx] if 0 <= midx < len(mat_rgb) else (1.0, 1.0, 1.0)
+        for li in poly.loop_indices:
+            if had_ca:
+                c = ca.data[li].color
+                ca.data[li].color = (c[0] * mr, c[1] * mg, c[2] * mb, c[3])
+            else:
+                ca.data[li].color = (mr, mg, mb, 1.0)
+        target_indices.append(0)
+
+    mesh.materials.clear()
+    for m in new_mats:
+        mesh.materials.append(m)
+    # Assign material indices AFTER repopulating mesh.materials (clear() resets poly.material_index to 0!)
+    for poly, tidx in zip(mesh.polygons, target_indices):
+        poly.material_index = tidx
+
+
 def ensure_uv_box(obj: bpy.types.Object, scale: float = 1.0) -> None:
     bm = bmesh.new()
     bm.from_mesh(obj.data)

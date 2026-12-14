@@ -33,6 +33,7 @@ from .common import (
     lerp_rgb,
     link_mesh,
     make_material,
+    merge_materials_to_vertex_color,
     reset_scene,
     set_smooth,
     smoothstep,
@@ -71,6 +72,8 @@ def build_grass_tuft() -> Dict[str, object]:
     obj = link_mesh("GrassTuft", bm, materials=[mat_dark, mat_bright], smooth=True)
     ensure_uv_box(obj, scale=2.0)
     bake_vertex_ao(obj, lambda gx, gy, gz, *_: lerp_rgb((0.64, 0.76, 0.58), (1.0, 1.0, 1.0), smoothstep(0.0, 0.11, gy)))
+    mat_tuft_unified = make_material("GrassTuftClay", "#FFFFFF", roughness=0.52)
+    merge_materials_to_vertex_color(obj, mat_tuft_unified)
     return export_glb("grass_tuft.glb", has_vertex_color=True)
 
 
@@ -122,6 +125,9 @@ def build_daisy() -> Dict[str, object]:
     obj = link_mesh("Daisy", bm, materials=[mat_stem, mat_center, mat_petal], smooth=True)
     ensure_uv_box(obj, scale=2.0)
     bake_vertex_ao(obj, lambda gx, gy, gz, *_: lerp_rgb((0.76, 0.80, 0.74), (1.0, 1.0, 1.0), smoothstep(0.0, 0.07, gy)))
+    # Merge DaisyStem + DaisyCenter -> 1 prim while preserving DaisyPetal for runtime petalOnly multi-color tinting!
+    mat_stem_center = make_material("DaisyStemCenter", "#FFFFFF", roughness=0.44, coat_weight=0.22, coat_roughness=0.14)
+    merge_materials_to_vertex_color(obj, mat_stem_center, keep_mat_indices=[2])
     return export_glb("daisy.glb", has_vertex_color=True)
 
 
@@ -185,6 +191,14 @@ def build_mushroom(variant: str) -> Dict[str, object]:
         return (1.0, 1.0, 1.0, 1.0)
 
     bake_vertex_ao(obj, mush_ao)
+    mat_mush_unified = make_material(
+        f"MushroomUnified_{variant}",
+        "#FFFFFF",
+        roughness=0.34 if is_red else 0.36,
+        coat_weight=0.32 if is_red else 0.30,
+        coat_roughness=0.12,
+    )
+    merge_materials_to_vertex_color(obj, mat_mush_unified)
     return export_glb(f"mushroom_{variant}.glb", has_vertex_color=True)
 
 
@@ -366,6 +380,8 @@ def build_vine_segment() -> Dict[str, object]:
         return lerp_rgb(hi, (0.40, 0.62, 0.32), min(1.0, stem_sh + under))
 
     bake_vertex_ao(obj, vine_ao)
+    mat_vine_unified = make_material("VineSegmentClay", "#FFFFFF", roughness=0.58)
+    merge_materials_to_vertex_color(obj, mat_vine_unified)
     return export_glb("vine_segment.glb", has_vertex_color=True)
 
 
@@ -606,6 +622,8 @@ def build_signpost() -> Dict[str, object]:
         return lerp_rgb(c_post_hi, c_post_lo, min(1.0, base + board_sh))
 
     bake_vertex_ao(obj, sign_ao)
+    mat_sign_unified = make_material("SignpostClay", "#FFFFFF", roughness=0.72)
+    merge_materials_to_vertex_color(obj, mat_sign_unified)
     return export_glb("signpost.glb", has_vertex_color=True)
 
 
@@ -1106,6 +1124,8 @@ def build_flower_cluster() -> Dict[str, object]:
         return (best_c[0], best_c[1], best_c[2], 1.0)
 
     bake_vertex_ao(obj, flw_ao)
+    mat_flw_unified = make_material("FlowerClusterClay", "#FFFFFF", roughness=0.40, coat_weight=0.24, coat_roughness=0.12)
+    merge_materials_to_vertex_color(obj, mat_flw_unified)
     return export_glb("flower_cluster.glb", has_vertex_color=True)
 
 
@@ -1127,15 +1147,15 @@ def build_fg_fern_frond() -> Dict[str, object]:
     for yaw, h_max, reach, leaf_w in fronds:
         rot_y = Euler((0.0, yaw, 0.0), "XYZ").to_matrix()
         spine_pts, spine_rads = [], []
-        for s in range(8):
-            t = s / 7.0
+        for s in range(5):
+            t = s / 4.0
             lp = rot_y @ Vector((reach * (t ** 1.35), h_max * math.sin(t * math.pi * 0.62), 0.06 * math.sin(t * math.pi)))
             spine_pts.append(lp)
             spine_rads.append(lerp(0.024, 0.008, t))
-        add_tube_along_points(bm, spine_pts, spine_rads, ring_segs=6, cap_ends=True, mat_idx=0)
+        add_tube_along_points(bm, spine_pts, spine_rads, ring_segs=5, cap_ends=True, mat_idx=0)
         # Paired chunky clay fern leaflets along upper 70% of rachis
-        for k in range(4):
-            t = 0.26 + 0.19 * k
+        for k in range(3):
+            t = 0.28 + 0.25 * k
             base_p = rot_y @ Vector((reach * (t ** 1.35), h_max * math.sin(t * math.pi * 0.62), 0.06 * math.sin(t * math.pi)))
             l_len = leaf_w * (1.15 - 0.55 * t)
             for side in (-1.0, 1.0):

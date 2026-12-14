@@ -33,6 +33,7 @@ from .common import (
     lerp_rgb,
     link_mesh,
     make_material,
+    merge_materials_to_vertex_color,
     push_object_nla_clip,
     reset_scene,
     set_smooth,
@@ -210,6 +211,8 @@ def _finalize_mountain(bm: bmesh.types.BMesh, name: str, filename: str, target_r
         return lerp_rgb(col, (0.76, 0.82, 0.98), base_t)
 
     bake_vertex_ao(obj, mtn_ao)
+    mat_unified = make_material("AlpineMountainClay", "#FFFFFF", roughness=0.76, metallic=0.0)
+    merge_materials_to_vertex_color(obj, mat_unified)
     return export_glb(filename, has_vertex_color=True)
 
 
@@ -335,10 +338,6 @@ def build_pine_tree() -> Dict[str, object]:
     _add_fluted_pine_tier(bm, 0.94, 1.40, 0.24, 0.01, 6, 0.48, 1, rounded_tip=True)
 
     obj = link_mesh("PineTree", bm, materials=[mat_trunk, mat_foliage], smooth=True)
-    sub = obj.modifiers.new("Subsurf", "SUBSURF")
-    sub.levels = 1
-    sub.render_levels = 1
-    apply_modifiers(obj)
     set_smooth(obj, True)
     ensure_uv_box(obj, scale=0.8)
 
@@ -359,6 +358,8 @@ def build_pine_tree() -> Dict[str, object]:
         return lerp_rgb(tier_col, (0.24, 0.44, 0.28), ao_t)
 
     bake_vertex_ao(obj, pine_ao)
+    mat_pine_unified = make_material("PineTreeClay", "#FFFFFF", roughness=0.72)
+    merge_materials_to_vertex_color(obj, mat_pine_unified)
     return export_glb("pine_tree.glb", has_vertex_color=True)
 
 
@@ -522,7 +523,7 @@ def build_tree_round_canopy() -> Dict[str, object]:
         (-0.08, 1.24,  0.04, 0.24, 0.20, 0.22),  # playful top sprout puff!
     ]
     for cx, cy, cz, rx, ry, rz in canopy_lobes:
-        add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=14, v_rings=9, mat_idx=1)
+        add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=10, v_rings=7, mat_idx=1)
 
     obj = link_mesh("TreeRoundCanopy", bm, materials=[mat_trunk, mat_canopy], smooth=True)
     ensure_uv_box(obj, scale=0.9)
@@ -540,6 +541,8 @@ def build_tree_round_canopy() -> Dict[str, object]:
         return lerp_rgb(hi, (0.24, 0.56, 0.36), min(1.0, under_t))
 
     bake_vertex_ao(obj, tree_ao)
+    mat_tree_unified = make_material("RoundTreeClay", "#FFFFFF", roughness=0.68)
+    merge_materials_to_vertex_color(obj, mat_tree_unified)
     return export_glb("tree_round_canopy.glb", has_vertex_color=True)
 
 
@@ -836,6 +839,8 @@ def build_butterfly() -> Dict[str, object]:
         add_ellipsoid(bm_w, (-0.042, -0.002, side_z * 0.052), (0.042, 0.006, 0.048), (0.0, side_z * 0.20, 0.0), 12, 6, 0)
         o = link_mesh(name, bm_w, materials=[mat_wing, mat_tip], smooth=True)
         ensure_uv_box(o, scale=4.0)
+        mat_wing_unified = make_material(f"ButterflyWingUnified_{name}", "#FFFFFF", roughness=0.33, coat_weight=0.25)
+        merge_materials_to_vertex_color(o, mat_wing_unified)
         return o
 
     obj_wl = make_wing(-1.0, "WingL")
@@ -903,7 +908,7 @@ def build_butterfly() -> Dict[str, object]:
     pb_l.rotation_euler = (0.0, 0.0, 0.0)
     pb_w.rotation_euler = (0.0, 0.0, 0.0)
 
-    return export_glb("butterfly.glb", has_animations=True, has_vertex_color=False)
+    return export_glb("butterfly.glb", has_animations=True, has_vertex_color=True)
 
 
 def build_lilypad() -> Dict[str, object]:
@@ -976,4 +981,6 @@ def build_lilypad() -> Dict[str, object]:
         return lerp_rgb((1.0, 1.0, 0.94), (0.36, 0.58, 0.30), min(1.0, vein + center_sh + under))
 
     bake_vertex_ao(obj, pad_ao)
+    mat_pad_unified = make_material("LilypadUnified", "#FFFFFF", roughness=0.44, coat_weight=0.18)
+    merge_materials_to_vertex_color(obj, mat_pad_unified)
     return export_glb("lilypad.glb", has_vertex_color=True)

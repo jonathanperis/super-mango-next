@@ -242,6 +242,71 @@ def merge_parts_static(
     return obj
 
 
+def consolidate_materials_vc(
+    obj: bpy.types.Object,
+    unified_mat: bpy.types.Material,
+    keep_names: tuple[str, ...] = (),
+) -> None:
+    """
+    Collapse multi-material character/collectible meshes into lean vertex-colored primitives
+    by baking each merged material's linear Principled BSDF Base Color into COLOR_0 (multiplying
+    any existing vertex shading), while keeping named special materials (e.g. EyeCatch, WonderBudPetal,
+    StarCandyBase) intact for emissive highlights or runtime tinting. Zero change to bones or morphs!
+    """
+    mesh = obj.data
+    src_mats = list(mesh.materials)
+    if not src_mats:
+        return
+
+    mat_rgb: list[tuple[float, float, float]] = []
+    for m in src_mats:
+        rgb = (1.0, 1.0, 1.0)
+        if m and m.use_nodes and m.node_tree:
+            bsdf = m.node_tree.nodes.get("Principled BSDF")
+            if bsdf is not None:
+                bc = bsdf.inputs["Base Color"].default_value
+                rgb = (float(bc[0]), float(bc[1]), float(bc[2]))
+        mat_rgb.append(rgb)
+
+    ca = mesh.color_attributes.get("Color")
+    had_ca = ca is not None
+    if ca is None:
+        ca = mesh.color_attributes.new("Color", "FLOAT_COLOR", "CORNER")
+        mesh.color_attributes.active_color = ca
+
+    keep_set = set(keep_names)
+    new_mats: list[bpy.types.Material] = [unified_mat]
+    kept_remap: dict[int, int] = {}
+    for idx, m in enumerate(src_mats):
+        if m and m.name in keep_set:
+            kept_remap[idx] = len(new_mats)
+            new_mats.append(m)
+
+    target_indices: list[int] = []
+    for poly in mesh.polygons:
+        midx = poly.material_index
+        if midx in kept_remap:
+            target_indices.append(kept_remap[midx])
+            if not had_ca:
+                for li in poly.loop_indices:
+                    ca.data[li].color = (1.0, 1.0, 1.0, 1.0)
+            continue
+        mr, mg, mb = mat_rgb[midx] if 0 <= midx < len(mat_rgb) else (1.0, 1.0, 1.0)
+        for li in poly.loop_indices:
+            if had_ca:
+                c = ca.data[li].color
+                ca.data[li].color = (c[0] * mr, c[1] * mg, c[2] * mb, c[3])
+            else:
+                ca.data[li].color = (mr, mg, mb, 1.0)
+        target_indices.append(0)
+
+    mesh.materials.clear()
+    for m in new_mats:
+        mesh.materials.append(m)
+    for poly, tidx in zip(mesh.polygons, target_indices):
+        poly.material_index = tidx
+
+
 def merge_and_rig_parts(
     mesh_name: str,
     arm_obj: bpy.types.Object,
@@ -739,6 +804,9 @@ def make_eye_parts(
     dual_catchlight: bool = True,
     mat_iris: bpy.types.Material | None = None,
     iris_scale: float = 0.80,
+    sclera_segs: tuple[int, int] = (20, 12),
+    pupil_segs: tuple[int, int] = (16, 10),
+    catch_segs: tuple[int, int] = (8, 6),
 ) -> list[bpy.types.Object]:
     """Glossy 3D white sclera oval + optional iris halo + bold jet-black pupil + vivid dual specular catchlights."""
     fwd = forward.normalized()
@@ -762,28 +830,28 @@ def make_eye_parts(
         return create_mesh_object(name, bm, mat)
 
     parts = [
-        oriented_ellipsoid(f"{prefix}_Sclera", Vector((0.0, 0.0, 0.0)), (depth_r, width_r, height_r), mat_white, (20, 12)),
+        oriented_ellipsoid(f"{prefix}_Sclera", Vector((0.0, 0.0, 0.0)), (depth_r, width_r, height_r), mat_white, sclera_segs),
     ]
     if mat_iris is not None:
         i_w = width_r * iris_scale
         i_h = height_r * iris_scale
         i_d = depth_r * 0.56
         iris_offset = Vector((depth_r * 0.50, pupil_shift_right, pupil_shift_up))
-        parts.append(oriented_ellipsoid(f"{prefix}_Iris", iris_offset, (i_d, i_w, i_h), mat_iris, (16, 10)))
+        parts.append(oriented_ellipsoid(f"{prefix}_Iris", iris_offset, (i_d, i_w, i_h), mat_iris, pupil_segs))
 
     p_w = width_r * pupil_scale
     p_h = height_r * pupil_scale
     p_d = depth_r * 0.60
     pupil_offset = Vector((depth_r * 0.58, pupil_shift_right, pupil_shift_up))
-    parts.append(oriented_ellipsoid(f"{prefix}_Pupil", pupil_offset, (p_d, p_w, p_h), mat_pupil, (16, 10)))
+    parts.append(oriented_ellipsoid(f"{prefix}_Pupil", pupil_offset, (p_d, p_w, p_h), mat_pupil, pupil_segs))
 
     c_r = min(width_r, height_r) * 0.30
     catch_offset = pupil_offset + Vector((p_d * 0.80, catch_shift_right, catch_shift_up))
-    parts.append(oriented_ellipsoid(f"{prefix}_Catch1", catch_offset, (c_r * 0.82, c_r, c_r), mat_catch, (8, 6)))
+    parts.append(oriented_ellipsoid(f"{prefix}_Catch1", catch_offset, (c_r * 0.82, c_r, c_r), mat_catch, catch_segs))
     if dual_catchlight:
         c2_r = c_r * 0.52
         catch2_offset = pupil_offset + Vector((p_d * 0.78, -catch_shift_right * 0.85, -catch_shift_up * 0.82))
-        parts.append(oriented_ellipsoid(f"{prefix}_Catch2", catch2_offset, (c2_r * 0.82, c2_r, c2_r), mat_catch, (8, 6)))
+        parts.append(oriented_ellipsoid(f"{prefix}_Catch2", catch2_offset, (c2_r * 0.82, c2_r, c2_r), mat_catch, catch_segs))
     return parts
 
 
@@ -1886,6 +1954,10 @@ def build_mango() -> dict:
     bake_nla_clip(arm_obj, "GroundPound", 24, anim_ground_pound, looping=False, morph_obj=mesh_obj, eval_morph_fn=morph_ground_pound)
     bake_nla_clip(arm_obj, "Die", 30, anim_die, looping=False, morph_obj=mesh_obj, eval_morph_fn=morph_die)
 
+    # Consolidate 12 -> 2 primitives (MangoVinylUnified + emissive EyeCatch) -> -20 draw/shadow calls/frame!
+    mat_mango_unified = make_material("MangoVinylUnified", "#FFFFFF", roughness=0.22, coat=0.68, coat_roughness=0.05)
+    consolidate_materials_vc(mesh_obj, mat_mango_unified, keep_names=("EyeCatch",))
+
     return export_glb_draco(OUT_DIR / "mango.glb", include_vertex_color=True, include_morph=True)
 
 
@@ -2284,6 +2356,9 @@ def build_spider(
     bake_nla_clip(arm_obj, "Telegraph", 20, anim_telegraph)
     bake_nla_clip(arm_obj, "Defeat", 24, anim_defeat, looping=False)
 
+    mat_spider_unified = make_material(f"{prefix}_VinylUnified", "#FFFFFF", roughness=0.20, coat=0.72, coat_roughness=0.05)
+    consolidate_materials_vc(mesh_obj, mat_spider_unified, keep_names=("EyeCatch",))
+
     return export_glb_draco(OUT_DIR / filename, include_vertex_color=True, include_morph=False)
 
 
@@ -2483,7 +2558,7 @@ def build_bird(
             ("TailR", "Tail", (0.150, 0.026, -0.004), 0.06),
         ],
     )
-    merge_and_rig_parts(
+    mesh_obj = merge_and_rig_parts(
         f"{prefix}Mesh",
         arm_obj,
         [
@@ -2572,6 +2647,9 @@ def build_bird(
     bake_nla_clip(arm_obj, "Chirp", 18, anim_chirp)
     bake_nla_clip(arm_obj, "Dive", 20, anim_dive)
     bake_nla_clip(arm_obj, "Defeat", 24, anim_defeat, looping=False)
+
+    mat_bird_unified = make_material(f"{prefix}_VinylUnified", "#FFFFFF", roughness=0.22, coat=0.65, coat_roughness=0.06)
+    consolidate_materials_vc(mesh_obj, mat_bird_unified, keep_names=("EyeCatch",))
 
     return export_glb_draco(OUT_DIR / filename, include_vertex_color=True, include_morph=False)
 
@@ -2901,6 +2979,9 @@ def build_fish(
     bake_nla_clip(arm_obj, "Breach", 20, anim_breach, morph_obj=mesh_obj, eval_morph_fn=morph_fish_breach)
     bake_nla_clip(arm_obj, "ApexFlip", 24, anim_apex_flip, morph_obj=mesh_obj, eval_morph_fn=morph_fish_apex)
 
+    mat_fish_unified = make_material(f"{prefix}_VinylUnified", "#FFFFFF", roughness=0.16, coat=0.80, coat_roughness=0.04)
+    consolidate_materials_vc(mesh_obj, mat_fish_unified, keep_names=("EyeCatch",))
+
     return export_glb_draco(OUT_DIR / filename, include_vertex_color=True, include_morph=True)
 
 
@@ -2913,9 +2994,8 @@ def build_coin() -> dict:
     bpy.context.collection.objects.link(root)
 
     mat_gold = make_material("CoinGold", "#FFD136", roughness=0.14, metallic=0.92, coat=0.38, coat_roughness=0.06)
-    mat_recess = make_material("CoinGoldRecess", "#F5B81D", roughness=0.18, metallic=0.90, coat=0.34, coat_roughness=0.08)
 
-    n_seg = 48
+    n_seg = 24
     R_OUT = 0.230
     PW, PH = 0.038, 0.062
 
@@ -3001,7 +3081,15 @@ def build_coin() -> dict:
     bm.free()
     smooth_mesh(coin_mesh)
     coin_mesh.materials.append(mat_gold)
-    coin_mesh.materials.append(mat_recess)
+    # Bake subtle recessed inner-slot amber shade into COLOR_0 so all 21 coins draw in 1 InstancedMesh call!
+    ca = coin_mesh.color_attributes.new("Color", "FLOAT_COLOR", "CORNER")
+    coin_mesh.color_attributes.active_color = ca
+    for poly in coin_mesh.polygons:
+        is_rec = poly.material_index == 1
+        poly.material_index = 0
+        col = (0.94, 0.84, 0.68, 1.0) if is_rec else (1.0, 1.0, 1.0, 1.0)
+        for li in poly.loop_indices:
+            ca.data[li].color = col
     coin_obj = bpy.data.objects.new("Coin", coin_mesh)
     bpy.context.collection.objects.link(coin_obj)
     coin_obj.parent = root
@@ -3013,7 +3101,7 @@ def build_coin() -> dict:
         obj.rotation_euler = Euler((math.radians(7.5 * math.sin(2.0 * th)), math.radians(5.5 * math.cos(2.0 * th)), th), "XYZ")
 
     bake_node_nla_clip(coin_obj, "Spin", 48, anim_spin)
-    return export_glb_draco(OUT_DIR / "coin.glb", include_vertex_color=False, include_morph=False)
+    return export_glb_draco(OUT_DIR / "coin.glb", include_vertex_color=True, include_morph=False)
 
 
 # ---------------------------------------------------------------------------
@@ -3101,8 +3189,8 @@ def build_star() -> dict:
 
     star_part = make_puffy_star_mesh(
         "StarPart", 0.480, 0.54, 0.086, mat_star,
-        chaikin_iters=3, ridge_strength=0.09, subsurf=0,
-        t_steps=[0.08, 0.24, 0.46, 0.68, 0.85, 0.95, 1.0],
+        chaikin_iters=2, ridge_strength=0.09, subsurf=0,
+        t_steps=[0.12, 0.36, 0.64, 0.88, 1.0],
     )
     # Warm golden-amber radial depth via COLOR_0 (tint-safe for yellow/green/red health stars!)
     paint_mesh_color(
@@ -3139,6 +3227,9 @@ def build_star() -> dict:
                     mat_pupil=mat_pupil,
                     mat_catch=mat_catch,
                     dual_catchlight=True,
+                    sclera_segs=(10, 7),
+                    pupil_segs=(8, 6),
+                    catch_segs=(6, 4),
                 )
             )
 
@@ -3153,6 +3244,8 @@ def build_star() -> dict:
         sxy = 1.0 / math.sqrt(sz)
         obj.scale = Vector((sxy, sxy, sz))
 
+    mat_star_eyes = make_material("EyeGlossy", "#FFFFFF", roughness=0.08, coat=0.82, coat_roughness=0.03)
+    consolidate_materials_vc(star_obj, mat_star_eyes, keep_names=("StarCandyBase", "EyeCatch"))
     bake_node_nla_clip(star_obj, "Float", 48, anim_float)
     return export_glb_draco(OUT_DIR / "star.glb", include_vertex_color=True, include_morph=False)
 
@@ -3175,9 +3268,9 @@ def build_last_star() -> dict:
 
     parts: list[bpy.types.Object] = []
 
-    # 1. Thick beveled champagne-gold outer border (80 x 14 = 2,240 tris)
-    frame_contour = make_rounded_star_contour(0.660, 0.55, 5, chaikin_iters=3)
-    n_c, n_tube = len(frame_contour), 14
+    # 1. Thick beveled champagne-gold outer border (40 x 10 = 800 tris, crisp silhouette!)
+    frame_contour = make_rounded_star_contour(0.660, 0.55, 5, chaikin_iters=2)
+    n_c, n_tube = len(frame_contour), 10
     tube_r_xy, tube_r_y = 0.030, 0.072
     bm_frame = bmesh.new()
     frame_rings = []
@@ -3207,11 +3300,11 @@ def build_last_star() -> dict:
     paint_mesh_color(frame_obj, lambda co, _n: (1.0, 0.94 + 0.06 * smoothstep(-0.30, 0.30, co.z), 0.86 + 0.14 * smoothstep(-0.30, 0.30, co.z), 1.0))
     parts.append(frame_obj)
 
-    # 2. Coral-pink inner star with warm radial COLOR_0 depth (~2,240 tris)
+    # 2. Coral-pink inner star with warm radial COLOR_0 depth (~800 tris)
     coral_obj = make_puffy_star_mesh(
         "LastStarCoral", 0.648, 0.54, 0.080, mat_coral,
-        chaikin_iters=3, ridge_strength=0.14, subsurf=0,
-        t_steps=[0.08, 0.24, 0.46, 0.68, 0.85, 0.95, 1.0],
+        chaikin_iters=2, ridge_strength=0.14, subsurf=0,
+        t_steps=[0.12, 0.36, 0.64, 0.88, 1.0],
     )
     paint_mesh_color(
         coral_obj,
@@ -3228,8 +3321,8 @@ def build_last_star() -> dict:
     for side_name, sign_y, y_off in (("Front", -1.0, -0.068), ("Back", 1.0, 0.068)):
         crest = make_puffy_star_mesh(
             f"LastStarCrest{side_name}", 0.276, 0.49, 0.038, mat_gold_crest,
-            chaikin_iters=2, ridge_strength=0.18, subsurf=0,
-            t_steps=[0.12, 0.36, 0.64, 0.88, 1.0],
+            chaikin_iters=1, ridge_strength=0.18, subsurf=0,
+            t_steps=[0.18, 0.54, 0.86, 1.0],
         )
         crest.location.y = y_off
         parts.append(crest)
@@ -3254,6 +3347,9 @@ def build_last_star() -> dict:
                     mat_pupil=mat_pupil,
                     mat_catch=mat_catch,
                     dual_catchlight=True,
+                    sclera_segs=(10, 7),
+                    pupil_segs=(8, 6),
+                    catch_segs=(6, 4),
                 )
             )
     # 4. Miniature 24K Gold Wonder Crown (5 rounded points + ruby/turquoise micro-gem studs!) perched atop the top star point!
@@ -3261,9 +3357,9 @@ def build_last_star() -> dict:
     crown_tilt = Euler((0.0, math.radians(-10.0), 0.0), "XYZ").to_matrix().to_4x4()
     crown_xf = Matrix.Translation(crown_base) @ crown_tilt
 
-    # Gleaming crown band ring (24-seg beveled torus band)
+    # Gleaming crown band ring (16-seg beveled torus band)
     bm_cb = bmesh.new()
-    n_cb, n_ct = 24, 10
+    n_cb, n_ct = 16, 7
     cb_r = 0.088
     cb_rings = []
     for i in range(n_cb):
@@ -3290,12 +3386,12 @@ def build_last_star() -> dict:
         ca, sa = math.cos(a), math.sin(a)
         p0 = crown_xf @ Vector((ca * 0.084, sa * 0.084, 0.036))
         p1 = crown_xf @ Vector((ca * 0.106, sa * 0.106, 0.102))
-        parts.append(make_tube_capsule(f"CrownPt{k}", [tuple(p0), tuple(p1)], [0.022, 0.012], rings=8, cap_rings=2, mat=mat_gold_frame))
+        parts.append(make_tube_capsule(f"CrownPt{k}", [tuple(p0), tuple(p1)], [0.022, 0.012], rings=6, cap_rings=2, mat=mat_gold_frame))
         pearl_c = crown_xf @ Vector((ca * 0.110, sa * 0.110, 0.114))
-        parts.append(make_uv_sphere(f"CrownPearl{k}", 0.017, tuple(pearl_c), u_segs=8, v_segs=6, mat=mat_gold_crest))
+        parts.append(make_uv_sphere(f"CrownPearl{k}", 0.017, tuple(pearl_c), u_segs=6, v_segs=4, mat=mat_gold_crest))
         # Micro-gem stud on crown band beneath each point (alternating ruby & turquoise!)
         gem_c = crown_xf @ Vector((ca * 0.101, sa * 0.101, 0.024))
-        parts.append(make_uv_sphere(f"CrownGem{k}", 0.015, tuple(gem_c), u_segs=8, v_segs=6, mat=mat_ruby if (k % 2 == 0) else mat_turq))
+        parts.append(make_uv_sphere(f"CrownGem{k}", 0.015, tuple(gem_c), u_segs=6, v_segs=4, mat=mat_ruby if (k % 2 == 0) else mat_turq))
 
     bpy.context.view_layer.update()
 
@@ -3893,6 +3989,8 @@ def build_wonder_bud() -> dict:
         obj.scale = Vector((sxy, sxy, sz))
         obj.rotation_euler = Euler((math.radians(3.5 * math.cos(th)), math.radians(6.5 * math.sin(th)), 0.0), "XYZ")
 
+    mat_bud_body = make_material("WonderBudBody", "#FFFFFF", roughness=0.22, coat=0.58, coat_roughness=0.06)
+    consolidate_materials_vc(bud_obj, mat_bud_body, keep_names=("WonderBudPetal", "EyeCatch"))
     bake_node_nla_clip(bud_obj, "Idle", 48, anim_idle)
     return export_glb_draco(OUT_DIR / "wonder_bud.glb", include_vertex_color=True, include_morph=False)
 

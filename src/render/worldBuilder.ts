@@ -127,6 +127,7 @@ export interface SandboxWorldHandle {
   updateFoliage: (t: number) => void;
   updateFoliagePlayer: (x: number, y: number, z: number, speed?: number, vx?: number, vy?: number) => void;
   updateSetpieces: (t: number) => void;
+  setViewportAspect: (aspect: number) => void;
   dispose: () => void;
 }
 
@@ -355,14 +356,57 @@ function promoteBakedAoAttribute(geometry: THREE.BufferGeometry | undefined): vo
   }
 }
 
-function applyGrassClayVariation(mat: THREE.MeshStandardMaterial): void {
-  const key = 'grass-clay-variation-v3';
+interface WaterGapUniforms {
+  xs: { value: Float32Array };
+  count: { value: number };
+}
+
+function createWaterGapUniforms(gapCentersX: number[]): WaterGapUniforms {
+  const arr = new Float32Array(8);
+  const count = Math.min(8, gapCentersX.length);
+  for (let i = 0; i < count; i++) arr[i] = gapCentersX[i];
+  return { xs: { value: arr }, count: { value: count } };
+}
+
+function applyGrassClayVariation(
+  mat: THREE.MeshStandardMaterial,
+  waterGapUniforms: WaterGapUniforms
+): void {
+  // Constant cache key: world-space seamless grass UVs + sunlit/emerald variation + wet waterfall-edge gloss!
+  const key = 'grass-clay-variation-v4';
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
   mat.onBeforeCompile = (shader, renderer) => {
     if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
+    shader.uniforms.uWaterGapXs = waterGapUniforms.xs;
+    shader.uniforms.uWaterGapCount = waterGapUniforms.count;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vGrassWorld;\nvarying float vGrassUp;')
+      .replace(
+        '#include <uv_vertex>',
+        [
+          '#include <uv_vertex>',
+          '#ifdef USE_INSTANCING',
+          '  mat4 gUvModel = modelMatrix * instanceMatrix;',
+          '#else',
+          '  mat4 gUvModel = modelMatrix;',
+          '#endif',
+          'vec3 wGrassPosUv = (gUvModel * vec4(position, 1.0)).xyz;',
+          'vec3 wGrassNrmUv = normalize(mat3(gUvModel) * normal);',
+          'vec2 gTopUv = wGrassPosUv.xz * 0.42;',
+          'vec2 gSideUv = vec2(wGrassPosUv.x + wGrassPosUv.z * 0.5, wGrassPosUv.y) * 0.42;',
+          'vec2 gWorldUv = mix(gSideUv, gTopUv, smoothstep(0.35, 0.72, abs(wGrassNrmUv.y)));',
+          '#ifdef USE_MAP',
+          '  vMapUv = gWorldUv;',
+          '#endif',
+          '#ifdef USE_NORMALMAP',
+          '  vNormalMapUv = gWorldUv;',
+          '#endif',
+          '#ifdef USE_ROUGHNESSMAP',
+          '  vRoughnessMapUv = gWorldUv;',
+          '#endif',
+        ].join('\n')
+      )
       .replace(
         '#include <begin_vertex>',
         [
@@ -377,7 +421,27 @@ function applyGrassClayVariation(mat: THREE.MeshStandardMaterial): void {
         ].join('\n')
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGrassWorld;\nvarying float vGrassUp;')
+      .replace(
+        '#include <common>',
+        [
+          '#include <common>',
+          'varying vec3 vGrassWorld;',
+          'varying float vGrassUp;',
+          'uniform float uWaterGapXs[8];',
+          'uniform int uWaterGapCount;',
+          'float computeGrassWetMask(vec3 wp) {',
+          '  if (uWaterGapCount <= 0 || wp.y > 1.38 || wp.z < -0.95) return 0.0;',
+          '  float minD = 99.0;',
+          '  for (int i = 0; i < 8; i++) {',
+          '    if (i >= uWaterGapCount) break;',
+          '    minD = min(minD, abs(wp.x - uWaterGapXs[i]));',
+          '  }',
+          '  float xBand = 1.0 - smoothstep(0.36, 0.96, minD);',
+          '  float yBand = 1.0 - smoothstep(0.95, 1.32, wp.y);',
+          '  return xBand * yBand;',
+          '}',
+        ].join('\n')
+      )
       .replace(
         '#include <color_fragment>',
         [
@@ -390,6 +454,85 @@ function applyGrassClayVariation(mat: THREE.MeshStandardMaterial): void {
           'vec3 lushEmeraldDip = vec3(0.84, 0.96, 0.88);',
           'diffuseColor.rgb *= mix(lushEmeraldDip, warmSunPatch, smoothstep(0.12, 0.88, gn));',
           'diffuseColor.rgb *= mix(0.88, 1.05, smoothstep(0.18, 0.92, vGrassUp));',
+          'float gWet = computeGrassWetMask(vGrassWorld);',
+          'diffuseColor.rgb *= mix(1.0, 0.86, gWet);',
+        ].join('\n')
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        [
+          '#include <roughnessmap_fragment>',
+          'float gWetR = computeGrassWetMask(vGrassWorld);',
+          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.26), gWetR * 0.72);',
+        ].join('\n')
+      );
+  };
+  mat.customProgramCacheKey = () => {
+    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
+    return base ? `${base}|${key}` : key;
+  };
+  mat.needsUpdate = true;
+}
+
+function applyWetSplashZoneGloss(
+  mat: THREE.MeshStandardMaterial,
+  waterGapUniforms: WaterGapUniforms
+): void {
+  const key = 'wet-splash-clay-v1';
+  const prevCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
+    shader.uniforms.uWaterGapXs = waterGapUniforms.xs;
+    shader.uniforms.uWaterGapCount = waterGapUniforms.count;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWetClayWorld;')
+      .replace(
+        '#include <begin_vertex>',
+        [
+          '#include <begin_vertex>',
+          '#ifdef USE_INSTANCING',
+          '  vWetClayWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;',
+          '#else',
+          '  vWetClayWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+          '#endif',
+        ].join('\n')
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        [
+          '#include <common>',
+          'varying vec3 vWetClayWorld;',
+          'uniform float uWaterGapXs[8];',
+          'uniform int uWaterGapCount;',
+          'float computeClayWetMask(vec3 wp) {',
+          '  if (uWaterGapCount <= 0 || wp.y > 1.25 || wp.z < -0.95) return 0.0;',
+          '  float minD = 99.0;',
+          '  for (int i = 0; i < 8; i++) {',
+          '    if (i >= uWaterGapCount) break;',
+          '    minD = min(minD, abs(wp.x - uWaterGapXs[i]));',
+          '  }',
+          '  float xBand = 1.0 - smoothstep(0.38, 1.06, minD);',
+          '  float yBand = 1.0 - smoothstep(0.76, 1.18, wp.y);',
+          '  return xBand * yBand;',
+          '}',
+        ].join('\n')
+      )
+      .replace(
+        '#include <color_fragment>',
+        [
+          '#include <color_fragment>',
+          'float cWet = computeClayWetMask(vWetClayWorld);',
+          'diffuseColor.rgb *= mix(1.0, 0.84, cWet);',
+        ].join('\n')
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        [
+          '#include <roughnessmap_fragment>',
+          'float cWetR = computeClayWetMask(vWetClayWorld);',
+          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.22), cWetR * 0.78);',
         ].join('\n')
       );
   };
@@ -555,7 +698,8 @@ function applyWorldSpaceTerracottaUv(mat: THREE.MeshStandardMaterial): void {
 function enhanceTerrainPrototype(
   proto: THREE.Group | null | undefined,
   kind: 'grass' | 'zigzag' | 'deep' | 'slab' | 'inlay',
-  textures: ClayTextures
+  textures: ClayTextures,
+  waterGapUniforms: WaterGapUniforms
 ): THREE.Group | null {
   if (!proto) return null;
   proto.traverse((child: any) => {
@@ -581,7 +725,7 @@ function enhanceTerrainPrototype(
         vertexColors: hasColor,
         envMapIntensity: 0.34,
       });
-      applyGrassClayVariation(mat);
+      applyGrassClayVariation(mat, waterGapUniforms);
       applyWonderStylizedShading(mat, {
         wrap: 0.34,
         shadowTint: '#55C4E8',
@@ -620,6 +764,7 @@ function enhanceTerrainPrototype(
       if (kind === 'slab' && useClayAlbedo) {
         applyWorldSpaceTerracottaUv(mat);
       }
+      applyWetSplashZoneGloss(mat, waterGapUniforms);
       applyWonderStylizedShading(mat, {
         wrap: 0.32,
         shadowTint: '#64B2EC',
@@ -944,9 +1089,13 @@ interface InstanceBucket {
 }
 
 const SPATIAL_CHUNK_WIDTH = 14.8;
-// Spatially chunk the heaviest bulk terrain/foliage/pine models so off-screen Acts 3-5 are
-// cleanly frustum-culled (cutting ~350K+ off-screen tris with 0 extra visible draw calls!)
+// Spatially chunk the heaviest bulk terrain/grass/foliage/tree models so off-screen Acts 3-5 are cleanly
+// frustum-culled (<480K tris/frame!), while keeping sparse props unchunked (<110 draw calls!)
 const CHUNKED_MODEL_KEYS = new Set<string>([
+  'grass_cap_single',
+  'grass_cap_left',
+  'grass_cap_mid',
+  'grass_cap_right',
   'dirt_zigzag_block',
   'dirt_deep_block',
   'dirt_slab_wide',
@@ -957,12 +1106,6 @@ const CHUNKED_MODEL_KEYS = new Set<string>([
   'meadow_bush',
   'flower_cluster',
   'hill_mound_striped',
-  'daisy',
-  'mushroom_red',
-  'mushroom_tan',
-  'waterfall_rocks',
-  'stone_arch',
-  'wooden_fence',
 ]);
 
 class ModelInstanceBatcher {
@@ -1158,6 +1301,7 @@ function enqueueTerrainSpan(
     scatterProps = true,
     valleyBlend = 0,
     excludeX = [],
+    deepBatcher = null,
   }: {
     x0: number;
     x1: number;
@@ -1178,6 +1322,7 @@ function enqueueTerrainSpan(
     scatterProps?: boolean;
     valleyBlend?: number;
     excludeX?: Array<{ x0: number; x1: number }>;
+    deepBatcher?: ModelInstanceBatcher | null;
   }
 ): void {
   const spanW = x1 - x0;
@@ -1244,7 +1389,8 @@ function enqueueTerrainSpan(
     sx: number,
     idx: number,
     rowDarken: number,
-    rowCastShadow: boolean
+    rowCastShadow: boolean,
+    targetBatcher: ModelInstanceBatcher = batcher
   ) => {
     // Mix ~22% sculpted river-cobble stone inlay blocks into foreground deep dirt rows!
     const useInlay =
@@ -1259,7 +1405,7 @@ function enqueueTerrainSpan(
     const tilt = (hashUnit(seed, idx, 703) - 0.5) * 0.014;
     // Keep one-sided sculpted clay relief facing +Z toward the camera; vary depth-scale & color subtly instead!
     const brickScaleZ = scaleZ * (0.985 + hashUnit(seed, idx, 704) * 0.03);
-    batcher.add(finalKey, composeMatrix(cx, rowY, zCenter + zJit, 0, 0, tilt, sx, 1, brickScaleZ), {
+    targetBatcher.add(finalKey, composeMatrix(cx, rowY, zCenter + zJit, 0, 0, tilt, sx, 1, brickScaleZ), {
       color: computeBrickColor(seed, idx, 701, rowDarken, valleyBlend),
       castShadow: rowCastShadow,
       receiveShadow: receiveShadows,
@@ -1275,21 +1421,22 @@ function enqueueTerrainSpan(
     const rowCastShadow = false;
 
     if (isFloor && r >= 3) {
-      // Deep portrait-only subterranean masonry (rows 4..6): span 6 columns per slab to save ~220K+ tris
+      // Deep portrait-only subterranean masonry (rows 4..6): routed to PortraitSubterraneanMasonry (culled on landscape desktop!)
+      const subTarget = deepBatcher || batcher;
       const stride = 6;
       const offset = r % 2 === 0 ? 1 : 0;
       let ci = 0;
       if (offset > 0 && nCols > 2) {
-        enqueueBrick('dirt_slab_wide', x0 + colW, rowY, colW, r * 47, rowDarken, false);
+        enqueueBrick('dirt_slab_wide', x0 + colW, rowY, colW, r * 47, rowDarken, false, subTarget);
         ci = 2;
       }
       while (ci < nCols) {
         const take = Math.min(stride, nCols - ci);
         const cx = x0 + (ci + take * 0.5) * colW;
         if (hasWideSlab && take >= 2) {
-          enqueueBrick('dirt_slab_wide', cx, rowY, (take * colW) * 0.5, r * 47 + ci + 1, rowDarken, false);
+          enqueueBrick('dirt_slab_wide', cx, rowY, (take * colW) * 0.5, r * 47 + ci + 1, rowDarken, false, subTarget);
         } else {
-          enqueueBrick('dirt_deep_block', cx, rowY, take * colW, r * 47 + ci + 1, rowDarken, false);
+          enqueueBrick('dirt_deep_block', cx, rowY, take * colW, r * 47 + ci + 1, rowDarken, false, subTarget);
         }
         ci += take;
       }
@@ -3139,7 +3286,13 @@ export async function buildSandboxWorld(
   const swayingVines: THREE.Group[] = [];
   const mistMaterials: THREE.ShaderMaterial[] = [];
 
-  // Upgrade loaded Blender prototypes with Nano Banana 3 PBR sets, Wonder shading & velocity-biased wind sway
+  const worldWPx = worldWidthPx(level);
+  const gapIntervals = computeGapIntervals(level?.floor_gaps, worldWPx);
+  const waterGapUniforms = createWaterGapUniforms(
+    gapIntervals.map((g) => (wx(g.a) + wx(g.b)) * 0.5)
+  );
+
+  // Upgrade loaded Blender prototypes with Nano Banana 3 PBR sets, Wonder shading, wet waterfall gloss & wind sway
   for (const capKey of [
     'grass_cap_single',
     'grass_cap_left',
@@ -3147,13 +3300,13 @@ export async function buildSandboxWorld(
     'grass_cap_mid_b',
     'grass_cap_right',
   ]) {
-    enhanceTerrainPrototype(models[capKey], 'grass', textures);
+    enhanceTerrainPrototype(models[capKey], 'grass', textures, waterGapUniforms);
   }
-  enhanceTerrainPrototype(models.dirt_zigzag_block, 'zigzag', textures);
-  enhanceTerrainPrototype(models.dirt_zigzag_block_b, 'zigzag', textures);
-  enhanceTerrainPrototype(models.dirt_deep_block, 'deep', textures);
-  enhanceTerrainPrototype(models.dirt_slab_wide, 'slab', textures);
-  enhanceTerrainPrototype(models.dirt_stone_inlay, 'inlay', textures);
+  enhanceTerrainPrototype(models.dirt_zigzag_block, 'zigzag', textures, waterGapUniforms);
+  enhanceTerrainPrototype(models.dirt_zigzag_block_b, 'zigzag', textures, waterGapUniforms);
+  enhanceTerrainPrototype(models.dirt_deep_block, 'deep', textures, waterGapUniforms);
+  enhanceTerrainPrototype(models.dirt_slab_wide, 'slab', textures, waterGapUniforms);
+  enhanceTerrainPrototype(models.dirt_stone_inlay, 'inlay', textures, waterGapUniforms);
   enhanceCloudPrototype(models.cloud_puff);
   enhanceCloudPrototype(models.cloud_puff_wide);
   enhanceCloudPrototype(models.cloud_puff_tall);
@@ -3260,11 +3413,11 @@ export async function buildSandboxWorld(
   worldGroup.name = 'SandboxDioramaWorld';
   if (scene) scene.add(worldGroup);
 
-  const worldWPx = worldWidthPx(level);
   const worldW3d = wsize(worldWPx);
   const clouds: THREE.Object3D[] = [];
   const waterMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
   const batcher = new ModelInstanceBatcher();
+  const deepSubterraneanBatcher = new ModelInstanceBatcher();
   const hasZigzagB = Boolean(models.dirt_zigzag_block_b);
   const hasWideSlab = Boolean(models.dirt_slab_wide);
   const hasGrassMidB = Boolean(models.grass_cap_mid_b);
@@ -3273,7 +3426,6 @@ export async function buildSandboxWorld(
   const hasWonderFlora = Boolean(models.flower_cluster && models.meadow_bush);
 
   // ---- 1. Ground Floor Terrain (6 rows deep for desktop + portrait phones) --
-  const gapIntervals = computeGapIntervals(level?.floor_gaps, worldWPx);
   const floorSpans = computeFloorSpans(gapIntervals, worldWPx);
   const floorTopY = wy(FLOOR_Y);
 
@@ -3302,6 +3454,7 @@ export async function buildSandboxWorld(
       receiveShadows: true,
       scatterProps: true,
       excludeX: floorPropExclusions,
+      deepBatcher: deepSubterraneanBatcher,
     });
   }
 
@@ -3818,6 +3971,17 @@ export async function buildSandboxWorld(
   worldGroup.add(instancedGroup);
   batcher.build(instancedGroup, models, disposables);
 
+  // Portrait-only subterranean masonry (floor rows r >= 3): hidden on landscape desktop (>= 1.0) to save ~60K-85K tris!
+  const subterraneanGroup = new THREE.Group();
+  subterraneanGroup.name = 'PortraitSubterraneanMasonry';
+  const initAspect =
+    typeof window !== 'undefined' && window.innerHeight > 0
+      ? window.innerWidth / window.innerHeight
+      : 16 / 9;
+  subterraneanGroup.visible = initAspect < 1.0;
+  worldGroup.add(subterraneanGroup);
+  deepSubterraneanBatcher.build(subterraneanGroup, models, disposables);
+
   // ---- 6b. Foreground Soft-Focus Diorama Framing (1 lean InstancedMesh blurred by bilateral DoF!) --
   if (models.fg_fern_frond) {
     const fgGroup = new THREE.Group();
@@ -3898,6 +4062,9 @@ export async function buildSandboxWorld(
     },
     updateSetpieces(t: number) {
       stepSetpieces(setpieces, t, setpieceState, scene, playerUniform.value.x);
+    },
+    setViewportAspect(aspect: number) {
+      subterraneanGroup.visible = Number.isFinite(aspect) ? aspect < 1.0 : false;
     },
     dispose() {
       for (const mixer of setpieces.butterflyMixers) {

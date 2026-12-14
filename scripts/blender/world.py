@@ -233,14 +233,14 @@ def verify_asset(info: Dict[str, object]) -> None:
         assert abs(info["min"][2] + 0.71) < 0.005 and abs(info["max"][2] - 0.71) < 0.005, f"{fname} Z: {info}"
 
     elif fname == "pine_tree.glb":
-        assert len(info["materials"]) == 2, f"pine_tree should use 2 materials, got {info['materials']}"
+        assert len(info["materials"]) <= 2, f"pine_tree should use <=2 materials, got {info['materials']}"
         assert info["has_vc"], "pine_tree missing COLOR_0"
 
     elif fname == "tree_round_canopy.glb":
-        assert len(info["materials"]) == 2, f"tree_round_canopy should use 2 materials, got {info['materials']}"
+        assert len(info["materials"]) <= 2, f"tree_round_canopy should use <=2 materials, got {info['materials']}"
 
     elif fname == "signpost.glb":
-        assert len(info["materials"]) == 2, f"signpost should be consolidated to 2 materials, got {info['materials']}"
+        assert len(info["materials"]) <= 2, f"signpost should be consolidated to <=2 materials, got {info['materials']}"
 
     elif fname == "checkpoint_flag.glb":
         assert len(info["materials"]) == 3, f"checkpoint_flag should be consolidated to 3 materials, got {info['materials']}"
