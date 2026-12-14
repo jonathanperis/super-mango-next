@@ -140,13 +140,16 @@ export class AudioManager {
   private _hiddenSuspended = false;
 
   private _rawCache = new Map<string, ArrayBuffer>();
+  private _rawFormat = new Map<string, 'ogg' | 'mp3'>();
   private _fetchPromises = new Map<string, Promise<ArrayBuffer | null>>();
   private _buffers = new Map<string, AudioBuffer>();
+  private _bufferFormat = new Map<string, 'ogg' | 'mp3'>();
   private _decodePromises = new Map<string, Promise<AudioBuffer | null>>();
   private _failedDecodeKeys = new Set<string>();
   private _decodeQueue: string[] = [];
   private _decodeTimer: ReturnType<typeof setTimeout> | null = null;
   private _stopMusicTimer: ReturnType<typeof setTimeout> | null = null;
+  private _pendingStopNodes: AudioBufferSourceNode[] = [];
   private _decodeScheduled = false;
   private _preloadStarted = false;
   private _disposed = false;
@@ -198,10 +201,13 @@ export class AudioManager {
     this._handleGesture = this._handleGesture.bind(this);
     this._handleKeyDown = this._handleKeyDown.bind(this);
     this._handleVisibility = this._handleVisibility.bind(this);
+    this._handleStateChange = this._handleStateChange.bind(this);
 
     if (typeof window !== 'undefined') {
       window.addEventListener('pointerdown', this._handleGesture, { passive: true });
       window.addEventListener('touchstart', this._handleGesture, { passive: true });
+      window.addEventListener('touchend', this._handleGesture, { passive: true });
+      window.addEventListener('click', this._handleGesture, { passive: true });
       window.addEventListener('keydown', this._handleKeyDown, { passive: true });
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', this._handleVisibility);
@@ -538,6 +544,9 @@ export class AudioManager {
       try {
         const ctx: AudioContext = new AudioCtx();
         this._ctx = ctx;
+        if (typeof ctx.addEventListener === 'function') {
+          ctx.addEventListener('statechange', this._handleStateChange);
+        }
 
         // Transparent master-bus safety limiter right before destination so overlapping
         // SFX + BGM + Goal Star fanfare can NEVER digitally clip or soundbreak.
@@ -619,7 +628,7 @@ export class AudioManager {
       }
     }
 
-    if (this._ctx.state === 'suspended' && !this._hiddenSuspended) {
+    if (this._isResumableState(this._ctx) && !this._hiddenSuspended) {
       this._ctx.resume().catch(() => {});
     }
 
@@ -662,14 +671,25 @@ export class AudioManager {
     if (typeof fetch !== 'function') return Promise.resolve(null);
     if (!(SOUND_STEMS as readonly string[]).includes(key)) return Promise.resolve(null);
 
-    const primaryUrl = `${this._baseUrl}${key}.${this._preferredExt}`;
-    const fallbackUrl = `${this._baseUrl}${key}.${this._fallbackExt}`;
+    const primaryExt = this._preferredExt;
+    const fallbackExt = this._fallbackExt;
+    const primaryUrl = `${this._baseUrl}${key}.${primaryExt}`;
+    const fallbackUrl = `${this._baseUrl}${key}.${fallbackExt}`;
 
     const p = fetch(primaryUrl)
-      .then((res) => (res.ok ? res.arrayBuffer() : fetch(fallbackUrl).then((r2) => (r2.ok ? r2.arrayBuffer() : null))))
-      .then((ab) => {
-        if (ab && !this._disposed) {
+      .then((res) => {
+        if (res.ok) {
+          return res.arrayBuffer().then((ab) => ({ ab, ext: primaryExt }));
+        }
+        return fetch(fallbackUrl).then((r2) =>
+          r2.ok ? r2.arrayBuffer().then((ab) => ({ ab, ext: fallbackExt })) : null,
+        );
+      })
+      .then((result) => {
+        const ab = result?.ab ?? null;
+        if (ab && result && !this._disposed) {
           this._rawCache.set(key, ab);
+          this._rawFormat.set(key, result.ext);
           if (this._gestureUnlocked && this._ctx && this._ctx.state !== 'closed') {
             this._enqueueDecode(key);
           }
@@ -795,6 +815,41 @@ export class AudioManager {
     const raw = this._rawCache.get(key);
     if (!raw || raw.byteLength === 0) return;
 
+    const rawFmt = this._rawFormat.get(key) ?? this._preferredExt;
+    const fetchAndDecodeExt = (ext: 'ogg' | 'mp3'): Promise<AudioBuffer | null> => {
+      if (typeof fetch !== 'function' || this._disposed) return Promise.resolve(null);
+      const altUrl = `${this._baseUrl}${key}.${ext}`;
+      return fetch(altUrl)
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .then((ab) => {
+          if (!ab || !this._ctx || this._ctx.state === 'closed') return null;
+          this._rawCache.set(key, ab);
+          this._rawFormat.set(key, ext);
+          return this._ctx.decodeAudioData(ab.slice(0));
+        })
+        .then((audioBuf) => {
+          if (audioBuf && !this._disposed) {
+            this._buffers.set(key, audioBuf);
+            this._bufferFormat.set(key, ext);
+            if (LOOP_KEYS.has(key)) this._onLoopBufferReady(key);
+          } else if (!this._disposed) {
+            this._failedDecodeKeys.add(key);
+          }
+          return audioBuf;
+        })
+        .catch(() => {
+          if (!this._disposed) this._failedDecodeKeys.add(key);
+          return null;
+        });
+    };
+
+    // If an earlier stem already proved the initial primary format undecodable and flipped
+    // `_preferredExt`, skip doomed decode attempts on stale prefetched bytes and fetch preferred directly.
+    if (rawFmt !== this._preferredExt) {
+      this._decodePromises.set(key, fetchAndDecodeExt(this._preferredExt));
+      return;
+    }
+
     let p: Promise<AudioBuffer | null>;
     try {
       const copy = raw.slice(0);
@@ -803,30 +858,21 @@ export class AudioManager {
         .then((audioBuf) => {
           if (this._disposed) return null;
           this._buffers.set(key, audioBuf);
+          this._bufferFormat.set(key, rawFmt);
           if (LOOP_KEYS.has(key)) {
             this._onLoopBufferReady(key);
           }
           return audioBuf;
         })
         .catch(() => {
-          const altUrl = `${this._baseUrl}${key}.${this._fallbackExt}`;
-          if (typeof fetch !== 'function' || this._disposed) return null;
-          return fetch(altUrl)
-            .then((r) => (r.ok ? r.arrayBuffer() : null))
-            .then((ab) => (ab && this._ctx && this._ctx.state !== 'closed' ? this._ctx.decodeAudioData(ab) : null))
-            .then((audioBuf) => {
-              if (audioBuf && !this._disposed) {
-                this._buffers.set(key, audioBuf);
-                if (LOOP_KEYS.has(key)) this._onLoopBufferReady(key);
-              } else if (!this._disposed) {
-                this._failedDecodeKeys.add(key);
-              }
-              return audioBuf;
-            })
-            .catch(() => {
-              if (!this._disposed) this._failedDecodeKeys.add(key);
-              return null;
-            });
+          const altExt: 'ogg' | 'mp3' = rawFmt === 'ogg' ? 'mp3' : 'ogg';
+          // Flip preferred format immediately after first primary decode failure so remaining stems
+          // never double-fetch or attempt doomed decodes on the unsupported format.
+          if (this._preferredExt === rawFmt) {
+            this._preferredExt = altExt;
+            this._fallbackExt = rawFmt;
+          }
+          return fetchAndDecodeExt(altExt);
         });
     } catch {
       this._failedDecodeKeys.add(key);
@@ -865,6 +911,33 @@ export class AudioManager {
     }
   }
 
+  private _isResumableState(ctx: AudioContext): boolean {
+    const state = ctx.state as string;
+    return state === 'suspended' || state === 'interrupted';
+  }
+
+  private _handleStateChange(): void {
+    if (this._disposed || !this._ctx || this._ctx.state === 'closed') return;
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    if (this._isResumableState(this._ctx)) {
+      if (this._gestureUnlocked && !this._muted && !this._hiddenSuspended && !isHidden) {
+        this._ctx.resume().catch(() => {});
+      }
+    } else if (this._ctx.state === 'running') {
+      if (this._gestureUnlocked && !this._muted && !this._hiddenSuspended && !isHidden) {
+        if (this._musicWanted && (this._bgmSources.size === 0 || !this._ambSource)) {
+          this._ensureMusicLoopsPlaying();
+        }
+        if (this._sawTargetIntensity > 0.005) {
+          this.setSawProximity(this._sawTargetIntensity, this._sawTargetPan);
+        }
+        if (this._waterfallTargetIntensity > 0.005) {
+          this.setWaterfallProximity(this._waterfallTargetIntensity, this._waterfallTargetPan);
+        }
+      }
+    }
+  }
+
   private _handleVisibility(): void {
     if (this._disposed || !this._ctx || this._ctx.state === 'closed') return;
     if (typeof document !== 'undefined' && document.hidden) {
@@ -872,7 +945,7 @@ export class AudioManager {
       this._ctx.suspend().catch(() => {});
     } else {
       this._hiddenSuspended = false;
-      if (this._gestureUnlocked && !this._muted && this._ctx.state === 'suspended') {
+      if (this._gestureUnlocked && !this._muted && this._isResumableState(this._ctx)) {
         this._ctx.resume().catch(() => {});
       }
     }
@@ -881,7 +954,7 @@ export class AudioManager {
   private _ready(): AudioContext | null {
     if (!this._gestureUnlocked || this._muted || this._disposed || this._hiddenSuspended) return null;
     if (!this._ctx || !this._sfxBus || this._ctx.state === 'closed') return null;
-    if (this._ctx.state === 'suspended') {
+    if (this._isResumableState(this._ctx)) {
       this._ctx.resume().catch(() => {});
     }
     return this._ctx;
@@ -967,13 +1040,38 @@ export class AudioManager {
     g.setTargetAtTime(targetRecover, now + holdSec, recoverSec * 0.4);
   }
 
-  startMusic(): void {
-    if (this._disposed) return;
-    this._musicWanted = true;
+  private _flushPendingStopNodes(): void {
     if (this._stopMusicTimer !== null) {
       clearTimeout(this._stopMusicTimer);
       this._stopMusicTimer = null;
     }
+    if (this._pendingStopNodes.length === 0) return;
+    const nodes = this._pendingStopNodes.splice(0, this._pendingStopNodes.length);
+    for (const node of nodes) {
+      try {
+        node.stop();
+        node.disconnect();
+      } catch {}
+    }
+  }
+
+  private _configureLoopSource(src: AudioBufferSourceNode, buf: AudioBuffer, key: string): void {
+    src.buffer = buf;
+    src.loop = true;
+    const fmt = this._bufferFormat.get(key) ?? this._preferredExt;
+    if (fmt === 'mp3' && Number.isFinite(buf.duration) && buf.duration > 0.06) {
+      // Eliminate Safari LAME MP3 encoder delay (~25.06ms) & end-padding seam click on loops
+      src.loopStart = 0.026;
+      src.loopEnd = Math.max(0.05, buf.duration - 0.026);
+    }
+  }
+
+  startMusic(): void {
+    if (this._disposed) return;
+    this._musicWanted = true;
+    // Immediately stop & disconnect any fading-out BGM/ambience sources before starting new ones
+    // so rapid stopMusic() -> startMusic() within 260ms never leaks a concurrent double-BGM set.
+    this._flushPendingStopNodes();
     if (this._muted || !this._gestureUnlocked) return;
     const ctx = this.unlock();
     if (!ctx) return;
@@ -988,18 +1086,8 @@ export class AudioManager {
 
   stopMusic(): void {
     this._musicWanted = false;
-    if (this._stopMusicTimer !== null) {
-      clearTimeout(this._stopMusicTimer);
-      this._stopMusicTimer = null;
-    }
+    this._flushPendingStopNodes();
     const ctx = this._ctx;
-    const stopNode = (node: AudioBufferSourceNode | null) => {
-      if (!node) return;
-      try {
-        node.stop();
-        node.disconnect();
-      } catch {}
-    };
     if (ctx && this._musicBus && this._ambienceBus) {
       const now = ctx.currentTime;
       this._musicBus.gain.cancelScheduledValues(now);
@@ -1011,12 +1099,16 @@ export class AudioManager {
     const amb = this._ambSource;
     this._bgmSources.clear();
     this._ambSource = null;
-    if (bgms.length > 0 || amb) {
-      this._stopMusicTimer = setTimeout(() => {
-        this._stopMusicTimer = null;
-        for (const s of bgms) stopNode(s);
-        stopNode(amb);
-      }, 260);
+    for (const s of bgms) this._pendingStopNodes.push(s);
+    if (amb) this._pendingStopNodes.push(amb);
+    if (this._pendingStopNodes.length > 0) {
+      if (this._disposed) {
+        this._flushPendingStopNodes();
+      } else {
+        this._stopMusicTimer = setTimeout(() => {
+          this._flushPendingStopNodes();
+        }, 260);
+      }
     }
   }
 
@@ -1045,8 +1137,7 @@ export class AudioManager {
 
         for (const stem of BGM_STEMS) {
           const src = ctx.createBufferSource();
-          src.buffer = this._buffers.get(stem)!;
-          src.loop = true;
+          this._configureLoopSource(src, this._buffers.get(stem)!, stem);
           src.playbackRate.value = this._wonderTempo ? 1.12 : 1.0;
           const gainNode = this._stemGains.get(stem);
           if (gainNode) src.connect(gainNode);
@@ -1063,8 +1154,7 @@ export class AudioManager {
       const ambBuf = this._buffers.get('amb_meadow_breeze');
       if (ambBuf) {
         const src = ctx.createBufferSource();
-        src.buffer = ambBuf;
-        src.loop = true;
+        this._configureLoopSource(src, ambBuf, 'amb_meadow_breeze');
         src.connect(this._ambienceBus);
         this._ambienceBus.gain.cancelScheduledValues(now);
         this._ambienceBus.gain.setValueAtTime(0.0001, now);
@@ -1104,8 +1194,7 @@ export class AudioManager {
         return;
       }
       const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.loop = true;
+      this._configureLoopSource(src, buf, 'saw_whir');
 
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, now);
@@ -1470,11 +1559,10 @@ export class AudioManager {
 
   playWin(): void {
     if (!this._gestureUnlocked || !this._allowTrigger('win', 400)) return;
-    // Duck BGM cleanly before peak transient so Goal Star fanfare never sums into clipping
+    // Duck BGM cleanly before peak transient so Goal Star fanfare sits radiantly in the mix
     this._duckMusic(0.06, 2.7, 1.1, 0.025);
-    // last_star_win.ogg is mastered ~8 dB hotter (-6.3 dB RMS) than normal SFX (-14.7 dB),
-    // so 0.32 gain aligns loudness seamlessly with zero clipping or soundbreaking.
-    if (!this._playBuffer('last_star_win', { gain: 0.32, rate: 1.0 })) {
+    // last_star_win.{ogg,mp3} is LUFS-balanced (-14.5 dB RMS, -1.5 dBTP true peak) to match SFX
+    if (!this._playBuffer('last_star_win', { gain: 0.78, rate: 1.0 })) {
       this._synthWin();
     }
     this._synthWinFanfareShimmer();
@@ -1916,6 +2004,7 @@ export class AudioManager {
     this._decodeScheduled = false;
     this._decodeQueue.length = 0;
     this.stopMusic();
+    this._flushPendingStopNodes();
     if (this._sawSource) {
       try {
         this._sawSource.stop();
@@ -1942,12 +2031,17 @@ export class AudioManager {
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointerdown', this._handleGesture);
       window.removeEventListener('touchstart', this._handleGesture);
+      window.removeEventListener('touchend', this._handleGesture);
+      window.removeEventListener('click', this._handleGesture);
       window.removeEventListener('keydown', this._handleKeyDown);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', this._handleVisibility);
       }
     }
     if (this._ctx) {
+      if (typeof this._ctx.removeEventListener === 'function') {
+        this._ctx.removeEventListener('statechange', this._handleStateChange);
+      }
       for (const node of [
         this._limiter,
         this._master,
@@ -1979,7 +2073,9 @@ export class AudioManager {
       this._stemGains.clear();
     }
     this._rawCache.clear();
+    this._rawFormat.clear();
     this._buffers.clear();
+    this._bufferFormat.clear();
     this._fetchPromises.clear();
     this._decodePromises.clear();
     this._failedDecodeKeys.clear();

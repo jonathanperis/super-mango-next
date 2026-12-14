@@ -182,7 +182,10 @@ def pink_noise(n: int, rng: np.random.Generator, circular: bool = False) -> np.n
 
 
 def soft_saturate(x: np.ndarray, drive: float = 1.15) -> np.ndarray:
-    """Warm subtle analog tape saturation (keeps transients juicy, prevents harsh clips)."""
+    """Warm subtle analog tape saturation (preserves dynamic headroom, prevents brickwall clipping)."""
+    peak = float(np.max(np.abs(x)))
+    if peak > 1.0:
+        x = x / peak
     return np.tanh(x * drive) / math.tanh(drive)
 
 
@@ -192,13 +195,120 @@ def remove_dc(x: np.ndarray) -> np.ndarray:
     return x - np.mean(x, axis=0, keepdims=True)
 
 
+def estimate_true_peak(x: np.ndarray, oversample: int = 4) -> float:
+    """4x FFT-oversampled inter-sample true peak (ITU-R BS.1770 approximation)."""
+    sample_peak = float(np.max(np.abs(x)))
+    if sample_peak < 1e-9 or oversample <= 1:
+        return sample_peak
+    if x.ndim == 2:
+        return max(
+            estimate_true_peak(x[:, ch], oversample=oversample)
+            for ch in range(x.shape[1])
+        )
+    n = x.shape[0]
+    if n < 8:
+        return sample_peak
+    # Pad modestly to keep FFT fast while catching inter-sample overshoots
+    n_fft = 1 << int(math.ceil(math.log2(n)))
+    spec = np.fft.rfft(x, n=n_fft)
+    n_up = n_fft * oversample
+    up = np.fft.irfft(spec, n=n_up) * oversample
+    up_peak = float(np.max(np.abs(up[: n * oversample])))
+    return max(sample_peak, up_peak)
+
+
+def k_weight_signal(x: np.ndarray) -> np.ndarray:
+    """ITU-R BS.1770 K-weighting frequency response (high-shelf +4 dB @ 1682 Hz + RLB HPF @ 38 Hz)."""
+    if x.ndim == 2:
+        return np.column_stack([k_weight_signal(x[:, ch]) for ch in range(x.shape[1])])
+    n = x.shape[0]
+    n_fft = 1 << int(math.ceil(math.log2(max(8, n))))
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / SR)
+    f_safe = np.maximum(freqs, 1e-3)
+    # Stage 1: +4.0 dB acoustic head high-shelf around 1681.97 Hz
+    shelf_ratio = (f_safe / 1681.97) ** 2
+    shelf_gain = np.sqrt((1.0 + (10.0 ** (4.0 / 10.0)) * shelf_ratio) / (1.0 + shelf_ratio))
+    # Stage 2: 2nd-order RLB high-pass at 38.14 Hz
+    hpf_ratio = (38.14 / f_safe) ** 4
+    hpf_gain = 1.0 / np.sqrt(1.0 + hpf_ratio)
+    hpf_gain[0] = 0.0
+    spec = np.fft.rfft(x, n=n_fft)
+    return np.fft.irfft(spec * shelf_gain * hpf_gain, n=n_fft)[:n]
+
+
+def measure_integrated_lufs(x: np.ndarray) -> float:
+    """Measure gated integrated loudness (LUFS, ITU-R BS.1770-4)."""
+    kw = k_weight_signal(x)
+    if kw.ndim == 1:
+        sq = kw * kw
+    else:
+        sq = np.sum(kw * kw, axis=1)
+    n = sq.shape[0]
+    block = n_samples(0.40)
+    hop = max(1, n_samples(0.10))
+    if n < block:
+        mean_p = float(np.mean(sq))
+        return -0.691 + 10.0 * math.log10(max(mean_p, 1e-12))
+
+    powers = []
+    for start in range(0, n - block + 1, hop):
+        powers.append(float(np.mean(sq[start : start + block])))
+    if not powers:
+        return -70.0
+    arr_p = np.array(powers, dtype=np.float64)
+    lufs_blocks = -0.691 + 10.0 * np.log10(np.maximum(arr_p, 1e-12))
+    # Absolute gate (-70 LUFS)
+    abs_mask = lufs_blocks > -70.0
+    if not np.any(abs_mask):
+        return -70.0
+    ungated_mean = float(np.mean(arr_p[abs_mask]))
+    rel_thresh = -0.691 + 10.0 * math.log10(max(ungated_mean, 1e-12)) - 10.0
+    rel_mask = abs_mask & (lufs_blocks > rel_thresh)
+    gated_mean = float(np.mean(arr_p[rel_mask])) if np.any(rel_mask) else ungated_mean
+    return -0.691 + 10.0 * math.log10(max(gated_mean, 1e-12))
+
+
 def normalize_peak(x: np.ndarray, target_dbfs: float = -1.5) -> np.ndarray:
+    """True-peak normalize signal to `target_dbfs` dBTP (prevents inter-sample clipping)."""
     x = remove_dc(x)
-    peak = float(np.max(np.abs(x)))
-    if peak < 1e-9:
+    tp = estimate_true_peak(x)
+    if tp < 1e-9:
         return x
     target = 10.0 ** (target_dbfs / 20.0)
-    return x * (target / peak)
+    return x * (target / tp)
+
+
+def normalize_loudness(
+    x: np.ndarray,
+    target_lufs: float = -14.5,
+    max_true_peak_db: float = -1.5,
+    max_rms_db: float | None = -14.0,
+) -> np.ndarray:
+    """
+    Integrated RMS/LUFS loudness normalizer with strict `-1.5 dBTP` true-peak ceiling.
+    Matches cue loudness evenly across SFX while guaranteeing zero inter-sample or encoder clipping.
+    """
+    x = remove_dc(x)
+    tp = estimate_true_peak(x)
+    if tp < 1e-9:
+        return x
+
+    cur_lufs = measure_integrated_lufs(x)
+    gain_db = target_lufs - cur_lufs
+    y = x * (10.0 ** (gain_db / 20.0))
+
+    if max_rms_db is not None:
+        rms = float(np.sqrt(np.mean(y * y)))
+        rms_db = 20.0 * math.log10(max(rms, 1e-9))
+        if rms_db > max_rms_db:
+            y = y * (10.0 ** ((max_rms_db - rms_db) / 20.0))
+
+    # Strict true-peak ceiling (-1.5 dBTP default) so Opus/MP3 transcoding never clips 0 dBFS
+    tp_after = estimate_true_peak(y)
+    tp_ceiling = 10.0 ** (max_true_peak_db / 20.0)
+    if tp_after > tp_ceiling:
+        y = y * (tp_ceiling / tp_after)
+    return y
 
 
 def mix_add(buf: np.ndarray, clip: np.ndarray, start_idx: int, gain: float = 1.0, pan: float = 0.0) -> None:
@@ -997,7 +1107,12 @@ def gen_last_star_win() -> np.ndarray:
     mix_add(buf, synth_karplus_pluck(midi_to_hz(43), 1.30, brightness=0.32, damping=0.996, velocity=0.92, rng=rng), chord_start, gain=0.34)
 
     buf = apply_reverb(buf, wet=0.26, rt60=0.62)
-    return normalize_peak(fade_edges(soft_saturate(buf, 1.04), 2.0, 65.0), target_dbfs=-1.5)
+    return normalize_loudness(
+        fade_edges(soft_saturate(buf, 1.04), 2.0, 65.0),
+        target_lufs=-11.5,
+        max_true_peak_db=-1.5,
+        max_rms_db=-13.5,
+    )
 
 
 def gen_extra_life() -> np.ndarray:
@@ -1807,13 +1922,16 @@ def verify_pcm(name: str, wav_bytes: bytes, is_loop: bool) -> dict[str, float | 
     if ch > 1:
         arr = arr.reshape(-1, ch)
     peak = float(np.max(np.abs(arr)))
+    true_peak = estimate_true_peak(arr)
     rms = float(np.sqrt(np.mean(arr * arr)))
     peak_db = 20.0 * math.log10(max(peak, 1e-9))
+    true_peak_db = 20.0 * math.log10(max(true_peak, 1e-9))
     rms_db = 20.0 * math.log10(max(rms, 1e-9))
+    lufs = measure_integrated_lufs(arr)
     dur = frames / float(sr)
 
-    if peak >= 0.9995:
-        raise ValueError(f"{name}: clipping detected (peak={peak:.5f})")
+    if peak >= 0.9995 or true_peak_db > -0.5:
+        raise ValueError(f"{name}: clipping detected (peak={peak:.5f}, tp={true_peak_db:.2f} dBTP)")
     if rms < 0.005:
         raise ValueError(f"{name}: too quiet / silent (rms={rms:.5f})")
 
@@ -1830,7 +1948,9 @@ def verify_pcm(name: str, wav_bytes: bytes, is_loop: bool) -> dict[str, float | 
         "ch": ch,
         "dur": dur,
         "rms_db": rms_db,
+        "lufs": lufs,
         "peak_db": peak_db,
+        "true_peak_db": true_peak_db,
         "seam": click_metric,
         "wav_bytes": len(wav_bytes),
     }
@@ -1936,7 +2056,8 @@ def main(argv: list[str] | None = None) -> int:
         ch_lbl = "ST" if stats["ch"] == 2 else "MO"
         print(
             f"  [ok] {tag} {ch_lbl} {source_tag} {stem:22s} "
-            f"dur={stats['dur']:5.2f}s rms={stats['rms_db']:6.1f}dB seam={stats['seam']:.4f} "
+            f"dur={stats['dur']:5.2f}s rms={stats['rms_db']:6.1f}dB lufs={stats['lufs']:6.1f} "
+            f"tp={stats['true_peak_db']:5.1f}dBTP seam={stats['seam']:.4f} "
             f"ogg={ogg_sz/1024:5.1f}KB mp3={mp3_sz/1024:5.1f}KB"
         )
 

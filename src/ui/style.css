@@ -5,7 +5,7 @@
   --parchment-warm: #f9e8c6;
   --parchment-edge: #e2bd7e;
   --parchment-ink: #4a3320;
-  --clay-badge-top: #2f75db;
+  --clay-badge-top: #2868c7;
   --clay-badge-bot: #1b4ca3;
   --clay-badge-lip: rgba(15, 38, 86, 0.58);
   --clay-shadow: 0 4px 0 var(--clay-badge-lip), 0 10px 24px rgba(10, 30, 68, 0.28),
@@ -348,7 +348,7 @@ select:focus-visible,
   font-variant-numeric: tabular-nums;
   font-size: 14px;
   font-weight: 800;
-  color: var(--accent-sky);
+  color: #e6f8ff;
 }
 
 .hud-action-btn {
@@ -360,14 +360,14 @@ select:focus-visible,
   height: 42px;
   border-radius: 999px;
   border: 3px solid var(--parchment-cream);
-  background: linear-gradient(180deg, #ffc442 0%, #e88918 100%);
+  background: linear-gradient(180deg, #ffca48 0%, #e6921c 100%);
   box-shadow: 0 4px 0 rgba(138, 66, 8, 0.54), 0 8px 18px rgba(10, 26, 58, 0.26),
     inset 0 2px 0 rgba(255, 252, 236, 0.56), inset 0 -2px 0 rgba(164, 78, 8, 0.28);
-  color: #ffffff;
+  color: #3d1c02;
   font-family: var(--font-display);
   font-size: 18px;
   font-weight: 900;
-  text-shadow: 0 2px 0 rgba(120, 56, 4, 0.6);
+  text-shadow: 0 1px 0 rgba(255, 250, 224, 0.58);
   cursor: pointer;
   flex-shrink: 0;
   transition: transform 0.14s cubic-bezier(0.22, 1.5, 0.36, 1), filter 0.14s ease;
@@ -512,14 +512,14 @@ select:focus-visible,
   padding: 5px 13px;
   border-radius: 999px;
   border: 2.5px solid var(--parchment-cream);
-  background: linear-gradient(90deg, #ff63c4 0%, #9b4dff 50%, #32d8ff 100%);
-  box-shadow: 0 3.5px 0 rgba(62, 16, 114, 0.58), 0 0 20px rgba(255, 118, 214, 0.72),
-    inset 0 1.5px 0 rgba(255, 255, 255, 0.55);
+  background: linear-gradient(90deg, #b5177a 0%, #6d24cc 50%, #0c6aa6 100%);
+  box-shadow: 0 3.5px 0 rgba(48, 12, 92, 0.62), 0 0 20px rgba(214, 92, 198, 0.68),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.44);
   font-size: 13px;
   font-weight: 900;
   letter-spacing: 0.045em;
   color: #ffffff;
-  text-shadow: 0 1.5px 0 rgba(52, 12, 92, 0.65);
+  text-shadow: 0 1.5px 0 rgba(36, 8, 72, 0.72);
   white-space: nowrap;
   animation: wonderPulse 1.15s ease-in-out infinite alternate;
 }
@@ -587,7 +587,7 @@ select:focus-visible,
   color: #4c3b28;
 }
 
-/* Bottom Controls Hint Pill (auto-fades 3s after first player movement) */
+/* Bottom Controls Hint Pill (auto-fades 4.5s after first player movement) */
 .controls-hint {
   align-self: center;
   display: inline-flex;
@@ -642,7 +642,8 @@ select:focus-visible,
   justify-content: center;
   pointer-events: none;
   opacity: 1;
-  transition: opacity 0.28s ease;
+  visibility: visible;
+  transition: opacity 0.28s ease, visibility 0s linear 0s;
   z-index: 25;
   padding:
     max(16px, env(safe-area-inset-top))
@@ -655,6 +656,7 @@ select:focus-visible,
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
+  transition: opacity 0.28s ease, visibility 0s linear 0.28s;
 }
 
 .win-modal:not(.hidden) .win-modal-card {
@@ -666,6 +668,8 @@ select:focus-visible,
   position: relative;
   min-width: 300px;
   max-width: min(444px, 92vw);
+  max-height: 88dvh;
+  overflow-y: auto;
   padding: 26px 30px;
   border-radius: 30px;
   background: linear-gradient(180deg, var(--storybook-panel-top) 0%, var(--storybook-panel-bot) 100%);
@@ -855,16 +859,16 @@ select:focus-visible,
   padding: 10px 24px;
   border-radius: 999px;
   border: 2.5px solid var(--parchment-cream);
-  background: linear-gradient(180deg, #ff7f6e 0%, #e63b48 100%);
+  background: linear-gradient(180deg, #cf2b3b 0%, #a31828 100%);
   color: #ffffff;
   font-family: var(--font-display);
   font-size: 15px;
   font-weight: 800;
   letter-spacing: 0.02em;
-  text-shadow: 0 1.5px 0 rgba(118, 18, 28, 0.65);
+  text-shadow: 0 1.5px 0 rgba(88, 10, 18, 0.72);
   cursor: pointer;
-  box-shadow: 0 4px 0 rgba(132, 24, 36, 0.56), 0 10px 22px rgba(230, 59, 72, 0.34),
-    inset 0 2px 0 rgba(255, 252, 240, 0.46);
+  box-shadow: 0 4px 0 rgba(102, 16, 26, 0.62), 0 10px 22px rgba(176, 28, 42, 0.36),
+    inset 0 2px 0 rgba(255, 252, 240, 0.36);
   transition: transform 0.14s cubic-bezier(0.22, 1.5, 0.36, 1), filter 0.14s ease;
 }
 
@@ -901,18 +905,21 @@ select:focus-visible,
   backdrop-filter: blur(7px);
   -webkit-backdrop-filter: blur(7px);
   pointer-events: auto;
-  transition: opacity 0.22s ease, visibility 0.22s ease;
+  visibility: visible;
+  transition: opacity 0.22s ease, visibility 0s linear 0s;
 }
 
 .drawer-backdrop.hidden {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
+  transition: opacity 0.22s ease, visibility 0s linear 0.22s;
 }
 
-.glass-drawer {
+.glass-drawer,
+.drawer-card {
   width: min(520px, 94vw);
-  max-height: min(84dvh, 660px);
+  max-height: min(88dvh, 660px);
   display: flex;
   flex-direction: column;
   border-radius: 28px;
@@ -921,12 +928,13 @@ select:focus-visible,
   box-shadow: var(--storybook-panel-shadow);
   backdrop-filter: blur(22px) saturate(1.45);
   -webkit-backdrop-filter: blur(22px) saturate(1.45);
-  overflow: hidden;
+  overflow-y: auto;
   transform: translateY(0) scale(1);
   transition: transform 0.26s cubic-bezier(0.22, 1.35, 0.36, 1);
 }
 
-.drawer-backdrop.hidden .glass-drawer {
+.drawer-backdrop.hidden .glass-drawer,
+.drawer-backdrop.hidden .drawer-card {
   transform: translateY(10px) scale(0.97);
 }
 
@@ -1010,6 +1018,8 @@ select:focus-visible,
 
 .drawer-panel {
   padding: 14px 20px 18px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1045,10 +1055,26 @@ select:focus-visible,
   color: var(--parchment-cream);
 }
 
+.setting-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .setting-slider {
   width: 130px;
   accent-color: var(--accent-gold);
   cursor: pointer;
+}
+
+.setting-slider-val {
+  min-width: 38px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--accent-gold);
 }
 
 .setting-select {
@@ -1080,6 +1106,8 @@ select:focus-visible,
   font-size: 12px;
   font-weight: 700;
   color: var(--text-soft);
+  text-align: right;
+  line-height: 1.35;
 }
 
 /* Mobile Touch Controls (auto-shown on coarse pointer / touch) */
@@ -1211,11 +1239,23 @@ select:focus-visible,
 }
 
 .hud-toast--life {
-  background: linear-gradient(180deg, #2fb864 0%, #1d8646 100%);
+  background: linear-gradient(180deg, #177a3e 0%, #0f5c2d 100%);
   border-color: #fff9e6;
   color: #ffffff;
-  box-shadow: 0 4px 0 rgba(16, 76, 38, 0.54), 0 0 18px rgba(110, 240, 148, 0.48),
-    inset 0 1.5px 0 rgba(255, 255, 255, 0.46);
+  box-shadow: 0 4px 0 rgba(10, 56, 26, 0.6), 0 0 18px rgba(82, 214, 124, 0.44),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.34);
+}
+
+/* Dock Whimsy progress strip cleanly below top bar on narrow tablets & landscape phones (< 920px)
+   so ✨ WHIMSY! never collides with .hud-bar-right */
+@media (max-width: 919px) {
+  .hud-wonder-strip {
+    top: calc(max(16px, env(safe-area-inset-top)) + 52px);
+  }
+
+  .title-badge {
+    top: calc(max(16px, env(safe-area-inset-top)) + 98px);
+  }
 }
 
 /* Responsive Mobile Portrait & Compact Screens (zero overflow on 390x844!) */
@@ -1373,6 +1413,191 @@ select:focus-visible,
   .touch-btn-jump {
     width: 56px;
     height: 56px;
+    font-size: 13px;
+  }
+}
+
+/* Landscape Mobile Phones (e.g. 844x390): compact HUD, zero modal/drawer overflow */
+@media (max-height: 500px) {
+  #hud-root {
+    padding:
+      max(8px, env(safe-area-inset-top))
+      max(14px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom))
+      max(14px, env(safe-area-inset-left));
+  }
+
+  .hud-pill {
+    padding: 4px 12px;
+    font-size: 13.5px;
+    gap: 7px;
+    border-width: 2.5px;
+  }
+
+  .hud-icon,
+  .hud-icon.hud-coin {
+    width: 19px;
+    height: 19px;
+  }
+
+  .hud-value {
+    font-size: 15px;
+  }
+
+  .hud-action-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 15px;
+    border-width: 2.5px;
+  }
+
+  .hud-wonder-strip {
+    top: calc(max(8px, env(safe-area-inset-top)) + 42px);
+    gap: 6px;
+  }
+
+  .hud-wonder-pill {
+    padding: 3px 9px;
+    gap: 5px;
+    border-width: 2px;
+  }
+
+  .wonder-slot {
+    width: 20px;
+    height: 20px;
+    font-size: 11px;
+  }
+
+  .wonder-seed-slot {
+    width: 22px;
+    height: 22px;
+    font-size: 12px;
+  }
+
+  .wonder-active-badge {
+    padding: 3px 10px;
+    font-size: 11.5px;
+    border-width: 2px;
+  }
+
+  .title-badge {
+    top: calc(max(8px, env(safe-area-inset-top)) + 76px);
+    padding: 4px 12px;
+    gap: 7px;
+  }
+
+  .title-badge img {
+    height: 20px;
+  }
+
+  .title-badge-title {
+    font-size: 13px;
+  }
+
+  .title-badge-sub {
+    font-size: 10.5px;
+  }
+
+  .win-modal,
+  .drawer-backdrop {
+    padding:
+      max(8px, env(safe-area-inset-top))
+      max(12px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+  }
+
+  .win-modal-card {
+    max-height: 88dvh;
+    overflow-y: auto;
+    min-width: 280px;
+    padding: 14px 20px;
+    gap: 8px;
+    border-radius: 22px;
+  }
+
+  .win-modal-title {
+    font-size: 21px;
+  }
+
+  .win-whimsy-row {
+    padding: 4px 10px;
+    gap: 6px;
+  }
+
+  .mastery-badge {
+    padding: 3px 9px;
+    font-size: 11px;
+  }
+
+  .win-btn {
+    padding: 7px 18px;
+    font-size: 13.5px;
+  }
+
+  .glass-drawer,
+  .drawer-card {
+    max-height: 88dvh;
+    overflow-y: auto;
+    border-radius: 20px;
+  }
+
+  .drawer-header {
+    padding: 10px 16px 8px;
+  }
+
+  .drawer-title {
+    font-size: 17px;
+  }
+
+  .drawer-close {
+    width: 30px;
+    height: 30px;
+    font-size: 14px;
+  }
+
+  .drawer-tabs {
+    padding: 8px 16px 0;
+  }
+
+  .drawer-tab {
+    padding: 5px 10px;
+    font-size: 12.5px;
+  }
+
+  .drawer-panel {
+    padding: 10px 16px 12px;
+    gap: 7px;
+  }
+
+  .setting-row {
+    padding: 6px 10px;
+    gap: 8px;
+  }
+
+  .setting-label {
+    font-size: 13px;
+  }
+
+  .touch-controls {
+    bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .touch-btn {
+    width: 44px;
+    height: 44px;
+    font-size: 16px;
+  }
+
+  .touch-btn-run {
+    width: 46px;
+    height: 46px;
+    font-size: 11px;
+  }
+
+  .touch-btn-jump {
+    width: 54px;
+    height: 54px;
     font-size: 13px;
   }
 }

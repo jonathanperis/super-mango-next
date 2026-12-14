@@ -1,10 +1,12 @@
 import type { GameSettings, LightingPreset, QualityTier, StageRecord } from '../level/types';
 
+export type VolumeChannel = 'master' | 'music' | 'sfx' | 'ambience';
+
 export interface HudCallbacks {
   onRestart?: () => void;
   onTogglePause?: (wantPaused?: boolean) => void;
   onSettingsChange?: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
-  onVolumeChange?: (channel: 'master' | 'music' | 'sfx', value: number) => void;
+  onVolumeChange?: (channel: VolumeChannel, value: number) => void;
   onUiClick?: () => void;
   suppressWelcome?: boolean;
   isShotMode?: boolean;
@@ -57,7 +59,7 @@ export class HudUI {
   private _onRestart: (() => void) | null;
   private _onTogglePause: ((wantPaused?: boolean) => void) | null;
   private _onSettingsChange: (<K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void) | null;
-  private _onVolumeChange: ((channel: 'master' | 'music' | 'sfx', value: number) => void) | null;
+  private _onVolumeChange: ((channel: VolumeChannel, value: number) => void) | null;
   private _onUiClick: (() => void) | null;
 
   private _welcomeDismissed: boolean;
@@ -116,6 +118,8 @@ export class HudUI {
   private _tabBtns: Record<string, HTMLButtonElement> = {};
   private _tabPanels: Record<string, HTMLDivElement> = {};
   private _controls: Record<string, HTMLSelectElement | HTMLInputElement> = {};
+  private _sliderValueEls: Record<string, HTMLSpanElement> = {};
+  private _lastFocusedBeforeDialog: HTMLElement | null = null;
   private _touchRoot!: HTMLDivElement;
 
   private _touchState: TouchInputState = {
@@ -137,10 +141,74 @@ export class HudUI {
 
     this._welcomeDismissed = Boolean(opts.suppressWelcome);
     this._isShotMode = Boolean(opts.isShotMode);
+    this._handleDialogKeyDown = this._handleDialogKeyDown.bind(this);
 
     this._buildDom();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('keydown', this._handleDialogKeyDown);
+    }
     if (this._welcomeDismissed) {
       this._welcomeEl.classList.add('hidden');
+    }
+  }
+
+  private _getActiveDialog(): HTMLElement | null {
+    if (this._modalEl && !this._modalEl.classList.contains('hidden')) {
+      return this._modalEl;
+    }
+    if (this._drawerOpen && this._drawerBackdrop && !this._drawerBackdrop.classList.contains('hidden')) {
+      return this._drawerBackdrop;
+    }
+    return null;
+  }
+
+  private _handleDialogKeyDown(e: KeyboardEvent): void {
+    if (e.key !== 'Tab') return;
+    const dialog = this._getActiveDialog();
+    if (!dialog) return;
+
+    const candidates = dialog.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    const focusables: HTMLElement[] = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (!el.closest('.hidden') && el.style.display !== 'none' && el.style.visibility !== 'hidden') {
+        focusables.push(el);
+      }
+    }
+    if (focusables.length === 0) {
+      e.preventDefault();
+      return;
+    }
+
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (e.shiftKey) {
+      if (!active || active === first || !dialog.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !dialog.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  private _captureFocusBeforeDialog(dialog: HTMLElement): void {
+    if (typeof document === 'undefined') return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && !dialog.contains(active)) {
+      this._lastFocusedBeforeDialog = active;
+    }
+  }
+
+  private _restoreFocusAfterDialog(): void {
+    const prev = this._lastFocusedBeforeDialog;
+    this._lastFocusedBeforeDialog = null;
+    if (!this._isShotMode && prev && prev.isConnected && typeof prev.focus === 'function') {
+      prev.focus({ preventScroll: true });
     }
   }
 
@@ -310,10 +378,10 @@ export class HudUI {
     const hint = document.createElement('div');
     hint.className = 'controls-hint';
     hint.innerHTML =
-      '<kbd>Arrows</kbd> / <kbd>WASD</kbd> Move · ' +
-      '<kbd>Space</kbd> Jump · ' +
+      '<kbd>Arrows</kbd>/<kbd>WASD</kbd> Move · ' +
+      '<kbd>Space</kbd> Jump (Hold on Springs) · ' +
       '<kbd>Shift</kbd> Run · ' +
-      '<kbd>↓</kbd> Pound · ' +
+      '<kbd>↓</kbd> Roll / Fast-Fall / Pound · ' +
       '<kbd>Esc</kbd> Menu · ' +
       '<kbd>R</kbd> Restart · ' +
       '<kbd>M</kbd> Mute';
@@ -329,10 +397,14 @@ export class HudUI {
     // 6. Stage Clear / Game Over Glass Modal (3-Star Mastery Medals + Play Again)
     const modal = document.createElement('div');
     modal.className = 'win-modal hidden';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'win-modal-title');
     const card = document.createElement('div');
     card.className = 'win-modal-card';
 
     const title = document.createElement('div');
+    title.id = 'win-modal-title';
     title.className = 'win-modal-title';
     title.textContent = 'STAGE CLEAR!';
     this._modalTitle = title;
@@ -394,7 +466,7 @@ export class HudUI {
     backdrop.className = 'drawer-backdrop hidden';
     backdrop.setAttribute('role', 'dialog');
     backdrop.setAttribute('aria-modal', 'true');
-    backdrop.setAttribute('aria-label', 'Game Menu');
+    backdrop.setAttribute('aria-labelledby', 'drawer-title');
 
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) {
@@ -404,11 +476,12 @@ export class HudUI {
     });
 
     const drawer = document.createElement('div');
-    drawer.className = 'glass-drawer';
+    drawer.className = 'glass-drawer drawer-card';
 
     const header = document.createElement('div');
     header.className = 'drawer-header';
     const dTitle = document.createElement('div');
+    dTitle.id = 'drawer-title';
     dTitle.className = 'drawer-title';
     dTitle.textContent = 'Sunpetal Meadow';
     const closeBtn = document.createElement('button');
@@ -466,7 +539,7 @@ export class HudUI {
     movesRow.className = 'setting-row';
     movesRow.innerHTML =
       '<span class="setting-label">Moves</span>' +
-      '<span class="stage-meta">Stomp Enemies · ↓ Ground Pound · Hold Jump on Springs</span>';
+      '<span class="stage-meta">Crouch-Roll (Run + ↓) · Skid Side-Flip · Fast-Fall &amp; ↓ Ground Pound · Stomp · Hold Jump on Springs</span>';
     pausePanel.appendChild(movesRow);
 
     const camRow = document.createElement('div');
@@ -562,26 +635,38 @@ export class HudUI {
       this._controls[key] = inp;
     };
 
-    const addSlider = (key: 'master' | 'music' | 'sfx', label: string, value: number) => {
+    const addSlider = (key: VolumeChannel, label: string, value: number) => {
       const row = document.createElement('label');
       row.className = 'setting-row';
       const lbl = document.createElement('span');
       lbl.className = 'setting-label';
       lbl.textContent = label;
+      const wrap = document.createElement('span');
+      wrap.className = 'setting-slider-wrap';
+      const pct = Math.round(value * 100);
       const inp = document.createElement('input');
       inp.type = 'range';
       inp.min = '0';
       inp.max = '100';
-      inp.value = String(Math.round(value * 100));
+      inp.value = String(pct);
       inp.className = 'setting-slider';
       inp.dataset.volume = key;
+      inp.setAttribute('aria-label', label);
+      const valEl = document.createElement('span');
+      valEl.className = 'setting-slider-val';
+      valEl.textContent = `${pct}%`;
       inp.addEventListener('input', () => {
-        this._onVolumeChange?.(key, Number(inp.value) / 100);
+        const nextPct = Math.round(Number(inp.value) || 0);
+        valEl.textContent = `${nextPct}%`;
+        this._onVolumeChange?.(key, nextPct / 100);
       });
+      wrap.appendChild(inp);
+      wrap.appendChild(valEl);
       row.appendChild(lbl);
-      row.appendChild(inp);
+      row.appendChild(wrap);
       settingsPanel.appendChild(row);
       this._controls[`vol_${key}`] = inp;
+      this._sliderValueEls[`vol_${key}`] = valEl;
     };
 
     addSelect(
@@ -610,9 +695,10 @@ export class HudUI {
     addToggle('bloom', 'Soft Bloom Glow', true);
     addToggle('timer', 'Show Speedrun Timer (T)', false);
     addToggle('reducedShake', 'Reduced Camera Shake', false);
-    addSlider('master', 'Master Volume', 0.72);
-    addSlider('music', 'Music Volume', 0.34);
-    addSlider('sfx', 'SFX Volume', 1.0);
+    addSlider('master', 'Master Volume', 0.78);
+    addSlider('music', 'Music Volume', 0.36);
+    addSlider('sfx', 'SFX Volume', 0.9);
+    addSlider('ambience', 'Ambience Volume', 0.24);
     this._tabPanels.settings = settingsPanel;
 
     drawer.appendChild(header);
@@ -691,6 +777,7 @@ export class HudUI {
   }
 
   openDrawer(tabId: 'pause' | 'settings' = 'pause'): void {
+    this._captureFocusBeforeDialog(this._drawerBackdrop);
     this._drawerOpen = true;
     const nextTab = tabId === 'settings' ? 'settings' : 'pause';
     this._setDrawerTab(nextTab);
@@ -703,8 +790,12 @@ export class HudUI {
   }
 
   closeDrawer(): void {
+    const wasOpen = this._drawerOpen;
     this._drawerOpen = false;
     this._drawerBackdrop.classList.add('hidden');
+    if (wasOpen && this._modalEl.classList.contains('hidden')) {
+      this._restoreFocusAfterDialog();
+    }
   }
 
   isDrawerOpen(): boolean {
@@ -713,7 +804,7 @@ export class HudUI {
 
   syncSettingsUi(
     settings?: Partial<GameSettings>,
-    volumes?: { master?: number; music?: number; sfx?: number }
+    volumes?: { master?: number; music?: number; sfx?: number; ambience?: number }
   ): void {
     if (settings) {
       if (this._controls.quality && settings.quality) {
@@ -737,11 +828,12 @@ export class HudUI {
       }
     }
     if (volumes) {
-      for (const k of ['master', 'music', 'sfx'] as const) {
+      for (const k of ['master', 'music', 'sfx', 'ambience'] as const) {
         if (this._controls[`vol_${k}`] && typeof volumes[k] === 'number') {
-          (this._controls[`vol_${k}`] as HTMLInputElement).value = String(
-            Math.round((volumes[k] ?? 0) * 100)
-          );
+          const pct = Math.round((volumes[k] ?? 0) * 100);
+          (this._controls[`vol_${k}`] as HTMLInputElement).value = String(pct);
+          const valEl = this._sliderValueEls[`vol_${k}`];
+          if (valEl) valEl.textContent = `${pct}%`;
         }
       }
     }
@@ -875,12 +967,12 @@ export class HudUI {
   markPlayerMoved(): void {
     if (this._isShotMode || this._hintFadeScheduled) return;
     this._hintFadeScheduled = true;
-    // Smoothly auto-fade bottom controls hint 1.8s after first movement/jump so the diorama stays uncluttered
+    // Smoothly auto-fade bottom controls hint 4.5s after first movement/jump so players can read moves while keeping the diorama clean
     this._hintFadeTimer = setTimeout(() => {
       this._controlsHintVisible = false;
       this._hintEl.classList.add('hidden');
       this._hintFadeTimer = null;
-    }, 1800);
+    }, 4500);
   }
 
   dismissWelcome(): void {
@@ -1137,12 +1229,14 @@ export class HudUI {
       this._masteryRow.appendChild(b);
     });
 
+    this._captureFocusBeforeDialog(this._modalEl);
     this._modalBtn.textContent = 'Play Again (R / Enter)';
     this._modalEl.classList.remove('hidden');
     this._modalBtn.focus?.({ preventScroll: true });
   }
 
   showGameOver({ score, coinsCollected, totalCoins }: { score: number; coinsCollected: number; totalCoins: number }): void {
+    this._captureFocusBeforeDialog(this._modalEl);
     this._modalTitle.textContent = 'GAME OVER';
     this._modalTitle.classList.add('gameover');
     this._modalWhimsyRow.classList.add('hidden');
@@ -1155,7 +1249,11 @@ export class HudUI {
   }
 
   hideModal(): void {
+    const wasVisible = !this._modalEl.classList.contains('hidden');
     this._modalEl.classList.add('hidden');
+    if (wasVisible && !this._drawerOpen) {
+      this._restoreFocusAfterDialog();
+    }
   }
 
   /**
@@ -1195,6 +1293,10 @@ export class HudUI {
   }
 
   dispose(): void {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('keydown', this._handleDialogKeyDown);
+    }
+    this._lastFocusedBeforeDialog = null;
     if (this._toastTimer) {
       clearTimeout(this._toastTimer);
       this._toastTimer = null;
