@@ -103,8 +103,8 @@ export const CREATORS_PLAYGROUND: LevelData = {
   wonder_buds: [
     // Act 1: 5-coin fountain pop!
     { x: 306.0, y: 232.0, reward: 'coins' },
-    // Act 2 Low Route: joyful spring bounce pop over Waterfall Gap 2 (cleanly clear of jumping spider!)
-    { x: 604.0, y: 232.0, reward: 'bounce' },
+    // Act 2 Low Route: joyful spring bounce pop over Waterfall Gap 2 (cleanly clear of jumping spider & Gap 2!)
+    { x: 616.0, y: 232.0, reward: 'bounce' },
     // Act 3 Waterfall Canyon Meadow: golden confetti sparkle pop (cleanly clear of Gap 3 & Health Star!)
     { x: 1184.0, y: 232.0, reward: 'sparkle' },
   ],
@@ -121,8 +121,8 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 1628.0, vx: -44.0, patrol_x0: 1612.0, patrol_x1: 1716.0, frame_index: 1 },
   ],
   jumping_spiders: [
-    // Act 2 Low Route: playful jumping spider strictly clear of Pillar #1 (516) & Whimsy Bud (604)
-    { x: 530.0, vx: 52.0, patrol_x0: 520.0, patrol_x1: 604.0 },
+    // Act 2 Low Route: playful jumping spider widened cleanly between Pillar #1 (516) & Whimsy Bud (616) / Gap 2 (640)
+    { x: 514.0, vx: 52.0, patrol_x0: 506.0, patrol_x1: 626.0 },
   ],
   birds: [
     { x: 240.0, base_y: 66.0, vx: 44.0, patrol_x0: 80.0, patrol_x1: 820.0, frame_index: 0 },

@@ -60,6 +60,28 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
 
     const inst = ctx._instantiateAsset('wonder_bud', () => makeFallbackWonderBud(reward));
     const node = inst.node;
+    cloneMaterialsUnique(node);
+    // Distinct reward telegraphing on WonderBudPetal so players immediately read each bud's payoff!
+    const petalPalette =
+      reward === 'coins'
+        ? { color: 0xffb838, emissive: 0xe67e1e, intensity: 0.18 }
+        : reward === 'bounce'
+          ? { color: 0x36e680, emissive: 0x12ba64, intensity: 0.20 }
+          : { color: 0xf46ee0, emissive: 0xd042be, intensity: 0.18 };
+    node.traverse((obj: any) => {
+      if (!obj.isMesh || !obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        const mn = String(m.name || '').toLowerCase();
+        if (mn.includes('petal')) {
+          m.color.setHex(petalPalette.color);
+          if (m.emissive) {
+            m.emissive.setHex(petalPalette.emissive);
+            m.emissiveIntensity = petalPalette.intensity;
+          }
+        }
+      }
+    });
     const zPlane = resolveCollectibleZ(ctx, x + WONDER_BUD_W * 0.5, y + WONDER_BUD_H * 0.5);
     const basePos = to3D(x + WONDER_BUD_W * 0.5, Math.min(FLOOR_Y, y + WONDER_BUD_H), zPlane);
     const groundY3 = ctx.physics?.raycastGroundY?.(basePos.x, basePos.y + 3.0, zPlane);
@@ -432,7 +454,6 @@ export function checkWonderCollisions(ctx, player, phit) {
         isFinalCoin ? '#78f5ff' : '#ffe66e',
         isFinalCoin ? 1.22 : 1.14
       );
-      ctx.audio?.playStar?.(ctx._audioPan(pos.x));
       ctx.callbacks.onWonderCoinCollected?.(wc.id, collected, total, pos);
     }
   }
@@ -497,7 +518,6 @@ export function checkWonderCollisions(ctx, player, phit) {
       ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 26);
       ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y, pos.z);
       ctx.particles?.emitPopup?.(pos.x, pos.y + 0.36, pos.z, 'WHIMSY BLOOM!', '#78f5ff', 1.24);
-      ctx.audio?.playStar?.(ctx._audioPan(pos.x));
       ctx.callbacks.onWonderFlowerCollected?.(pos);
     }
   }
@@ -518,7 +538,6 @@ export function checkWonderCollisions(ctx, player, phit) {
       ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 28);
       ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y, pos.z);
       ctx.particles?.emitPopup?.(pos.x, pos.y + 0.38, pos.z, 'WHIMSY SEED! +1000', '#7effcf', 1.24);
-      ctx.audio?.playCheckpoint?.(ctx._audioPan(pos.x));
       ctx.callbacks.onWonderSeedCollected?.(pos);
     }
   }
@@ -532,6 +551,28 @@ export function resetWonderInPlace(ctx) {
     ctx._wonderFlower.node.visible = true;
     ctx._wonderFlower.node.scale.setScalar(1);
     if (ctx._wonderFlower.light) ctx._wonderFlower.light.intensity = 0.72;
+  }
+  const buds = ctx._wonderBuds || [];
+  for (let i = 0; i < buds.length; i++) {
+    const bud = buds[i];
+    bud.bloomed = false;
+    bud.bloomProgress = 0;
+    bud.proxBlend = 0;
+    bud.node.visible = true;
+    bud.node.scale.set(1, 1, 1);
+    bud.node.rotation.z = 0;
+    const crown = bud.node.getObjectByName('WonderBudCrown');
+    if (crown) {
+      crown.scale.setScalar(0.68);
+      crown.rotation.y = 0;
+    }
+    if (bud.bloomAction) {
+      bud.bloomAction.stop();
+      bud.bloomAction.reset();
+    }
+    if (bud.idleAction) {
+      bud.idleAction.reset().play();
+    }
   }
 }
 
@@ -582,7 +623,7 @@ export function makeFallbackWonderCoin() {
 export function makeFallbackWonderBud(reward: 'coins' | 'bounce' | 'sparkle') {
   const g = new THREE.Group();
   g.name = 'WonderBudFallback';
-  const petalHex = reward === 'coins' ? 0xffc842 : reward === 'bounce' ? 0x3ef0c6 : 0xff7ae2;
+  const petalHex = reward === 'coins' ? 0xffb838 : reward === 'bounce' ? 0x36e680 : 0xf46ee0;
 
   const stem = new THREE.Mesh(
     new THREE.CylinderGeometry(0.045, 0.06, 0.28, 10),

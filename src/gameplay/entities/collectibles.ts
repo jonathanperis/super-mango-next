@@ -173,6 +173,10 @@ export function spawnHealthStars(ctx, level) {
         if (obj.isMesh && obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           for (const m of mats) {
+            const mn = String(m.name || '').toLowerCase();
+            // Restrict runtime tinting strictly to StarCandyBase (preserve sculpted glossy EyeWhite/EyePupil/EyeCatch!)
+            if (mn.includes('eye') || mn.includes('pupil') || mn.includes('catch')) continue;
+            if (mn && !mn.includes('starcandybase') && !mn.includes('star')) continue;
             m.color.setHex(colorHex);
             m.roughness = 0.22;
             m.metalness = 0.18;

@@ -69,6 +69,7 @@ export function spawnSpikeRows(ctx, rowsRaw) {
 }
 
 export function spawnSpikePlatforms(ctx, spsRaw) {
+  if (!Array.isArray(spsRaw) || spsRaw.length === 0) return;
   const barMat = new THREE.MeshStandardMaterial({
     color: 0x46505c,
     metalness: 0.72,

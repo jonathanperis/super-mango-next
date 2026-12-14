@@ -820,6 +820,9 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       usedSandMat = true;
       return makeFallbackFloatPlatform(w3, h3, sandMat);
     });
+    if (mode === 'WONDER_WAVE') {
+      cloneMaterialsUnique(slab);
+    }
     if (!isFallback) {
       slab.scale.set(w3, 1.0, 1.0);
       // Cast directional shadow ONLY from the primary slab mesh (flush rune/trim inlays share the exact silhouette -> -2 shadow calls!)
@@ -834,18 +837,43 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
           primaryShadowMesh = obj;
         }
         if (obj.material) {
-          const mname = String(obj.material.name || '').toLowerCase();
-          if (mname.includes('sand') || mname.includes('paver') || mname.includes('top')) {
-            const cloned = obj.material.clone();
-            if (!cloned.map && ctx._floatTopMaps.map) {
-              cloned.map = ctx._floatTopMaps.map;
-              cloned.normalMap = ctx._floatTopMaps.normalMap || null;
-              cloned.normalScale?.set(0.75, 0.75);
+          const isArray = Array.isArray(obj.material);
+          const mats = isArray ? obj.material : [obj.material];
+          const updatedMats = mats.map((origMat: any) => {
+            if (!origMat) return origMat;
+            const mname = String(origMat.name || '').toLowerCase();
+            if (
+              mname.includes('stone') ||
+              mname.includes('sand') ||
+              mname.includes('paver') ||
+              mname.includes('top')
+            ) {
+              // WONDER_WAVE already cloned all slab materials uniquely above; avoid double-cloning!
+              const targetMat = mode === 'WONDER_WAVE' ? origMat : origMat.clone();
+              if (!targetMat.map && ctx._floatTopMaps.map) {
+                targetMat.map = ctx._floatTopMaps.map;
+                targetMat.normalMap = ctx._floatTopMaps.normalMap || null;
+                targetMat.normalScale?.set(0.75, 0.75);
+                if (ctx._floatTopMaps.roughnessMap) {
+                  targetMat.roughnessMap = ctx._floatTopMaps.roughnessMap;
+                  targetMat.roughness = 1.0;
+                }
+                if (ctx._floatTopMaps.aoMap) {
+                  if (obj.geometry?.attributes?.uv && !obj.geometry.attributes.uv1) {
+                    obj.geometry.setAttribute('uv1', obj.geometry.attributes.uv);
+                  }
+                  targetMat.aoMap = ctx._floatTopMaps.aoMap;
+                  targetMat.aoMapIntensity = 0.65;
+                }
+                targetMat.needsUpdate = true;
+              }
+              targetMat.color.multiply(new THREE.Color(0xf2d9bc));
+              if (mode !== 'WONDER_WAVE') fpDisposables.push(targetMat);
+              return targetMat;
             }
-            cloned.color.multiply(new THREE.Color(0xf2d9bc));
-            obj.material = cloned;
-            if (mode !== 'WONDER_WAVE') fpDisposables.push(cloned);
-          }
+            return origMat;
+          });
+          obj.material = isArray ? updatedMats : updatedMats[0];
         }
       });
       if (primaryShadowMesh) (primaryShadowMesh as THREE.Mesh).castShadow = true;
@@ -858,7 +886,6 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       effBaseIntensity: number;
     }> = [];
     if (mode === 'WONDER_WAVE') {
-      cloneMaterialsUnique(slab);
       slab.traverse((obj: any) => {
         if (!obj.isMesh || !obj.material) return;
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];

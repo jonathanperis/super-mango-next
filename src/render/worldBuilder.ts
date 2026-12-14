@@ -49,14 +49,12 @@ const ROPE_W = 16;
 const ROPE_H = 36;
 const ROPE_STEP = 23;
 
-const WORLD_MODELS = [
+const WORLD_BASE_MODELS = [
   'grass_cap_single',
   'grass_cap_left',
   'grass_cap_mid',
-  'grass_cap_mid_b',
   'grass_cap_right',
   'dirt_zigzag_block',
-  'dirt_zigzag_block_b',
   'dirt_deep_block',
   'dirt_slab_wide',
   'dirt_stone_inlay',
@@ -68,11 +66,8 @@ const WORLD_MODELS = [
   'hill_mound_striped',
   'stone_arch',
   'mountain_alpine',
-  'mountain_alpine_b',
   'pine_tree',
   'cloud_puff',
-  'cloud_puff_wide',
-  'cloud_puff_tall',
   'fg_fern_frond',
   'daisy',
   'mushroom_tan',
@@ -80,11 +75,6 @@ const WORLD_MODELS = [
   'grass_tuft',
   'dewdrop_leaf',
   'pebble',
-  'vine_segment',
-  'ladder_rung',
-  'ladder_rail_post',
-  'rope_segment',
-  'bridge_anchor_bracket',
   'wooden_fence',
   'signpost',
   'waterwheel',
@@ -252,7 +242,6 @@ function remapGrayscaleToRange(
 async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTextures> {
   const [
     clayNormal,
-    clayBump,
     grassTurfAlbedo,
     grassTurfNormal,
     grassTurfRough,
@@ -267,7 +256,6 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     mossyStoneRough,
   ] = await Promise.all([
     loadTextureSafe(texLoader, ['./textures/clay_normal.webp']),
-    loadTextureSafe(texLoader, ['./textures/clay_bump.webp']),
     loadTextureSafe(texLoader, ['./textures/grass_turf_albedo.webp'], { repeatX: 1.5, repeatY: 1.5, srgb: true }),
     loadTextureSafe(texLoader, ['./textures/grass_turf_normal.webp'], { repeatX: 1.5, repeatY: 1.5 }),
     loadTextureSafe(texLoader, ['./textures/grass_turf_rough.webp'], { repeatX: 1.5, repeatY: 1.5 }),
@@ -281,8 +269,15 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     loadTextureSafe(texLoader, ['./textures/mossy_stone_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
     loadTextureSafe(texLoader, ['./textures/mossy_stone_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
   ]);
-  const clayRoughMap = remapGrayscaleToRange(clayBump, 0.44, 0.64, 2, 2);
-  const grassRoughMap = remapGrayscaleToRange(clayBump, 0.54, 0.72, 2, 2);
+  // Skip loading clay_bump.webp and CPU canvas rough-map synthesis when WebP rough maps load (-81 KB wire, -4 MB VRAM!)
+  const needClayFallback = !terracottaRough;
+  const needGrassFallback = !grassTurfRough;
+  const clayBump =
+    needClayFallback || needGrassFallback
+      ? await loadTextureSafe(texLoader, ['./textures/clay_bump.webp'])
+      : null;
+  const clayRoughMap = needClayFallback ? remapGrayscaleToRange(clayBump, 0.44, 0.64, 2, 2) : null;
+  const grassRoughMap = needGrassFallback ? remapGrayscaleToRange(clayBump, 0.54, 0.72, 2, 2) : null;
   return {
     clayNormal,
     clayBump,
@@ -303,12 +298,23 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
   };
 }
 
-async function loadWorldModels(gltfLoader: GLTFLoader): Promise<{
+async function loadWorldModels(
+  gltfLoader: GLTFLoader,
+  level?: Partial<LevelData> | null
+): Promise<{
   models: Record<string, THREE.Group | null>;
   animations: Record<string, THREE.AnimationClip[]>;
 }> {
   const models: Record<string, THREE.Group | null> = {};
   const animations: Record<string, THREE.AnimationClip[]> = {};
+
+  const requiredModels: string[] = [...WORLD_BASE_MODELS];
+  if (Array.isArray(level?.vines) && level.vines.length > 0) requiredModels.push('vine_segment');
+  if (Array.isArray(level?.ropes) && level.ropes.length > 0) requiredModels.push('rope_segment');
+  if (Array.isArray(level?.bridges) && level.bridges.length > 0) requiredModels.push('bridge_anchor_bracket');
+  if (Array.isArray(level?.ladders) && level.ladders.length > 0) {
+    requiredModels.push('ladder_rung', 'ladder_rail_post');
+  }
 
   const loadOne = async (name: string) => {
     const url = `./models/world/${name}.glb`;
@@ -324,7 +330,7 @@ async function loadWorldModels(gltfLoader: GLTFLoader): Promise<{
     }
   };
 
-  await Promise.all(WORLD_MODELS.map((n) => loadOne(n)));
+  await Promise.all(requiredModels.map((n) => loadOne(n)));
   return { models, animations };
 }
 
@@ -351,7 +357,10 @@ function promoteBakedAoAttribute(geometry: THREE.BufferGeometry | undefined): vo
 
 function applyGrassClayVariation(mat: THREE.MeshStandardMaterial): void {
   const key = 'grass-clay-variation-v3';
-  mat.onBeforeCompile = (shader) => {
+  const prevCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vGrassWorld;\nvarying float vGrassUp;')
       .replace(
@@ -384,7 +393,11 @@ function applyGrassClayVariation(mat: THREE.MeshStandardMaterial): void {
         ].join('\n')
       );
   };
-  mat.customProgramCacheKey = () => key;
+  mat.customProgramCacheKey = () => {
+    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
+    return base ? `${base}|${key}` : key;
+  };
+  mat.needsUpdate = true;
 }
 
 interface WindOptions {
@@ -433,7 +446,8 @@ function applyFoliageWindSway(
   { height = 0.25, amp = 0.03, freq = 2.15, reactive = true }: WindOptions = {}
 ): void {
   if (!mat || !windUniform) return;
-  const key = `foliage-wind-react-v3-${height.toFixed(2)}-${amp.toFixed(3)}-${freq.toFixed(2)}-${reactive ? 1 : 0}`;
+  // Constant program cache key: all wind params are uniforms, so every foliage material shares 1 compiled WebGLProgram!
+  const key = 'foliage-wind-react-v3';
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
   mat.onBeforeCompile = (shader, renderer) => {
@@ -1194,12 +1208,12 @@ function enqueueTerrainSpan(
       receiveShadow: receiveShadows,
     });
 
-    // Single unified zigzag masonry bucket with alternating yaw flip + terracotta PBR + 5-tone brick colors (-1 call/chunk)
+    // Keep one-sided sculpted chevron relief facing +Z toward the camera; use subtle depth-scale + hue variation!
     const zigKey = 'dirt_zigzag_block';
-    const zigFlip = isFloor && valleyBlend === 0 && hashUnit(seed, ci, 577) > 0.48 ? Math.PI : 0;
+    const zigScaleZ = scaleZ * (0.985 + hashUnit(seed, ci, 577) * 0.03);
     const zJit = (hashUnit(seed, ci, 602) - 0.5) * 0.028;
     const tilt = (hashUnit(seed, ci, 603) - 0.5) * 0.014;
-    batcher.add(zigKey, composeMatrix(cx, blockTopY, zCenter + zJit, 0, zigFlip, tilt, colW, 1, scaleZ), {
+    batcher.add(zigKey, composeMatrix(cx, blockTopY, zCenter + zJit, 0, 0, tilt, colW, 1, zigScaleZ), {
       color: computeBrickColor(seed, ci, 601, 1.0, valleyBlend),
       castShadow: castShadows && !isFloor && blockTopY > floorGroundY + 0.05,
       receiveShadow: receiveShadows,
@@ -1243,8 +1257,9 @@ function enqueueTerrainSpan(
     const finalKey = useInlay ? 'dirt_stone_inlay' : key;
     const zJit = (hashUnit(seed, idx, 702) - 0.5) * 0.028;
     const tilt = (hashUnit(seed, idx, 703) - 0.5) * 0.014;
-    const flip = !useInlay && hashUnit(seed, idx, 704) > 0.5 ? Math.PI : 0;
-    batcher.add(finalKey, composeMatrix(cx, rowY, zCenter + zJit, 0, flip, tilt, sx, 1, scaleZ), {
+    // Keep one-sided sculpted clay relief facing +Z toward the camera; vary depth-scale & color subtly instead!
+    const brickScaleZ = scaleZ * (0.985 + hashUnit(seed, idx, 704) * 0.03);
+    batcher.add(finalKey, composeMatrix(cx, rowY, zCenter + zJit, 0, 0, tilt, sx, 1, brickScaleZ), {
       color: computeBrickColor(seed, idx, 701, rowDarken, valleyBlend),
       castShadow: rowCastShadow,
       receiveShadow: receiveShadows,
@@ -2732,7 +2747,8 @@ function enqueuePanoramicBackdrop(
     });
     const islandBrickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
     const islandBrickSx = hasWideSlab ? widthU * 0.5 : widthU;
-    batcher.add(islandBrickKey, composeMatrix(xI, islandCapY - 0.04, cz, 0, idxI % 2 === 0 ? 0 : Math.PI, 0, islandBrickSx, 1, 0.92), {
+    const islandBrickSz = 0.92 * (0.985 + hashUnit(seed, idxI, 604) * 0.03);
+    batcher.add(islandBrickKey, composeMatrix(xI, islandCapY - 0.04, cz, 0, 0, 0, islandBrickSx, 1, islandBrickSz), {
       color: computeBrickColor(seed, idxI, 601, 0.94, valleyBlend),
       castShadow: false,
       receiveShadow: true,
@@ -3111,7 +3127,7 @@ export async function buildSandboxWorld(
   const disposables: Disposable[] = [];
   const [textures, { models, animations }] = await Promise.all([
     loadClayTextures(activeTexLoader),
-    loadWorldModels(activeGltfLoader),
+    loadWorldModels(activeGltfLoader, level),
   ]);
   for (const t of Object.values(textures)) {
     if (t) disposables.push(t);
@@ -3315,10 +3331,11 @@ export async function buildSandboxWorld(
         castShadow: false,
         receiveShadow: true,
       });
-      // Lean wide clay block directly under the plush grass overhang (half the tris of zigzag blocks!)
+      // Lean wide clay block directly under the plush grass overhang (keep sculpted relief facing +Z!)
       const brickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
       const brickScaleX = hasWideSlab ? colW * 0.5 : colW;
-      batcher.add(brickKey, composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET - 0.04, zCenter, 0, ci % 2 === 0 ? 0 : Math.PI, 0, brickScaleX, 1, scaleZ), {
+      const brickScaleZ = scaleZ * (0.985 + hashUnit(seed, ci, 604) * 0.03);
+      batcher.add(brickKey, composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET - 0.04, zCenter, 0, 0, 0, brickScaleX, 1, brickScaleZ), {
         color: computeBrickColor(seed, ci, 601, 0.94, valleyBlend),
         castShadow: false,
         receiveShadow: true,

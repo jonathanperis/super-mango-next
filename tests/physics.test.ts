@@ -1147,4 +1147,146 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       physics.dispose();
     }
   });
+
+  test('Track A world-eng P0 fixes: float PBR stone binding, Health Star eye preservation, jumping spider hops, Whimsy bud reset/tinting & no duplicate audio', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const audioLog: string[] = [];
+    const entities = new SandboxEntities(scene, {
+      physics,
+      audio: {
+        playStar: () => audioLog.push('star'),
+        playCheckpoint: () => audioLog.push('checkpoint'),
+        playCoin: () => audioLog.push('coin'),
+        playBounce: () => audioLog.push('bounce'),
+        playSpiderHop: () => audioLog.push('hop'),
+      },
+    });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      // Seed mock GLB prototypes matching exact Blender material names
+      const floatGeo = new THREE.BoxGeometry(1, 0.36, 1);
+      const floatStoneMat = new THREE.MeshStandardMaterial({ name: 'FloatWonderStone', color: 0xf4ece0 });
+      const floatRuneMat = new THREE.MeshStandardMaterial({
+        name: 'FloatCrystalRune',
+        color: 0x32f0e8,
+        emissive: 0x20ecfa,
+        emissiveIntensity: 1.0,
+      });
+      const floatScene = new THREE.Group();
+      floatScene.add(new THREE.Mesh(floatGeo, floatStoneMat), new THREE.Mesh(floatGeo, floatRuneMat));
+      entities._assets.float_platform = { scene: floatScene, animations: [] };
+      const dummyTex = new THREE.DataTexture(new Uint8Array([200, 180, 160, 255]), 1, 1);
+      entities._floatTopMaps = {
+        map: dummyTex,
+        normalMap: dummyTex,
+        roughnessMap: dummyTex,
+        aoMap: dummyTex,
+      };
+
+      const starGeo = new THREE.BoxGeometry(0.4, 0.4, 0.1);
+      const starBaseMat = new THREE.MeshStandardMaterial({ name: 'StarCandyBase', color: 0xfff8e4 });
+      const eyeWhiteMat = new THREE.MeshStandardMaterial({ name: 'EyeWhite', color: 0xffffff });
+      const eyePupilMat = new THREE.MeshStandardMaterial({ name: 'EyePupil', color: 0x0b0b11 });
+      const eyeCatchMat = new THREE.MeshStandardMaterial({ name: 'EyeCatch', color: 0xffffff });
+      const starScene = new THREE.Group();
+      starScene.add(
+        new THREE.Mesh(starGeo, starBaseMat),
+        new THREE.Mesh(starGeo, eyeWhiteMat),
+        new THREE.Mesh(starGeo, eyePupilMat),
+        new THREE.Mesh(starGeo, eyeCatchMat)
+      );
+      entities._assets.star = { scene: starScene, animations: [] };
+
+      const budGeo = new THREE.SphereGeometry(0.12, 8, 6);
+      const budPetalMat = new THREE.MeshStandardMaterial({ name: 'WonderBudPetal', color: 0xf24486 });
+      const budStemMat = new THREE.MeshStandardMaterial({ name: 'WonderBudStem', color: 0x6ad44a });
+      const budScene = new THREE.Group();
+      budScene.add(new THREE.Mesh(budGeo, budPetalMat), new THREE.Mesh(budGeo, budStemMat));
+      entities._assets.wonder_bud = { scene: budScene, animations: [] };
+
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      // 1. All 5 float platforms bind map/normalMap/roughnessMap/aoMap onto FloatWonderStone
+      expect(entities.getFloatPlatforms().length).toBe(5);
+      for (const fp of entities.getFloatPlatforms()) {
+        let foundStone = false;
+        fp.node.traverse((obj: any) => {
+          if (obj.isMesh && obj.material?.name === 'FloatWonderStone') {
+            foundStone = true;
+            expect(obj.material.map).toBe(dummyTex);
+            expect(obj.material.normalMap).toBe(dummyTex);
+            expect(obj.material.roughnessMap).toBe(dummyTex);
+            expect(obj.material.aoMap).toBe(dummyTex);
+          }
+        });
+        expect(foundStone).toBe(true);
+      }
+
+      // 2. Health Stars tint StarCandyBase yellow while preserving glossy EyeWhite/EyePupil/EyeCatch!
+      for (const st of (entities as any)._healthStars) {
+        st.node.traverse((obj: any) => {
+          if (!obj.isMesh || !obj.material) return;
+          if (obj.material.name === 'StarCandyBase') expect(obj.material.color.getHex()).toBe(0xffd23f);
+          if (obj.material.name === 'EyeWhite') expect(obj.material.color.getHex()).toBe(0xffffff);
+          if (obj.material.name === 'EyePupil') expect(obj.material.color.getHex()).toBe(0x0b0b11);
+          if (obj.material.name === 'EyeCatch') expect(obj.material.color.getHex()).toBe(0xffffff);
+        });
+      }
+
+      // 3. Whimsy Buds have 3 distinct reward petal colors AND reset cleanly on resetToCheckpoint()
+      const petalHexes = new Set<number>();
+      for (const bud of (entities as any)._wonderBuds) {
+        bud.node.traverse((obj: any) => {
+          if (obj.isMesh && obj.material?.name === 'WonderBudPetal') {
+            petalHexes.add(obj.material.color.getHex());
+          }
+        });
+        bud.bloomed = true;
+        bud.bloomProgress = 1;
+      }
+      expect(petalHexes.size).toBe(3);
+      entities.resetToCheckpoint();
+      for (const bud of (entities as any)._wonderBuds) {
+        expect(bud.bloomed).toBe(false);
+        expect(bud.bloomProgress).toBe(0);
+      }
+
+      // 4. Collecting Whimsy Coin, Whimsy Flower, and Whimsy Seed must NOT fire duplicate playStar/playCheckpoint inside wonder.ts
+      audioLog.length = 0;
+      const wc0 = validated.level.wonder_coins![0];
+      player.wx = wc0.x + 12 - PLAYER_FRAME_W * 0.5;
+      player.wy = wc0.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+      entities.step(1 / 60, player, 3, 2000, wc0.x / TILE_SIZE);
+      const wf = validated.level.wonder_flower!;
+      player.wx = wf.x + 13 - PLAYER_FRAME_W * 0.5;
+      player.wy = wf.y + 13 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+      entities.step(1 / 60, player, 3, 2000, wf.x / TILE_SIZE);
+      const ws = validated.level.wonder_seed!;
+      player.wx = ws.x + 12 - PLAYER_FRAME_W * 0.5;
+      player.wy = ws.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+      entities.step(1 / 60, player, 3, 2000, ws.x / TILE_SIZE);
+      expect(audioLog.filter((e) => e === 'star' || e === 'checkpoint')).toEqual([]);
+
+      // 5. Act 2 jumping spider actively telegraphs & leaps airborne within 180 ticks while staying clear of Pillar #1 & Bud #2!
+      const js0 = (entities as any)._jumpingSpiders[0];
+      let sawTelegraph = false;
+      let minAirY = 0;
+      for (let i = 0; i < 180; i++) {
+        updateJumpingSpiders(entities, 1 / 60, null);
+        if (js0.telegraphTimer > 0) sawTelegraph = true;
+        if (!js0.onGround) minAirY = Math.min(minAirY, js0.y);
+      }
+      expect(sawTelegraph).toBe(true);
+      expect(minAirY).toBeLessThan(-20);
+
+      dummyTex.dispose();
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
 });

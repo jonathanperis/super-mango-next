@@ -7,7 +7,7 @@ export type LightingPreset = 'sunny' | 'golden_hour' | 'alpenglow_sunset' | 'mis
 export type QualityTier = 'ultra' | 'high' | 'balanced';
 
 export interface RailData {
-  layout: 'RECT' | 'HORIZ' | 'VERT' | string;
+  layout: 'RECT' | 'HORIZ' | 'VERT';
   x: number;
   y: number;
   w: number;
@@ -66,7 +66,7 @@ export interface FishData {
 export interface AxeTrapData {
   pillar_x: number;
   y: number;
-  mode: 'PENDULUM' | 'SPIN' | string;
+  mode: 'PENDULUM' | 'SPIN';
 }
 
 export interface CircularSawData {
@@ -84,7 +84,7 @@ export interface SpikeBlockData {
 }
 
 export interface FloatPlatformData {
-  mode: 'STATIC' | 'CRUMBLE' | 'RAIL' | 'WONDER_WAVE' | string;
+  mode: 'STATIC' | 'CRUMBLE' | 'RAIL' | 'WONDER_WAVE';
   x: number;
   y: number;
   tile_count: number;
@@ -102,7 +102,7 @@ export interface BridgeData {
 export interface BouncepadData {
   x: number;
   launch_vy: number;
-  pad_type: 'GREEN' | 'WOOD' | 'RED' | string;
+  pad_type: 'GREEN' | 'WOOD' | 'RED';
 }
 
 export interface ClimbableData {

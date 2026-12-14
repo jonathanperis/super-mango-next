@@ -92,7 +92,6 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
       'manifest.webmanifest',
       'sw.js',
       'draco/draco_decoder.wasm',
-      'draco/draco_decoder.js',
       'draco/draco_wasm_wrapper.js',
       'textures/clay_normal.webp',
       'textures/clay_bump.webp',

@@ -354,6 +354,8 @@ export function spawnJumpingSpiders(ctx, spidersRaw) {
       onGround: true,
       telegraphTimer: 0,
       leapCooldown: 0,
+      hopTimer: 0.85,
+      isGapLeap: false,
       patrolX0: Number(sItem.patrol_x0 ?? sx - 80),
       patrolX1: Number(sItem.patrol_x1 ?? sx + 80),
       phase: 0,
@@ -374,7 +376,9 @@ export function spawnJumpingSpiders(ctx, spidersRaw) {
   }
 }
 
-export function updateJumpingSpiders(ctx, dt) {
+export function updateJumpingSpiders(ctx, dt, player = null) {
+  const playerCx = player ? player.getCenterX() : -9999;
+  const playerFeetY = player ? player.getFeetY() : -9999;
   for (let i = 0; i < ctx._jumpingSpiders.length; i++) {
     const s = ctx._jumpingSpiders[i];
     if (!s.alive) {
@@ -399,8 +403,9 @@ export function updateJumpingSpiders(ctx, dt) {
     let sx = s.x;
     let svx = s.vx;
     let onG = s.onGround;
+    if (!Number.isFinite(s.hopTimer)) s.hopTimer = 1.05;
 
-    // 0.18s anticipation crouch telegraph right before leaping over gaps or bouncepads!
+    // 0.18s anticipation crouch telegraph right before leaping over gaps, bouncepads, or lively patrol hops!
     const centerOff = SPIDER_ART_X + SPIDER_ART_W * 0.5;
     if (s.leapCooldown > 0) s.leapCooldown = Math.max(0, s.leapCooldown - dt);
     if ((s.landSquashTimer ?? 0) > 0) s.landSquashTimer = Math.max(0, s.landSquashTimer - dt);
@@ -410,7 +415,7 @@ export function updateJumpingSpiders(ctx, dt) {
       s.telegraphTimer -= dt;
       if (s.telegraphTimer <= 0) {
         s.telegraphTimer = 0;
-        s.vy = -245;
+        s.vy = s.isGapLeap ? -245 : -215;
         onG = false;
         const jx3 = (sx + centerOff) / TILE_SIZE;
         ctx.particles?.emitDust(jx3, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 3, 0.58);
@@ -419,8 +424,8 @@ export function updateJumpingSpiders(ctx, dt) {
         }
       }
     } else {
-      // Strong horizontal leap velocity (108 px/s -> ~88px arc) comfortably clears 32px gaps + 28px margins!
-      const stepVx = !onG ? Math.sign(svx || 1) * Math.max(Math.abs(svx), 108) : svx;
+      // Strong horizontal leap velocity (108 px/s -> ~88px arc) clears 32px gaps; regular hops glide naturally at patrol vx!
+      const stepVx = !onG && s.isGapLeap ? Math.sign(svx || 1) * Math.max(Math.abs(svx), 108) : svx;
       sx = s.x + stepVx * dt;
       let turned = false;
       if (svx > 0 && sx + SPIDER_FRAME_W >= s.patrolX1) {
@@ -459,6 +464,7 @@ export function updateJumpingSpiders(ctx, dt) {
         s.turnTimer = SPIDER_TURN_ANTICIPATION;
       } else if (onG && s.leapCooldown <= 0) {
         const artCenter = sx + centerOff;
+        let triggeredLeap = false;
         const g = _findGapWithMargin(ctx, artCenter, SPIDER_GAP_MARGIN);
         if (g >= 0) {
           const gx = ctx._floorGaps[g];
@@ -466,11 +472,15 @@ export function updateJumpingSpiders(ctx, dt) {
           // Only trigger telegraph when approaching the gap from its near side (never teleport backward!)
           if (svx > 0 && artCenter < gapMid) {
             sx = gx - SPIDER_GAP_MARGIN - centerOff;
+            s.isGapLeap = true;
             s.telegraphTimer = 0.18;
+            triggeredLeap = true;
             ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
           } else if (svx < 0 && artCenter > gapMid) {
             sx = gx + FLOOR_GAP_W + SPIDER_GAP_MARGIN - centerOff;
+            s.isGapLeap = true;
             s.telegraphTimer = 0.18;
+            triggeredLeap = true;
             ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
           }
         } else {
@@ -482,15 +492,34 @@ export function updateJumpingSpiders(ctx, dt) {
             const bpRight = bpLeft + BOUNCEPAD_ART_W;
             if (svx > 0 && artCenter + SPIDER_BOUNCEPAD_PAD >= bpLeft && artCenter < bpLeft) {
               sx = bpLeft - SPIDER_BOUNCEPAD_PAD - centerOff;
+              s.isGapLeap = true;
               s.telegraphTimer = 0.18;
+              triggeredLeap = true;
               ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
               break;
             } else if (svx < 0 && artCenter - SPIDER_BOUNCEPAD_PAD <= bpRight && artCenter > bpRight) {
               sx = bpRight + SPIDER_BOUNCEPAD_PAD - centerOff;
+              s.isGapLeap = true;
               s.telegraphTimer = 0.18;
+              triggeredLeap = true;
               ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
               break;
             }
+          }
+        }
+
+        // Lively periodic & player-proximity hops so jumping spiders actively crouch-telegraph & leap along patrol!
+        if (!triggeredLeap) {
+          const nearPlayer =
+            player !== null &&
+            Math.abs(artCenter - playerCx) < 120 &&
+            Math.abs(FLOOR_Y - playerFeetY) < 96;
+          s.hopTimer -= dt * (nearPlayer ? 2.2 : 1.0);
+          if (s.hopTimer <= 0) {
+            s.isGapLeap = false;
+            s.telegraphTimer = 0.18;
+            s.hopTimer = ctx._randRange ? ctx._randRange(0.95, 1.45) : 1.15;
+            ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
           }
         }
       }
@@ -978,6 +1007,8 @@ export function resetEnemiesInPlace(ctx) {
     s.onGround = true;
     s.telegraphTimer = 0;
     s.leapCooldown = 0;
+    s.hopTimer = 0.85;
+    s.isGapLeap = false;
     s.turnTimer = 0;
     s.landSquashTimer = 0;
     s.alive = true;

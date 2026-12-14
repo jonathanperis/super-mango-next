@@ -9,7 +9,6 @@ export const GAME_W = 400;
 export const GAME_H = 300;
 export const FLOOR_Y = 252;
 export const FLOOR_GAP_W = 32;
-export const FLOOR_PIECE_W = 16;
 
 export const RAIL_TILE_W = 16;
 export const RAIL_TILE_H = 16;

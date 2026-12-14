@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { FLOOR_GAP_W, worldWidthPx } from '../../level/coordinates';
+import { CREATORS_PLAYGROUND } from '../../level/creatorsPlayground';
 import { createContactShadowTexture } from '../player';
 import { createStarGlintTexture } from '../particles';
 
@@ -356,8 +357,10 @@ export class SandboxEntities {
     };
   }
 
-  async loadAssets(gltfLoader, texLoader) {
-    const manifest = {
+  async loadAssets(gltfLoader, texLoader, level = null) {
+    const targetLevel = level || this._levelCache || CREATORS_PLAYGROUND;
+    const hasItems = (arr: unknown) => Array.isArray(arr) && arr.length > 0;
+    const fullManifest: Record<string, string> = {
       spider: './models/characters/spider.glb',
       jumping_spider: './models/characters/jumping_spider.glb',
       bird: './models/characters/bird.glb',
@@ -382,8 +385,40 @@ export class SandboxEntities {
       axe_trap: './models/world/axe_trap.glb',
       flame: './models/world/flame.glb',
     };
+    const needed: Record<string, boolean> = {
+      spider: hasItems(targetLevel?.spiders),
+      jumping_spider: hasItems(targetLevel?.jumping_spiders),
+      bird: hasItems(targetLevel?.birds),
+      faster_bird: hasItems(targetLevel?.faster_birds),
+      fish: hasItems(targetLevel?.fish),
+      faster_fish: hasItems(targetLevel?.faster_fish),
+      coin: hasItems(targetLevel?.coins),
+      star:
+        hasItems(targetLevel?.star_yellows) ||
+        hasItems(targetLevel?.star_greens) ||
+        hasItems(targetLevel?.star_reds),
+      last_star: Boolean(targetLevel?.last_star),
+      wonder_flower: Boolean(targetLevel?.wonder_flower),
+      wonder_seed: Boolean(targetLevel?.wonder_seed),
+      wonder_coin: hasItems(targetLevel?.wonder_coins),
+      wonder_bud: hasItems(targetLevel?.wonder_buds),
+      bridge_plank: hasItems(targetLevel?.bridges),
+      bridge_post: hasItems(targetLevel?.bridges),
+      float_platform: hasItems(targetLevel?.float_platforms),
+      bouncepad:
+        hasItems(targetLevel?.bouncepads_small) ||
+        hasItems(targetLevel?.bouncepads_medium) ||
+        hasItems(targetLevel?.bouncepads_high),
+      checkpoint_flag:
+        hasItems(targetLevel?.checkpoints) || Number(targetLevel?.screen_count ?? 4) >= 4,
+      spike: hasItems(targetLevel?.spike_rows) || hasItems(targetLevel?.spike_platforms),
+      spike_block: hasItems(targetLevel?.spike_blocks),
+      circular_saw: hasItems(targetLevel?.circular_saws),
+      axe_trap: hasItems(targetLevel?.axe_traps),
+      flame: hasItems(targetLevel?.blue_flames) || hasItems(targetLevel?.fire_flames),
+    };
 
-    const entries = Object.entries(manifest);
+    const entries = Object.entries(fullManifest).filter(([key]) => needed[key] !== false);
     const results = await Promise.allSettled(
       entries.map(([key, url]) => gltfLoader.loadAsync(url).then((gltf) => [key, gltf]))
     );
@@ -400,7 +435,7 @@ export class SandboxEntities {
       }
     }
 
-    if (texLoader) {
+    if (texLoader && needed.float_platform) {
       const texSpecs: Array<[string, string, boolean]> = [
         ['map', './textures/float_stone_top.webp', true],
         ['normalMap', './textures/float_stone_top_normal.webp', false],
@@ -573,6 +608,7 @@ export class SandboxEntities {
     }
     for (const st of this._healthStars) this._disposeClonedMaterials(st.node);
     if (this._lastStar) this._disposeClonedMaterials(this._lastStar.node);
+    for (const wb of this._wonderBuds) this._disposeClonedMaterials(wb.node);
     if (this._wonderFlower) this._disposeClonedMaterials(this._wonderFlower.node);
     for (const bp of this._bouncepads) this._disposeClonedMaterials(bp.node);
     for (const cp of this._checkpoints) this._disposeClonedMaterials(cp.node);
@@ -764,7 +800,7 @@ export class SandboxEntities {
     }
 
     updateSpiders(this, dt);
-    updateJumpingSpiders(this, dt);
+    updateJumpingSpiders(this, dt, player);
     updateBirds(this, this._birds, false, dt);
     updateBirds(this, this._fasterBirds, true, dt);
     updateFish(this, this._fish, false, dt);
@@ -815,8 +851,11 @@ export class SandboxEntities {
     this._time += dt;
     updateCollectiblesVisuals(this, dt);
     updateWonderEntities(this, dt);
-    for (let i = 0; i < this._mixers.length; i++) {
-      this._mixers[i].update(dt);
+    for (let i = 0; i < this._mixerEntries.length; i++) {
+      const entry = this._mixerEntries[i];
+      if (entry.node.visible) {
+        entry.mixer.update(dt);
+      }
     }
   }
 
