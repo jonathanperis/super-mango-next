@@ -81,11 +81,42 @@ function serviceWorkerVersionPlugin(): Plugin {
   };
 }
 
+/**
+ * Converts the static `@dimforge/rapier3d-compat` import inside `src/physics/physicsWorld.ts`
+ * into a lazy dynamic `import()` inside `ensureRapierInit()` so modules that only import pure
+ * lane/dimension constants (`worldBuilder`, `player`, `collectibles`, `wonder`) never pull the
+ * 4.1 MB `vendor-rapier` chunk into the entry module graph. No-ops cleanly if `physicsWorld.ts`
+ * already uses dynamic import.
+ */
+function lazyRapierPlugin(): Plugin {
+  const staticImportRe =
+    /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+['"]@dimforge\/rapier3d-compat['"];?\s*$/m;
+  return {
+    name: 'super-mango-lazy-rapier',
+    transform(code, id) {
+      const cleanId = id.split('?', 1)[0].replaceAll('\\', '/');
+      if (!cleanId.endsWith('/src/physics/physicsWorld.ts')) return null;
+      const match = code.match(staticImportRe);
+      if (!match) return null;
+      const rapierIdent = match[1];
+      const initCallRe = new RegExp(`\\b${rapierIdent}\\.init\\(\\s*\\)`);
+      if (!initCallRe.test(code)) return null;
+      const transformed = code
+        .replace(staticImportRe, `let ${rapierIdent};`)
+        .replace(
+          initCallRe,
+          `import('@dimforge/rapier3d-compat').then((m) => { ${rapierIdent} = m.default ?? m; return ${rapierIdent}.init(); })`,
+        );
+      return { code: transformed, map: null };
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', ['PUBLIC_', 'VITE_']);
   return {
     base: './',
-    plugins: [googleAnalyticsPlugin(env.PUBLIC_GA_ID ?? ''), serviceWorkerVersionPlugin()],
+    plugins: [lazyRapierPlugin(), googleAnalyticsPlugin(env.PUBLIC_GA_ID ?? ''), serviceWorkerVersionPlugin()],
   assetsInclude: ['**/*.glb', '**/*.wasm'],
   server: {
     port: 5173,

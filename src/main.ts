@@ -6,7 +6,7 @@ import { createSharedGltfLoader, disposeSharedDracoLoader } from './core/assetLo
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
 import { InputController } from './core/input';
 import { CameraRig } from './core/cameraRig';
-import { PhysicsWorld } from './physics/physicsWorld';
+import type { PhysicsWorld } from './physics/physicsWorld';
 import { validateAndResolveWorldVolumes } from './physics/validator';
 import { AudioManager } from './audio/audioManager';
 import { createDioramaScene } from './render/dioramaScene';
@@ -56,6 +56,9 @@ const VALID_QUALITIES: ReadonlySet<string> = new Set([
 
 type TouchControlMode = 'auto' | 'always' | 'off';
 type ExtendedGameSettings = GameSettings & { touchMode?: TouchControlMode };
+type DeferredAudioManagerOptions = NonNullable<ConstructorParameters<typeof AudioManager>[0]> & {
+  deferPreload?: boolean;
+};
 
 const VALID_TOUCH_MODES: ReadonlySet<string> = new Set([
   'auto',
@@ -280,6 +283,9 @@ async function boot(): Promise<void> {
     onContextRestored: () => onCtxRestoredHandler?.(),
   });
   const { renderer, scene, camera } = diorama;
+  // Skip synchronous gl.getProgramInfoLog / getShaderInfoLog stalls in production builds
+  // while keeping full WebGL shader diagnostics enabled during `bun run dev`.
+  renderer.debug.checkShaderErrors = Boolean(import.meta.env.DEV);
   const composer = createDioramaComposer(renderer, scene, camera, {
     quality: settings.quality,
   });
@@ -301,9 +307,29 @@ async function boot(): Promise<void> {
   const gltfLoader = createSharedGltfLoader(loadingManager);
   const texLoader = new THREE.TextureLoader(loadingManager);
 
-  // Start non-blocking raw audio prefetch immediately (0 AudioContext autoplay warnings)
-  const audio = new AudioManager({ muted: Boolean(shotMode) });
-  if (!shotMode) {
+  // Defer raw `.ogg` prefetch until after __SANDBOX_READY__ (or first user gesture) so the
+  // 38 audio fetches never starve Chrome's 6-connection pool while GLBs & WebPs download.
+  const audioOptions: DeferredAudioManagerOptions = {
+    muted: Boolean(shotMode),
+    deferPreload: true,
+  };
+  const audio = new AudioManager(audioOptions);
+  let disposed = false;
+  let deferredAudioPreloadStarted = false;
+  let deferredAudioTimer: ReturnType<typeof setTimeout> | null = null;
+  let deferredAudioIdleId: number | null = null;
+
+  function triggerAudioPreloadNow(): void {
+    if (deferredAudioPreloadStarted || shotMode || disposed) return;
+    deferredAudioPreloadStarted = true;
+    if (deferredAudioTimer !== null) {
+      clearTimeout(deferredAudioTimer);
+      deferredAudioTimer = null;
+    }
+    if (deferredAudioIdleId !== null && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(deferredAudioIdleId);
+      deferredAudioIdleId = null;
+    }
     void audio.preloadRaw().catch(() => {});
   }
 
@@ -370,9 +396,12 @@ async function boot(): Promise<void> {
   const particlesFx = particles as unknown as ParticlesFxHandle;
 
   function ensureLiveMusicStarted(): void {
-    if (!shotMode && !state.musicStarted) {
-      state.musicStarted = true;
-      audio.startMusic?.();
+    if (!shotMode) {
+      triggerAudioPreloadNow();
+      if (!state.musicStarted) {
+        state.musicStarted = true;
+        audio.startMusic?.();
+      }
     }
   }
 
@@ -944,9 +973,9 @@ async function boot(): Promise<void> {
     },
   });
 
-  // 3. Flattened parallel boot: Rapier3D WASM + World GLBs/WebPs + Entity GLBs + Mango GLB concurrently!
+  // 3. Flattened parallel boot: Async Rapier3D WASM + World GLBs/WebPs + Entity GLBs + Mango GLB concurrently!
   const [physics, world] = await Promise.all([
-    PhysicsWorld.create(CREATORS_PLAYGROUND),
+    import('./physics/physicsWorld').then((m) => m.PhysicsWorld.create(CREATORS_PLAYGROUND)),
     buildSandboxWorld(scene, CREATORS_PLAYGROUND, gltfLoader, texLoader),
     entities.loadAssets(gltfLoader, texLoader, CREATORS_PLAYGROUND),
     player.loadModel(gltfLoader, './models/characters/mango.glb'),
@@ -1295,6 +1324,25 @@ async function boot(): Promise<void> {
   };
   window.__SANDBOX_READY__ = true;
 
+  // Kick off background raw `.ogg` prefetch right after first playable frame is ready
+  // (0 AudioContext creation pre-gesture, 0 connection-pool contention during GLB/WebP boot).
+  if (!shotMode && !deferredAudioPreloadStarted) {
+    if (typeof window.requestIdleCallback === 'function') {
+      deferredAudioIdleId = window.requestIdleCallback(
+        () => {
+          deferredAudioIdleId = null;
+          triggerAudioPreloadNow();
+        },
+        { timeout: 180 },
+      );
+    } else {
+      deferredAudioTimer = setTimeout(() => {
+        deferredAudioTimer = null;
+        triggerAudioPreloadNow();
+      }, 150);
+    }
+  }
+
   function tick(dt: number): void {
     elapsed += dt;
     if (state.paused) return;
@@ -1455,7 +1503,6 @@ async function boot(): Promise<void> {
   }
 
   let rafId = 0;
-  let disposed = false;
 
   function frame(now: number): void {
     if (disposed) return;
@@ -1523,6 +1570,14 @@ async function boot(): Promise<void> {
   const cleanup = (): void => {
     if (disposed) return;
     disposed = true;
+    if (deferredAudioTimer !== null) {
+      clearTimeout(deferredAudioTimer);
+      deferredAudioTimer = null;
+    }
+    if (deferredAudioIdleId !== null && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(deferredAudioIdleId);
+      deferredAudioIdleId = null;
+    }
     if (rafId) cancelAnimationFrame(rafId);
     window.removeEventListener('pagehide', onPageHide);
     window.removeEventListener('resize', handleResize);

@@ -397,6 +397,7 @@ const failures = [];
 let buildMs = 0;
 let distInfo = null;
 let swCacheName = null;
+let bundleHygiene = null;
 
 // 1. Local pre-flight checks (skipped in --url live production mode)
 if (!LIVE_URL) {
@@ -455,6 +456,58 @@ if (!LIVE_URL) {
     console.log(`  dist/sw.js stamp: ${swCacheName}`);
   } else {
     failures.push('dist/sw.js missing after build');
+  }
+
+  const indexHtmlDistPath = path.join(REPO_ROOT, 'dist', 'index.html');
+  if (fs.existsSync(indexHtmlDistPath)) {
+    const indexHtml = fs.readFileSync(indexHtmlDistPath, 'utf8');
+    const rapierModulePreloadRe = /<link\b[^>]*rel=["']modulepreload["'][^>]*vendor-rapier[^>]*>/i;
+    const indexHtmlHasRapierPreload = rapierModulePreloadRe.test(indexHtml);
+    const entryScriptMatch = indexHtml.match(/<script\b[^>]*type=["']module["'][^>]*src=["']\.?\/?(assets\/[^"']+\.js)["']/i);
+    const entryRelPath = entryScriptMatch ? entryScriptMatch[1] : null;
+    let entryStaticRapierImport = false;
+    let entryDynamicRapierImport = false;
+    let entryJsKB = null;
+    if (entryRelPath) {
+      const entryFullPath = path.join(REPO_ROOT, 'dist', entryRelPath);
+      if (fs.existsSync(entryFullPath)) {
+        const entryJs = fs.readFileSync(entryFullPath, 'utf8');
+        entryJsKB = +(Buffer.byteLength(entryJs, 'utf8') / 1024).toFixed(1);
+        entryStaticRapierImport = /\bfrom\s*["']\.\/vendor-rapier[^"']*["']/.test(entryJs);
+        entryDynamicRapierImport = /vendor-rapier[^"']*\.js/.test(entryJs) && !entryStaticRapierImport;
+      }
+    }
+    const assetsDir = path.join(REPO_ROOT, 'dist', 'assets');
+    const rapierChunkName = fs.existsSync(assetsDir)
+      ? fs.readdirSync(assetsDir).find((f) => /^vendor-rapier.*\.js$/.test(f)) || null
+      : null;
+    const rapierChunkKB = rapierChunkName
+      ? +(fs.statSync(path.join(assetsDir, rapierChunkName)).size / 1024).toFixed(1)
+      : null;
+    bundleHygiene = {
+      indexHtmlHasRapierPreload,
+      entryRelPath,
+      entryJsKB,
+      entryStaticRapierImport,
+      entryDynamicRapierImport,
+      rapierChunkName,
+      rapierChunkKB,
+    };
+    assertCheck(
+      failures,
+      !indexHtmlHasRapierPreload,
+      'dist/index.html still statically preloads vendor-rapier via <link rel="modulepreload">',
+    );
+    assertCheck(
+      failures,
+      !entryStaticRapierImport,
+      `Entry bundle ${entryRelPath} statically imports vendor-rapier (blocks boot!)`,
+    );
+    console.log(
+      `  dist/ bundle hygiene: entry=${entryRelPath || 'unknown'} (${entryJsKB ?? '?'} KB), rapierPreload=${indexHtmlHasRapierPreload}, rapierStaticImport=${entryStaticRapierImport}, rapierLazyChunk=${rapierChunkName || 'none'} (${rapierChunkKB ?? '?'} KB)`,
+    );
+  } else {
+    failures.push('dist/index.html missing after build');
   }
 
   if (failures.length > 0) {
@@ -535,6 +588,7 @@ const report = {
   liveMode: Boolean(LIVE_URL),
   buildMs,
   swCacheName,
+  bundleHygiene,
   distMB: distInfo ? +(distInfo.totalBytes / 1048576).toFixed(2) : null,
   distFiles: distInfo ? distInfo.totalFiles : null,
   distByExtKB: distInfo
@@ -602,12 +656,16 @@ try {
       status: p.response.status,
       contentLength: Number(p.response.headers?.['content-length'] || p.response.headers?.['Content-Length'] || 0) || 0,
       encoded: 0,
+      finished: false,
     });
     if (p.response.status >= 400) badHttp.push(`${p.response.status} ${p.response.url}`);
   });
   cdp.on('Network.loadingFinished', (p) => {
     const r = reqMap.get(p.requestId);
-    if (r) r.encoded = p.encodedDataLength || 0;
+    if (r) {
+      r.encoded = p.encodedDataLength || 0;
+      r.finished = true;
+    }
   });
   cdp.on('Network.loadingFailed', (p) => {
     if (!p.canceled) badHttp.push(`loadFailed: ${p.errorText}`);
@@ -626,6 +684,14 @@ try {
   await sleep(600);
 
   const bootAutoplayWarnings = autoplayWarnings.length;
+  const bootReadyAtMs = await evalJson(
+    cdp,
+    'typeof window.__E2E_PERF__?.stats?.readyAt === "number" ? +window.__E2E_PERF__.stats.readyAt.toFixed(1) : null',
+  );
+  const domRapierPreloadCount = await evalJson(
+    cdp,
+    `[...document.querySelectorAll('link[rel="modulepreload"]')].filter((el) => /vendor-rapier/i.test(el.getAttribute('href') || '')).length`,
+  );
   const splashHidden = await evalJson(
     cdp,
     `(() => { const el = document.getElementById('loading-screen'); return !el || el.classList.contains('hidden') || getComputedStyle(el).opacity === '0'; })()`
@@ -662,8 +728,24 @@ try {
     cpuMedianMs: firstInputPerf.cpuMedianMs,
     cpuMaxMs: firstInputPerf.cpuMaxMs,
   };
-  // Wait for any remaining background staggered audio/network loads on remote CDN
-  await sleep(LIVE_URL ? 1600 : 500);
+  // Wait for deferred post-ready audio preload fetches to finish cleanly (early exit once 38/38 complete)
+  const audioWaitDeadline = Date.now() + (LIVE_URL ? 3000 : 1200);
+  await sleep(250);
+  while (Date.now() < audioWaitDeadline) {
+    let doneAudio = 0;
+    const audioUrls = new Set();
+    for (const r of reqMap.values()) {
+      if (r.finished && (r.status === 200 || r.status === 304)) {
+        const pn = new URL(r.url).pathname;
+        if (/\.(ogg|mp3|wav)$/i.test(pn) && !audioUrls.has(r.url)) {
+          audioUrls.add(r.url);
+          doneAudio++;
+        }
+      }
+    }
+    if (doneAudio >= 38) break;
+    await sleep(120);
+  }
 
   // Tally network payload after gesture (includes audio files)
   const netByExt = {};
@@ -806,11 +888,13 @@ try {
   await sleep(200);
   const resumedCheck = await evalJson(cdp, `({ paused: window.__SANDBOX_API__.getStats().paused })`);
   console.log(
-    `  [Gate 2] 720p@1x: ${perf720.fpsMedian} FPS, calls=${perf720.perFrameDraw.totalCalls}, tris=${perf720.perFrameDraw.totalTris}, programs=${perf720.gpuResources.programs}, textures=${perf720.gpuResources.textures}`
+    `  [Gate 2] Cold boot=${bootMs}ms (readyAt=${bootReadyAtMs ?? '?'}ms), net=${(totalNetBytes / 1048576).toFixed(2)}MB, glb=${glbOk}, audio=${audioOk}/38, 720p@1x=${perf720.fpsMedian} FPS, calls=${perf720.perFrameDraw.totalCalls}, tris=${perf720.perFrameDraw.totalTris}, programs=${perf720.gpuResources.programs}, textures=${perf720.gpuResources.textures}`
   );
 
   report.e2e = {
     bootMs,
+    bootReadyAtMs,
+    domRapierPreloadCount,
     splashHidden,
     bootAutoplayWarnings,
     totalRequests: seenUrls.size,
@@ -835,6 +919,8 @@ try {
   };
 
   assertCheck(failures, bootMs > 0, 'Live boot timed out waiting for __SANDBOX_READY__');
+  assertCheck(failures, domRapierPreloadCount === 0, `Page statically preloads vendor-rapier via <link rel="modulepreload"> (count=${domRapierPreloadCount})`);
+  assertCheck(failures, report.e2e.totalNetMB < 5.0, `Total network transfer too large: ${report.e2e.totalNetMB} MB (budget < 5.0 MB)`);
   assertCheck(failures, splashHidden, 'Loading splash did not hide after boot');
   assertCheck(failures, bootAutoplayWarnings === 0, `Got ${bootAutoplayWarnings} Chrome AudioContext autoplay warnings on boot`);
   assertCheck(failures, errors.length === 0, `Live E2E console/JS errors: ${errors.join(' | ')}`);

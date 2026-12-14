@@ -146,11 +146,31 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
         expect(fs.statSync(p).size).toBeGreaterThan(500);
       }
     }
+
+    // Boot-pipeline hygiene: main.ts dynamically loads PhysicsWorld, defers audio preload,
+    // and disables production checkShaderErrors stalls; vite.config.ts never preloads vendor-rapier.
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.ts'), 'utf8');
+    expect(mainSrc).toMatch(/import\s+type\s+\{\s*PhysicsWorld\s*\}\s+from\s+['"]\.\/physics\/physicsWorld['"]/);
+    expect(mainSrc).not.toMatch(/import\s+\{\s*PhysicsWorld\s*\}\s+from\s+['"]\.\/physics\/physicsWorld['"]/);
+    expect(mainSrc).toMatch(/import\(\s*['"]\.\/physics\/physicsWorld['"]\s*\)/);
+    expect(mainSrc).toContain('deferPreload: true');
+    expect(mainSrc).toMatch(/renderer\.debug\.checkShaderErrors\s*=\s*Boolean\(\s*import\.meta\.env\.DEV\s*\)/);
+
+    const viteCfgSrc = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf8');
+    expect(viteCfgSrc).toContain('vendor-rapier');
+    expect(viteCfgSrc).toContain('lazyRapierPlugin');
   });
 });
 
 describe('AudioManager, InputController & Storage', () => {
   test('AudioManager enforces strict pre-gesture gating and supports all volume/stem/SFX APIs', () => {
+    const deferredOpts = { muted: false, deferPreload: true } as NonNullable<
+      ConstructorParameters<typeof AudioManager>[0]
+    > & { deferPreload?: boolean };
+    const amDeferred = new AudioManager(deferredOpts);
+    expect(amDeferred._ctx).toBeNull();
+    amDeferred.dispose();
+
     const am = new AudioManager({ muted: false });
     expect(am.isMuted()).toBe(false);
 
