@@ -420,11 +420,13 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
 
     vec3 col = mix(bankCol, waterCol, waterMask);
 
-    // 5. Smooth atmospheric canyon mist blend + alpha feather so far edge melts invisibly into sky!
-    float farHaze = smoothstep(-7.0, -18.5, wz);
-    col = mix(col, uHazeColor, farHaze * 0.78);
-    float farAlpha = smoothstep(-21.0, -11.5, wz);
-    if (farAlpha < 0.005) discard;
+    // 5. Smooth atmospheric canyon mist + soft alpha feather with depthWrite: true so the
+    // visible river gorge (Z ~ -0.5..-12) writes true depth for DoF bokeh & valley aerial haze
+    // while melting invisibly into the valley floor before the distant horizon!
+    float farHaze = smoothstep(-6.5, -15.5, wz);
+    col = mix(col, uHazeColor, farHaze * 0.55);
+    float farAlpha = smoothstep(-16.5, -9.8, wz);
+    if (farAlpha < 0.01) discard;
 
     gl_FragColor = vec4(col, farAlpha);
   }
@@ -433,7 +435,7 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
 /**
  * Continuous shimmering misty alpine river gorge floor (`Z = -0.6..-22.0`)
  * connecting every foreground floor-gap waterfall into a winding canyon river
- * between verdant terraced banks (1 draw call, ~672 tris, feathered horizon).
+ * between verdant terraced banks (1 draw call, ~672 tris, depthWrite: true for DoF/haze).
  */
 export function createValleyRiverMesh(
   width: number,
@@ -453,7 +455,7 @@ export function createValleyRiverMesh(
 
   const mat = new THREE.ShaderMaterial({
     transparent: true,
-    depthWrite: false,
+    depthWrite: true,
     side: THREE.FrontSide,
     uniforms: {
       uTime: { value: 0 },
@@ -483,9 +485,12 @@ export function createValleyRiverMesh(
   return mesh;
 }
 
+const WATER_TIME_WRAP_SEC = 3600;
+
 export function updateWaterTime(meshes: THREE.Object3D[] | null | undefined, t: number): void {
   if (!Array.isArray(meshes)) return;
-  const time = Number.isFinite(t) ? t : 0;
+  const rawTime = Number.isFinite(t) ? t : 0;
+  const time = ((rawTime % WATER_TIME_WRAP_SEC) + WATER_TIME_WRAP_SEC) % WATER_TIME_WRAP_SEC;
   for (let i = 0; i < meshes.length; i++) {
     const item = meshes[i] as any;
     if (!item) continue;

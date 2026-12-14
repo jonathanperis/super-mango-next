@@ -139,7 +139,9 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
 
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
-  const wonderKey = `wonder-style-v5-${wrap.toFixed(2)}-${shadowTintStrength.toFixed(2)}-${rimStrength.toFixed(2)}-${rimPower.toFixed(1)}-${dappledLight.toFixed(2)}`;
+  // Constant program cache key: wrap/shadow/rim/dapple parameters pass via per-material uniforms,
+  // allowing all Wonder-shaded materials with matching Three.js features to share compiled WebGLPrograms.
+  const wonderKey = 'wonder-style-v5';
 
   const shadowTintCol = new THREE.Color(shadowTint);
   const warmRimCol = new THREE.Color(rimColor);
@@ -287,8 +289,11 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
     }
   };
 
+  const hasCustomPrevKey =
+    typeof prevCacheKey === 'function' &&
+    prevCacheKey !== THREE.Material.prototype.customProgramCacheKey;
   mat.customProgramCacheKey = () => {
-    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
+    const base = hasCustomPrevKey ? prevCacheKey.call(mat) : '';
     return base ? `${base}|${wonderKey}` : wonderKey;
   };
   anyMat.userData = anyMat.userData || {};
@@ -893,12 +898,13 @@ export function createDioramaScene(
   sunLight.castShadow = true;
   const initQ = QUALITY_PROFILES[activeQuality];
   sunLight.shadow.mapSize.set(initQ.shadowSize, initQ.shadowSize);
-  sunLight.shadow.camera.left = -8.5;
-  sunLight.shadow.camera.right = 8.5;
-  sunLight.shadow.camera.top = 6.0;
-  sunLight.shadow.camera.bottom = -5.5;
-  sunLight.shadow.camera.near = 2.0;
-  sunLight.shadow.camera.far = 34.0;
+  sunLight.shadow.camera.left = -8.0;
+  sunLight.shadow.camera.right = 8.0;
+  sunLight.shadow.camera.top = 8.0;
+  sunLight.shadow.camera.bottom = -8.0;
+  sunLight.shadow.camera.near = 4.0;
+  sunLight.shadow.camera.far = 26.0;
+  sunLight.shadow.camera.updateProjectionMatrix();
   sunLight.shadow.bias = -0.00032;
   sunLight.shadow.normalBias = 0.02;
   sunLight.shadow.radius = initQ.shadowRadius;
@@ -1184,11 +1190,17 @@ export function createDioramaScene(
     getWonderMode(true);
   }
 
+  const TIME_WRAP_SEC = 3600;
+  const getWrappedTimeSec = (): number => {
+    const raw = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    return ((raw % TIME_WRAP_SEC) + TIME_WRAP_SEC) % TIME_WRAP_SEC;
+  };
+
   // Pre-warm Whimsy Bloom shader references & uniforms at boot (zero mid-gameplay stutter!)
   const prewarmWhimsyShaders = (): void => {
     refreshSceneFxRefs();
     syncForegroundFramingVisibility();
-    const nowSec = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    const nowSec = getWrappedTimeSec();
     _wonderSharedUniforms.uWonderTime.value = nowSec;
     skyDome.material.uniforms.uTime.value = nowSec;
   };
@@ -1207,23 +1219,51 @@ export function createDioramaScene(
   camera.position.set(4.5, 5.4, 13.0);
   camera.lookAt(4.5, 2.52, 0.0);
 
+  // Scratch vectors for zero-allocation light-space shadow texel snapping
+  const _shadowLightDir = new THREE.Vector3();
+  const _shadowLightRight = new THREE.Vector3();
+  const _shadowLightUp = new THREE.Vector3();
+  const _shadowWorldUp = new THREE.Vector3(0, 1, 0);
+  const _shadowFocus = new THREE.Vector3();
+  const _shadowSnapped = new THREE.Vector3();
+
   function updateShadowFocus(focusX: number, focusY = 2.0): void {
     const rawX = Number.isFinite(focusX) ? focusX : 0;
     const rawY = Number.isFinite(focusY) ? focusY : 2.0;
     lastFocusX = rawX;
     lastFocusY = rawY;
 
-    // Texel-snap shadow camera center to eliminate scrolling shimmer on fine foliage & grass drips
-    const shadowRes = sunLight.shadow.mapSize.x || 1536;
+    // Light-space shadow texel snapping: project (rawX, rawY, 0) onto the shadow camera's
+    // orthonormal basis (lightRight, lightUp, lightDir), snap u/v to shadow texel grid, and
+    // reconstruct world-space target so diagonal sun shadows never swim while scrolling.
+    const shadowRes = sunLight.shadow.mapSize.x || 1024;
     const frustumW = sunLight.shadow.camera.right - sunLight.shadow.camera.left;
     const frustumH = sunLight.shadow.camera.top - sunLight.shadow.camera.bottom;
-    const texelX = frustumW / shadowRes;
-    const texelY = frustumH / shadowRes;
-    const snapX = Math.round(rawX / texelX) * texelX;
-    const snapY = Math.round(rawY / texelY) * texelY;
+    const texelW = frustumW / shadowRes;
+    const texelH = frustumH / shadowRes;
 
-    sunLight.target.position.set(snapX, snapY, 0);
-    sunLight.position.set(snapX + sunOffset.x, snapY + sunOffset.y, sunOffset.z);
+    _shadowLightDir.copy(sunOffset).normalize();
+    _shadowLightRight.crossVectors(_shadowWorldUp, _shadowLightDir);
+    if (_shadowLightRight.lengthSq() < 1e-6) {
+      _shadowLightRight.set(1, 0, 0);
+    } else {
+      _shadowLightRight.normalize();
+    }
+    _shadowLightUp.crossVectors(_shadowLightDir, _shadowLightRight);
+
+    _shadowFocus.set(rawX, rawY, 0);
+    const u = Math.round(_shadowFocus.dot(_shadowLightRight) / texelW) * texelW;
+    const v = Math.round(_shadowFocus.dot(_shadowLightUp) / texelH) * texelH;
+    const w = _shadowFocus.dot(_shadowLightDir);
+
+    _shadowSnapped
+      .set(0, 0, 0)
+      .addScaledVector(_shadowLightRight, u)
+      .addScaledVector(_shadowLightUp, v)
+      .addScaledVector(_shadowLightDir, w);
+
+    sunLight.target.position.copy(_shadowSnapped);
+    sunLight.position.copy(_shadowSnapped).add(sunOffset);
     sunLight.target.updateMatrixWorld();
 
     rimLight.target.position.set(rawX, rawY, 0);
@@ -1235,7 +1275,7 @@ export function createDioramaScene(
     warmRimLight.target.updateMatrixWorld();
 
     skyDome.position.x = rawX;
-    const nowSec = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    const nowSec = getWrappedTimeSec();
     _wonderSharedUniforms.uWonderTime.value = nowSec;
     skyDome.material.uniforms.uTime.value = nowSec;
     getWonderMode(false);

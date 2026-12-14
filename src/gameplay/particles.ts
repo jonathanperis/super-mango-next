@@ -436,29 +436,31 @@ export class ParticleSystem {
     this._shockGeo = new THREE.TorusGeometry(1, 0.11, 8, 28);
     this._shockGeo.rotateX(Math.PI / 2);
 
-    // 1. Instanced Billboard Clay Dust Pool (1 draw call)
+    // 1. Instanced Billboard Clay Dust Pool (1 draw call, hidden when idle)
     this._dustGeo = this._makeInstancedBillboardGeo(DUST_POOL_SIZE);
     this._dustMat = createInstancedBillboardMaterial(this._puffTex, { additive: false });
     this._dustMesh = new THREE.Mesh(this._dustGeo.geo, this._dustMat);
     this._dustMesh.name = 'InstancedClayDust';
+    this._dustMesh.visible = false;
     this._dustMesh.frustumCulled = false;
     this._dustMesh.renderOrder = 6;
     this._dustMesh.userData.excludeFromAO = true;
     this.group.add(this._dustMesh);
     this._dustPool = this._createDustPool();
 
-    // 2. Instanced Additive 4-Point Star-Glint Pool (1 draw call)
+    // 2. Instanced Additive 4-Point Star-Glint Pool (1 draw call, hidden when idle)
     this._glintGeo = this._makeInstancedBillboardGeo(GLINT_POOL_SIZE);
     this._glintMat = createInstancedBillboardMaterial(this._glintTex, { additive: true });
     this._glintMesh = new THREE.Mesh(this._glintGeo.geo, this._glintMat);
     this._glintMesh.name = 'InstancedStarGlints';
+    this._glintMesh.visible = false;
     this._glintMesh.frustumCulled = false;
     this._glintMesh.renderOrder = 9;
     this._glintMesh.userData.excludeFromAO = true;
     this.group.add(this._glintMesh);
     this._glintPool = this._createGlintPool();
 
-    // 3. Instanced Sparkle & Festive Confetti Pool (1 draw call)
+    // 3. Instanced Sparkle & Festive Confetti Pool (1 draw call, hidden when idle)
     this._sparkleMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       emissive: 0x5c4c24,
@@ -468,6 +470,7 @@ export class ParticleSystem {
     });
     this._sparkleMesh = new THREE.InstancedMesh(this._sparkleGeo, this._sparkleMat, SPARKLE_POOL_SIZE);
     this._sparkleMesh.name = 'InstancedSparkles';
+    this._sparkleMesh.visible = false;
     this._sparkleMesh.frustumCulled = false;
     this._sparkleMesh.castShadow = false;
     this._sparkleMesh.receiveShadow = false;
@@ -475,7 +478,7 @@ export class ParticleSystem {
     this.group.add(this._sparkleMesh);
     this._sparklePool = this._createSparklePool();
 
-    // 4. Instanced Splash Droplet & Bubble Pool (1 draw call)
+    // 4. Instanced Splash Droplet & Bubble Pool (1 draw call, hidden when idle)
     this._splashMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.14,
@@ -485,6 +488,7 @@ export class ParticleSystem {
     });
     this._splashMesh = new THREE.InstancedMesh(this._splashGeo, this._splashMat, SPLASH_POOL_SIZE);
     this._splashMesh.name = 'InstancedSplash';
+    this._splashMesh.visible = false;
     this._splashMesh.frustumCulled = false;
     this._splashMesh.castShadow = false;
     this._splashMesh.receiveShadow = false;
@@ -492,7 +496,7 @@ export class ParticleSystem {
     this.group.add(this._splashMesh);
     this._splashPool = this._createSplashPool();
 
-    // 5. Instanced Cedar Wood-Chip Pool (1 draw call)
+    // 5. Instanced Cedar Wood-Chip Pool (1 draw call, hidden when idle)
     this._woodMat = new THREE.MeshStandardMaterial({
       color: 0xc27e46,
       roughness: 0.78,
@@ -500,6 +504,7 @@ export class ParticleSystem {
     });
     this._woodMesh = new THREE.InstancedMesh(this._woodGeo, this._woodMat, WOOD_POOL_SIZE);
     this._woodMesh.name = 'InstancedWoodChips';
+    this._woodMesh.visible = false;
     this._woodMesh.frustumCulled = false;
     this._woodMesh.castShadow = false;
     this._woodMesh.receiveShadow = true;
@@ -1763,10 +1768,15 @@ export class ParticleSystem {
     this._sparkleHasActive = false;
     this._splashHasActive = false;
     this._woodHasActive = false;
+    this._dustMesh.visible = false;
+    this._glintMesh.visible = false;
+    this._sparkleMesh.visible = false;
+    this._splashMesh.visible = false;
+    this._woodMesh.visible = false;
   }
 
   update(dt, camFocusX = 4.0) {
-    this._time += dt;
+    this._time = (this._time + dt) % 3600;
 
     // 1. Instanced Clay Dust Puffs (skip loop & GPU upload when pool is completely idle!)
     if (this._dustHasActive) {
@@ -1823,6 +1833,9 @@ export class ParticleSystem {
       this._dustGeo.colAlphaAttr.needsUpdate = true;
       this._dustGeo.rotAttr.needsUpdate = true;
       this._dustHasActive = anyDust;
+      this._dustMesh.visible = anyDust;
+    } else if (this._dustMesh.visible) {
+      this._dustMesh.visible = false;
     }
 
     // 2. Instanced 4-Point Additive Star-Glints
@@ -1874,6 +1887,9 @@ export class ParticleSystem {
       this._glintGeo.colAlphaAttr.needsUpdate = true;
       this._glintGeo.rotAttr.needsUpdate = true;
       this._glintHasActive = anyGlint;
+      this._glintMesh.visible = anyGlint;
+    } else if (this._glintMesh.visible) {
+      this._glintMesh.visible = false;
     }
 
     // 3. Instanced Golden Sparkles & Festive Confetti
@@ -1921,6 +1937,9 @@ export class ParticleSystem {
       }
       this._sparkleMesh.instanceMatrix.needsUpdate = true;
       this._sparkleHasActive = anySparkle;
+      this._sparkleMesh.visible = anySparkle;
+    } else if (this._sparkleMesh.visible) {
+      this._sparkleMesh.visible = false;
     }
 
     // 4. Instanced Water Splash Droplets & Rising Telegraph Bubbles
@@ -1967,6 +1986,9 @@ export class ParticleSystem {
       }
       this._splashMesh.instanceMatrix.needsUpdate = true;
       this._splashHasActive = anySplash;
+      this._splashMesh.visible = anySplash;
+    } else if (this._splashMesh.visible) {
+      this._splashMesh.visible = false;
     }
 
     // 5. Instanced Cedar Wood-Dust Chips
@@ -2003,6 +2025,9 @@ export class ParticleSystem {
       }
       this._woodMesh.instanceMatrix.needsUpdate = true;
       this._woodHasActive = anyWood;
+      this._woodMesh.visible = anyWood;
+    } else if (this._woodMesh.visible) {
+      this._woodMesh.visible = false;
     }
 
     // 6. Expanding Turquoise Water Surface Ripple Rings
@@ -2136,6 +2161,44 @@ export class ParticleSystem {
     this._pollenGeo.posScaleAttr.needsUpdate = true;
     this._pollenGeo.colAlphaAttr.needsUpdate = true;
     this._pollenGeo.rotKindFlapAttr.needsUpdate = true;
+  }
+
+  /**
+   * Re-uploads procedural canvas textures, instanced attributes, and materials
+   * cleanly after a WebGL context loss/restoration event.
+   */
+  handleContextRestored(): void {
+    this._puffTex.needsUpdate = true;
+    this._glintTex.needsUpdate = true;
+    for (let i = 0; i < POPUP_POOL_SIZE; i++) {
+      this._popupPool[i].tex.needsUpdate = true;
+      this._popupPool[i].mat.needsUpdate = true;
+    }
+
+    this._dustGeo.posScaleAttr.needsUpdate = true;
+    this._dustGeo.colAlphaAttr.needsUpdate = true;
+    this._dustGeo.rotAttr.needsUpdate = true;
+    this._glintGeo.posScaleAttr.needsUpdate = true;
+    this._glintGeo.colAlphaAttr.needsUpdate = true;
+    this._glintGeo.rotAttr.needsUpdate = true;
+    this._pollenGeo.posScaleAttr.needsUpdate = true;
+    this._pollenGeo.colAlphaAttr.needsUpdate = true;
+    this._pollenGeo.rotKindFlapAttr.needsUpdate = true;
+
+    this._sparkleMesh.instanceMatrix.needsUpdate = true;
+    if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
+    this._splashMesh.instanceMatrix.needsUpdate = true;
+    if (this._splashMesh.instanceColor) this._splashMesh.instanceColor.needsUpdate = true;
+    this._woodMesh.instanceMatrix.needsUpdate = true;
+
+    this._dustMat.needsUpdate = true;
+    this._glintMat.needsUpdate = true;
+    this._pollenMat.needsUpdate = true;
+    this._sparkleMat.needsUpdate = true;
+    this._splashMat.needsUpdate = true;
+    this._woodMat.needsUpdate = true;
+    for (let i = 0; i < RIPPLE_POOL_SIZE; i++) this._ripplePool[i].mat.needsUpdate = true;
+    for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) this._shockPool[i].mat.needsUpdate = true;
   }
 
   dispose() {
