@@ -60,15 +60,22 @@ export class HudUI {
   private _isShotMode: boolean;
   private _toastTimer: ReturnType<typeof setTimeout> | null = null;
   private _hintFadeTimer: ReturnType<typeof setTimeout> | null = null;
+  private _scoreRafId: number | null = null;
   private _hearts = 3;
   private _maxHearts = 3;
   private _lives = 3;
   private _score = 0;
+  private _displayedScore = 0;
   private _coinsCollected = 0;
   private _totalCoins = 14;
   private _timerVisible = false;
+  private _hudVisible: boolean | null = null;
+  private _controlsHintVisible: boolean | null = null;
+  private _lastTimerText = '';
+  private _lastPbText = '';
   private _drawerOpen = false;
   private _activeTab: 'pause' | 'settings' = 'pause';
+  private _wonderInitialized = false;
 
   private _topBar!: HTMLDivElement;
   private _leftPill!: HTMLDivElement;
@@ -253,7 +260,8 @@ export class HudUI {
     for (let i = 0; i < 3; i++) {
       const slot = document.createElement('span');
       slot.className = 'wonder-slot wonder-coin-slot';
-      slot.setAttribute('aria-label', `Whimsy Coin ${i + 1}`);
+      slot.dataset.slot = String(i + 1);
+      slot.setAttribute('aria-label', `Whimsy Coin ${i + 1} of 3`);
       slot.textContent = '★';
       wonderPill.appendChild(slot);
       this._wonderCoinSlots.push(slot);
@@ -722,33 +730,49 @@ export class HudUI {
 
   updatePersonalBest(rec?: StageRecord | null, parTime = 28): void {
     if (!this._pbSummaryEl) return;
+    let nextText: string;
     if (rec && Number.isFinite(rec.bestTime)) {
       const stars = (rec.allCoins ? 1 : 0) + (rec.noDamage ? 1 : 0) + (rec.underPar ? 1 : 0);
-      this._pbSummaryEl.textContent =
+      nextText =
         `${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} · PB ${rec.bestTime.toFixed(1)}s · Best ${rec.bestScore || 0}`;
     } else {
-      this._pbSummaryEl.textContent = `Par ${parTime}s · Unplayed`;
+      nextText = `Par ${parTime}s · Unplayed`;
+    }
+    if (nextText !== this._lastPbText) {
+      this._lastPbText = nextText;
+      this._pbSummaryEl.textContent = nextText;
     }
   }
 
   setTimerVisible(visible: boolean): void {
-    this._timerVisible = Boolean(visible);
-    this._timerEl.style.display = this._timerVisible && !this._isShotMode ? '' : 'none';
+    const next = Boolean(visible);
+    const desiredDisplay = next && !this._isShotMode ? '' : 'none';
+    this._timerVisible = next;
+    if (this._timerEl.style.display !== desiredDisplay) {
+      this._timerEl.style.display = desiredDisplay;
+    }
   }
 
   updateTimer(sec: number): void {
     if (!this._timerVisible) return;
     const mins = Math.floor(sec / 60);
     const rem = (sec % 60).toFixed(1).padStart(4, '0');
-    this._timerEl.textContent = mins > 0 ? `${mins}:${rem}` : `${rem}s`;
+    const nextText = mins > 0 ? `${mins}:${rem}` : `${rem}s`;
+    if (nextText !== this._lastTimerText) {
+      this._lastTimerText = nextText;
+      this._timerEl.textContent = nextText;
+    }
   }
 
   setHudVisible(visible: boolean): void {
-    const display = visible ? '' : 'none';
+    const next = Boolean(visible);
+    if (this._hudVisible === next) return;
+    this._hudVisible = next;
+    const display = next ? '' : 'none';
     this._topBar.style.display = display;
     this._wonderStrip.style.display = display;
     this._hintEl.style.display = display;
-    if (!visible) {
+    if (!next) {
       this._welcomeEl.classList.add('hidden');
       this._toastEl.classList.remove('visible');
     }
@@ -762,29 +786,47 @@ export class HudUI {
   ): void {
     const total = Math.max(0, Math.min(3, Math.round(wonderCoinsTotal || 0)));
     const collected = Math.max(0, Math.min(total, Math.round(wonderCoinsCollected || 0)));
+    const nextSeed = Boolean(hasWonderSeed);
+    const nextActive = Boolean(wonderActive);
+
+    // Diff-guard: skip all DOM reads/writes when Whimsy progress state is unchanged
+    if (
+      this._wonderInitialized &&
+      collected === this._wonderCoinsCollected &&
+      total === this._wonderCoinsTotal &&
+      nextSeed === this._hasWonderSeed &&
+      nextActive === this._wonderActive
+    ) {
+      return;
+    }
+
     const prevCoins = this._wonderCoinsCollected;
     const prevSeed = this._hasWonderSeed;
     const prevActive = this._wonderActive;
+    const wasInit = this._wonderInitialized;
+    this._wonderInitialized = true;
 
     this._wonderCoinsTotal = total;
     this._wonderCoinsCollected = collected;
-    this._hasWonderSeed = Boolean(hasWonderSeed);
-    this._wonderActive = Boolean(wonderActive);
+    this._hasWonderSeed = nextSeed;
+    this._wonderActive = nextActive;
 
     let anyCoinEarned = false;
     for (let i = 0; i < this._wonderCoinSlots.length; i++) {
       const slot = this._wonderCoinSlots[i];
-      slot.style.display = i < total ? '' : 'none';
+      const nextDisp = i < total ? '' : 'none';
+      if (slot.style.display !== nextDisp) slot.style.display = nextDisp;
       const earned = i < collected;
       slot.classList.toggle('earned', earned);
-      if (earned && i >= prevCoins) {
+      if (wasInit && earned && i >= prevCoins) {
         anyCoinEarned = true;
         this._triggerAnim(slot, 'bloom-pop');
       }
     }
 
+    this._wonderPill.classList.toggle('all-whimsy-coins', total > 0 && collected >= total);
     this._wonderSeedSlot.classList.toggle('earned', this._hasWonderSeed);
-    if (this._hasWonderSeed && !prevSeed) {
+    if (wasInit && this._hasWonderSeed && !prevSeed) {
       this._triggerAnim(this._wonderSeedSlot, 'bloom-pop');
       this._triggerAnim(this._wonderPill, 'pop');
     } else if (anyCoinEarned) {
@@ -794,18 +836,21 @@ export class HudUI {
     this._wonderActiveBadge.classList.toggle('hidden', !this._wonderActive);
     this._wonderStrip.classList.toggle('wonder-live', this._wonderActive);
     this._topBar.classList.toggle('whimsy-live', this._wonderActive);
-    if (this._wonderActive && !prevActive) {
+    if (wasInit && this._wonderActive && !prevActive) {
       this._triggerAnim(this._wonderActiveBadge, 'bloom-in');
       this._triggerAnim(this._wonderPill, 'pop');
     }
   }
 
   setControlsHintVisible(visible: boolean): void {
+    const next = Boolean(visible);
     if (this._hintFadeTimer) {
       clearTimeout(this._hintFadeTimer);
       this._hintFadeTimer = null;
     }
-    this._hintEl.classList.toggle('hidden', !visible);
+    if (this._controlsHintVisible === next) return;
+    this._controlsHintVisible = next;
+    this._hintEl.classList.toggle('hidden', !next);
   }
 
   dismissWelcome(): void {
@@ -832,53 +877,103 @@ export class HudUI {
     this._triggerAnim(el, 'bump');
   }
 
+  private _cancelScoreRoll(): void {
+    if (this._scoreRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._scoreRafId);
+    }
+    this._scoreRafId = null;
+    this._scoreVal.classList.remove('rolling');
+  }
+
+  private _startScoreRoll(): void {
+    if (this._scoreRafId !== null || typeof requestAnimationFrame !== 'function') return;
+    this._scoreVal.classList.add('rolling');
+    const step = () => {
+      const remaining = this._score - this._displayedScore;
+      if (remaining <= 0) {
+        this._displayedScore = this._score;
+        this._scoreVal.textContent = String(this._displayedScore);
+        this._scoreRafId = null;
+        this._scoreVal.classList.remove('rolling');
+        return;
+      }
+      const inc = Math.max(15, Math.ceil(remaining * 0.24));
+      const nextVal = Math.min(this._score, this._displayedScore + inc);
+      if (nextVal !== this._displayedScore) {
+        this._displayedScore = nextVal;
+        this._scoreVal.textContent = String(this._displayedScore);
+      }
+      if (this._displayedScore < this._score) {
+        this._scoreRafId = requestAnimationFrame(step);
+      } else {
+        this._scoreRafId = null;
+        this._scoreVal.classList.remove('rolling');
+      }
+    };
+    this._scoreRafId = requestAnimationFrame(step);
+  }
+
   updateStats({ hearts, maxHearts, lives, score, coinsCollected, totalCoins }: HudStatsUpdate): void {
-    if (typeof maxHearts === 'number') this._maxHearts = maxHearts;
+    const maxHeartsChanged = typeof maxHearts === 'number' && maxHearts !== this._maxHearts;
+    if (maxHeartsChanged && typeof maxHearts === 'number') this._maxHearts = maxHearts;
+
     if (typeof hearts === 'number') {
       const prevHearts = this._hearts;
       const nextHearts = Math.max(0, Math.min(this._maxHearts, hearts));
-      const changed = nextHearts !== prevHearts;
-      const gained = nextHearts > prevHearts;
-      this._hearts = nextHearts;
-      for (let i = 0; i < this._heartImgs.length; i++) {
-        const img = this._heartImgs[i];
-        img.classList.toggle('lost', i >= this._hearts);
-        img.classList.toggle('low-health', this._hearts === 1 && i === 0);
-        if (gained && i >= prevHearts && i < this._hearts) {
-          this._triggerAnim(img, 'heart-pulse');
-        } else if (changed && i < this._hearts) {
-          this._bumpEl(img);
+      if (nextHearts !== prevHearts || maxHeartsChanged) {
+        const gained = nextHearts > prevHearts;
+        this._hearts = nextHearts;
+        for (let i = 0; i < this._heartImgs.length; i++) {
+          const img = this._heartImgs[i];
+          img.classList.toggle('lost', i >= this._hearts);
+          img.classList.toggle('low-health', this._hearts === 1 && i === 0);
+          if (gained && i >= prevHearts && i < this._hearts) {
+            this._triggerAnim(img, 'heart-pulse');
+          } else if (i < this._hearts) {
+            this._bumpEl(img);
+          }
         }
       }
     }
+
     if (typeof lives === 'number') {
       const nextLives = Math.max(0, lives);
-      const changed = nextLives !== this._lives;
-      this._lives = nextLives;
-      this._livesVal.textContent = `×${this._lives}`;
-      if (changed) this._bumpEl(this._livesVal);
-    }
-    if (typeof score === 'number') {
-      const changed = score !== this._score;
-      this._score = score;
-      this._scoreVal.textContent = String(score);
-      if (changed) this._bumpEl(this._scoreVal);
-    }
-    if (typeof coinsCollected === 'number') {
-      const prevCoins = this._coinsCollected;
-      const changed = coinsCollected !== prevCoins;
-      this._coinsCollected = coinsCollected;
-      if (changed) {
-        if (coinsCollected > prevCoins) {
-          this._triggerAnim(this._coinImg, 'coin-pop');
-        } else {
-          this._bumpEl(this._coinImg);
-        }
-        this._bumpEl(this._coinsCount);
+      if (nextLives !== this._lives) {
+        this._lives = nextLives;
+        this._livesVal.textContent = `×${this._lives}`;
+        this._bumpEl(this._livesVal);
       }
     }
-    if (typeof totalCoins === 'number') this._totalCoins = totalCoins;
-    if (this._coinsCount) {
+
+    if (typeof score === 'number' && score !== this._score) {
+      this._score = score;
+      if (this._isShotMode || score <= this._displayedScore || typeof requestAnimationFrame !== 'function') {
+        this._cancelScoreRoll();
+        this._displayedScore = score;
+        this._scoreVal.textContent = String(score);
+      } else {
+        this._startScoreRoll();
+      }
+      this._bumpEl(this._scoreVal);
+    }
+
+    let coinsTextDirty = false;
+    if (typeof coinsCollected === 'number' && coinsCollected !== this._coinsCollected) {
+      const prevCoins = this._coinsCollected;
+      this._coinsCollected = coinsCollected;
+      coinsTextDirty = true;
+      if (coinsCollected > prevCoins) {
+        this._triggerAnim(this._coinImg, 'coin-pop');
+      } else {
+        this._bumpEl(this._coinImg);
+      }
+      this._bumpEl(this._coinsCount);
+    }
+    if (typeof totalCoins === 'number' && totalCoins !== this._totalCoins) {
+      this._totalCoins = totalCoins;
+      coinsTextDirty = true;
+    }
+    if (coinsTextDirty && this._coinsCount) {
       this._coinsCount.textContent = `${this._coinsCollected}/${this._totalCoins}`;
     }
   }
@@ -961,5 +1056,18 @@ export class HudUI {
 
   hideModal(): void {
     this._modalEl.classList.add('hidden');
+  }
+
+  dispose(): void {
+    if (this._toastTimer) {
+      clearTimeout(this._toastTimer);
+      this._toastTimer = null;
+    }
+    if (this._hintFadeTimer) {
+      clearTimeout(this._hintFadeTimer);
+      this._hintFadeTimer = null;
+    }
+    this._cancelScoreRoll();
+    this.clearTouchInput();
   }
 }

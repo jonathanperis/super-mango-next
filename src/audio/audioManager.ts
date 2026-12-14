@@ -144,11 +144,13 @@ export class AudioManager {
   private _decodePromises = new Map<string, Promise<AudioBuffer | null>>();
   private _decodeQueue: string[] = [];
   private _decodeTimer: ReturnType<typeof setTimeout> | null = null;
+  private _stopMusicTimer: ReturnType<typeof setTimeout> | null = null;
   private _decodeScheduled = false;
   private _preloadStarted = false;
   private _disposed = false;
 
   private _musicWanted = false;
+  private _paused = false;
   private _wonderTempo = false;
   private _bgmSources = new Map<string, AudioBufferSourceNode>();
   private _ambSource: AudioBufferSourceNode | null = null;
@@ -289,7 +291,7 @@ export class AudioManager {
           } catch {}
         }
       }
-      if (this._musicFilter) {
+      if (this._musicFilter && !this._paused) {
         try {
           const f = this._musicFilter.frequency;
           const q = this._musicFilter.Q;
@@ -343,6 +345,47 @@ export class AudioManager {
   resetCoinCombo(): void {
     this._coinComboStep = 0;
     this._lastCoinPickupMs = -Infinity;
+  }
+
+  /**
+   * Gentle Pause drawer low-pass + gain ducking (restores smoothly on Resume;
+   * NEVER constructs or resumes AudioContext pre-gesture).
+   */
+  setPaused(paused: boolean): void {
+    const next = Boolean(paused);
+    if (this._paused === next) return;
+    this._paused = next;
+    const ctx = this._ctx;
+    if (!ctx || ctx.state === 'closed') return;
+    const now = ctx.currentTime;
+    if (this._musicDuck) {
+      try {
+        const g = this._musicDuck.gain;
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(clamp(g.value, 0.0001, 1.5), now);
+        g.setTargetAtTime(next ? 0.34 : 1.0, now, next ? 0.08 : 0.14);
+      } catch {}
+    }
+    if (this._musicFilter) {
+      try {
+        const f = this._musicFilter.frequency;
+        const q = this._musicFilter.Q;
+        f.cancelScheduledValues(now);
+        q.cancelScheduledValues(now);
+        f.setValueAtTime(clamp(f.value || 18000, 400, 20000), now);
+        q.setValueAtTime(clamp(q.value || 0.7, 0.5, 4.0), now);
+        f.setTargetAtTime(next ? 950 : this._wonderTempo ? 18500 : 18000, now, next ? 0.09 : 0.15);
+        q.setTargetAtTime(next ? 0.65 : this._wonderTempo ? 0.85 : 0.7, now, 0.12);
+      } catch {}
+    }
+    if (this._ambienceBus) {
+      try {
+        const ag = this._ambienceBus.gain;
+        ag.cancelScheduledValues(now);
+        ag.setValueAtTime(clamp(ag.value, 0.0001, 1.5), now);
+        ag.setTargetAtTime(next ? this._ambienceVolume * 0.35 : this._ambienceVolume, now, 0.1);
+      } catch {}
+    }
   }
 
   private _applyStemMix(tau = 0.25): void {
@@ -437,7 +480,7 @@ export class AudioManager {
         sfxBus.connect(warmth);
 
         const musicDuck = ctx.createGain();
-        musicDuck.gain.value = 1.0;
+        musicDuck.gain.value = this._paused ? 0.34 : 1.0;
         musicDuck.connect(warmth);
 
         const musicShimmer = ctx.createBiquadFilter();
@@ -448,8 +491,8 @@ export class AudioManager {
 
         const musicFilter = ctx.createBiquadFilter();
         musicFilter.type = 'lowpass';
-        musicFilter.frequency.value = this._wonderTempo ? 18500 : 18000;
-        musicFilter.Q.value = this._wonderTempo ? 0.85 : 0.7;
+        musicFilter.frequency.value = this._paused ? 950 : this._wonderTempo ? 18500 : 18000;
+        musicFilter.Q.value = this._paused ? 0.65 : this._wonderTempo ? 0.85 : 0.7;
         musicFilter.connect(musicShimmer);
 
         const musicBus = ctx.createGain();
@@ -800,14 +843,20 @@ export class AudioManager {
     if (!this._ctx || !this._musicDuck) return;
     const now = this._ctx.currentTime;
     const g = this._musicDuck.gain;
+    const targetRecover = this._paused ? 0.34 : 1.0;
     g.cancelScheduledValues(now);
+    g.setValueAtTime(clamp(g.value, 0.0001, 1.5), now);
     g.setTargetAtTime(duckLevel, now, 0.06);
-    g.setTargetAtTime(1.0, now + holdSec, recoverSec * 0.4);
+    g.setTargetAtTime(targetRecover, now + holdSec, recoverSec * 0.4);
   }
 
   startMusic(): void {
     if (this._disposed) return;
     this._musicWanted = true;
+    if (this._stopMusicTimer !== null) {
+      clearTimeout(this._stopMusicTimer);
+      this._stopMusicTimer = null;
+    }
     if (this._muted || !this._gestureUnlocked) return;
     const ctx = this.unlock();
     if (!ctx) return;
@@ -815,13 +864,17 @@ export class AudioManager {
     if (this._musicDuck) {
       const now = ctx.currentTime;
       this._musicDuck.gain.cancelScheduledValues(now);
-      this._musicDuck.gain.setTargetAtTime(1.0, now, 0.18);
+      this._musicDuck.gain.setTargetAtTime(this._paused ? 0.34 : 1.0, now, 0.18);
     }
     this._ensureMusicLoopsPlaying();
   }
 
   stopMusic(): void {
     this._musicWanted = false;
+    if (this._stopMusicTimer !== null) {
+      clearTimeout(this._stopMusicTimer);
+      this._stopMusicTimer = null;
+    }
     const ctx = this._ctx;
     const stopNode = (node: AudioBufferSourceNode | null) => {
       if (!node) return;
@@ -842,7 +895,8 @@ export class AudioManager {
     this._bgmSources.clear();
     this._ambSource = null;
     if (bgms.length > 0 || amb) {
-      setTimeout(() => {
+      this._stopMusicTimer = setTimeout(() => {
+        this._stopMusicTimer = null;
         for (const s of bgms) stopNode(s);
         stopNode(amb);
       }, 260);
@@ -1108,12 +1162,32 @@ export class AudioManager {
     this._playBuffer('mango_voice_yay', { gain: 0.44, rate: jitterRate(0.04), pan, delay: 0.06 });
   }
 
+  /**
+   * Escalating celebratory harmonic shimmer on Big Whimsy Coins (1/3 -> 2/3 -> 3/3).
+   * Strict pre-gesture gating & soft-envelope synths (zero audio clicks/pops).
+   */
+  playWhimsyCoin(collected = 1, total = 3, pan = 0): void {
+    if (!this._gestureUnlocked) return;
+    const maxTier = Math.max(1, Math.min(3, Math.round(total || 3)));
+    const tier = clamp(Math.round(collected || 1), 1, maxTier);
+    const rates = [1.04, 1.12, 1.22];
+    const rate = rates[tier - 1] ?? 1.04;
+    if (tier >= maxTier) {
+      this._duckMusic(0.58, 0.58, 0.45);
+    }
+    if (!this._playBuffer('star_pickup', { gain: 0.42, rate, pan, delay: 0.04 })) {
+      this._synthStar();
+    }
+    this._synthWhimsyCoinShimmer(tier, pan);
+  }
+
   playWin(): void {
     if (!this._gestureUnlocked) return;
     this._duckMusic(0.14, 2.5, 0.8);
     if (!this._playBuffer('last_star_win', { gain: 0.82, rate: 1.0 })) {
       this._synthWin();
     }
+    this._synthWinFanfareShimmer();
     this._playBuffer('mango_voice_yay', { gain: 0.56, rate: 1.04, delay: 0.36 });
   }
 
@@ -1438,6 +1512,67 @@ export class AudioManager {
     osc.stop(now + 0.095);
   }
 
+  private _synthWhimsyCoinShimmer(tier: number, pan = 0): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime + 0.02;
+    const chords: readonly (readonly number[])[] = [
+      [523.25, 659.25, 783.99, 1046.5],
+      [587.33, 739.99, 880.0, 1174.66, 1318.51],
+      [659.25, 830.61, 987.77, 1318.51, 1479.98, 1661.22],
+    ];
+    const notes = chords[clamp(tier - 1, 0, chords.length - 1)];
+    const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;
+    if (panner) panner.connect(this._sfxBus);
+    const dest: AudioNode = panner || this._sfxBus;
+
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.042;
+      const isLast = idx === notes.length - 1;
+      const dur = isLast ? 0.38 : 0.17;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = isLast ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(isLast ? 0.12 : 0.09, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0006, t + dur);
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start(t);
+      osc.stop(t + dur + 0.025);
+    });
+  }
+
+  private _synthWinFanfareShimmer(): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime + 0.06;
+    // Crisp celebratory major-9th storybook bell shimmer behind Goal Star fanfare
+    const notes = [
+      { f: 523.25, t: 0.0, d: 0.16, peak: 0.08 },
+      { f: 659.25, t: 0.08, d: 0.16, peak: 0.085 },
+      { f: 783.99, t: 0.16, d: 0.18, peak: 0.09 },
+      { f: 987.77, t: 0.24, d: 0.22, peak: 0.095 },
+      { f: 1046.5, t: 0.32, d: 0.48, peak: 0.11 },
+      { f: 1318.51, t: 0.36, d: 0.52, peak: 0.09 },
+    ];
+    for (const n of notes) {
+      const t = now + n.t;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.f, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(n.peak, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0006, t + n.d);
+      osc.connect(gain);
+      gain.connect(this._sfxBus);
+      osc.start(t);
+      osc.stop(t + n.d + 0.025);
+    }
+  }
+
   private _synthWin(): void {
     const ctx = this._ready();
     if (!ctx || !this._sfxBus) return;
@@ -1467,6 +1602,10 @@ export class AudioManager {
     if (this._decodeTimer !== null) {
       clearTimeout(this._decodeTimer);
       this._decodeTimer = null;
+    }
+    if (this._stopMusicTimer !== null) {
+      clearTimeout(this._stopMusicTimer);
+      this._stopMusicTimer = null;
     }
     this._decodeScheduled = false;
     this._decodeQueue.length = 0;

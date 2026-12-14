@@ -69,6 +69,48 @@ const VALID_PRESETS: ReadonlySet<string> = new Set([
   'misty_dawn',
 ]);
 
+const GAMEPLAY_DISMISS_KEYS: ReadonlySet<string> = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Space',
+  'KeyA',
+  'KeyD',
+  'KeyW',
+  'KeyS',
+  'KeyZ',
+  'KeyK',
+]);
+
+interface WaterGapAnchor {
+  x: number;
+  y: number;
+  z: number;
+  width: number;
+}
+
+interface DioramaFxHandle {
+  triggerSparkleRush?: (intensity?: number) => void;
+}
+
+interface WorldExtrasHandle {
+  waterGapAnchors?: readonly WaterGapAnchor[];
+  updateFoliagePlayer?: (
+    px: number,
+    py: number,
+    pz: number,
+    speedNorm: number,
+    vxNorm?: number,
+    vyNorm?: number,
+  ) => void;
+}
+
+interface ParticlesFxHandle {
+  emitWonderPetalBurst?: (x: number, y: number, z: number, count?: number) => void;
+  emitWaterfallMist?: (x: number, y: number, z: number, width?: number, count?: number) => void;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -182,12 +224,16 @@ async function boot(): Promise<void> {
   const texLoader = new THREE.TextureLoader(loadingManager);
 
   const world = await buildSandboxWorld(scene, level, gltfLoader, texLoader);
+  const worldExtras = world as unknown as WorldExtrasHandle;
+  const dioramaFx = diorama as unknown as DioramaFxHandle;
+  const waterfallAnchors = worldExtras.waterGapAnchors ?? null;
+  const updateFoliagePlayerFn = worldExtras.updateFoliagePlayer ?? null;
 
   // 5. Audio (non-blocking raw ArrayBuffer prefetch during splash — 0 AudioContext autoplay warnings!),
   // Input Controller, Instanced Particles, Entities, Player & Glass HUD
   const audio = new AudioManager({ muted: Boolean(shotMode) });
   if (!shotMode) {
-    (audio as { preloadRaw?: () => void }).preloadRaw?.();
+    void audio.preloadRaw().catch(() => {});
   }
   const inputCtrl = new InputController({
     isPaused: () => state.paused,
@@ -198,6 +244,7 @@ async function boot(): Promise<void> {
     },
   });
   const particles = new ParticleSystem(scene);
+  const particlesFx = particles as unknown as ParticlesFxHandle;
 
   const state = {
     hearts: Number(level.initial_hearts ?? 3) || 3,
@@ -250,7 +297,7 @@ async function boot(): Promise<void> {
       coinsCollected: entities ? entities.getCollectedCoinsCount() : 0,
       totalCoins: entities ? entities.getTotalCoins() : 0,
     });
-    (hud as any).setWonderProgress?.(
+    hud.setWonderProgress(
       entities ? entities.getCollectedWonderCoinsCount() : state.wonderCoinsCollected,
       entities ? entities.getTotalWonderCoins() : state.wonderCoinsTotal,
       entities ? entities.hasWonderSeed() : state.wonderSeedCollected,
@@ -291,12 +338,13 @@ async function boot(): Promise<void> {
     const next = typeof wantPaused === 'boolean' ? wantPaused : !state.paused;
     if (state.paused === next && (!next || hud.isDrawerOpen())) return;
     state.paused = next;
+    audio.setPaused(state.paused);
     if (state.paused) {
       inputCtrl.clearKeys();
       hud.clearTouchInput();
-      audio.setSawProximity?.(0, 0);
-      audio.playPauseOpen?.();
-      hud.syncSettingsUi(settings, audio.getVolumes?.());
+      audio.setSawProximity(0, 0);
+      audio.playPauseOpen();
+      hud.syncSettingsUi(settings, audio.getVolumes());
       hud.updatePersonalBest(pbRecord, level.par_time || 28);
       hud.openDrawer(tab);
     } else {
@@ -353,7 +401,7 @@ async function boot(): Promise<void> {
     state.hearts = state.maxHearts;
     state.wonderActive = false;
     diorama.setWonderMode(false, 0, true);
-    (audio as any).setWonderTempo?.(false);
+    audio.setWonderTempo(false);
     camFx.dipY = 0;
     camFx.dipVel = 0;
     camFx.punchZ = 0;
@@ -386,8 +434,9 @@ async function boot(): Promise<void> {
     state.wonderSeedCollected = false;
     state.wonderCoinsCollected = 0;
     diorama.setWonderMode(false, 0, true);
-    (audio as any).setWonderTempo?.(false);
-    audio.resetCoinCombo?.();
+    audio.setWonderTempo(false);
+    audio.setPaused(false);
+    audio.resetCoinCombo();
     camFx.dipY = 0;
     camFx.dipVel = 0;
     camFx.punchZ = 0;
@@ -456,7 +505,7 @@ async function boot(): Promise<void> {
           shake: 0.045,
         });
         if (combo >= 2) {
-          (diorama as any).triggerSparkleRush?.(Math.min(1.0, 0.45 + combo * 0.15));
+          dioramaFx.triggerSparkleRush?.(Math.min(1.0, 0.45 + combo * 0.15));
         }
         inputCtrl.triggerRumble(65, 0.35, 0.55);
         if (combo >= 4) {
@@ -476,7 +525,7 @@ async function boot(): Promise<void> {
       },
       onCheckpointReached() {
         addCamImpulse({ dipVel: 0.16, fovPunch: 0.24 });
-        (diorama as any).triggerSparkleRush?.(0.65);
+        dioramaFx.triggerSparkleRush?.(0.65);
         inputCtrl.triggerRumble(90, 0.4, 0.3);
         hud.showToast('Checkpoint Reached!', 1600, 'checkpoint');
       },
@@ -491,7 +540,8 @@ async function boot(): Promise<void> {
         state.wonderCoinsTotal = total;
         triggerHitstop(0.03);
         addCamImpulse({ punchZ: 0.16, dipVel: 0.2, fovPunch: 0.42 });
-        (diorama as any).triggerSparkleRush?.(0.55);
+        audio.playWhimsyCoin(collected, total);
+        dioramaFx.triggerSparkleRush?.(0.55);
         inputCtrl.triggerRumble(80, 0.35, 0.55);
         if (state.score >= state.nextLifeScore) {
           state.lives += 1;
@@ -516,7 +566,7 @@ async function boot(): Promise<void> {
           triggerHitstop(0.032);
           addCamImpulse({ punchZ: 0.3, dipVel: 0.46, fovPunch: 0.48 });
         }
-        (diorama as any).triggerSparkleRush?.(0.45);
+        dioramaFx.triggerSparkleRush?.(0.45);
         inputCtrl.triggerRumble(60, 0.3, 0.45);
         if (state.score >= state.nextLifeScore) {
           state.lives += 1;
@@ -531,9 +581,9 @@ async function boot(): Promise<void> {
         state.wonderActive = true;
         triggerHitstop(0.052);
         addCamImpulse({ punchZ: 0.32, dipVel: 0.26, fovPunch: 1.15, shake: 0.08 });
-        (diorama as any).setWonderMode?.(true, 1);
-        (diorama as any).triggerSparkleRush?.(0.85);
-        (audio as any).setWonderTempo?.(true);
+        diorama.setWonderMode(true, 1);
+        dioramaFx.triggerSparkleRush?.(0.85);
+        audio.setWonderTempo(true);
         inputCtrl.triggerRumble(140, 0.45, 0.72);
         syncHud();
         hud.showToast('✨ WHIMSY BLOOM! Ride the Wave!', 2200, 'whimsy');
@@ -544,9 +594,9 @@ async function boot(): Promise<void> {
         state.score += 1000;
         triggerHitstop(0.046);
         addCamImpulse({ punchZ: 0.22, dipVel: 0.24, fovPunch: 0.85 });
-        (diorama as any).setWonderMode?.(false, 0);
-        (diorama as any).triggerSparkleRush?.(1.0);
-        (audio as any).setWonderTempo?.(false);
+        diorama.setWonderMode(false, 0);
+        dioramaFx.triggerSparkleRush?.(1.0);
+        audio.setWonderTempo(false);
         inputCtrl.triggerRumble(160, 0.45, 0.7);
         if (state.score >= state.nextLifeScore) {
           state.lives += 1;
@@ -563,7 +613,7 @@ async function boot(): Promise<void> {
         state.phase = 'clear';
         state.clearTime = 0;
         state.hitstopTimer = 0.06;
-        (diorama as any).triggerSparkleRush?.(1.0);
+        dioramaFx.triggerSparkleRush?.(1.0);
         audio.setSawProximity?.(0, 0);
         audio.setMusicIntensity?.(1.0);
         player.startVictoryCelebration();
@@ -787,8 +837,8 @@ async function boot(): Promise<void> {
     particles.emitWaterRipple(4.35, -12, ACTOR_Z, 1, 0.4);
     particles.emitWoodDust(4.35, -12, ACTOR_Z, 1);
     particles.emitPopup(4.35, -12, ACTOR_Z, '+100', '#ffe252', 0.9);
-    (particles as any).emitWonderPetalBurst?.(4.35, -12, ACTOR_Z, 4);
-    (particles as any).emitWaterfallMist?.(4.35, -12, ACTOR_Z, 1.0, 2);
+    particlesFx.emitWonderPetalBurst?.(4.35, -12, ACTOR_Z, 4);
+    particlesFx.emitWaterfallMist?.(4.35, -12, ACTOR_Z, 1.0, 2);
     particles.update(FIXED_DT, 4.35);
     try {
       await renderer.compileAsync?.(scene, camera);
@@ -834,7 +884,7 @@ async function boot(): Promise<void> {
     }
   }
 
-  window.addEventListener('keydown', (e) => {
+  const onKeyDown = (e: KeyboardEvent): void => {
     ensureLiveMusicStarted();
     if (e.code === 'Escape' || (e.code === 'KeyP' && !e.repeat)) {
       setPaused();
@@ -842,21 +892,7 @@ async function boot(): Promise<void> {
     }
 
     if (state.paused) return;
-    if (
-      [
-        'ArrowLeft',
-        'ArrowRight',
-        'ArrowUp',
-        'ArrowDown',
-        'Space',
-        'KeyA',
-        'KeyD',
-        'KeyW',
-        'KeyS',
-        'KeyZ',
-        'KeyK',
-      ].includes(e.code)
-    ) {
+    if (GAMEPLAY_DISMISS_KEYS.has(e.code)) {
       hud.dismissWelcome();
     }
     if (e.repeat) return;
@@ -873,22 +909,28 @@ async function boot(): Promise<void> {
       hud.syncSettingsUi(settings);
       hud.showToast(settings.timer ? 'Speedrun Timer On' : 'Speedrun Timer Off', 1200);
     }
-  });
+  };
 
-  window.addEventListener('blur', () => {
+  const onWindowBlur = (): void => {
     inputCtrl.clearKeys();
     hud.clearTouchInput();
-  });
-  document.addEventListener('visibilitychange', () => {
+  };
+
+  const onVisibilityChange = (): void => {
     if (document.hidden && !shotMode && state.phase === 'playing' && !state.paused) {
       setPaused(true, 'pause');
     }
-  });
+  };
 
-  canvas.addEventListener('pointerdown', () => {
+  const onCanvasPointerDown = (): void => {
     ensureLiveMusicStarted();
     hud.dismissWelcome();
-  });
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('blur', onWindowBlur);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  canvas.addEventListener('pointerdown', onCanvasPointerDown);
 
   // Public automation / E2E inspection bridge
   window.__SANDBOX_API__ = {
@@ -983,13 +1025,15 @@ async function boot(): Promise<void> {
         particles.update(FIXED_DT, 13.5);
       }
       entities.stageScreen2Shot();
+      // Frame Mango cleanly in open sunlit sightline on Vista Terrace approaching the golden star
       player.setHeroPose({
-        wx: 458,
-        wy: FLOOR_Y - 48 + 16,
+        wx: 738,
+        wy: 140,
         facingLeft: false,
         animName: 'Run',
         animFraction: 0.22,
         yawDeg: -50,
+        z: ACTOR_Z,
         entities,
       });
       particles.emitStepDust(player.getFeet3D().x, player.getFeet3D().y, ACTOR_Z, 1);
@@ -1321,7 +1365,7 @@ async function boot(): Promise<void> {
     const velAlpha = 1 - Math.exp(-8.0 * dt);
     dampedPlayerVx += (player.vx / 250 - dampedPlayerVx) * velAlpha;
     dampedPlayerVy += (-player.vy / 325 - dampedPlayerVy) * velAlpha;
-    (world as any).updateFoliagePlayer?.(feet.x, feet.y, feet.z, speedNorm, dampedPlayerVx, dampedPlayerVy);
+    updateFoliagePlayerFn?.(feet.x, feet.y, feet.z, speedNorm, dampedPlayerVx, dampedPlayerVy);
     world.updateFoliage?.(elapsed) ?? updateWorldFoliage(world, elapsed);
     world.updateSetpieces?.(elapsed);
     updateWorldClouds(world.clouds, dt, elapsed);
@@ -1331,12 +1375,11 @@ async function boot(): Promise<void> {
     waterfallMistTimer -= dt;
     if (waterfallMistTimer <= 0) {
       waterfallMistTimer = 0.18;
-      const anchors = (world as any).waterGapAnchors;
-      if (anchors && anchors.length > 0) {
-        for (let i = 0; i < anchors.length; i++) {
-          const a = anchors[i];
+      if (waterfallAnchors && waterfallAnchors.length > 0 && particlesFx.emitWaterfallMist) {
+        for (let i = 0; i < waterfallAnchors.length; i++) {
+          const a = waterfallAnchors[i];
           if (Math.abs(a.x - camTarget.x) <= 13.5) {
-            (particles as any).emitWaterfallMist?.(a.x, a.y + 0.06, a.z + 0.34, a.width, 2);
+            particlesFx.emitWaterfallMist(a.x, a.y + 0.06, a.z + 0.34, a.width, 2);
           }
         }
       }
@@ -1345,7 +1388,11 @@ async function boot(): Promise<void> {
     particles.update(dt, camTarget.x);
   }
 
+  let rafId = 0;
+  let disposed = false;
+
   function frame(now: number): void {
+    if (disposed) return;
     const rawDt = Math.max(0, (now - lastTs) / 1000);
     // Snap VSync cadence jitter near 60 Hz / 120 Hz ProMotion so fixed-step accumulator never alternates [0,1,2,0]!
     let frameDt = Math.min(0.05, rawDt);
@@ -1399,14 +1446,27 @@ async function boot(): Promise<void> {
     }
 
     composer.render();
-    requestAnimationFrame(frame);
+    rafId = requestAnimationFrame(frame);
   }
 
-  window.addEventListener('pagehide', () => {
+  const cleanup = (): void => {
+    if (disposed) return;
+    disposed = true;
+    if (rafId) cancelAnimationFrame(rafId);
+    window.removeEventListener('resize', handleResize);
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('blur', onWindowBlur);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    canvas.removeEventListener('pointerdown', onCanvasPointerDown);
+    hud.dispose();
+    audio.dispose();
+    inputCtrl.dispose();
     physics.dispose();
-  });
+  };
 
-  requestAnimationFrame(frame);
+  window.addEventListener('pagehide', cleanup, { once: true });
+
+  rafId = requestAnimationFrame(frame);
 }
 
 boot().catch((err) => {
