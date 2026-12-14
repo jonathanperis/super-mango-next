@@ -113,6 +113,11 @@ export function spawnSpiders(ctx, spidersRaw) {
     }
 
     const pos3 = to3D(startCenter, groundY, ACTOR_Z);
+    const hitGroundY = ctx.physics?.raycastGroundY?.(pos3.x, pos3.y + 2.5, ACTOR_Z);
+    if (typeof hitGroundY === 'number') {
+      pos3.y = hitGroundY;
+      groundY = GAME_H - hitGroundY * TILE_SIZE;
+    }
     node.position.copy(pos3);
     node.rotation.y = initYaw;
     ctx.group.add(node);
@@ -264,6 +269,10 @@ export function spawnJumpingSpiders(ctx, spidersRaw) {
 
     const initYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
     const pos3 = to3D(sx + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
+    const hitGroundY = ctx.physics?.raycastGroundY?.(pos3.x, pos3.y + 2.5, ACTOR_Z);
+    if (typeof hitGroundY === 'number') {
+      pos3.y = hitGroundY;
+    }
     node.position.copy(pos3);
     node.rotation.y = initYaw;
     ctx.group.add(node);

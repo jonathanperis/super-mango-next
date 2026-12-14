@@ -272,7 +272,7 @@ export interface DioramaSceneHandle {
   updateShadowFocus: (focusX: number, focusY?: number) => void;
   setLightingPreset: (presetName: LightingPreset | string) => LightingPresetConfig;
   getLightingPreset: () => LightingPreset;
-  setWonderMode: (active: boolean, intensity?: number) => void;
+  setWonderMode: (active: boolean, intensity?: number, immediate?: boolean) => void;
   getWonderMode: () => number;
   triggerSparkleRush: (intensity?: number) => void;
   getSparkleRush: () => number;
@@ -1006,14 +1006,22 @@ export function createDioramaScene(
     return nextW;
   };
 
-  function setWonderMode(active: boolean, intensity = 1.0): void {
+  function setWonderMode(active: boolean, intensity = 1.0, immediate = false): void {
     const cur = getWonderMode();
     const clampedIntensity = Number.isFinite(intensity) ? Math.max(0, Math.min(1.25, intensity)) : 1.0;
     const nextTarget = active ? Math.max(0.15, Math.min(1.0, clampedIntensity)) : 0;
     wonderState.active = Boolean(active && nextTarget > 0.001);
-    wonderState.startVal = cur;
-    wonderState.target = nextTarget;
-    wonderState.startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (immediate) {
+      wonderState.startVal = nextTarget;
+      wonderState.target = nextTarget;
+      wonderState.current = nextTarget;
+      wonderState.startMs = -1e9;
+      wonderState.lastApplied = -1;
+    } else {
+      wonderState.startVal = cur;
+      wonderState.target = nextTarget;
+      wonderState.startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    }
     scene.userData.isWonderModeActive = wonderState.active;
     getWonderMode(true);
   }

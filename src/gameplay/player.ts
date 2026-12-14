@@ -806,8 +806,8 @@ export class MangoPlayer {
       const dx3 = (this.vx * dt) / TILE_SIZE;
       const dy3 = (-this.vy * dt) / TILE_SIZE;
       // When hopping off a front-mounted vine/rope below a solid pillar top, rise cleanly proud of the
-      // front brick face (Z=1.12 > 0.90) until apex so Mango never ceiling-bonks against the pillar!
-      const curZ3 = this._climbJumpClearTimer > 0 && this.vy < 0 ? 1.12 : ACTOR_Z;
+      // front brick & grass overhang face (Z=1.16 > 0.91) until apex so Mango never ceiling-bonks against the pillar!
+      const curZ3 = this._climbJumpClearTimer > 0 && this.vy < 0 ? 1.16 : ACTOR_Z;
 
       const moveRes = this.physicsWorld.movePlayer(curX3, curY3, dx3, dy3, halfW3, halfH3, curZ3);
       this.wx = moveRes.x3 * TILE_SIZE - PLAYER_FRAME_W * 0.5;
@@ -1282,13 +1282,13 @@ export class MangoPlayer {
       }
     }
     // Smoothly align Mango on the unified front playable plane (+0.44):
-    //  - Climbing front-mounted vine/rope (+0.96): +1.08 (hands gripping cleanly proud of +0.89 brick face!)
+    //  - Climbing front-mounted vine/rope (+1.00): +1.12 (hands gripping cleanly proud of +0.91 grass overhang!)
     //  - Climbing freestanding ladder (+0.54): +0.66
     //  - Ground, terraces, pillars, bridges (+0.44), and float platforms all share the unified playable Z plane!
     const targetZ = this.onVine
       ? this.climbSource === 1
         ? 0.66
-        : 1.08
+        : 1.12
       : ACTOR_Z;
     this._currentZ += (targetZ - this._currentZ) * Math.min(1, dt * 16);
 

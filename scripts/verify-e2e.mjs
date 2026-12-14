@@ -754,7 +754,6 @@ try {
       { query: 'start',          file: 'three_sandbox_start.png' },
       { query: 'bridge',         file: 'three_sandbox_bridge.png' },
       { query: 'mood_golden',    file: 'three_mood_golden.png' },
-      { query: 'photo_angle',    file: 'three_photo_angle.png' },
       { query: 'wonder',         file: 'three_wonder_mode.png' },
       { query: 'anim_frame&f=0', file: 'scratch/mega_anim_f0.png' },
       { query: 'anim_frame&f=1', file: 'scratch/mega_anim_f1.png' },

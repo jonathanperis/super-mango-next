@@ -31,9 +31,10 @@ const FLOOR_Z_CENTER = 0.08;
 const FLOOR_SCALE_Z = 1.18;
 const PLATFORM_Z_CENTER = FLOOR_Z_CENTER - 0.014;
 const PLATFORM_SCALE_Z = FLOOR_SCALE_Z - 0.02;
+const GRASS_CAP_TOP_OFFSET = 0.045;
 const RAIL_Z = -0.22;
 const LADDER_Z = 0.54;
-const VINE_ROPE_Z = 0.96;
+const VINE_ROPE_Z = 1.00;
 const WATER_SURFACE_Y = 0.72;
 const WATER_BODY_H = 5.8;
 
@@ -1120,6 +1121,7 @@ function enqueueTerrainSpan(
     receiveShadows = true,
     scatterProps = true,
     valleyBlend = 0,
+    excludeX = [],
   }: {
     x0: number;
     x1: number;
@@ -1139,6 +1141,7 @@ function enqueueTerrainSpan(
     receiveShadows?: boolean;
     scatterProps?: boolean;
     valleyBlend?: number;
+    excludeX?: Array<{ x0: number; x1: number }>;
   }
 ): void {
   const spanW = x1 - x0;
@@ -1146,7 +1149,9 @@ function enqueueTerrainSpan(
 
   const nCols = Math.max(1, Math.round(spanW));
   const colW = spanW / nCols;
-  const blockTopY = topY - 0.04;
+  // Offset grass cap downward by its +0.045m domed peak so the highest rendered turf pixel matches Rapier3D's topY 1:1!
+  const capY = topY - GRASS_CAP_TOP_OFFSET;
+  const blockTopY = capY - 0.04;
   const capColor =
     valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
 
@@ -1158,7 +1163,7 @@ function enqueueTerrainSpan(
       else if (ci === nCols - 1) capName = 'grass_cap_right';
       else capName = hasGrassMidB && valleyBlend === 0 && hashUnit(seed, ci, 541) > 0.56 ? 'grass_cap_mid_b' : 'grass_cap_mid';
     }
-    batcher.add(capName, composeMatrix(cx, topY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
+    batcher.add(capName, composeMatrix(cx, capY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
       color: capColor,
       castShadow: castShadows,
       receiveShadow: receiveShadows,
@@ -1187,7 +1192,7 @@ function enqueueTerrainSpan(
       const mx = cx + (hashUnit(seed, ci, 621) - 0.5) * colW * 0.34;
       const mz = zCenter + 0.68 * scaleZ;
       const ms = 0.82 + hashUnit(seed, ci, 627) * 0.32;
-      batcher.add('cliff_moss_drape', composeMatrix(mx, topY - 0.09, mz, 0, 0, 0, ms, ms, ms), {
+      batcher.add('cliff_moss_drape', composeMatrix(mx, capY - 0.09, mz, 0, 0, 0, ms, ms, ms), {
         castShadow: false,
         receiveShadow: true,
       });
@@ -1297,6 +1302,7 @@ function enqueueTerrainSpan(
       isFloor,
       castShadows,
       hasWonderFlora,
+      excludeX,
     });
   }
 }
@@ -1318,6 +1324,7 @@ function enqueueSurfaceProps(
     isFloor,
     castShadows,
     hasWonderFlora = false,
+    excludeX = [],
   }: {
     x0: number;
     x1: number;
@@ -1328,21 +1335,29 @@ function enqueueSurfaceProps(
     isFloor: boolean;
     castShadows: boolean;
     hasWonderFlora?: boolean;
+    excludeX?: Array<{ x0: number; x1: number }>;
   }
 ): void {
   const margin = 0.14;
   const usableW = x1 - x0 - margin * 2;
   if (usableW <= 0.08) return;
   const halfDepth = 0.62 * scaleZ;
+  const isExcludedX = (x: number, pad = 0.08): boolean => {
+    for (let i = 0; i < excludeX.length; i++) {
+      if (x + pad >= excludeX[i].x0 && x - pad <= excludeX[i].x1) return true;
+    }
+    return false;
+  };
 
   // 1. Lush multi-bloom flower clusters, dewdrop clovers, mushrooms & pebbles
-  // Pushed strictly BEHIND Mango's walkable front corridor (Z <= -0.32) so zero props clip Mango!
+  // Pushed strictly BEHIND Mango's walkable front corridor (Z <= -0.32) and excluded from solid platforms/entities!
   const step = isFloor ? 0.58 : 0.50;
   const slots = Math.max(1, Math.floor(usableW / step));
   for (let s = 0; s < slots; s++) {
     if (hashUnit(seed, s, 11) < 0.28) continue;
     const jitterX = (hashUnit(seed, s, 17) - 0.5) * step * 0.6;
     const px = clamp(x0 + margin + ((s + 0.5) * usableW) / slots + jitterX, x0 + margin, x1 - margin);
+    if (isExcludedX(px, 0.14)) continue;
     const pz = zCenter - halfDepth * (0.56 + hashUnit(seed, s, 29) * 0.44);
 
     const hKind = hashUnit(seed, s, 37);
@@ -1403,9 +1418,10 @@ function enqueueSurfaceProps(
         x0 + 0.38,
         x1 - 0.38
       );
+      if (isExcludedX(bx, 0.34)) continue;
       const bz = Math.min(-0.68, zCenter - halfDepth * (0.94 + hashUnit(seed, bi, 331) * 0.20));
       const bs = (isFloor ? 0.88 : 0.72) + hashUnit(seed, bi, 337) * 0.32;
-      batcher.add('meadow_bush', composeMatrix(bx, topY - 0.02, bz, 0, hashUnit(seed, bi, 347) * Math.PI * 2, 0, bs, bs * 0.94, bs), {
+      batcher.add('meadow_bush', composeMatrix(bx, topY, bz, 0, hashUnit(seed, bi, 347) * Math.PI * 2, 0, bs, bs * 0.94, bs), {
         castShadow: false,
         receiveShadow: true,
       });
@@ -1418,27 +1434,31 @@ function enqueueSurfaceProps(
   if (tuftW <= 0.05) return;
   const tuftStep = 0.31;
   const tuftSlots = Math.max(2, Math.floor(tuftW / tuftStep));
-  const ty = topY - 0.006;
+  const ty = topY;
 
   for (let s = 0; s < tuftSlots; s++) {
     const baseX = x0 + tuftMargin + ((s + 0.5) * tuftW) / tuftSlots;
     if (hashUnit(seed, s, 211) > 0.28) {
       const px = clamp(baseX + (hashUnit(seed, s, 223) - 0.5) * tuftStep * 0.72, x0 + tuftMargin, x1 - tuftMargin);
-      const pz = zCenter - halfDepth * (0.58 + hashUnit(seed, s, 227) * 0.42);
-      const sc = 0.94 + hashUnit(seed, s, 233) * 0.38;
-      batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 229) * Math.PI * 2, 0, sc, sc * 1.06, sc), {
-        castShadow: false,
-        receiveShadow: true,
-      });
+      if (!isExcludedX(px, 0.12)) {
+        const pz = zCenter - halfDepth * (0.58 + hashUnit(seed, s, 227) * 0.42);
+        const sc = 0.94 + hashUnit(seed, s, 233) * 0.38;
+        batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 229) * Math.PI * 2, 0, sc, sc * 1.06, sc), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
     }
     if (s % 2 === 0 && hashUnit(seed, s, 239) > (isFloor ? 0.52 : 0.70)) {
       const px = clamp(baseX + (hashUnit(seed, s, 241) - 0.5) * tuftStep * 0.82, x0 + tuftMargin, x1 - tuftMargin);
-      const pz = zCenter + halfDepth * (0.98 + hashUnit(seed, s, 251) * 0.14);
-      const sc = isFloor ? 0.62 + hashUnit(seed, s, 263) * 0.24 : 0.48 + hashUnit(seed, s, 263) * 0.18;
-      batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 257) * Math.PI * 2, 0, sc, sc * 1.02, sc), {
-        castShadow: false,
-        receiveShadow: true,
-      });
+      if (!isExcludedX(px, 0.16)) {
+        const pz = zCenter + halfDepth * (0.98 + hashUnit(seed, s, 251) * 0.14);
+        const sc = isFloor ? 0.62 + hashUnit(seed, s, 263) * 0.24 : 0.48 + hashUnit(seed, s, 263) * 0.18;
+        batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 257) * Math.PI * 2, 0, sc, sc * 1.02, sc), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
     }
   }
 }
@@ -1477,9 +1497,9 @@ function enqueueCuratedHeroProps(
   }
 
   // Charming wooden signpost landmark welcoming players into Act 1 Sunpetal Meadow
-  // Seated cleanly BEHIND Mango's walkable corridor (Z = -0.78) so Mango never clips through it!
+  // Seated cleanly BEHIND Mango's spawn (wx(54), Z = -0.68) so zero overlap with coins, fences, or Mango!
   if (models.signpost && maxX > 3.5) {
-    batcher.add('signpost', composeMatrix(wx(96), floorTopY, -0.78, 0, 0.28, 0, 1.0, 1.0, 1.0), {
+    batcher.add('signpost', composeMatrix(wx(54), floorTopY, -0.68, 0, 0.26, 0, 1.0, 1.0, 1.0), {
       castShadow: false,
       receiveShadow: true,
     });
@@ -3009,6 +3029,37 @@ export async function buildSandboxWorld(
   const floorSpans = computeFloorSpans(gapIntervals, worldWPx);
   const floorTopY = wy(FLOOR_Y);
 
+  // Build strict physics-aligned X exclusion intervals so zero decorative floor flora spawn inside
+  // solid terraces, pillars, bouncepads, Whimsy buds, checkpoints, ladders, or the Act 1 signpost!
+  const floorPropExclusions: Array<{ x0: number; x1: number }> = [
+    { x0: wx(54) - 0.42, x1: wx(54) + 0.42 },
+  ];
+  for (const p of level?.platforms || []) {
+    const px0 = wx(Number(p.x ?? 0));
+    const pw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+    floorPropExclusions.push({ x0: px0 - 0.14, x1: px0 + pw + 0.14 });
+  }
+  for (const bp of [
+    ...(level?.bouncepads_small || []),
+    ...(level?.bouncepads_medium || []),
+    ...(level?.bouncepads_high || []),
+  ]) {
+    const cx = wx(Number(bp.x ?? 0) + 24);
+    floorPropExclusions.push({ x0: cx - 0.42, x1: cx + 0.42 });
+  }
+  for (const bud of level?.wonder_buds || []) {
+    const cx = wx(Number(bud.x ?? 0) + 11);
+    floorPropExclusions.push({ x0: cx - 0.30, x1: cx + 0.30 });
+  }
+  for (const cp of level?.checkpoints || []) {
+    const cx = wx(Number(cp.x ?? 0));
+    floorPropExclusions.push({ x0: cx - 0.34, x1: cx + 0.34 });
+  }
+  for (const lad of level?.ladders || []) {
+    const cx = wx(Number(lad.x ?? 0) + 8);
+    floorPropExclusions.push({ x0: cx - 0.32, x1: cx + 0.32 });
+  }
+
   for (let i = 0; i < floorSpans.length; i++) {
     const span = floorSpans[i];
     enqueueTerrainSpan(batcher, {
@@ -3029,10 +3080,11 @@ export async function buildSandboxWorld(
       castShadows: true,
       receiveShadows: true,
       scatterProps: true,
+      excludeX: floorPropExclusions,
     });
   }
 
-  // ---- 1b. Stepped Rear Grassy Hillside Terraces (Z = -1.2..-3.6) for 3D Photo Mode!
+  // ---- 1b. Stepped Rear Grassy Hillside Terraces (Z = -1.2..-3.6) --
   // Uses lean 2u-wide stretched grass caps + single wide clay masonry band anchored onto a
   // low-poly retaining skirt (+1 call, ~90K tris total) while leaving waterfall troughs open!
   const enqueueRearTerraceLedge = (
@@ -3058,7 +3110,7 @@ export async function buildSandboxWorld(
         else if (ci === nCols - 1) capName = 'grass_cap_right';
         else capName = 'grass_cap_mid';
       }
-      batcher.add(capName, composeMatrix(cx, topY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
+      batcher.add(capName, composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET, zCenter, 0, 0, 0, colW, 1, scaleZ), {
         color: capColor,
         castShadow: false,
         receiveShadow: true,
@@ -3066,7 +3118,7 @@ export async function buildSandboxWorld(
       // Lean wide clay block directly under the plush grass overhang (half the tris of zigzag blocks!)
       const brickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
       const brickScaleX = hasWideSlab ? colW * 0.5 : colW;
-      batcher.add(brickKey, composeMatrix(cx, topY - 0.04, zCenter, 0, ci % 2 === 0 ? 0 : Math.PI, 0, brickScaleX, 1, scaleZ), {
+      batcher.add(brickKey, composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET - 0.04, zCenter, 0, ci % 2 === 0 ? 0 : Math.PI, 0, brickScaleX, 1, scaleZ), {
         color: computeBrickColor(seed, ci, 601, 0.94, valleyBlend),
         castShadow: false,
         receiveShadow: true,

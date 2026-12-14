@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FLOOR_Y } from '../../level/coordinates';
 import { ACTOR_Z } from '../player';
 import { resolveCollectibleZ } from './collectibles';
 import { findAction, rectsIntersect, to3D } from './platforms';
@@ -60,7 +61,11 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
     const inst = ctx._instantiateAsset('wonder_bud', () => makeFallbackWonderBud(reward));
     const node = inst.node;
     const zPlane = resolveCollectibleZ(ctx, x + WONDER_BUD_W * 0.5, y + WONDER_BUD_H * 0.5);
-    const basePos = to3D(x + WONDER_BUD_W * 0.5, y + WONDER_BUD_H, zPlane);
+    const basePos = to3D(x + WONDER_BUD_W * 0.5, Math.min(FLOOR_Y, y + WONDER_BUD_H), zPlane);
+    const groundY3 = ctx.physics?.raycastGroundY?.(basePos.x, basePos.y + 3.0, zPlane);
+    if (typeof groundY3 === 'number') {
+      basePos.y = groundY3;
+    }
     node.position.copy(basePos);
     ctx.group.add(node);
 

@@ -190,15 +190,7 @@ export interface GameSettings {
   dof: boolean;
   bloom: boolean;
   timer: boolean;
-  ghost: boolean;
   reducedShake: boolean;
-}
-
-export interface GhostSample {
-  t: number;
-  x: number;
-  y: number;
-  facing?: number;
 }
 
 export interface StageRecord {
@@ -207,5 +199,4 @@ export interface StageRecord {
   allCoins?: boolean;
   noDamage?: boolean;
   underPar?: boolean;
-  ghost?: GhostSample[] | number[] | null;
 }

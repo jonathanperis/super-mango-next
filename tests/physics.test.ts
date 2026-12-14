@@ -140,7 +140,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       // Pillar vine/rope front Z clears recessed pillar face (+0.07) and ladder front Z sits on walkway (+0.36)
       expect(physics.getClimbableFrontZ(476, 200)).toBeCloseTo(VINE_ROPE_FRONT_Z, 3);
       expect(physics.getClimbableFrontZ(476, 200)).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z);
-      expect(physics.getClimbableFrontZ(736, 160)).toBeCloseTo(LADDER_FRONT_Z, 3);
+      expect(physics.getClimbableFrontZ(724, 160)).toBeCloseTo(LADDER_FRONT_Z, 3);
     } finally {
       physics.dispose();
     }
@@ -194,12 +194,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     });
     try {
       player.configureLevel(CREATORS_PLAYGROUND);
-      // Place Mango climbing near the bottom of the ladder (x=736, y=112, tile_count=20 -> raw bottom 286 > FLOOR_Y=252)
+      // Place Mango climbing near the bottom of the ladder (x=724, y=112, tile_count=20 -> raw bottom 286 > FLOOR_Y=252)
       player.onVine = true;
       player.climbSource = 1;
       player.vineIndex = 0;
       player.onGround = false;
-      player.wx = 736 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wx = 724 + 8 - PLAYER_FRAME_W * 0.5;
       player.wy = FLOOR_Y - 6 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
 
       for (let i = 0; i < 15; i++) {
@@ -598,6 +598,90 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     } finally {
       entities.dispose();
       player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('idle player stays rock-solid grounded for 600 ticks (10s) with active moving entities (zero floor sink regression)', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      const emptyInput = { left: false, right: false, up: false, down: false, run: false, jump: false };
+      for (let i = 0; i < 600; i++) {
+        player.step(1 / 60, emptyInput, entities, 4.35);
+        physics.step(1 / 60);
+        entities.step(1 / 60, player, 3, 460, 4.35);
+        expect(player.onGround).toBe(true);
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+        expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+      }
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('zero-overlap 3D physics placement: grounded entities sit 1:1 on solid Rapier surfaces and coins/ladders clear spiders & platform overhangs', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+
+      // 1. Every Whimsy Bud, Bouncepad, Checkpoint, Spider & Jumping Spider rests 1:1 on Rapier solid ground
+      const floorY3 = wy(FLOOR_Y);
+      for (const bud of (entities as any)._wonderBuds) {
+        expect(bud.node.position.y).toBeCloseTo(floorY3, 2);
+      }
+      for (const bp of (entities as any)._bouncepads) {
+        expect(bp.node.position.y).toBeCloseTo(floorY3, 2);
+      }
+      for (const cp of (entities as any)._checkpoints) {
+        const hit = physics.raycastGroundY(cp.node.position.x, cp.node.position.y + 2.0, cp.node.position.z);
+        expect(hit).not.toBeNull();
+        expect(cp.node.position.y).toBeCloseTo(hit!, 2);
+      }
+      for (const s of (entities as any)._spiders) {
+        const hit = physics.raycastGroundY(s.node.position.x, s.node.position.y + 2.0, ACTOR_Z);
+        expect(hit).not.toBeNull();
+        expect(s.node.position.y).toBeCloseTo(hit!, 2);
+      }
+      for (const js of (entities as any)._jumpingSpiders) {
+        expect(js.node.position.y).toBeCloseTo(floorY3, 2);
+      }
+
+      // 2. Act 1 coins over Terrace #1 clear the patrolling spider's full 3D height (0.482m + coin radius 0.23m)
+      const terrace1Spider = (entities as any)._spiders[0];
+      const spiderTopY3 = terrace1Spider.node.position.y + 0.482;
+      for (const c of (entities as any)._coins) {
+        const cx = c.basePos.x;
+        if (cx >= wx(144) - 0.1 && cx <= wx(288) + 0.1) {
+          expect(c.basePos.y - 0.23).toBeGreaterThan(spiderTopY3);
+        }
+      }
+
+      // 3. Every freestanding ladder clears all solid platform grass-cap overhangs (0.106m)
+      const platforms = physics.getSolidPillarBoxesPx();
+      for (const lad of validated.level.ladders || []) {
+        const lx0 = wx(lad.x);
+        const lx1 = wx(lad.x + 16);
+        for (const p of platforms) {
+          const px0 = wx(p.x) - 0.106;
+          const px1 = wx(p.x + p.w) + 0.106;
+          const overlapsX = lx1 > px0 && lx0 < px1;
+          expect(overlapsX).toBe(false);
+        }
+      }
+    } finally {
+      entities.dispose();
       physics.dispose();
     }
   });

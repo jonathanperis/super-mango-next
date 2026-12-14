@@ -58,8 +58,6 @@ const HERO_MANGO_YAW_RAD = -0.87;
 
 const SETTINGS_KEY = 'smw_settings_v2';
 const RECORD_KEY = 'smw_record_sunpetal_meadow_v2';
-const GHOST_SAMPLE_DT = 1 / 15;
-const MAX_GHOST_SAMPLES = 1800;
 
 const VALID_PRESETS: ReadonlySet<string> = new Set([
   'sunny',
@@ -89,41 +87,6 @@ function hideSplash(immediate = false): void {
 function showWebglFallback(): void {
   hideSplash(true);
   document.getElementById('webgl-fallback')?.classList.remove('hidden');
-}
-
-function createGhostMangoMesh(scene: THREE.Scene) {
-  const group = new THREE.Group();
-  group.name = 'GhostMangoPB';
-  group.userData.excludeFromAO = true;
-  group.visible = false;
-
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0xffe870,
-    transparent: true,
-    opacity: 0.44,
-    depthWrite: false,
-  });
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), mat);
-  body.position.y = 0.34;
-  body.userData.excludeFromAO = true;
-  group.add(body);
-
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.032, 0.14, 6), mat);
-  stem.position.set(0.02, 0.62, 0);
-  stem.rotation.z = -0.22;
-  stem.userData.excludeFromAO = true;
-  group.add(stem);
-
-  scene.add(group);
-  return {
-    group,
-    dispose(): void {
-      body.geometry.dispose();
-      stem.geometry.dispose();
-      mat.dispose();
-      group.parent?.remove(group);
-    },
-  };
 }
 
 async function boot(): Promise<void> {
@@ -170,7 +133,6 @@ async function boot(): Promise<void> {
         gtao: true,
         dof: true,
         bloom: true,
-        ghost: false,
         timer: false,
         reducedShake: false,
       }
@@ -180,7 +142,6 @@ async function boot(): Promise<void> {
         gtao: savedSettings.gtao === true,
         dof: savedSettings.dof !== false,
         bloom: savedSettings.bloom !== false,
-        ghost: savedSettings.ghost !== false,
         timer: Boolean(savedSettings.timer),
         reducedShake: Boolean(savedSettings.reducedShake),
       };
@@ -220,7 +181,7 @@ async function boot(): Promise<void> {
   const world = await buildSandboxWorld(scene, level, gltfLoader, texLoader);
 
   // 5. Audio (non-blocking raw ArrayBuffer prefetch during splash — 0 AudioContext autoplay warnings!),
-  // Input Controller, Instanced Particles, Ghost Racer, Entities, Player & Glass HUD
+  // Input Controller, Instanced Particles, Entities, Player & Glass HUD
   const audio = new AudioManager({ muted: Boolean(shotMode) });
   if (!shotMode) {
     (audio as { preloadRaw?: () => void }).preloadRaw?.();
@@ -234,7 +195,6 @@ async function boot(): Promise<void> {
     },
   });
   const particles = new ParticleSystem(scene);
-  const ghost = createGhostMangoMesh(scene);
 
   const state = {
     hearts: Number(level.initial_hearts ?? 3) || 3,
@@ -249,8 +209,6 @@ async function boot(): Promise<void> {
     paused: false,
     clearTime: 0,
     hitstopTimer: 0,
-    photoMode: false,
-    hudHiddenInPhoto: false,
     musicStarted: false,
     musicIntensity: 0.35,
     wonderActive: false,
@@ -258,21 +216,6 @@ async function boot(): Promise<void> {
     wonderCoinsCollected: 0,
     wonderCoinsTotal: (level.wonder_coins || []).length,
   };
-
-  const photoCam = {
-    targetX: 29.65,
-    targetY: 2.70,
-    yawDeg: CONCEPT_CAM_YAW_DEG,
-    pitchDeg: 11.5,
-    dist: 11.8,
-    dragging: false,
-    panning: false,
-    lastX: 0,
-    lastY: 0,
-  };
-
-  let runGhostTrace: Array<{ t: number; x: number; y: number }> = [];
-  let ghostRecAccum = 0;
 
   const camFx = {
     dipY: 0,
@@ -336,8 +279,6 @@ async function boot(): Promise<void> {
       });
     } else if (key === 'timer') {
       hud.setTimerVisible(settings.timer);
-    } else if (key === 'ghost') {
-      if (!settings.ghost) ghost.group.visible = false;
     }
     saveJsonStorage(SETTINGS_KEY, settings);
   }
@@ -360,41 +301,6 @@ async function boot(): Promise<void> {
     }
   }
 
-  function togglePhotoMode(): void {
-    state.photoMode = !state.photoMode;
-    state.hudHiddenInPhoto = false;
-    if (state.photoMode) {
-      photoCam.targetX = camTarget.x;
-      photoCam.targetY = camTarget.y;
-      photoCam.yawDeg = THREE.MathUtils.radToDeg(camYawRad);
-      photoCam.pitchDeg = 12.0;
-      photoCam.dist = 11.8 * mobileDistScale;
-      hud.dismissWelcome();
-      hud.setPhotoModeBadge(true);
-      entities.setCullingEnabled(false);
-      hud.showToast('Photo Mode · Drag Orbit · Scroll Zoom · F2 Snap', 1900);
-    } else {
-      hud.setPhotoModeBadge(false);
-      hud.setHudVisible(true);
-      entities.setCullingEnabled(true);
-      hud.showToast('Follow Camera', 1200);
-    }
-  }
-
-  function capturePhotoSnapshot(): void {
-    try {
-      composer.render();
-      const url = canvas.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `super-mango-creators-playground-${Date.now()}.png`;
-      a.click();
-      hud.showToast('Photo Saved!', 1400);
-    } catch {
-      hud.showToast('Snapshot Unavailable', 1400);
-    }
-  }
-
   function loseLife(): void {
     state.lives = Math.max(0, state.lives - 1);
     hud.pulseHurt();
@@ -414,7 +320,7 @@ async function boot(): Promise<void> {
     }
     state.hearts = state.maxHearts;
     state.wonderActive = false;
-    (diorama as any).setWonderMode?.(false, 0);
+    diorama.setWonderMode(false, 0, true);
     (audio as any).setWonderTempo?.(false);
     syncHud();
     entities.resetToCheckpoint();
@@ -436,15 +342,11 @@ async function boot(): Promise<void> {
     state.paused = false;
     state.clearTime = 0;
     state.hitstopTimer = 0;
-    state.photoMode = false;
-    state.hudHiddenInPhoto = false;
     state.wonderActive = false;
     state.wonderSeedCollected = false;
     state.wonderCoinsCollected = 0;
-    (diorama as any).setWonderMode?.(false, 0);
+    diorama.setWonderMode(false, 0, true);
     (audio as any).setWonderTempo?.(false);
-    runGhostTrace = [];
-    ghostRecAccum = 0;
     camFx.dipY = 0;
     camFx.dipVel = 0;
     camFx.punchZ = 0;
@@ -452,7 +354,6 @@ async function boot(): Promise<void> {
     audio.setSawProximity?.(0, 0);
     audio.setMusicIntensity?.(0.35);
     hud.closeDrawer();
-    hud.setPhotoModeBadge(false);
     hud.setHudVisible(true);
     hud.hideModal();
     entities.resetFull();
@@ -467,7 +368,6 @@ async function boot(): Promise<void> {
   hud = new HudUI(hudRoot, {
     onRestart: () => restartGame(false),
     onTogglePause: (want) => setPaused(want),
-    onTogglePhotoMode: () => togglePhotoMode(),
     onSettingsChange: (key, val) => applySettings(key, val),
     onVolumeChange: (channel, v) => {
       if (channel === 'master') audio.setMasterVolume?.(v);
@@ -628,10 +528,6 @@ async function boot(): Promise<void> {
           allCoins: Boolean(pbRecord.allCoins || mastery.allCoins),
           noDamage: Boolean(pbRecord.noDamage || mastery.noDamage),
           underPar: Boolean(pbRecord.underPar || mastery.underPar),
-          ghost:
-            isNewPb && runGhostTrace.length > 4
-              ? runGhostTrace.slice(0, MAX_GHOST_SAMPLES)
-              : pbRecord.ghost || null,
         };
         saveJsonStorage(RECORD_KEY, pbRecord);
         hud.updatePersonalBest(pbRecord, parTime);
@@ -816,9 +712,10 @@ async function boot(): Promise<void> {
     }
     scene.updateMatrixWorld(true);
     // Warm up Whimsy Bloom & normal daylight shader/bloom paths silently behind splash (zero mid-game stutter!)
-    (diorama as any).setWonderMode?.(true, 1);
+    // Snap immediately to 1 -> render -> snap immediately back to 0 so frame 0 has zero purple twilight bleed!
+    diorama.setWonderMode(true, 1, true);
     composer.render();
-    (diorama as any).setWonderMode?.(false, 0);
+    diorama.setWonderMode(false, 0, true);
     composer.render();
     particles.clearDynamic();
     entities.setCullingEnabled(true);
@@ -826,7 +723,7 @@ async function boot(): Promise<void> {
     hideSplash(false);
   }
 
-  // 7. Shortcuts, Pause, Gamepad Start Edge & Free Photo Mode Controls
+  // 7. Shortcuts, Pause & Gamepad Start Edge Controls
   function ensureLiveMusicStarted(): void {
     if (!shotMode && !state.musicStarted) {
       state.musicStarted = true;
@@ -855,8 +752,7 @@ async function boot(): Promise<void> {
   window.addEventListener('keydown', (e) => {
     ensureLiveMusicStarted();
     if (e.code === 'Escape' || (e.code === 'KeyP' && !e.repeat)) {
-      if (state.photoMode) togglePhotoMode();
-      else setPaused();
+      setPaused();
       return;
     }
 
@@ -887,15 +783,6 @@ async function boot(): Promise<void> {
     } else if (e.code === 'KeyM') {
       const muted = audio.toggleMute();
       hud.showToast(muted ? 'Audio Muted' : 'Audio On', 1200);
-    } else if (e.code === 'KeyC') {
-      togglePhotoMode();
-    } else if (e.code === 'KeyH' && state.photoMode) {
-      state.hudHiddenInPhoto = !state.hudHiddenInPhoto;
-      hud.setHudVisible(!state.hudHiddenInPhoto);
-      hud.setPhotoModeBadge(!state.hudHiddenInPhoto);
-    } else if (e.code === 'F2') {
-      e.preventDefault();
-      capturePhotoSnapshot();
     } else if (e.code === 'KeyT') {
       applySettings('timer', !settings.timer);
       hud.syncSettingsUi(settings);
@@ -913,50 +800,10 @@ async function boot(): Promise<void> {
     }
   });
 
-  // Free Photo Mode Pointer Drag (Orbit/Pan) + Wheel Zoom
-  canvas.addEventListener('pointerdown', (e) => {
+  canvas.addEventListener('pointerdown', () => {
     ensureLiveMusicStarted();
     hud.dismissWelcome();
-    if (!state.photoMode) return;
-    photoCam.dragging = true;
-    photoCam.panning = e.button === 2 || e.shiftKey;
-    photoCam.lastX = e.clientX;
-    photoCam.lastY = e.clientY;
-    canvas.setPointerCapture?.(e.pointerId);
   });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!state.photoMode || !photoCam.dragging) return;
-    const dx = e.clientX - photoCam.lastX;
-    const dy = e.clientY - photoCam.lastY;
-    photoCam.lastX = e.clientX;
-    photoCam.lastY = e.clientY;
-    if (photoCam.panning) {
-      const maxX = worldWPx / TILE_SIZE - 3.5;
-      photoCam.targetX = clamp(photoCam.targetX - dx * 0.018, 3.5, Math.max(4.5, maxX));
-      photoCam.targetY = clamp(photoCam.targetY + dy * 0.014, 1.4, 5.2);
-    } else {
-      photoCam.yawDeg = clamp(photoCam.yawDeg - dx * 0.25, -44, 44);
-      photoCam.pitchDeg = clamp(photoCam.pitchDeg + dy * 0.18, 3, 32);
-    }
-  });
-  const endPhotoDrag = () => {
-    photoCam.dragging = false;
-    photoCam.panning = false;
-  };
-  canvas.addEventListener('pointerup', endPhotoDrag);
-  canvas.addEventListener('pointercancel', endPhotoDrag);
-  canvas.addEventListener('contextmenu', (e) => {
-    if (state.photoMode) e.preventDefault();
-  });
-  canvas.addEventListener(
-    'wheel',
-    (e) => {
-      if (!state.photoMode) return;
-      e.preventDefault();
-      photoCam.dist = clamp(photoCam.dist + e.deltaY * 0.012, 6.5, 19.5);
-    },
-    { passive: false }
-  );
 
   // Public automation / E2E inspection bridge
   window.__SANDBOX_API__ = {
@@ -1106,7 +953,7 @@ async function boot(): Promise<void> {
       hud.setHudVisible(true);
       state.wonderActive = true;
       entities.setWonderActive(true);
-      (diorama as any).setWonderMode?.(true, 1);
+      diorama.setWonderMode(true, 1, true);
       for (let t = 0; t < 48; t++) {
         elapsedQa += FIXED_DT;
         physics.step(FIXED_DT);
@@ -1125,43 +972,6 @@ async function boot(): Promise<void> {
       });
       syncHud();
       applyCameraPose(25.8, 2.65, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
-      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
-      world.updateSetpieces?.(elapsedQa);
-      updateWaterTime(world.waterMeshes, elapsedQa);
-    } else if (shotMode === 'photo_angle') {
-      // Deterministic dramatic 3D Photo Mode angle (yaw 32°, pitch 22°) framing Act 4 Viaduct Finale
-      hud.setHudVisible(false);
-      for (let t = 0; t < 24; t++) {
-        elapsedQa += FIXED_DT;
-        physics.step(FIXED_DT);
-        entities.step(FIXED_DT, player, state.hearts, 2000);
-      }
-      entities.stageBridgeActionShot();
-      player.setHeroPose({
-        wx: 1656,
-        wy: 118,
-        facingLeft: false,
-        animName: 'Jump',
-        animFraction: 0.25,
-        yawDeg: THREE.MathUtils.radToDeg(HERO_MANGO_YAW_RAD),
-        rollRad: -0.075,
-        z: PILLAR_TOP_Z,
-        entities,
-      });
-
-      const tx = 35.6;
-      const ty = 2.55;
-      const yaw = THREE.MathUtils.degToRad(32);
-      const pitch = THREE.MathUtils.degToRad(22);
-      const dist = 14.5;
-      const horiz = Math.cos(pitch) * dist;
-      camTarget.set(tx, ty, 0);
-      camPos.set(tx + Math.sin(yaw) * horiz, ty + Math.sin(pitch) * dist, Math.cos(yaw) * horiz);
-      camera.position.copy(camPos);
-      camera.lookAt(camTarget);
-      diorama.updateShadowFocus(tx, 2.0);
-      composer.setFocusDistance(camPos.distanceTo(camTarget));
-
       world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
       world.updateSetpieces?.(elapsedQa);
       updateWaterTime(world.waterMeshes, elapsedQa);
@@ -1267,35 +1077,6 @@ async function boot(): Promise<void> {
   };
   window.__SANDBOX_READY__ = true;
 
-  function updateGhostPlayback(): void {
-    const trace = pbRecord.ghost;
-    if (!settings.ghost || state.phase !== 'playing' || !Array.isArray(trace) || trace.length < 2) {
-      ghost.group.visible = false;
-      return;
-    }
-    const sampleFloat = state.elapsedPlaySec / GHOST_SAMPLE_DT;
-    const i0 = Math.floor(sampleFloat);
-    if (i0 >= trace.length - 1) {
-      ghost.group.visible = false;
-      return;
-    }
-    const frac = sampleFloat - i0;
-    const a = trace[i0] as { x: number; y: number } | number[];
-    const b = trace[i0 + 1] as { x: number; y: number } | number[];
-    const ax = Array.isArray(a) ? a[0] : a.x;
-    const ay = Array.isArray(a) ? a[1] : a.y;
-    const bx = Array.isArray(b) ? b[0] : b.x;
-    const by = Array.isArray(b) ? b[1] : b.y;
-    const gwx = ax + (bx - ax) * frac;
-    const gwy = ay + (by - ay) * frac;
-    ghost.group.position.set(
-      (gwx + PLAYER_FRAME_W * 0.5) / TILE_SIZE,
-      (GAME_H - (gwy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK)) / TILE_SIZE,
-      ACTOR_Z - 0.14
-    );
-    ghost.group.visible = true;
-  }
-
   function tick(dt: number): void {
     elapsed += dt;
     pollGamepadPauseEdge();
@@ -1311,9 +1092,7 @@ async function boot(): Promise<void> {
         state.elapsedPlaySec += dt;
         hud.updateTimer(state.elapsedPlaySec);
 
-        const inp = state.photoMode
-          ? { left: false, right: false, up: false, down: false, jump: false, run: false }
-          : inputCtrl.readInput(hud.getTouchInput());
+        const inp = inputCtrl.readInput(hud.getTouchInput());
         if (inp.left || inp.right || inp.up || inp.down || inp.jump) {
           ensureLiveMusicStarted();
           hud.dismissWelcome();
@@ -1322,17 +1101,6 @@ async function boot(): Promise<void> {
         physics.step(dt);
         const camRevealX = camPx + GAME_W + 48;
         entities.step(dt, player, state.hearts, camRevealX, camTarget.x);
-
-        ghostRecAccum += dt;
-        if (ghostRecAccum >= GHOST_SAMPLE_DT && runGhostTrace.length < MAX_GHOST_SAMPLES) {
-          ghostRecAccum -= GHOST_SAMPLE_DT;
-          runGhostTrace.push({
-            t: Math.round(state.elapsedPlaySec * 100) / 100,
-            x: Math.round(player.wx * 10) / 10,
-            y: Math.round(player.wy * 10) / 10,
-          });
-        }
-        updateGhostPlayback();
 
         const progress = clamp(player.getCenterX() / Math.max(1, worldWPx), 0, 1);
         const speedEnergy = clamp(Math.abs(player.vx) / 250, 0, 1);
@@ -1344,11 +1112,9 @@ async function boot(): Promise<void> {
         state.clearTime += dt;
         player.stepVictory(dt, entities);
         entities.advanceVisualsOnly(dt);
-        ghost.group.visible = false;
       } else {
         entities.advanceVisualsOnly(dt);
         if (player.mixer) player.mixer.update(dt);
-        ghost.group.visible = false;
       }
     }
 
@@ -1391,21 +1157,6 @@ async function boot(): Promise<void> {
       camPos.x = camTarget.x + Math.sin(camYawRad) * desiredOffsetZ;
       camPos.y += (camTarget.y + desiredOffsetY - camPos.y) * alpha;
       camPos.z += (Math.cos(camYawRad) * desiredOffsetZ - camPos.z) * alpha;
-      currCamPos.copy(camPos);
-      currCamTarget.copy(camTarget);
-    } else if (state.photoMode) {
-      const alpha = 1 - Math.exp(-8.0 * dt);
-      camTarget.x += (photoCam.targetX - camTarget.x) * alpha;
-      camTarget.y += (photoCam.targetY - camTarget.y) * alpha;
-      const yaw = THREE.MathUtils.degToRad(photoCam.yawDeg);
-      const pitch = THREE.MathUtils.degToRad(photoCam.pitchDeg);
-      const horiz = Math.cos(pitch) * photoCam.dist;
-      const desiredPosX = camTarget.x + Math.sin(yaw) * horiz;
-      const desiredPosY = camTarget.y + Math.sin(pitch) * photoCam.dist;
-      const desiredPosZ = Math.cos(yaw) * horiz;
-      camPos.x += (desiredPosX - camPos.x) * alpha;
-      camPos.y += (desiredPosY - camPos.y) * alpha;
-      camPos.z += (desiredPosZ - camPos.z) * alpha;
       currCamPos.copy(camPos);
       currCamTarget.copy(camTarget);
     } else {

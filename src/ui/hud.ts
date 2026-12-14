@@ -3,7 +3,6 @@ import type { GameSettings, LightingPreset, QualityTier, StageRecord } from '../
 export interface HudCallbacks {
   onRestart?: () => void;
   onTogglePause?: (wantPaused?: boolean) => void;
-  onTogglePhotoMode?: () => void;
   onSettingsChange?: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
   onVolumeChange?: (channel: 'master' | 'music' | 'sfx', value: number) => void;
   onUiClick?: () => void;
@@ -44,14 +43,13 @@ export interface TouchInputState {
 }
 
 /**
- * Glossy translucent glass HUD, Pause/Settings drawer, Photo Mode badge,
- * 3-Star Mastery medals, and multi-touch mobile controls for Creator's Playground.
+ * Glossy translucent glass HUD, Pause/Settings drawer,
+ * 3-Star Mastery medals, and multi-touch mobile controls for Sunpetal Meadow.
  */
 export class HudUI {
   root: HTMLElement;
   private _onRestart: (() => void) | null;
   private _onTogglePause: ((wantPaused?: boolean) => void) | null;
-  private _onTogglePhotoMode: (() => void) | null;
   private _onSettingsChange: (<K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void) | null;
   private _onVolumeChange: ((channel: 'master' | 'music' | 'sfx', value: number) => void) | null;
   private _onUiClick: (() => void) | null;
@@ -89,7 +87,6 @@ export class HudUI {
   private _hasWonderSeed = false;
   private _wonderActive = false;
   private _welcomeEl!: HTMLDivElement;
-  private _photoBadge!: HTMLDivElement;
   private _hintEl!: HTMLDivElement;
   private _toastEl!: HTMLDivElement;
   private _modalEl!: HTMLDivElement;
@@ -117,7 +114,6 @@ export class HudUI {
     this.root = rootEl;
     this._onRestart = opts.onRestart || null;
     this._onTogglePause = opts.onTogglePause || null;
-    this._onTogglePhotoMode = opts.onTogglePhotoMode || null;
     this._onSettingsChange = opts.onSettingsChange || null;
     this._onVolumeChange = opts.onVolumeChange || null;
     this._onUiClick = opts.onUiClick || null;
@@ -291,13 +287,7 @@ export class HudUI {
     `;
     this._welcomeEl = welcome;
 
-    // 3. Photo Mode Floating Badge
-    const photoBadge = document.createElement('div');
-    photoBadge.className = 'photo-badge hidden';
-    photoBadge.textContent = 'Photo Mode · Drag Orbit · Scroll Zoom · H HUD · F2 Snap · C Exit';
-    this._photoBadge = photoBadge;
-
-    // 4. Bottom-Center Subtle Controls Hint Pill
+    // 3. Bottom-Center Subtle Controls Hint Pill
     const hint = document.createElement('div');
     hint.className = 'controls-hint';
     hint.innerHTML =
@@ -305,7 +295,6 @@ export class HudUI {
       '<kbd>Space</kbd> Jump · ' +
       '<kbd>Shift</kbd> Run · ' +
       '<kbd>↓</kbd> Pound · ' +
-      '<kbd>C</kbd> Photo · ' +
       '<kbd>Esc</kbd> Menu · ' +
       '<kbd>R</kbd> Restart · ' +
       '<kbd>M</kbd> Mute';
@@ -369,7 +358,6 @@ export class HudUI {
     this.root.appendChild(bar);
     this.root.appendChild(wonderStrip);
     this.root.appendChild(welcome);
-    this.root.appendChild(photoBadge);
     this.root.appendChild(toast);
     this.root.appendChild(hint);
     this.root.appendChild(modal);
@@ -460,8 +448,8 @@ export class HudUI {
     const camRow = document.createElement('div');
     camRow.className = 'setting-row';
     camRow.innerHTML =
-      '<span class="setting-label">Camera & Speedrun</span>' +
-      '<span class="stage-meta">C Photo Mode · H Hide HUD · F2 Snap · T Timer</span>';
+      '<span class="setting-label">Shortcuts</span>' +
+      '<span class="stage-meta">T Timer · R Restart · M Mute</span>';
     pausePanel.appendChild(camRow);
 
     const pauseBtnRow = document.createElement('div');
@@ -483,18 +471,8 @@ export class HudUI {
       this._onTogglePause?.(false);
       this._onRestart?.();
     });
-    const photoBtn = document.createElement('button');
-    photoBtn.type = 'button';
-    photoBtn.className = 'win-btn secondary';
-    photoBtn.textContent = 'Photo Mode (C)';
-    photoBtn.addEventListener('click', () => {
-      this._clickSfx();
-      this._onTogglePause?.(false);
-      this._onTogglePhotoMode?.();
-    });
     pauseBtnRow.appendChild(resumeBtn);
     pauseBtnRow.appendChild(restartBtn);
-    pauseBtnRow.appendChild(photoBtn);
     pausePanel.appendChild(pauseBtnRow);
     this._tabPanels.pause = pausePanel;
 
@@ -534,7 +512,7 @@ export class HudUI {
       this._controls[key] = sel;
     };
 
-    const addToggle = <K extends 'gtao' | 'dof' | 'bloom' | 'ghost' | 'timer' | 'reducedShake'>(
+    const addToggle = <K extends 'gtao' | 'dof' | 'bloom' | 'timer' | 'reducedShake'>(
       key: K,
       label: string,
       checked: boolean
@@ -605,7 +583,6 @@ export class HudUI {
     addToggle('gtao', 'Ambient Occlusion (GTAO)', false);
     addToggle('dof', 'Miniature Bokeh DoF', true);
     addToggle('bloom', 'Soft Bloom Glow', true);
-    addToggle('ghost', 'PB Ghost Mango Racer', true);
     addToggle('timer', 'Show Speedrun Timer (T)', false);
     addToggle('reducedShake', 'Reduced Camera Shake', false);
     addSlider('master', 'Master Volume', 0.72);
@@ -715,11 +692,10 @@ export class HudUI {
         (this._controls.lightingPreset as HTMLSelectElement).value =
           settings.lightingPreset as LightingPreset;
       }
-      const boolKeys: Array<'gtao' | 'dof' | 'bloom' | 'ghost' | 'timer' | 'reducedShake'> = [
+      const boolKeys: Array<'gtao' | 'dof' | 'bloom' | 'timer' | 'reducedShake'> = [
         'gtao',
         'dof',
         'bloom',
-        'ghost',
         'timer',
         'reducedShake',
       ];
@@ -749,10 +725,6 @@ export class HudUI {
     } else {
       this._pbSummaryEl.textContent = `Par ${parTime}s · Unplayed`;
     }
-  }
-
-  setPhotoModeBadge(visible: boolean): void {
-    this._photoBadge.classList.toggle('hidden', !visible);
   }
 
   setTimerVisible(visible: boolean): void {

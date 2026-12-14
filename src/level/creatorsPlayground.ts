@@ -55,12 +55,12 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 1892.0, tile_height: 2, tile_width: 2, surface: 'terrace' },
   ],
   coins: [
-    // Act 1 — Parabolic 5-coin jump arc guiding onto & over Terrace #1
-    { x: 112.0, y: 224.0 },
-    { x: 136.0, y: 196.0 },
-    { x: 168.0, y: 182.0 },
-    { x: 204.0, y: 182.0 },
-    { x: 240.0, y: 196.0 },
+    // Act 1 — Parabolic 5-coin jump arc clearing both the signpost and Terrace #1's patrolling spider
+    { x: 112.0, y: 214.0 },
+    { x: 140.0, y: 174.0 },
+    { x: 174.0, y: 158.0 },
+    { x: 212.0, y: 158.0 },
+    { x: 248.0, y: 174.0 },
 
     // Act 2 — Bridge #1 & High-route skill ring framing Big Wonder Coin #2
     { x: 548.0, y: 142.0 },
@@ -171,7 +171,7 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 476.0, y: 172.0, tile_count: 3 },
     { x: 1580.0, y: 172.0, tile_count: 3 },
   ],
-  ladders: [{ x: 736.0, y: 112.0, tile_count: 20 }],
+  ladders: [{ x: 724.0, y: 112.0, tile_count: 20 }],
   ropes: [{ x: 1756.0, y: 172.0, tile_count: 3 }],
   checkpoints: [{ x: 940.0, y: 220.0 }],
 };

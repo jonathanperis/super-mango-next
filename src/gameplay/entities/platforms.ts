@@ -1066,7 +1066,10 @@ export function spawnBouncepads(ctx, level) {
         bounceAct.clampWhenFinished = false;
       }
 
-      node.position.copy(to3D(px + BOUNCEPAD_ART_X + BOUNCEPAD_ART_W * 0.5, FLOOR_Y, ACTOR_Z));
+      const bpPos = to3D(px + BOUNCEPAD_ART_X + BOUNCEPAD_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
+      const bpGroundY = ctx.physics?.raycastGroundY?.(bpPos.x, bpPos.y + 3.0, ACTOR_Z);
+      if (typeof bpGroundY === 'number') bpPos.y = bpGroundY;
+      node.position.copy(bpPos);
       ctx.group.add(node);
 
       ctx._bouncepads.push({
@@ -1181,8 +1184,10 @@ export function spawnCheckpoints(ctx, level, activatedSet = new Set()) {
       idleAct.play();
     }
 
-    // Place checkpoint right along the front grass walkway just behind Mango (+0.44) and clear of pillars
+    // Place checkpoint right along the front grass walkway seated 1:1 on Rapier3D solid ground
     const pos3 = to3D(sp.x, sp.y, ACTOR_Z - 0.14);
+    const cpGroundY = ctx.physics?.raycastGroundY?.(pos3.x, pos3.y + 3.0, pos3.z);
+    if (typeof cpGroundY === 'number') pos3.y = cpGroundY;
     node.position.copy(pos3);
     ctx.group.add(node);
 

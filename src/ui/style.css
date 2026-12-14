@@ -543,31 +543,6 @@ select:focus-visible,
   text-shadow: none;
 }
 
-/* Photo Mode Floating Badge */
-.photo-badge {
-  position: absolute;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 7px 16px;
-  border-radius: 999px;
-  background: rgba(16, 28, 48, 0.72);
-  border: 1px solid rgba(255, 212, 71, 0.42);
-  box-shadow: 0 10px 26px rgba(8, 18, 36, 0.34);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  font-size: 12.5px;
-  font-weight: 800;
-  color: var(--accent-gold);
-  letter-spacing: 0.02em;
-  pointer-events: none;
-  transition: opacity 0.25s ease;
-}
-
-.photo-badge.hidden {
-  opacity: 0;
-}
-
 /* Floating World-Space Score / Combo Popups */
 .popup-layer {
   position: absolute;

@@ -98,6 +98,11 @@ interface KinematicEntry {
   id: string;
   body: RAPIER.RigidBody;
   collider: RAPIER.Collider;
+  cx: number;
+  cy: number;
+  cz: number;
+  enabled: boolean;
+  playerSolid: boolean;
 }
 
 interface InternalDebris {
@@ -110,19 +115,20 @@ export const FRONT_LANE_Z = 0.44;
 export const PILLAR_TOP_Z = 0.44;
 export const PILLAR_Z_CENTER = 0.08;
 export const PILLAR_HALF_Z = 0.82;
-export const PILLAR_VISUAL_FRONT_Z = 0.89;
-export const VINE_ROPE_FRONT_Z = 0.96;
+export const PILLAR_VISUAL_FRONT_Z = 0.91;
+export const VINE_ROPE_FRONT_Z = 1.00;
 export const LADDER_FRONT_Z = 0.54;
 
 export const PLAYER_WALL_HALF_W = 0.36;
 export const PLAYER_FOOT_HALF_W = 0.20;
 
 const GRAVITY_Y = -800 / TILE_SIZE; // -16.6667 m/s²
+const QUERY_SYNC_DT = 1e-6;
 const FLOOR_Z_CENTER = 0.08;
 const FLOOR_HALF_Z = 0.84;
 const PLATFORM_HALF_Z = 0.82;
 const PLAYER_COLLIDER_HZ = 0.16;
-const PLATFORM_LIP_PAD_X = 0.04;
+const PLATFORM_LIP_PAD_X = 0.10;
 
 let _rapierInitPromise: Promise<void> | null = null;
 
@@ -324,8 +330,10 @@ export class PhysicsWorld {
     if (this._disposed || !this._queryDirty) return;
     this._queryDirty = false;
     this._world.propagateModifiedBodyPositionsToColliders();
+    // Never pass timestep = 0 to Rapier 0.21 step(): dt=0 corrupts broad-phase KCC sweeps
+    // and causes periodic floor misses while idle. A tiny positive epsilon syncs the BVH cleanly.
     const prevDt = this._world.timestep;
-    this._world.timestep = 0;
+    this._world.timestep = QUERY_SYNC_DT;
     this._world.step();
     this._world.timestep = prevDt;
   }
@@ -485,7 +493,16 @@ export class PhysicsWorld {
         .setCollisionGroups(makeCollisionGroups(layer, LAYER_ALL)),
       body,
     );
-    this._kinematics.set(id, { id, body, collider });
+    this._kinematics.set(id, {
+      id,
+      body,
+      collider,
+      cx,
+      cy,
+      cz,
+      enabled: true,
+      playerSolid: true,
+    });
     this._colliderIds.set(collider.handle, id);
     this._queryDirty = true;
   }
@@ -494,6 +511,16 @@ export class PhysicsWorld {
     if (this._disposed) return;
     const entry = this._kinematics.get(id);
     if (!entry) return;
+    if (
+      Math.abs(entry.cx - cx) < 1e-5 &&
+      Math.abs(entry.cy - cy) < 1e-5 &&
+      Math.abs(entry.cz - cz) < 1e-5
+    ) {
+      return;
+    }
+    entry.cx = cx;
+    entry.cy = cy;
+    entry.cz = cz;
     this._scratchPos.x = cx;
     this._scratchPos.y = cy;
     this._scratchPos.z = cz;
@@ -505,7 +532,10 @@ export class PhysicsWorld {
     if (this._disposed) return;
     const entry = this._kinematics.get(id);
     if (!entry) return;
-    entry.collider.setEnabled(Boolean(enabled));
+    const nextEnabled = Boolean(enabled);
+    if (entry.enabled === nextEnabled) return;
+    entry.enabled = nextEnabled;
+    entry.collider.setEnabled(nextEnabled);
     this._queryDirty = true;
   }
 
@@ -517,7 +547,10 @@ export class PhysicsWorld {
     if (this._disposed) return;
     const entry = this._kinematics.get(id);
     if (!entry) return;
-    const filter = playerSolid ? LAYER_ALL : LAYER_ALL & ~LAYER_PLAYER;
+    const nextSolid = Boolean(playerSolid);
+    if (entry.playerSolid === nextSolid) return;
+    entry.playerSolid = nextSolid;
+    const filter = nextSolid ? LAYER_ALL : LAYER_ALL & ~LAYER_PLAYER;
     entry.collider.setCollisionGroups(makeCollisionGroups(LAYER_PLATFORM_SOLID, filter));
     this._queryDirty = true;
   }
@@ -651,6 +684,20 @@ export class PhysicsWorld {
       z: oz + ndz * toi,
       id: this._colliderIds.get(hit.collider.handle) ?? null,
     };
+  }
+
+  /**
+   * Raycast straight downward onto Rapier3D solid terrain to seat grounded entities 1:1 with zero sink/overlap.
+   */
+  raycastGroundY(
+    x3: number,
+    fromY3: number,
+    z3: number = FRONT_LANE_Z,
+    maxDist = 12,
+    filterMask: number = LAYER_TERRAIN_SOLID,
+  ): number | null {
+    const res = this.raycastSolid(x3, fromY3, z3, 0, -1, 0, maxDist, filterMask);
+    return res.hit ? res.y : null;
   }
 
   getWaterVolumes(): WaterVolume[] {
