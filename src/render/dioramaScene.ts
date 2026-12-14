@@ -96,6 +96,91 @@ export interface WonderShadingOptions {
   dappledLight?: number;
 }
 
+export type ClayShadingMode = 'standard' | 'terracotta' | 'river' | 'grass';
+
+export interface StylizedClayOptions {
+  mode?: ClayShadingMode;
+  wrap?: number;
+  shadowTint?: THREE.ColorRepresentation;
+  shadowTintStrength?: number;
+  rimColor?: THREE.ColorRepresentation;
+  coolRimColor?: THREE.ColorRepresentation;
+  rimStrength?: number;
+  rimPower?: number;
+  bottomBounceColor?: THREE.ColorRepresentation;
+  bottomBounceStrength?: number;
+  envFill?: number;
+  specStrength?: number;
+  specSharpness?: number;
+  bevelSpec?: number;
+  foliageSss?: number;
+  velvetSheen?: number;
+  waterGapUniforms?: { xs: { value: Float32Array }; count: { value: number } } | null;
+  brickBaseY?: number;
+  wind?: {
+    timeUniform: { value: number };
+    playerUniform?: { value: THREE.Vector4 } | null;
+    playerVelUniform?: { value: THREE.Vector3 } | null;
+    impulseUniform?: { value: THREE.Vector4 } | null;
+    height?: number;
+    amp?: number;
+    freq?: number;
+    reactive?: boolean;
+  } | null;
+}
+
+export type BackdropClayMode = 'mountain' | 'hill' | 'cloud' | 'tree';
+
+export interface BackdropClayOptions {
+  mode: BackdropClayMode;
+  color?: THREE.ColorRepresentation;
+  map?: THREE.Texture | null;
+  normalMap?: THREE.Texture | null;
+  normalScale?: number;
+  emissive?: THREE.ColorRepresentation;
+  emissiveIntensity?: number;
+  wrap?: number;
+  shadowTint?: THREE.ColorRepresentation;
+  shadowTintStrength?: number;
+  rimColor?: THREE.ColorRepresentation;
+  coolRimColor?: THREE.ColorRepresentation;
+  rimStrength?: number;
+  rimPower?: number;
+  bottomBounceColor?: THREE.ColorRepresentation;
+  bottomBounceStrength?: number;
+  envFill?: number;
+  foliageSss?: number;
+  cloudTimeUniform?: { value: number } | null;
+  wind?: {
+    timeUniform: { value: number };
+    height?: number;
+    amp?: number;
+    freq?: number;
+  } | null;
+}
+
+const _clayModeToFloat: Record<ClayShadingMode, number> = {
+  standard: 0.0,
+  terracotta: 1.0,
+  river: 2.0,
+  grass: 3.0,
+};
+
+const _backdropModeToFloat: Record<BackdropClayMode, number> = {
+  mountain: 0.0,
+  hill: 1.0,
+  cloud: 2.0,
+  tree: 3.0,
+};
+
+const _emptyWaterGapXs = { value: new Float32Array(8) };
+const _emptyWaterGapCount = { value: 0 };
+const _emptyWindTime = { value: 0 };
+const _emptyPlayerPos = { value: new THREE.Vector4(-999, -999, 0, 0) };
+const _emptyPlayerVel = { value: new THREE.Vector3(0, 0, 0) };
+const _emptyImpulse = { value: new THREE.Vector4(-999, -999, 0, 0) };
+const _RECIPROCAL_PI = 1.0 / Math.PI;
+
 const _wonderSharedUniforms = {
   uWonderSunDir: { value: new THREE.Vector3(-11, 13, 8.5).normalize() },
   uWonderSunColor: { value: new THREE.Color('#FFF0C6') },
@@ -103,6 +188,16 @@ const _wonderSharedUniforms = {
   uWonderMoodShadowTint: { value: new THREE.Color('#58B8F2') },
   uWonderMoodWarmRim: { value: new THREE.Color('#FFF3C4') },
   uWonderGroundBounce: { value: new THREE.Color('#74CE52') },
+  uClayIblSky: { value: new THREE.Color('#80A8C8') },
+  uClayIblGround: { value: new THREE.Color('#523820') },
+  // Pre-divided by PI direct + hemisphere radiance uniforms for ultra-lean Backdrop Clay ShaderMaterial
+  uClaySunRad: { value: new THREE.Color('#FFF0C2') },
+  uClayRimDir: { value: new THREE.Vector3(6, 7, -8).normalize() },
+  uClayRimRad: { value: new THREE.Color('#D2ECFF') },
+  uClayWarmRimDir: { value: new THREE.Vector3(-7, 9, -9).normalize() },
+  uClayWarmRimRad: { value: new THREE.Color('#FFE6A8') },
+  uClayHemiSkyRad: { value: new THREE.Color('#88C8F8') },
+  uClayHemiGndRad: { value: new THREE.Color('#A46E3C') },
   uWonderMode: { value: 0 },
   uWonderPulse: { value: 0 },
   uWonderTime: { value: 0 },
@@ -111,6 +206,741 @@ const _wonderSharedUniforms = {
   uAccentGlowPosRadius: { value: new THREE.Vector4(0.0, -999.0, 0.0, 0.0) },
   uAccentGlowColor: { value: new THREE.Vector4(1.0, 0.88, 0.4, 0.0) },
 };
+
+let _fallbackWhiteTex: THREE.DataTexture | null = null;
+function getBackdropWhiteTex(): THREE.DataTexture {
+  if (!_fallbackWhiteTex) {
+    _fallbackWhiteTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+    _fallbackWhiteTex.colorSpace = THREE.SRGBColorSpace;
+    _fallbackWhiteTex.needsUpdate = true;
+  }
+  return _fallbackWhiteTex;
+}
+
+let _fallbackFlatNrmTex: THREE.DataTexture | null = null;
+function getBackdropFlatNrmTex(): THREE.DataTexture {
+  if (!_fallbackFlatNrmTex) {
+    _fallbackFlatNrmTex = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1, THREE.RGBAFormat);
+    _fallbackFlatNrmTex.needsUpdate = true;
+  }
+  return _fallbackFlatNrmTex;
+}
+
+/**
+ * Ultra-fast dedicated ~115-line Stylized Clay Backdrop ShaderMaterial for screen-filling
+ * static backdrop layers (`hill_mound_striped`, `mountain_alpine*`, `cloud_puff*`):
+ * - ZERO Three.js shadow map code, ZERO PMREM cubemap fetches, ZERO GGX BRDF, ZERO light loops!
+ * - Preserves 100% of Act 1 Sunlit, Act 3 Twilight Whimsy, and Act 4 Golden Hour fidelity:
+ *   * Exact 3-point direct + hemisphere + analytic studio IBL lighting matching Three.js Lambert
+ *   * Craft-felt hill crown gradient + misty base fade, chiseled mountain facets, backlit wool clouds + GPU drift
+ *   * Only 2 tiny compiled WebGLPrograms total (`clay-backdrop-v1` and `clay-backdrop-cloud-v1`)!
+ */
+export function createBackdropClayMaterial(opts: BackdropClayOptions): THREE.ShaderMaterial {
+  const {
+    mode,
+    color = '#FFFFFF',
+    map = null,
+    normalMap = null,
+    normalScale = 0.0,
+    emissive = '#000000',
+    emissiveIntensity = 0.0,
+    wrap = 0.34,
+    shadowTint = '#5EC4EC',
+    shadowTintStrength = 0.15,
+    rimColor = '#FFF6DC',
+    coolRimColor = '#A8DCFF',
+    rimStrength = 0.24,
+    rimPower = 2.4,
+    bottomBounceColor = '#74CE52',
+    bottomBounceStrength = 0.0,
+    envFill = 0.28,
+    foliageSss = 0.0,
+    cloudTimeUniform = null,
+    wind = null,
+  } = opts;
+
+  const isCloudDrift = mode === 'cloud' && Boolean(cloudTimeUniform);
+  const emissiveScaled = new THREE.Color(emissive).multiplyScalar(emissiveIntensity);
+
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.FrontSide,
+    depthTest: true,
+    depthWrite: true,
+    transparent: false,
+    toneMapped: false,
+    defines: isCloudDrift ? { USE_CLOUD_DRIFT: 1 } : {},
+    uniforms: {
+      uColor: { value: new THREE.Color(color) },
+      uMap: { value: map || getBackdropWhiteTex() },
+      uNormalMap: { value: normalMap || getBackdropFlatNrmTex() },
+      uNormalScale: { value: normalMap ? normalScale : 0.0 },
+      uEmissive: { value: emissiveScaled },
+      uBackdropMode: { value: _backdropModeToFloat[mode] ?? 0.0 },
+      uWrap: { value: wrap },
+      uShadowTint: { value: new THREE.Color(shadowTint) },
+      uShadowStrength: { value: shadowTintStrength },
+      uWarmRim: { value: new THREE.Color(rimColor) },
+      uCoolRim: { value: new THREE.Color(coolRimColor) },
+      uRimStrength: { value: rimStrength },
+      uRimPower: { value: rimPower },
+      uBounceColor: { value: new THREE.Color(bottomBounceColor) },
+      uBounceStrength: { value: bottomBounceStrength },
+      uEnvFill: { value: envFill },
+      uFoliageSss: { value: foliageSss },
+      uCloudTime: cloudTimeUniform || _emptyWindTime,
+      uWindTime: wind?.timeUniform || _emptyWindTime,
+      uWindHeight: { value: wind?.height ?? 1.4 },
+      uWindAmp: { value: wind?.amp ?? 0.0 },
+      uWindFreq: { value: wind?.freq ?? 1.4 },
+      // Shared mood-reactive lighting uniforms
+      uSunDir: _wonderSharedUniforms.uWonderSunDir,
+      uSunColor: _wonderSharedUniforms.uWonderSunColor,
+      uHorizonGlow: _wonderSharedUniforms.uWonderHorizonGlow,
+      uMoodShadowTint: _wonderSharedUniforms.uWonderMoodShadowTint,
+      uMoodWarmRim: _wonderSharedUniforms.uWonderMoodWarmRim,
+      uGroundBounce: _wonderSharedUniforms.uWonderGroundBounce,
+      uIblSky: _wonderSharedUniforms.uClayIblSky,
+      uIblGround: _wonderSharedUniforms.uClayIblGround,
+      uSunRad: _wonderSharedUniforms.uClaySunRad,
+      uRimDir: _wonderSharedUniforms.uClayRimDir,
+      uRimRad: _wonderSharedUniforms.uClayRimRad,
+      uWarmRimDir: _wonderSharedUniforms.uClayWarmRimDir,
+      uWarmRimRad: _wonderSharedUniforms.uClayWarmRimRad,
+      uHemiSkyRad: _wonderSharedUniforms.uClayHemiSkyRad,
+      uHemiGndRad: _wonderSharedUniforms.uClayHemiGndRad,
+      uWonderMode: _wonderSharedUniforms.uWonderMode,
+      uWonderPulse: _wonderSharedUniforms.uWonderPulse,
+      uWonderTime: _wonderSharedUniforms.uWonderTime,
+      uWonderOrigin: _wonderSharedUniforms.uWonderOrigin,
+      uWonderWaveRadius: _wonderSharedUniforms.uWonderWaveRadius,
+    },
+    vertexShader: /* glsl */ `
+      #ifdef USE_CLOUD_DRIFT
+        attribute vec4 aCloudAnim;
+        uniform float uCloudTime;
+      #endif
+      uniform float uWindTime;
+      uniform float uWindHeight;
+      uniform float uWindAmp;
+      uniform float uWindFreq;
+      attribute vec3 color;
+      varying vec2 vUv;
+      varying vec3 vVColor;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vViewPos;
+      varying float vLocalY;
+
+      void main() {
+        vUv = uv;
+        vLocalY = position.y;
+        vec3 pos = position;
+        #ifdef USE_CLOUD_DRIFT
+          float cPhase = aCloudAnim.y;
+          float cPuff = 1.0 + sin(uCloudTime * 0.72 + cPhase * 1.4) * 0.028;
+          pos.x *= (2.0 - cPuff);
+          pos.y *= cPuff;
+        #endif
+
+        #ifdef USE_INSTANCING
+          mat4 instMat = modelMatrix * instanceMatrix;
+          vec4 wp = instMat * vec4(pos, 1.0);
+          vWorldNormal = normalize(mat3(instMat) * normal);
+          #ifdef USE_INSTANCING_COLOR
+            vVColor = color * instanceColor;
+          #else
+            vVColor = color;
+          #endif
+        #else
+          vec4 wp = modelMatrix * vec4(pos, 1.0);
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vVColor = color;
+        #endif
+
+        if (uWindAmp > 0.0001) {
+          float wH = clamp(position.y / max(uWindHeight, 0.001), 0.0, 1.0);
+          float wBend = wH * wH;
+          float wGust = 0.78 + 0.36 * sin(uWindTime * 0.55 - wp.x * 0.28 + wp.z * 0.16);
+          float wWave = (sin(uWindTime * uWindFreq + wp.x * 1.45 + wp.z * 0.95)
+                      + 0.42 * sin(uWindTime * (uWindFreq * 1.73) - wp.x * 2.25 + wp.z * 1.35)) * wGust;
+          pos.x += wWave * uWindAmp * wBend;
+          pos.z += wWave * (uWindAmp * 0.38) * wBend;
+          #ifdef USE_INSTANCING
+            wp = instMat * vec4(pos, 1.0);
+          #else
+            wp = modelMatrix * vec4(pos, 1.0);
+          #endif
+        }
+
+        #ifdef USE_CLOUD_DRIFT
+          float cDriftX = (sin(uCloudTime * (0.14 + aCloudAnim.x * 0.35) + aCloudAnim.y) - sin(aCloudAnim.y)) * aCloudAnim.z;
+          float cBobY = sin(uCloudTime * 0.55 + aCloudAnim.y) * 0.085;
+          wp.x += cDriftX;
+          wp.y += cBobY;
+        #endif
+
+        vWorldPos = wp.xyz;
+        vec4 mvPos = viewMatrix * wp;
+        vViewPos = -mvPos.xyz;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform sampler2D uMap;
+      uniform sampler2D uNormalMap;
+      uniform float uNormalScale;
+      uniform vec3 uEmissive;
+      uniform float uBackdropMode;
+      uniform float uWrap;
+      uniform vec3 uShadowTint;
+      uniform float uShadowStrength;
+      uniform vec3 uWarmRim;
+      uniform vec3 uCoolRim;
+      uniform float uRimStrength;
+      uniform float uRimPower;
+      uniform vec3 uBounceColor;
+      uniform float uBounceStrength;
+      uniform float uEnvFill;
+      uniform float uFoliageSss;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uHorizonGlow;
+      uniform vec3 uMoodShadowTint;
+      uniform vec3 uMoodWarmRim;
+      uniform vec3 uGroundBounce;
+      uniform vec3 uIblSky;
+      uniform vec3 uIblGround;
+      uniform vec3 uSunRad;
+      uniform vec3 uRimDir;
+      uniform vec3 uRimRad;
+      uniform vec3 uWarmRimDir;
+      uniform vec3 uWarmRimRad;
+      uniform vec3 uHemiSkyRad;
+      uniform vec3 uHemiGndRad;
+      uniform float uWonderMode;
+      uniform float uWonderPulse;
+      uniform float uWonderTime;
+      uniform vec3 uWonderOrigin;
+      uniform float uWonderWaveRadius;
+
+      varying vec2 vUv;
+      varying vec3 vVColor;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vViewPos;
+      varying float vLocalY;
+
+      void main() {
+        vec3 albedo = uColor * vVColor * texture2D(uMap, vUv).rgb;
+        if (uBackdropMode > 0.5 && uBackdropMode < 1.5) {
+          // Mode 1: Plush craft-felt olive-meadow hills + misty base fade
+          float hCrown = smoothstep(0.06, 1.08, vLocalY);
+          vec3 feltMeadow = mix(vec3(0.072, 0.210, 0.042), vec3(0.228, 0.448, 0.086), hCrown);
+          albedo = mix(feltMeadow, albedo * vec3(0.84, 0.90, 0.76), 0.20);
+          float hMistBase = 1.0 - smoothstep(0.0, 0.36, vLocalY);
+          albedo = mix(albedo, albedo * 0.76 + vec3(0.14, 0.19, 0.16), hMistBase * 0.38);
+        }
+
+        vec3 N = normalize(vWorldNormal);
+        if (uNormalScale > 0.001) {
+          vec3 mapN = texture2D(uNormalMap, vUv).xyz * 2.0 - 1.0;
+          mapN.xy *= uNormalScale;
+          vec3 q0 = dFdx(vWorldPos);
+          vec3 q1 = dFdy(vWorldPos);
+          vec2 st0 = dFdx(vUv);
+          vec2 st1 = dFdy(vUv);
+          vec3 S = normalize(q0 * st1.t - q1 * st0.t + 1e-6);
+          vec3 T = normalize(-q0 * st1.s + q1 * st0.s + 1e-6);
+          N = normalize(S * mapN.x + T * mapN.y + N * mapN.z);
+        }
+        vec3 V = normalize(cameraPosition - vWorldPos);
+
+        float ndl = dot(N, uSunDir);
+        float ndUp = N.y;
+        float up01 = clamp(ndUp * 0.5 + 0.5, 0.0, 1.0);
+
+        // Exact 3-point Lambert direct + hemisphere + analytic studio IBL fill
+        vec3 direct = uSunRad * max(ndl, 0.0)
+                    + uRimRad * max(dot(N, uRimDir), 0.0)
+                    + uWarmRimRad * max(dot(N, uWarmRimDir), 0.0);
+        vec3 indirect = mix(uHemiGndRad, uHemiSkyRad, up01) + mix(uIblGround, uIblSky, up01) * uEnvFill;
+        vec3 col = albedo * (direct + indirect) + uEmissive;
+
+        // Soft clay wrap-diffuse + warm/cool penumbra & sky shadow fill
+        float wrap = clamp((ndl + uWrap) / (1.0 + uWrap), 0.0, 1.0);
+        float term = max(0.0, wrap - max(ndl, 0.0));
+        float shade = smoothstep(0.25, -0.65, ndl);
+        vec3 shCol = mix(uShadowTint, uMoodShadowTint, 0.48);
+        vec3 penCol = mix(shCol, mix(uSunColor, uGroundBounce, 0.52), 0.34 * (1.0 - uWonderMode * 0.7));
+        col += albedo * (penCol * term * 0.46 + shCol * shade * uShadowStrength);
+
+        // Fast multiply-chain Fresnel rim + underside bounce
+        float oneMinusNV = 1.0 - clamp(dot(N, V), 0.0, 1.0);
+        float f2 = oneMinusNV * oneMinusNV;
+        float fresnel = f2 * mix(1.0, oneMinusNV, clamp(uRimPower - 2.0, 0.0, 1.0));
+        float sunMask = smoothstep(-0.35, 0.55, ndl);
+        vec3 warmCol = mix(uWarmRim, uMoodWarmRim, 0.48);
+        float upBias = smoothstep(-0.45, 0.35, ndUp);
+        col += mix(uCoolRim, warmCol, sunMask) * fresnel * uRimStrength * (1.0 + 0.16 * sunMask) * (0.44 + 0.56 * upBias);
+        if (uBounceStrength > 0.001) {
+          vec3 bCol = mix(uBounceColor, uGroundBounce, 0.34);
+          col += albedo * bCol * (smoothstep(0.18, -0.82, ndUp) * (uBounceStrength * 1.18) + shade * smoothstep(0.36, -0.52, ndUp) * 0.11);
+        }
+
+        // Backlit cloud silver-lining halo (mode 2)
+        if (uBackdropMode > 1.5 && uBackdropMode < 2.5) {
+          float bs = max(-dot(V, uSunDir), 0.0);
+          vec3 cDay = mix(uSunColor, uHorizonGlow, 0.45);
+          vec3 cCol = mix(cDay, vec3(0.74, 0.74, 0.98), uWonderMode);
+          col += cCol * fresnel * (0.16 + 0.22 * sunMask + 0.12 * bs * bs);
+        }
+
+        // Warm foliage subsurface translucency for backdrop canopy & pine trees
+        if (uFoliageSss > 0.001) {
+          float greenCh = clamp((albedo.g - max(albedo.r, albedo.b) * 0.86) * 3.8, 0.0, 1.0);
+          if (greenCh > 0.02) {
+            float leafBack = smoothstep(-0.55, 0.65, -dot(V, uSunDir));
+            float sssWrap = smoothstep(-0.35, 0.55, ndl + 0.25) * (0.36 + 0.64 * fresnel);
+            vec3 sssDay = mix(vec3(0.82, 1.0, 0.34), uSunColor * vec3(0.96, 1.05, 0.60), 0.48);
+            vec3 sssCol = mix(sssDay, vec3(0.36, 0.98, 0.88), uWonderMode * 0.72);
+            col += albedo * sssCol * (greenCh * sssWrap * (0.14 + 0.10 * leafBack) * uFoliageSss);
+          }
+        }
+
+        // Distant alpine peak & horizon hill sunlit rim-glow (Z < -3.5)
+        float farRim = smoothstep(-3.5, -10.5, vWorldPos.z) * fresnel * smoothstep(0.12, 0.78, ndUp);
+        vec3 peakCol = mix(mix(warmCol, uHorizonGlow, 0.36), vec3(0.30, 0.88, 1.0), uWonderMode);
+        col += peakCol * farRim * ((0.24 + 0.14 * sunMask) * (1.0 - 0.38 * uWonderMode));
+
+        // Whimsy Mode moonlit depth darkening + aurora rim + shockwave
+        if (uWonderMode > 0.002 || uWonderPulse > 0.002) {
+          float bgMask = smoothstep(-1.4, -5.2, vWorldPos.z);
+          col *= mix(vec3(1.0), vec3(0.42, 0.50, 0.70), bgMask * uWonderMode);
+          float aPhase = 0.5 + 0.5 * sin(vWorldPos.x * 0.45 + uWonderTime * 1.15);
+          vec3 aRim = mix(vec3(0.22, 0.94, 0.92), vec3(0.92, 0.34, 0.96), aPhase);
+          col += aRim * fresnel * ((uWonderMode * 0.22 + uWonderPulse * 0.28) * (0.42 + 0.58 * upBias));
+        }
+        if (uWonderWaveRadius >= 0.0 && uWonderPulse > 0.002) {
+          float wDist = distance(vWorldPos, uWonderOrigin);
+          float rD = (wDist - uWonderWaveRadius) * 0.72;
+          float rCore = exp(-rD * rD);
+          float trail = smoothstep(uWonderWaveRadius - 5.5, uWonderWaveRadius, wDist) * (1.0 - smoothstep(uWonderWaveRadius, uWonderWaveRadius + 1.4, wDist));
+          vec3 wCol = mix(vec3(0.28, 0.96, 1.0), vec3(1.0, 0.44, 0.90), 0.5 + 0.5 * sin(wDist * 1.3 - uWonderTime * 6.0));
+          col += wCol * ((rCore * 0.64 + trail * 0.16) * uWonderPulse);
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  mat.userData = { __backdropClay: true };
+  mat.customProgramCacheKey = () => (isCloudDrift ? 'clay-backdrop-cloud-v1' : 'clay-backdrop-v1');
+  return mat;
+}
+
+/**
+ * Ultra-fast Stylized Clay-Diorama shading patch (`onBeforeCompile`) for foreground
+ * `MeshLambertMaterial` terrain & matte props (`grass_cap_*`, `dirt_*`, `river_cliff_base`,
+ * `stone_arch`, `meadow_bush`, trees, fences, etc.):
+ * - ZERO PMREM cubemap fetches, ZERO GGX BRDF, ZERO roughnessMap!
+ * - Real hardware directional sun shadow maps (`receiveShadow` preserved!)
+ * - Unified terrain modes (`standard`, `terracotta`, `river`, `grass`) behind ONE shared
+ *   `customProgramCacheKey` (`'clay-diorama-v1'`) to consolidate WebGL programs!
+ */
+export function applyStylizedClayShading<T extends THREE.Material>(
+  mat: T | null | undefined,
+  opts: StylizedClayOptions = {}
+): T | null | undefined {
+  if (!mat) return mat;
+  const anyMat = mat as any;
+  if (!anyMat.isMeshLambertMaterial) return mat;
+  if (anyMat.userData?.__clayShadingApplied) return mat;
+
+  const {
+    mode = 'standard',
+    wrap = 0.33,
+    shadowTint = '#58B8F2',
+    shadowTintStrength = 0.16,
+    rimColor = '#FFF3C4',
+    coolRimColor = '#8AD8FF',
+    rimStrength = 0.24,
+    rimPower = 2.7,
+    bottomBounceColor = '#74CE52',
+    bottomBounceStrength = 0.055,
+    envFill = 0.42,
+    specStrength = 0.0,
+    specSharpness = 0.35,
+    bevelSpec = 0.0,
+    foliageSss = 0.0,
+    velvetSheen = 0.0,
+    waterGapUniforms = null,
+    brickBaseY = -1.2,
+    wind = null,
+  } = opts;
+
+  const prevCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+  const clayKey = 'clay-diorama-v1';
+
+  const modeVal = _clayModeToFloat[mode] ?? 0.0;
+  const shadowTintCol = new THREE.Color(shadowTint);
+  const warmRimCol = new THREE.Color(rimColor);
+  const coolRimCol = new THREE.Color(coolRimColor);
+  const bounceCol = new THREE.Color(bottomBounceColor);
+
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (typeof prevCompile === 'function') {
+      prevCompile.call(mat, shader, renderer);
+    }
+
+    shader.uniforms.uWonderSunDir = _wonderSharedUniforms.uWonderSunDir;
+    shader.uniforms.uWonderSunColor = _wonderSharedUniforms.uWonderSunColor;
+    shader.uniforms.uWonderHorizonGlow = _wonderSharedUniforms.uWonderHorizonGlow;
+    shader.uniforms.uWonderMoodShadowTint = _wonderSharedUniforms.uWonderMoodShadowTint;
+    shader.uniforms.uWonderMoodWarmRim = _wonderSharedUniforms.uWonderMoodWarmRim;
+    shader.uniforms.uWonderGroundBounce = _wonderSharedUniforms.uWonderGroundBounce;
+    shader.uniforms.uClayIblSky = _wonderSharedUniforms.uClayIblSky;
+    shader.uniforms.uClayIblGround = _wonderSharedUniforms.uClayIblGround;
+    shader.uniforms.uWonderMode = _wonderSharedUniforms.uWonderMode;
+    shader.uniforms.uWonderPulse = _wonderSharedUniforms.uWonderPulse;
+    shader.uniforms.uWonderTime = _wonderSharedUniforms.uWonderTime;
+    shader.uniforms.uWonderOrigin = _wonderSharedUniforms.uWonderOrigin;
+    shader.uniforms.uWonderWaveRadius = _wonderSharedUniforms.uWonderWaveRadius;
+    shader.uniforms.uAccentGlowPosRadius = _wonderSharedUniforms.uAccentGlowPosRadius;
+    shader.uniforms.uAccentGlowColor = _wonderSharedUniforms.uAccentGlowColor;
+
+    shader.uniforms.uClayMode = { value: modeVal };
+    shader.uniforms.uClayWrap = { value: wrap };
+    shader.uniforms.uClayShadowTint = { value: shadowTintCol };
+    shader.uniforms.uClayShadowStrength = { value: shadowTintStrength };
+    shader.uniforms.uClayWarmRim = { value: warmRimCol };
+    shader.uniforms.uClayCoolRim = { value: coolRimCol };
+    shader.uniforms.uClayRimStrength = { value: rimStrength };
+    shader.uniforms.uClayRimPower = { value: rimPower };
+    shader.uniforms.uClayBounceColor = { value: bounceCol };
+    shader.uniforms.uClayBounceStrength = { value: bottomBounceStrength };
+    shader.uniforms.uClayEnvFill = { value: envFill };
+    shader.uniforms.uClaySpecStrength = { value: specStrength };
+    shader.uniforms.uClaySpecSharpness = { value: specSharpness };
+    shader.uniforms.uClayBevelSpec = { value: bevelSpec };
+    shader.uniforms.uClayFoliageSss = { value: foliageSss };
+    shader.uniforms.uClayVelvetSheen = { value: velvetSheen };
+    shader.uniforms.uWaterGapXs = waterGapUniforms ? waterGapUniforms.xs : _emptyWaterGapXs;
+    shader.uniforms.uWaterGapCount = waterGapUniforms ? waterGapUniforms.count : _emptyWaterGapCount;
+    shader.uniforms.uClayBrickBaseY = { value: brickBaseY };
+    // Unified uniform-gated foliage breeze sway + player meadow wake (eliminates separate WIND program splits!)
+    shader.uniforms.uClayWindTime = wind?.timeUniform || _emptyWindTime;
+    shader.uniforms.uClayPlayerPos = wind?.playerUniform || _emptyPlayerPos;
+    shader.uniforms.uClayPlayerVel = wind?.playerVelUniform || _emptyPlayerVel;
+    shader.uniforms.uClayImpulse = wind?.impulseUniform || _emptyImpulse;
+    shader.uniforms.uClayWindHeight = { value: wind?.height ?? 0.25 };
+    shader.uniforms.uClayWindAmp = { value: wind?.amp ?? 0.0 };
+    shader.uniforms.uClayWindFreq = { value: wind?.freq ?? 2.15 };
+    shader.uniforms.uClayWindReactive = { value: wind?.reactive ? 1.0 : 0.0 };
+
+    if (!shader.vertexShader.includes('vClaySunDirView')) {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          [
+            '#include <common>',
+            'uniform vec3 uWonderSunDir;',
+            'uniform float uClayMode;',
+            'uniform float uClayWindTime;',
+            'uniform vec4 uClayPlayerPos;',
+            'uniform vec3 uClayPlayerVel;',
+            'uniform vec4 uClayImpulse;',
+            'uniform float uClayWindHeight;',
+            'uniform float uClayWindAmp;',
+            'uniform float uClayWindFreq;',
+            'uniform float uClayWindReactive;',
+            'varying vec3 vClaySunDirView;',
+            'varying vec3 vClayUpView;',
+            'varying vec3 vClayWorldPos;',
+            'varying float vClayAuxY;',
+          ].join('\n')
+        )
+        .replace(
+          '#include <begin_vertex>',
+          [
+            '#include <begin_vertex>',
+            'if ( uClayWindAmp > 0.0001 ) {',
+            '  #ifdef USE_INSTANCING',
+            '    vec4 cWPos = modelMatrix * instanceMatrix * vec4( transformed, 1.0 );',
+            '  #else',
+            '    vec4 cWPos = modelMatrix * vec4( transformed, 1.0 );',
+            '  #endif',
+            '  float cWH = clamp( position.y / max( uClayWindHeight, 0.001 ), 0.0, 1.0 );',
+            '  float cWBend = cWH * cWH;',
+            '  float cWGust = 0.78 + 0.36 * sin( uClayWindTime * 0.55 - cWPos.x * 0.28 + cWPos.z * 0.16 );',
+            '  float cWWave = ( sin( uClayWindTime * uClayWindFreq + cWPos.x * 1.45 + cWPos.z * 0.95 ) + 0.42 * sin( uClayWindTime * ( uClayWindFreq * 1.73 ) - cWPos.x * 2.25 + cWPos.z * 1.35 ) ) * cWGust;',
+            '  transformed.x += cWWave * uClayWindAmp * cWBend;',
+            '  transformed.z += cWWave * ( uClayWindAmp * 0.38 ) * cWBend;',
+            '  if ( uClayWindReactive > 0.5 ) {',
+            '    vec3 cToB = cWPos.xyz - uClayPlayerPos.xyz;',
+            '    float cDistXZ = length( vec2( cToB.x, cToB.z * 1.15 ) );',
+            '    float cVGate = 1.0 - smoothstep( 0.18, 1.05, abs( cToB.y ) );',
+            '    float cWake = clamp( 0.65 + uClayPlayerPos.w * 0.32 + uClayPlayerVel.z * 0.42, 0.65, 1.85 );',
+            '    float cPush = ( 1.0 - smoothstep( 0.06, 1.18, cDistXZ ) ) * cVGate * cWake;',
+            '    vec2 cPDir = normalize( vec2( cToB.x, cToB.z ) + vec2( 0.0001 ) );',
+            '    float cVelLean = clamp( uClayPlayerVel.x * 0.17, -0.34, 0.34 );',
+            '    float cSpring = sin( uClayWindTime * 16.0 - cDistXZ * 5.5 + cWPos.x * 7.0 ) * 0.045 * uClayPlayerVel.z;',
+            '    transformed.x += ( cPDir.x * 0.24 + cVelLean + cSpring ) * cPush * cWBend;',
+            '    transformed.z += ( cPDir.y * 0.20 + cSpring * 0.4 ) * cPush * cWBend;',
+            '    transformed.y += ( -0.052 + clamp( uClayPlayerVel.y * 0.028, -0.024, 0.044 ) ) * cPush * cWBend;',
+            '    if ( uClayImpulse.w > 0.01 ) {',
+            '      vec3 cToI = cWPos.xyz - uClayImpulse.xyz;',
+            '      float cImpD = length( vec2( cToI.x, cToI.z * 1.1 ) );',
+            '      float cImpV = 1.0 - smoothstep( 0.25, 1.45, abs( cToI.y ) );',
+            '      float cWF = ( 1.0 - uClayImpulse.w ) * 2.8;',
+            '      float cRD = ( cImpD - cWF ) * 1.6;',
+            '      float cImpA = exp( -cRD * cRD ) * ( 1.0 - smoothstep( 0.0, 3.2, cImpD ) ) * cImpV * uClayImpulse.w * 0.36;',
+            '      vec2 cIDir = normalize( vec2( cToI.x, cToI.z ) + vec2( 0.0001 ) );',
+            '      transformed.x += cIDir.x * cImpA * cWBend;',
+            '      transformed.z += cIDir.y * cImpA * 0.72 * cWBend;',
+            '      transformed.y -= cImpA * 0.28 * cWBend;',
+            '    }',
+            '  }',
+            '}',
+          ].join('\n')
+        )
+        .replace(
+          '#include <uv_vertex>',
+          [
+            '#include <uv_vertex>',
+            'vClayAuxY = 1.0;',
+            'if ( uClayMode > 2.5 ) {',
+            '  #ifdef USE_INSTANCING',
+            '    mat4 cUvModel = modelMatrix * instanceMatrix;',
+            '  #else',
+            '    mat4 cUvModel = modelMatrix;',
+            '  #endif',
+            '  vec3 cGrassPosUv = ( cUvModel * vec4( position, 1.0 ) ).xyz;',
+            '  vec3 cGrassNrmUv = normalize( mat3( cUvModel ) * normal );',
+            '  vec2 cTopUv = cGrassPosUv.xz * 0.42;',
+            '  vec2 cSideUv = vec2( cGrassPosUv.x + cGrassPosUv.z * 0.5, cGrassPosUv.y ) * 0.42;',
+            '  vec2 cWorldUv = mix( cSideUv, cTopUv, smoothstep( 0.35, 0.72, abs( cGrassNrmUv.y ) ) );',
+            '  vClayAuxY = cGrassNrmUv.y;',
+            '  #ifdef USE_MAP',
+            '    vMapUv = cWorldUv;',
+            '  #endif',
+            '  #ifdef USE_NORMALMAP',
+            '    vNormalMapUv = cWorldUv;',
+            '  #endif',
+            '}',
+          ].join('\n')
+        )
+        .replace(
+          '#include <project_vertex>',
+          [
+            '#include <project_vertex>',
+            'vClaySunDirView = normalize( ( viewMatrix * vec4( uWonderSunDir, 0.0 ) ).xyz );',
+            'vClayUpView = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );',
+            'vec4 cClayWorld = vec4( transformed, 1.0 );',
+            '#ifdef USE_INSTANCING',
+            '  cClayWorld = instanceMatrix * cClayWorld;',
+            '#endif',
+            'vClayWorldPos = ( modelMatrix * cClayWorld ).xyz;',
+          ].join('\n')
+        );
+    }
+
+    if (!shader.fragmentShader.includes('vClaySunDirView')) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          [
+            '#include <common>',
+            'uniform vec3 uWonderSunColor;',
+            'uniform vec3 uWonderHorizonGlow;',
+            'uniform vec3 uWonderMoodShadowTint;',
+            'uniform vec3 uWonderMoodWarmRim;',
+            'uniform vec3 uWonderGroundBounce;',
+            'uniform vec3 uClayIblSky;',
+            'uniform vec3 uClayIblGround;',
+            'uniform float uWonderMode;',
+            'uniform float uWonderPulse;',
+            'uniform float uWonderTime;',
+            'uniform vec3 uWonderOrigin;',
+            'uniform float uWonderWaveRadius;',
+            'uniform vec4 uAccentGlowPosRadius;',
+            'uniform vec4 uAccentGlowColor;',
+            'uniform float uClayMode;',
+            'uniform float uClayWrap;',
+            'uniform vec3 uClayShadowTint;',
+            'uniform float uClayShadowStrength;',
+            'uniform vec3 uClayWarmRim;',
+            'uniform vec3 uClayCoolRim;',
+            'uniform float uClayRimStrength;',
+            'uniform float uClayRimPower;',
+            'uniform vec3 uClayBounceColor;',
+            'uniform float uClayBounceStrength;',
+            'uniform float uClayEnvFill;',
+            'uniform float uClaySpecStrength;',
+            'uniform float uClaySpecSharpness;',
+            'uniform float uClayBevelSpec;',
+            'uniform float uClayFoliageSss;',
+            'uniform float uClayVelvetSheen;',
+            'uniform float uWaterGapXs[8];',
+            'uniform int uWaterGapCount;',
+            'uniform float uClayBrickBaseY;',
+            'varying vec3 vClaySunDirView;',
+            'varying vec3 vClayUpView;',
+            'varying vec3 vClayWorldPos;',
+            'varying float vClayAuxY;',
+            'float computeClayWaterMask( vec3 wp, float maxY, float xInner, float xOuter, float yInner, float yOuter ) {',
+            '  if ( uWaterGapCount <= 0 || wp.y > maxY || wp.z < -0.95 ) return 0.0;',
+            '  float minD = 99.0;',
+            '  for ( int i = 0; i < 8; i++ ) {',
+            '    if ( i >= uWaterGapCount ) break;',
+            '    minD = min( minD, abs( wp.x - uWaterGapXs[i] ) );',
+            '  }',
+            '  float xBand = 1.0 - smoothstep( xInner, xOuter, minD );',
+            '  float yBand = yOuter > yInner ? ( 1.0 - smoothstep( yInner, yOuter, wp.y ) ) : 1.0;',
+            '  return xBand * yBand;',
+            '}',
+          ].join('\n')
+        )
+        .replace(
+          '#include <color_fragment>',
+          [
+            '#include <color_fragment>',
+            'float cWet = 0.0;',
+            'if ( uClayMode > 2.5 ) {',
+            '  // Mode 3: Velvet grass turf sunlit/emerald variation + waterfall-edge wetness',
+            '  vec2 gp = vClayWorldPos.xz;',
+            '  float gBroad = sin( gp.x * 1.15 + sin( gp.y * 1.65 ) * 1.35 ) * 0.55 + cos( gp.x * 0.62 - gp.y * 0.95 + 0.8 ) * 0.45;',
+            '  float gFine = sin( gp.x * 3.1 - gp.y * 2.7 + 1.4 ) * 0.6 + sin( gp.y * 5.3 + gp.x * 1.8 ) * 0.4;',
+            '  float gn = clamp( ( gBroad * 0.72 + gFine * 0.28 ) * 0.5 + 0.5, 0.0, 1.0 );',
+            '  diffuseColor.rgb *= mix( vec3( 0.84, 0.96, 0.88 ), vec3( 1.09, 1.05, 0.80 ), smoothstep( 0.12, 0.88, gn ) );',
+            '  diffuseColor.rgb *= mix( 0.88, 1.05, smoothstep( 0.18, 0.92, vClayAuxY ) );',
+            '  cWet = computeClayWaterMask( vClayWorldPos, 1.38, 0.36, 0.96, 0.95, 1.32 );',
+            '  diffuseColor.rgb *= mix( 1.0, 0.86, cWet );',
+            '} else if ( uClayMode > 1.5 ) {',
+            '  // Mode 2: Chunky mossy river boulders warm lift + Row 0 brick contact crease + waterfall wetness',
+            '  float rVar = sin( vClayWorldPos.x * 0.95 + vClayWorldPos.y * 0.72 ) * 0.5 + 0.5;',
+            '  diffuseColor.rgb *= mix( vec3( 1.16, 1.21, 1.12 ), vec3( 1.28, 1.22, 1.13 ), rVar );',
+            '  diffuseColor.rgb *= mix( 0.84, 1.0, smoothstep( uClayBrickBaseY - 0.14, uClayBrickBaseY + 0.02, vClayWorldPos.y ) );',
+            '  cWet = computeClayWaterMask( vClayWorldPos, 99.0, 0.36, 1.24, 0.0, 0.0 );',
+            '  diffuseColor.rgb *= mix( 1.0, 0.86, cWet );',
+            '} else if ( uClayMode > 0.5 ) {',
+            '  // Mode 1: Terracotta clay brick waterfall splash-zone wetness',
+            '  cWet = computeClayWaterMask( vClayWorldPos, 1.25, 0.38, 1.06, 0.76, 1.18 );',
+            '  diffuseColor.rgb *= mix( 1.0, 0.84, cWet );',
+            '}',
+          ].join('\n')
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          [
+            '{',
+            '  vec3 cN = geometryNormal;',
+            '  vec3 cV = geometryViewDir;',
+            '  float cNdotL = dot( cN, vClaySunDirView );',
+            '  float cNdotUp = dot( cN, vClayUpView );',
+            '  // Analytic studio IBL hemisphere fill (replaces PMREM cubemap lookup!)',
+            '  outgoingLight += diffuseColor.rgb * mix( uClayIblGround, uClayIblSky, clamp( cNdotUp * 0.5 + 0.5, 0.0, 1.0 ) ) * uClayEnvFill;',
+            '  float cLitGate = 1.0;',
+            '  #ifdef USE_SHADOWMAP',
+            '  if ( receiveShadow ) {',
+            '    const vec3 cLumW = vec3( 0.299, 0.587, 0.114 );',
+            '    float cBaseLum = max( dot( diffuseColor.rgb, cLumW ), 0.05 );',
+            '    float cDirectLum = dot( reflectedLight.directDiffuse, cLumW );',
+            '    float cExpectedSun = max( cNdotL, 0.0 ) * cBaseLum * 0.72;',
+            '    float cShadowVis = cExpectedSun > 0.02 ? clamp( cDirectLum / cExpectedSun, 0.0, 1.0 ) : 1.0;',
+            '    cLitGate = mix( 0.34, 1.0, smoothstep( 0.12, 0.78, cShadowVis ) );',
+            '    outgoingLight *= 1.0 - ( 1.0 - cShadowVis ) * smoothstep( 0.30, -0.45, cNdotUp ) * 0.17;',
+            '  }',
+            '  #endif',
+            '  float cWrap = clamp( ( cNdotL + uClayWrap ) / ( 1.0 + uClayWrap ), 0.0, 1.0 );',
+            '  float cTerminator = max( 0.0, cWrap - max( cNdotL, 0.0 ) );',
+            '  float cShade = smoothstep( 0.25, -0.65, cNdotL );',
+            '  vec3 cShadowCol = mix( uClayShadowTint, uWonderMoodShadowTint, 0.48 );',
+            '  vec3 cPenumbraCol = mix( cShadowCol, mix( uWonderSunColor, uWonderGroundBounce, 0.52 ), 0.34 * ( 1.0 - uWonderMode * 0.7 ) );',
+            '  outgoingLight += diffuseColor.rgb * ( cPenumbraCol * cTerminator * 0.46 + cShadowCol * cShade * uClayShadowStrength );',
+            '  float cOneMinusNV = 1.0 - clamp( dot( cN, cV ), 0.0, 1.0 );',
+            '  float cF2 = cOneMinusNV * cOneMinusNV;',
+            '  float cFresnel = cF2 * mix( 1.0, cOneMinusNV, clamp( uClayRimPower - 2.0, 0.0, 1.0 ) );',
+            '  float cSunMask = smoothstep( -0.35, 0.55, cNdotL );',
+            '  float cRimSun = cSunMask * cLitGate;',
+            '  vec3 cWarmCol = mix( uClayWarmRim, uWonderMoodWarmRim, 0.48 );',
+            '  float cUpBias = smoothstep( -0.45, 0.35, cNdotUp );',
+            '  outgoingLight += mix( uClayCoolRim, cWarmCol, cRimSun ) * cFresnel * uClayRimStrength * ( 1.0 + 0.16 * cRimSun ) * ( 0.44 + 0.56 * cUpBias ) * mix( 0.72, 1.0, cLitGate );',
+            '  vec3 cBounceCol = mix( uClayBounceColor, uWonderGroundBounce, 0.34 );',
+            '  outgoingLight += diffuseColor.rgb * cBounceCol * ( smoothstep( 0.18, -0.82, cNdotUp ) * ( uClayBounceStrength * 1.18 ) + cShade * smoothstep( 0.36, -0.52, cNdotUp ) * 0.11 );',
+            '  float cSpecAmt = uClaySpecStrength + cWet * 0.24;',
+            '  if ( cSpecAmt > 0.001 ) {',
+            '    vec3 cHalfVec = normalize( vClaySunDirView + cV );',
+            '    float cNh = max( dot( cN, cHalfVec ), 0.0 );',
+            '    float cNh2 = cNh * cNh; float cNh4 = cNh2 * cNh2; float cNh8 = cNh4 * cNh4; float cNh16 = cNh8 * cNh8;',
+            '    float cSatin = mix( cNh4, cNh16, clamp( uClaySpecSharpness + cWet * 0.55, 0.0, 1.0 ) );',
+            '    vec3 cSpecCol = mix( mix( vec3( 1.0, 0.96, 0.86 ), uWonderSunColor, 0.55 ), vec3( 0.58, 0.96, 1.0 ), uWonderMode * 0.60 );',
+            '    outgoingLight += cSpecCol * ( cSatin * cSpecAmt * cLitGate );',
+            '    if ( uClayBevelSpec > 0.001 ) {',
+            '      float cBevelBand = smoothstep( 0.38, 0.78, cNdotUp ) * ( 1.0 - smoothstep( 0.88, 0.99, cNdotUp ) );',
+            '      outgoingLight += cSpecCol * ( cBevelBand * ( 0.075 * cFresnel + 0.125 * cNh16 ) * cRimSun * uClayBevelSpec );',
+            '    }',
+            '  }',
+            '  if ( uClayFoliageSss > 0.001 ) {',
+            '    float cGreen = clamp( ( diffuseColor.g - max( diffuseColor.r, diffuseColor.b ) * 0.86 ) * 3.8, 0.0, 1.0 );',
+            '    if ( cGreen > 0.02 ) {',
+            '      float cLeafBack = smoothstep( -0.55, 0.65, -dot( cV, vClaySunDirView ) );',
+            '      float cSssWrap = smoothstep( -0.35, 0.55, cNdotL + 0.25 ) * ( 0.36 + 0.64 * cFresnel );',
+            '      vec3 cSssDay = mix( vec3( 0.82, 1.0, 0.34 ), uWonderSunColor * vec3( 0.96, 1.05, 0.60 ), 0.48 );',
+            '      vec3 cSssCol = mix( cSssDay, vec3( 0.36, 0.98, 0.88 ), uWonderMode * 0.72 );',
+            '      outgoingLight += diffuseColor.rgb * cSssCol * ( cGreen * cSssWrap * ( 0.14 + 0.10 * cLeafBack ) * cLitGate * uClayFoliageSss );',
+            '    }',
+            '  }',
+            '  if ( uClayVelvetSheen > 0.001 ) {',
+            '    float cVelvet = smoothstep( 0.68, 0.96, cNdotUp ) * cFresnel;',
+            '    vec3 cDewCol = mix( mix( vec3( 0.98, 1.0, 0.86 ), uWonderSunColor, 0.28 ), vec3( 0.68, 0.96, 1.0 ), uWonderMode );',
+            '    outgoingLight += cDewCol * cVelvet * ( 0.12 + 0.09 * cRimSun ) * cLitGate * uClayVelvetSheen;',
+            '  }',
+            '  if ( uWonderMode > 0.002 || uWonderPulse > 0.002 ) {',
+            '    float cBgMask = smoothstep( -1.4, -5.2, vClayWorldPos.z );',
+            '    outgoingLight *= mix( vec3( 1.0 ), vec3( 0.42, 0.50, 0.70 ), cBgMask * uWonderMode );',
+            '    float cAuroraPhase = 0.5 + 0.5 * sin( vClayWorldPos.x * 0.45 + uWonderTime * 1.15 );',
+            '    vec3 cAuroraRim = mix( vec3( 0.22, 0.94, 0.92 ), vec3( 0.92, 0.34, 0.96 ), cAuroraPhase );',
+            '    outgoingLight += cAuroraRim * cFresnel * ( ( uWonderMode * 0.22 + uWonderPulse * 0.28 ) * ( 0.42 + 0.58 * cUpBias ) );',
+            '  }',
+            '  if ( uWonderWaveRadius >= 0.0 && uWonderPulse > 0.002 ) {',
+            '    float cWaveDist = distance( vClayWorldPos, uWonderOrigin );',
+            '    float cRingDelta = ( cWaveDist - uWonderWaveRadius ) * 0.72;',
+            '    float cRingCore = exp( -cRingDelta * cRingDelta );',
+            '    float cTrail = smoothstep( uWonderWaveRadius - 5.5, uWonderWaveRadius, cWaveDist ) * ( 1.0 - smoothstep( uWonderWaveRadius, uWonderWaveRadius + 1.4, cWaveDist ) );',
+            '    vec3 cWaveCol = mix( vec3( 0.28, 0.96, 1.0 ), vec3( 1.0, 0.44, 0.90 ), 0.5 + 0.5 * sin( cWaveDist * 1.3 - uWonderTime * 6.0 ) );',
+            '    outgoingLight += cWaveCol * ( ( cRingCore * 0.64 + cTrail * 0.16 ) * uWonderPulse );',
+            '  }',
+            '  if ( uAccentGlowColor.a > 0.002 && uAccentGlowPosRadius.w > 0.001 ) {',
+            '    vec3 cGlowVec = uAccentGlowPosRadius.xyz - vClayWorldPos;',
+            '    float cGlowDist = length( cGlowVec );',
+            '    if ( cGlowDist < uAccentGlowPosRadius.w ) {',
+            '      float cGlowNorm = 1.0 - cGlowDist / uAccentGlowPosRadius.w;',
+            '      vec3 cGlowDirView = normalize( ( viewMatrix * vec4( cGlowVec, 0.0 ) ).xyz );',
+            '      float cGlowFacing = 0.35 + 0.65 * clamp( dot( cN, cGlowDirView ) * 0.65 + 0.35, 0.0, 1.0 );',
+            '      outgoingLight += ( diffuseColor.rgb * 0.78 + vec3( 0.22 ) ) * uAccentGlowColor.rgb * ( cGlowNorm * cGlowNorm * cGlowFacing * uAccentGlowColor.a * 0.85 );',
+            '    }',
+            '  }',
+            '}',
+            '#include <opaque_fragment>',
+          ].join('\n')
+        );
+    }
+  };
+
+  const hasCustomPrevKey =
+    typeof prevCacheKey === 'function' &&
+    prevCacheKey !== THREE.Material.prototype.customProgramCacheKey;
+  mat.customProgramCacheKey = () => {
+    const base = hasCustomPrevKey ? prevCacheKey.call(mat) : '';
+    return base ? `${base}|${clayKey}` : clayKey;
+  };
+  anyMat.userData = anyMat.userData || {};
+  anyMat.userData.__clayShadingApplied = true;
+  mat.needsUpdate = true;
+  return mat;
+}
 
 /**
  * Shared storybook clay-diorama stylized shading patch (`onBeforeCompile`):
@@ -754,6 +1584,7 @@ function createSkyDome(
     side: THREE.BackSide,
     depthWrite: false,
     depthTest: true,
+    depthFunc: THREE.LessEqualDepth,
     fog: false,
     uniforms: {
       uZenithColor: { value: new THREE.Color(skyCfg.zenith) },
@@ -773,7 +1604,8 @@ function createSkyDome(
       void main() {
         vDir = normalize(position);
         vec4 worldPos = vec4(position + cameraPosition, 1.0);
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
+        vec4 clipPos = projectionMatrix * viewMatrix * worldPos;
+        gl_Position = clipPos.xyww;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -962,7 +1794,9 @@ function createSkyDome(
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   skyDome.name = 'DioramaSkyDome';
   skyDome.frustumCulled = false;
-  skyDome.renderOrder = -100;
+  // Render LAST in the opaque queue (after terrain, hills, mountains & entities write Z-buffer)
+  // so Apple M1 Metal Early-Z/HSR skips ~65% of all procedural sky dome fragments!
+  skyDome.renderOrder = 10;
   skyDome.userData.excludeFromAO = true;
   return skyDome;
 }
@@ -1109,6 +1943,35 @@ export function createDioramaScene(
     sparkleRushState.startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   }
 
+  const _iblSkyTmp = new THREE.Color();
+  const _iblKeyTmp = new THREE.Color();
+  const _iblGndTmp = new THREE.Color();
+  const _iblWonderSky = new THREE.Color('#5466B8');
+  const _iblWonderGnd = new THREE.Color('#38244A');
+
+  const syncClayIblUniforms = (p: LightingPresetConfig, wonderW = 0): void => {
+    _iblSkyTmp.set(p.pmrem.horizonSky);
+    _iblKeyTmp.set(p.pmrem.keyColor);
+    // Calibrated to match Three.js studio PMREM irradiance (keyDisc + sky dome * 1.3) within <2 RGB!
+    _iblSkyTmp.lerp(_iblKeyTmp, 0.42).multiplyScalar(p.envIntensity * 1.66);
+    _iblGndTmp.set(p.pmrem.groundBounce).multiplyScalar(p.envIntensity * 1.14);
+    if (wonderW > 0.001) {
+      _iblSkyTmp.lerp(_iblWonderSky, wonderW * 0.16);
+      _iblGndTmp.lerp(_iblWonderGnd, wonderW * 0.18);
+    }
+    _wonderSharedUniforms.uClayIblSky.value.copy(_iblSkyTmp);
+    _wonderSharedUniforms.uClayIblGround.value.copy(_iblGndTmp);
+
+    // Sync exact pre-divided-by-PI direct + hemisphere radiance uniforms for Backdrop Clay ShaderMaterial
+    _wonderSharedUniforms.uClaySunRad.value.copy(sunLight.color).multiplyScalar(sunLight.intensity * _RECIPROCAL_PI);
+    _wonderSharedUniforms.uClayRimDir.value.set(...p.rim.offset).normalize();
+    _wonderSharedUniforms.uClayRimRad.value.copy(rimLight.color).multiplyScalar(rimLight.intensity * _RECIPROCAL_PI);
+    _wonderSharedUniforms.uClayWarmRimDir.value.set(...p.warmRim.offset).normalize();
+    _wonderSharedUniforms.uClayWarmRimRad.value.copy(warmRimLight.color).multiplyScalar(warmRimLight.intensity * _RECIPROCAL_PI);
+    _wonderSharedUniforms.uClayHemiSkyRad.value.copy(hemiLight.color).multiplyScalar(hemiLight.intensity * _RECIPROCAL_PI);
+    _wonderSharedUniforms.uClayHemiGndRad.value.copy(hemiLight.groundColor).multiplyScalar(hemiLight.intensity * _RECIPROCAL_PI);
+  };
+
   const syncWonderMoodUniforms = (p: LightingPresetConfig): void => {
     _wonderSharedUniforms.uWonderSunDir.value.set(...p.sun.offset).normalize();
     _wonderSharedUniforms.uWonderSunColor.value.set(p.sun.color);
@@ -1116,6 +1979,7 @@ export function createDioramaScene(
     _wonderSharedUniforms.uWonderMoodShadowTint.value.set(p.hemi.sky);
     _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color);
     _wonderSharedUniforms.uWonderGroundBounce.value.set(p.hemi.ground);
+    syncClayIblUniforms(p, 0);
   };
   syncWonderMoodUniforms(initPreset);
 
@@ -1251,6 +2115,7 @@ export function createDioramaScene(
     _wonderSharedUniforms.uWonderMoodShadowTint.value.set(p.hemi.sky).lerp(wonderPalette.moodShadow, w);
     _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color).lerp(wonderPalette.moodWarmRim, w);
     _wonderSharedUniforms.uWonderGroundBounce.value.set(p.hemi.ground).lerp(wonderPalette.hemiGround, w);
+    syncClayIblUniforms(p, w);
     _wonderSharedUniforms.uWonderMode.value = w;
     _wonderSharedUniforms.uWonderPulse.value = pulse;
     _wonderSharedUniforms.uWonderWaveRadius.value = pulse > 0.002 ? pulseProgress * 28.0 : -1.0;

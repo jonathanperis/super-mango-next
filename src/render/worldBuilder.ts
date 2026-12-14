@@ -13,7 +13,12 @@ import {
   effectiveSpawn,
 } from '../level/coordinates';
 import type { LevelData, LightingPreset, RailData } from '../level/types';
-import { applyWonderStylizedShading, LIGHTING_PRESETS } from './dioramaScene';
+import {
+  applyStylizedClayShading,
+  applyWonderStylizedShading,
+  createBackdropClayMaterial,
+  LIGHTING_PRESETS,
+} from './dioramaScene';
 import { createWaterMesh, createValleyRiverMesh } from './waterShader';
 import {
   FRONT_LANE_Z,
@@ -484,166 +489,33 @@ function createWaterGapUniforms(gapCentersX: number[]): WaterGapUniforms {
   return { xs: { value: arr }, count: { value: count } };
 }
 
-function applyGrassClayVariation(
-  mat: THREE.MeshStandardMaterial,
-  waterGapUniforms: WaterGapUniforms
-): void {
-  // Constant cache key: world-space seamless grass UVs + sunlit/emerald variation + wet waterfall-edge gloss!
-  const key = 'grass-clay-variation-v4';
-  const prevCompile = mat.onBeforeCompile;
-  const prevCacheKey = mat.customProgramCacheKey;
-  mat.onBeforeCompile = (shader, renderer) => {
-    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
-    shader.uniforms.uWaterGapXs = waterGapUniforms.xs;
-    shader.uniforms.uWaterGapCount = waterGapUniforms.count;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGrassWorld;\nvarying float vGrassUp;')
-      .replace(
-        '#include <uv_vertex>',
-        [
-          '#include <uv_vertex>',
-          '#ifdef USE_INSTANCING',
-          '  mat4 gUvModel = modelMatrix * instanceMatrix;',
-          '#else',
-          '  mat4 gUvModel = modelMatrix;',
-          '#endif',
-          'vec3 wGrassPosUv = (gUvModel * vec4(position, 1.0)).xyz;',
-          'vec3 wGrassNrmUv = normalize(mat3(gUvModel) * normal);',
-          'vec2 gTopUv = wGrassPosUv.xz * 0.42;',
-          'vec2 gSideUv = vec2(wGrassPosUv.x + wGrassPosUv.z * 0.5, wGrassPosUv.y) * 0.42;',
-          'vec2 gWorldUv = mix(gSideUv, gTopUv, smoothstep(0.35, 0.72, abs(wGrassNrmUv.y)));',
-          'vGrassWorld = wGrassPosUv;',
-          'vGrassUp = wGrassNrmUv.y;',
-          '#ifdef USE_MAP',
-          '  vMapUv = gWorldUv;',
-          '#endif',
-          '#ifdef USE_NORMALMAP',
-          '  vNormalMapUv = gWorldUv;',
-          '#endif',
-          '#ifdef USE_ROUGHNESSMAP',
-          '  vRoughnessMapUv = gWorldUv;',
-          '#endif',
-        ].join('\n')
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        [
-          '#include <common>',
-          'varying vec3 vGrassWorld;',
-          'varying float vGrassUp;',
-          'uniform float uWaterGapXs[8];',
-          'uniform int uWaterGapCount;',
-          'float computeGrassWetMask(vec3 wp) {',
-          '  if (uWaterGapCount <= 0 || wp.y > 1.38 || wp.z < -0.95) return 0.0;',
-          '  float minD = 99.0;',
-          '  for (int i = 0; i < 8; i++) {',
-          '    if (i >= uWaterGapCount) break;',
-          '    minD = min(minD, abs(wp.x - uWaterGapXs[i]));',
-          '  }',
-          '  float xBand = 1.0 - smoothstep(0.36, 0.96, minD);',
-          '  float yBand = 1.0 - smoothstep(0.95, 1.32, wp.y);',
-          '  return xBand * yBand;',
-          '}',
-        ].join('\n')
-      )
-      .replace(
-        '#include <color_fragment>',
-        [
-          '#include <color_fragment>',
-          'vec2 gp = vGrassWorld.xz;',
-          'float gBroad = sin(gp.x * 1.15 + sin(gp.y * 1.65) * 1.35) * 0.55 + cos(gp.x * 0.62 - gp.y * 0.95 + 0.8) * 0.45;',
-          'float gFine = sin(gp.x * 3.1 - gp.y * 2.7 + 1.4) * 0.6 + sin(gp.y * 5.3 + gp.x * 1.8) * 0.4;',
-          'float gn = clamp((gBroad * 0.72 + gFine * 0.28) * 0.5 + 0.5, 0.0, 1.0);',
-          'vec3 warmSunPatch = vec3(1.09, 1.05, 0.80);',
-          'vec3 lushEmeraldDip = vec3(0.84, 0.96, 0.88);',
-          'diffuseColor.rgb *= mix(lushEmeraldDip, warmSunPatch, smoothstep(0.12, 0.88, gn));',
-          'diffuseColor.rgb *= mix(0.88, 1.05, smoothstep(0.18, 0.92, vGrassUp));',
-          'float gWet = computeGrassWetMask(vGrassWorld);',
-          'diffuseColor.rgb *= mix(1.0, 0.86, gWet);',
-        ].join('\n')
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        [
-          '#include <roughnessmap_fragment>',
-          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.26), gWet * 0.72);',
-        ].join('\n')
-      );
-  };
-  mat.customProgramCacheKey = () => {
-    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
-    return base ? `${base}|${key}` : key;
-  };
-  mat.needsUpdate = true;
+let _sharedWhiteClayMap: THREE.DataTexture | null = null;
+function getSharedWhiteClayMap(): THREE.DataTexture {
+  if (!_sharedWhiteClayMap) {
+    _sharedWhiteClayMap = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+    _sharedWhiteClayMap.colorSpace = THREE.SRGBColorSpace;
+    _sharedWhiteClayMap.needsUpdate = true;
+  }
+  return _sharedWhiteClayMap;
 }
 
-function applyWetSplashZoneGloss(
-  mat: THREE.MeshStandardMaterial,
-  waterGapUniforms: WaterGapUniforms
-): void {
-  const key = 'wet-splash-clay-v1';
-  const prevCompile = mat.onBeforeCompile;
-  const prevCacheKey = mat.customProgramCacheKey;
-  mat.onBeforeCompile = (shader, renderer) => {
-    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
-    shader.uniforms.uWaterGapXs = waterGapUniforms.xs;
-    shader.uniforms.uWaterGapCount = waterGapUniforms.count;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWetClayWorld;')
-      .replace(
-        '#include <begin_vertex>',
-        [
-          '#include <begin_vertex>',
-          '#ifdef USE_INSTANCING',
-          '  vWetClayWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;',
-          '#else',
-          '  vWetClayWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
-          '#endif',
-        ].join('\n')
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        [
-          '#include <common>',
-          'varying vec3 vWetClayWorld;',
-          'uniform float uWaterGapXs[8];',
-          'uniform int uWaterGapCount;',
-          'float computeClayWetMask(vec3 wp) {',
-          '  if (uWaterGapCount <= 0 || wp.y > 1.25 || wp.z < -0.95) return 0.0;',
-          '  float minD = 99.0;',
-          '  for (int i = 0; i < 8; i++) {',
-          '    if (i >= uWaterGapCount) break;',
-          '    minD = min(minD, abs(wp.x - uWaterGapXs[i]));',
-          '  }',
-          '  float xBand = 1.0 - smoothstep(0.38, 1.06, minD);',
-          '  float yBand = 1.0 - smoothstep(0.76, 1.18, wp.y);',
-          '  return xBand * yBand;',
-          '}',
-        ].join('\n')
-      )
-      .replace(
-        '#include <color_fragment>',
-        [
-          '#include <color_fragment>',
-          'float cWet = computeClayWetMask(vWetClayWorld);',
-          'diffuseColor.rgb *= mix(1.0, 0.84, cWet);',
-        ].join('\n')
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        [
-          '#include <roughnessmap_fragment>',
-          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.22), cWet * 0.78);',
-        ].join('\n')
-      );
-  };
-  mat.customProgramCacheKey = () => {
-    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
-    return base ? `${base}|${key}` : key;
-  };
-  mat.needsUpdate = true;
+let _sharedFlatNormalMap: THREE.DataTexture | null = null;
+function getSharedFlatNormalMap(): THREE.DataTexture {
+  if (!_sharedFlatNormalMap) {
+    _sharedFlatNormalMap = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1, THREE.RGBAFormat);
+    _sharedFlatNormalMap.needsUpdate = true;
+  }
+  return _sharedFlatNormalMap;
+}
+
+function ensureWhiteVertexColors(geom: THREE.BufferGeometry | null | undefined, forceOverwrite = false): boolean {
+  if (!geom?.attributes?.position) return false;
+  if (geom.attributes.color && !forceOverwrite) return true;
+  const count = geom.attributes.position.count;
+  const arr = new Float32Array(count * 3);
+  arr.fill(1.0);
+  geom.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return true;
 }
 
 interface WindOptions {
@@ -775,85 +647,7 @@ function applyFoliageWindSway(
   mat.needsUpdate = true;
 }
 
-// ---- Alpine Prototype Material Enhancement ----------------------------------
-
-function applyRiverCliffContactAndWetness(
-  mat: THREE.MeshStandardMaterial,
-  waterGapUniforms: WaterGapUniforms,
-  brickBaseY: number
-): void {
-  const key = 'river-cliff-contact-wet-v1';
-  const prevCompile = mat.onBeforeCompile;
-  const prevCacheKey = mat.customProgramCacheKey;
-  mat.onBeforeCompile = (shader, renderer) => {
-    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
-    shader.uniforms.uWaterGapXs = waterGapUniforms.xs;
-    shader.uniforms.uWaterGapCount = waterGapUniforms.count;
-    shader.uniforms.uBrickBaseY = { value: brickBaseY };
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRiverWorld;')
-      .replace(
-        '#include <begin_vertex>',
-        [
-          '#include <begin_vertex>',
-          '#ifdef USE_INSTANCING',
-          '  vRiverWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;',
-          '#else',
-          '  vRiverWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
-          '#endif',
-        ].join('\n')
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        [
-          '#include <common>',
-          'varying vec3 vRiverWorld;',
-          'uniform float uWaterGapXs[8];',
-          'uniform int uWaterGapCount;',
-          'uniform float uBrickBaseY;',
-          'float computeRiverWetMask(vec3 wp) {',
-          '  if (uWaterGapCount <= 0 || wp.z < -0.95) return 0.0;',
-          '  float minD = 99.0;',
-          '  for (int i = 0; i < 8; i++) {',
-          '    if (i >= uWaterGapCount) break;',
-          '    minD = min(minD, abs(wp.x - uWaterGapXs[i]));',
-          '  }',
-          '  return 1.0 - smoothstep(0.36, 1.24, minD);',
-          '}',
-        ].join('\n')
-      )
-      .replace(
-        '#include <color_fragment>',
-        [
-          '#include <color_fragment>',
-          '// Warm sunlit river-stone lift matching vision_act1_sunlit lower river masonry (never dark pebbles!)',
-          'float rVar = sin(vRiverWorld.x * 0.95 + vRiverWorld.y * 0.72) * 0.5 + 0.5;',
-          'vec3 rWarm = vec3(1.28, 1.22, 1.13);',
-          'vec3 rMoss = vec3(1.16, 1.21, 1.12);',
-          'diffuseColor.rgb *= mix(rMoss, rWarm, rVar);',
-          '// Grounded contact shadow crease directly beneath Row 0 terracotta brick base',
-          'float topContact = mix(0.84, 1.0, smoothstep(uBrickBaseY - 0.14, uBrickBaseY + 0.02, vRiverWorld.y));',
-          'diffuseColor.rgb *= topContact;',
-          '// Damp mineral darkening alongside foreground plunging waterfalls',
-          'float rWet = computeRiverWetMask(vRiverWorld);',
-          'diffuseColor.rgb *= mix(1.0, 0.86, rWet);',
-        ].join('\n')
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        [
-          '#include <roughnessmap_fragment>',
-          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.28), rWet * 0.72);',
-        ].join('\n')
-      );
-  };
-  mat.customProgramCacheKey = () => {
-    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
-    return base ? `${base}|${key}` : key;
-  };
-  mat.needsUpdate = true;
-}
+// ---- Alpine Prototype Material Enhancement (Ultra-Fast Stylized Clay) -------
 
 function enhanceRiverCliffPrototype(
   proto: THREE.Group | null | undefined,
@@ -867,24 +661,21 @@ function enhanceRiverCliffPrototype(
     if (!child.isMesh) return;
     const geom = child.geometry as THREE.BufferGeometry;
     promoteBakedAoAttribute(geom);
-    const hasColor = Boolean(geom?.attributes?.color);
-    const origMat = child.material as THREE.MeshStandardMaterial | undefined;
+    const hasColor = ensureWhiteVertexColors(geom);
+    const hasUv = Boolean(geom?.attributes?.uv);
+    const origMat = child.material as THREE.Material | undefined;
 
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshLambertMaterial({
       // Full neutral white base so Nano Banana warm-grey mossy river boulders stay rich & readable (never dark blobs!)
       color: new THREE.Color(hasRiverMap ? '#FFFFFF' : '#968B7E'),
-      map: textures.riverBouldersAlbedo || null,
-      normalMap: textures.riverBouldersNormal || textures.clayNormal || null,
+      map: textures.riverBouldersAlbedo || (hasUv ? getSharedWhiteClayMap() : null),
+      normalMap: textures.riverBouldersNormal || textures.clayNormal || (hasUv ? getSharedFlatNormalMap() : null),
       normalScale: new THREE.Vector2(hasRiverMap ? 0.82 : 0.45, hasRiverMap ? 0.82 : 0.45),
-      roughnessMap: textures.riverBouldersRough || null,
-      roughness: textures.riverBouldersRough ? 0.94 : 0.62,
-      metalness: 0.02,
       vertexColors: hasColor,
-      envMapIntensity: 0.72,
       side: THREE.FrontSide,
     });
-    applyRiverCliffContactAndWetness(mat, waterGapUniforms, brickBaseY);
-    applyWonderStylizedShading(mat, {
+    applyStylizedClayShading(mat, {
+      mode: 'river',
       wrap: 0.30,
       shadowTint: '#528CC0',
       shadowTintStrength: 0.16,
@@ -894,6 +685,12 @@ function enhanceRiverCliffPrototype(
       rimPower: 2.8,
       bottomBounceColor: '#485E4B',
       bottomBounceStrength: 0.06,
+      envFill: 0.72,
+      specStrength: 0.07,
+      specSharpness: 0.38,
+      bevelSpec: 0.45,
+      waterGapUniforms,
+      brickBaseY,
     });
     child.material = mat;
     if (origMat && origMat !== mat) origMat.dispose();
@@ -912,28 +709,24 @@ function enhanceTerrainPrototype(
     if (!child.isMesh) return;
     const geom = child.geometry as THREE.BufferGeometry;
     promoteBakedAoAttribute(geom);
-    const hasColor = Boolean(geom?.attributes?.color);
-    const origMat = child.material as THREE.MeshStandardMaterial | undefined;
+    const hasColor = ensureWhiteVertexColors(geom);
+    const hasUv = Boolean(geom?.attributes?.uv);
+    const origMat = child.material as (THREE.Material & { color?: THREE.Color }) | undefined;
 
-    let mat: THREE.MeshStandardMaterial;
+    let mat: THREE.MeshLambertMaterial;
     if (kind === 'grass') {
       const hasTurfMap = Boolean(textures.grassTurfAlbedo);
-      mat = new THREE.MeshStandardMaterial({
+      mat = new THREE.MeshLambertMaterial({
         // Calibrated sunlit neutral-lime tint when Nano Banana 3 turf albedo is bound (never double-darkened!)
         color: new THREE.Color(hasTurfMap ? '#EEFFE0' : '#6EC034'),
-        map: textures.grassTurfAlbedo || null,
-        normalMap: textures.grassTurfNormal || textures.clayNormal || null,
+        map: textures.grassTurfAlbedo || (hasUv ? getSharedWhiteClayMap() : null),
+        normalMap: textures.grassTurfNormal || textures.clayNormal || (hasUv ? getSharedFlatNormalMap() : null),
         normalScale: new THREE.Vector2(hasTurfMap ? 0.52 : 0.42, hasTurfMap ? 0.52 : 0.42),
-        roughnessMap: textures.grassTurfRough || textures.grassRoughMap || textures.clayRoughMap || null,
-        roughness:
-          textures.grassTurfRough || textures.grassRoughMap || textures.clayRoughMap ? 1.0 : 0.62,
-        metalness: 0.0,
         vertexColors: hasColor,
-        envMapIntensity: 0.34,
         side: THREE.FrontSide,
       });
-      applyGrassClayVariation(mat, waterGapUniforms);
-      applyWonderStylizedShading(mat, {
+      applyStylizedClayShading(mat, {
+        mode: 'grass',
         wrap: 0.34,
         shadowTint: '#55C4E8',
         shadowTintStrength: 0.16,
@@ -943,12 +736,18 @@ function enhanceTerrainPrototype(
         rimPower: 2.7,
         bottomBounceColor: '#66C84E',
         bottomBounceStrength: 0.05,
-        dappledLight: 0.075,
+        envFill: 0.34,
+        specStrength: 0.05,
+        specSharpness: 0.28,
+        bevelSpec: 0.35,
+        foliageSss: 1.0,
+        velvetSheen: 1.0,
+        waterGapUniforms,
       });
     } else {
       const hasClayMap = Boolean(textures.terracottaAlbedo);
       const defaultCol = kind === 'zigzag' ? '#DF9356' : '#CC804B';
-      // For dirt_stone_inlay (which bakes slate cobble hues into COLOR_0), use bright neutral tint + normal/rough
+      // For dirt_stone_inlay (which bakes slate cobble hues into COLOR_0), use bright neutral tint + normal
       // so slate cobbles stay cool grey-blue while terracotta clay masonry reads rich & tactile!
       const useClayAlbedo = hasClayMap && kind !== 'inlay';
       const baseCol = useClayAlbedo
@@ -956,21 +755,16 @@ function enhanceTerrainPrototype(
         : origMat?.color
           ? origMat.color.clone()
           : new THREE.Color(defaultCol);
-      mat = new THREE.MeshStandardMaterial({
+      mat = new THREE.MeshLambertMaterial({
         color: baseCol,
-        map: useClayAlbedo ? textures.terracottaAlbedo : null,
+        map: useClayAlbedo ? textures.terracottaAlbedo : (hasUv ? getSharedWhiteClayMap() : null),
         vertexColors: hasColor,
-        normalMap: textures.terracottaNormal || textures.clayNormal || null,
+        normalMap: textures.terracottaNormal || textures.clayNormal || (hasUv ? getSharedFlatNormalMap() : null),
         normalScale: new THREE.Vector2(hasClayMap ? 0.52 : 0.32, hasClayMap ? 0.52 : 0.32),
-        roughnessMap: textures.terracottaRough || textures.clayRoughMap || null,
-        roughness: textures.terracottaRough || textures.clayRoughMap ? 0.96 : 0.62,
-        metalness: 0.0,
-        envMapIntensity: 0.56,
         side: THREE.FrontSide,
       });
-      // Keep baked 1:1 front UVs on heightmap-displaced dirt_slab_wide so 3D pillowed clay bricks match PBR normals 1:1!
-      applyWetSplashZoneGloss(mat, waterGapUniforms);
-      applyWonderStylizedShading(mat, {
+      applyStylizedClayShading(mat, {
+        mode: 'terracotta',
         wrap: 0.32,
         shadowTint: '#64B2EC',
         shadowTintStrength: 0.18,
@@ -980,61 +774,17 @@ function enhanceTerrainPrototype(
         rimPower: 2.9,
         bottomBounceColor: '#C87E4E',
         bottomBounceStrength: 0.06,
+        envFill: 0.56,
+        specStrength: 0.075,
+        specSharpness: 0.42,
+        bevelSpec: 1.0,
+        waterGapUniforms,
       });
     }
-      child.material = mat;
-      if (origMat && origMat !== mat) origMat.dispose();
-    });
+    child.material = mat;
+    if (origMat && origMat !== mat) origMat.dispose();
+  });
   return proto;
-}
-
-function applyCloudDriftShader(
-  mat: THREE.MeshStandardMaterial,
-  cloudTimeUniform: { value: number }
-): void {
-  const key = 'cloud-drift-v1';
-  const prevCompile = mat.onBeforeCompile;
-  const prevCacheKey = mat.customProgramCacheKey;
-  mat.onBeforeCompile = (shader, renderer) => {
-    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
-    shader.uniforms.uCloudTime = cloudTimeUniform;
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        [
-          '#include <common>',
-          'attribute vec4 aCloudAnim;',
-          'uniform float uCloudTime;',
-        ].join('\n')
-      )
-      .replace(
-        '#include <begin_vertex>',
-        [
-          '#include <begin_vertex>',
-          'float cPhase = aCloudAnim.y;',
-          'float cPuff = 1.0 + sin(uCloudTime * 0.72 + cPhase * 1.4) * 0.028;',
-          'transformed.x *= (2.0 - cPuff);',
-          'transformed.y *= cPuff;',
-        ].join('\n')
-      )
-      .replace(
-        '#include <project_vertex>',
-        [
-          '#include <project_vertex>',
-          '{',
-          '  float cDriftX = (sin(uCloudTime * (0.14 + aCloudAnim.x * 0.35) + aCloudAnim.y) - sin(aCloudAnim.y)) * aCloudAnim.z;',
-          '  float cBobY = sin(uCloudTime * 0.55 + aCloudAnim.y) * 0.085;',
-          '  mvPosition += viewMatrix * vec4(cDriftX, cBobY, 0.0, 0.0);',
-          '  gl_Position = projectionMatrix * mvPosition;',
-          '}',
-        ].join('\n')
-      );
-  };
-  mat.customProgramCacheKey = () => {
-    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
-    return base ? `${base}|${key}` : key;
-  };
-  mat.needsUpdate = true;
 }
 
 function enhanceCloudPrototype(
@@ -1062,24 +812,17 @@ function enhanceCloudPrototype(
         colors[i * 3 + 2] = tmpCol.b;
       }
       geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    } else {
+      ensureWhiteVertexColors(geom);
     }
-    const cloudMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#FFFFFF'),
+    const cloudMat = createBackdropClayMaterial({
+      mode: 'cloud',
+      color: '#FFFFFF',
       map: textures.feltWoolAlbedo || null,
       normalMap: textures.feltWoolNormal || null,
-      normalScale: new THREE.Vector2(0.68, 0.68),
-      vertexColors: Boolean(geom?.attributes?.color),
-      roughness: 0.94,
-      metalness: 0.0,
-      emissive: new THREE.Color('#94C8FA'),
+      normalScale: 0.68,
+      emissive: '#94C8FA',
       emissiveIntensity: 0.055,
-      envMapIntensity: 0.22,
-      side: THREE.FrontSide,
-    });
-    if (cloudTimeUniform) {
-      applyCloudDriftShader(cloudMat, cloudTimeUniform);
-    }
-    applyWonderStylizedShading(cloudMat, {
       wrap: 0.44,
       shadowTint: '#9EC2FA',
       shadowTintStrength: 0.16,
@@ -1089,7 +832,10 @@ function enhanceCloudPrototype(
       rimPower: 2.2,
       bottomBounceColor: '#C8DCFF',
       bottomBounceStrength: 0.06,
+      envFill: 0.22,
+      cloudTimeUniform: cloudTimeUniform || null,
     });
+    cloudMat.name = 'FeltedWoolCloud';
     const prevMat = child.material;
     child.material = cloudMat;
     if (Array.isArray(prevMat)) prevMat.forEach((m: any) => m?.dispose?.());
@@ -1107,21 +853,17 @@ function enhanceMountainPrototype(
   if (!proto) return null;
   proto.traverse((child: any) => {
     if (!child.isMesh) return;
-    promoteBakedAoAttribute(child.geometry);
-    const hasColor = Boolean(child.geometry?.attributes?.color);
+    const geom = child.geometry as THREE.BufferGeometry;
+    promoteBakedAoAttribute(geom);
+    ensureWhiteVertexColors(geom);
     const mats: THREE.Material[] = Array.isArray(child.material) ? child.material : [child.material];
-    const upgraded = mats.map((m) => {
-      const cloned: any = m ? m.clone() : new THREE.MeshStandardMaterial({ color: '#5C7C9C' });
-      cloned.roughness = 0.86;
-      if (hasColor) cloned.vertexColors = true;
-      cloned.flatShading = false;
-      // Bind NB3 chiseled clay-knife angular rock facet normal map onto alpine peaks!
-      cloned.normalMap = textures.chiseledMountainNormal || null;
-      cloned.normalScale = new THREE.Vector2(1.05, 1.05);
-      cloned.metalness = 0.0;
-      cloned.envMapIntensity = 0.36;
-      cloned.side = THREE.FrontSide;
-      applyWonderStylizedShading(cloned, {
+    const upgraded = mats.map((m: any) => {
+      const mtnMat = createBackdropClayMaterial({
+        mode: 'mountain',
+        color: m?.color ? m.color.clone() : '#5C7C9C',
+        map: m?.map || null,
+        normalMap: textures.chiseledMountainNormal || null,
+        normalScale: 1.05,
         wrap: 0.26,
         shadowTint: '#7AB8F2',
         shadowTintStrength: 0.15,
@@ -1130,9 +872,10 @@ function enhanceMountainPrototype(
         rimStrength: 0.18,
         rimPower: 2.9,
         bottomBounceStrength: 0.0,
+        envFill: 0.36,
       });
-      cloned.needsUpdate = true;
-      return cloned;
+      mtnMat.name = m?.name || 'AlpineMountainClay';
+      return mtnMat;
     });
     const prevMat = child.material;
     child.material = Array.isArray(child.material) ? upgraded : upgraded[0];
@@ -1140,37 +883,6 @@ function enhanceMountainPrototype(
     else prevMat?.dispose?.();
   });
   return proto;
-}
-
-function applyFeltWoolHillShading(mat: THREE.MeshStandardMaterial): void {
-  const key = 'felt-wool-hill-v1';
-  const prevCompile = mat.onBeforeCompile;
-  const prevCacheKey = mat.customProgramCacheKey;
-  mat.onBeforeCompile = (shader, renderer) => {
-    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHillLocalPos;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHillLocalPos = position;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHillLocalPos;')
-      .replace(
-        '#include <color_fragment>',
-        [
-          '#include <color_fragment>',
-          '// Plush craft-felt dome hills matching Act 1 North Star (rich warm olive-meadow crown + gentle misty base fade)',
-          'float hCrown = smoothstep(0.06, 1.08, vHillLocalPos.y);',
-          'vec3 feltMeadow = mix(vec3(0.072, 0.210, 0.042), vec3(0.228, 0.448, 0.086), hCrown);',
-          'diffuseColor.rgb = mix(feltMeadow, diffuseColor.rgb * vec3(0.84, 0.90, 0.76), 0.20);',
-          'float hMistBase = 1.0 - smoothstep(0.0, 0.36, vHillLocalPos.y);',
-          'diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.76 + vec3(0.14, 0.19, 0.16), hMistBase * 0.38);',
-        ].join('\n')
-      );
-  };
-  mat.customProgramCacheKey = () => {
-    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
-    return base ? `${base}|${key}` : key;
-  };
-  mat.needsUpdate = true;
 }
 
 function enhancePropPrototype(
@@ -1186,6 +898,7 @@ function enhancePropPrototype(
     usePbrAlbedo = false,
     atlasDisableVertexColors = false,
     allowDoubleSide = false,
+    useBackdropClay = false,
   }: {
     windUniform?: { value: number } | null;
     playerUniform?: { value: THREE.Vector4 } | null;
@@ -1196,88 +909,176 @@ function enhancePropPrototype(
     usePbrAlbedo?: boolean;
     atlasDisableVertexColors?: boolean;
     allowDoubleSide?: boolean;
+    useBackdropClay?: boolean;
   } = {}
 ): THREE.Group | null {
   if (!proto) return null;
   proto.traverse((child: any) => {
     if (!child.isMesh) return;
-    promoteBakedAoAttribute(child.geometry);
-    const hasColor = Boolean(child.geometry?.attributes?.color);
+    const geom = child.geometry as THREE.BufferGeometry;
+    promoteBakedAoAttribute(geom);
+    const hasUv = Boolean(geom?.attributes?.uv);
     const mats: THREE.Material[] = Array.isArray(child.material) ? child.material : [child.material];
-    const upgraded = mats.map((m) => {
-      const cloned: any = m ? m.clone() : new THREE.MeshStandardMaterial({ color: '#66C94F' });
-      if (hasColor) cloned.vertexColors = true;
-      const matTag = `${child.name || ''} ${cloned.name || ''}`.toLowerCase();
+    const upgraded = mats.map((m: any) => {
+      const matTag = `${child.name || ''} ${m?.name || ''}`.toLowerCase();
       const isThinLeafOrPetal =
         allowDoubleSide ||
         /leaf|frond|drape|petal|blade|fern|flower|clover/.test(matTag);
-      if (!isThinLeafOrPetal) {
-        cloned.side = THREE.FrontSide;
-      }
       const isGlossyOrMetal =
-        (cloned.metalness ?? 0) > 0.25 ||
-        (cloned.clearcoat ?? 0) > 0.3 ||
+        (m?.metalness ?? 0) > 0.25 ||
+        (m?.clearcoat ?? 0) > 0.3 ||
         matTag.includes('iron') ||
         matTag.includes('metal') ||
         matTag.includes('dew') ||
         matTag.includes('bead') ||
         matTag.includes('petal');
 
-      if (!isGlossyOrMetal) {
-        if (pbrKind === 'hero_atlas' && textures.heroPropsAtlas) {
-          cloned.map = textures.heroPropsAtlas;
-          cloned.color?.set('#FFFFFF');
-          if (atlasDisableVertexColors) cloned.vertexColors = false;
-          if (textures.heroPropsAtlasNormal) {
-            cloned.normalMap = textures.heroPropsAtlasNormal;
-            cloned.normalScale = new THREE.Vector2(0.58, 0.58);
-          }
-          cloned.roughness = 0.74;
-          cloned.metalness = 0.0;
-          cloned.envMapIntensity = 0.42;
-        } else if (pbrKind === 'foliage' && textures.feltWoolNormal) {
-          if (textures.feltWoolAlbedo && !cloned.map) {
-            cloned.map = textures.feltWoolAlbedo;
-            cloned.color?.set('#FFFFFF');
-          }
-          cloned.normalMap = textures.feltWoolNormal;
-          cloned.normalScale = new THREE.Vector2(0.58, 0.58);
-          cloned.roughness = 0.88;
-          cloned.metalness = 0.0;
-          cloned.envMapIntensity = 0.24;
-        } else if (pbrKind === 'wood' && textures.carvedWoodNormal) {
-          if (usePbrAlbedo && textures.carvedWoodAlbedo && !cloned.map) {
-            cloned.map = textures.carvedWoodAlbedo;
-            cloned.color?.set('#FFF6EA');
-          }
-          cloned.normalMap = textures.carvedWoodNormal;
-          cloned.normalScale = new THREE.Vector2(0.38, 0.38);
-          if (textures.carvedWoodRough) {
-            cloned.roughnessMap = textures.carvedWoodRough;
-            cloned.roughness = 1.0;
-          }
-        } else if (pbrKind === 'stone' && textures.mossyStoneNormal) {
-          if (usePbrAlbedo && textures.mossyStoneAlbedo && !cloned.map) {
-            cloned.map = textures.mossyStoneAlbedo;
-            cloned.color?.set('#FFFDF6');
-          }
-          cloned.normalMap = textures.mossyStoneNormal;
-          cloned.normalScale = new THREE.Vector2(0.42, 0.42);
-          if (textures.mossyStoneRough) {
-            cloned.roughnessMap = textures.mossyStoneRough;
-            cloned.roughness = 1.0;
-          }
-        } else if (textures.clayNormal && !cloned.normalMap) {
-          cloned.normalMap = textures.clayNormal;
-          cloned.normalScale = new THREE.Vector2(0.18, 0.18);
+      if (isGlossyOrMetal) {
+        const cloned: any = m ? m.clone() : new THREE.MeshStandardMaterial({ color: '#66C94F' });
+        if (geom?.attributes?.color) cloned.vertexColors = true;
+        if (!isThinLeafOrPetal) cloned.side = THREE.FrontSide;
+        cloned.metalness = cloned.metalness ?? 0.0;
+        cloned.roughness = cloned.roughness ?? 0.58;
+        if (windUniform && windOpts) {
+          applyFoliageWindSway(cloned, windUniform, playerUniform, playerVelUniform, impulseUniform, windOpts);
+          applyWonderStylizedShading(cloned, {
+            wrap: 0.36,
+            shadowTint: '#56BFE8',
+            shadowTintStrength: 0.16,
+            rimColor: '#FFF5C2',
+            coolRimColor: '#90DCFF',
+            rimStrength: 0.25,
+            rimPower: 2.7,
+            bottomBounceColor: '#72CF4A',
+            bottomBounceStrength: 0.05,
+          });
         }
+        // Static metal accents (AnchorIron, WaterwheelIron) stay on crisp standard PBR,
+        // reusing existing compiled PBR programs instead of compiling extra 2011L permutations!
+        return cloned;
       }
-      cloned.metalness = cloned.metalness ?? 0.0;
-      cloned.roughness = cloned.roughness ?? 0.58;
-      if (windUniform && windOpts) {
-        applyFoliageWindSway(cloned, windUniform, playerUniform, playerVelUniform, impulseUniform, windOpts);
+
+      // Ultra-fast Stylized Clay Lambert material for all matte clay, wood, stone & foliage props!
+      // When atlasDisableVertexColors is set, overwrite vertex color to pure white so Signpost & Waterwheel
+      // share the SAME vertex-color WebGLProgram instead of compiling 2 extra non-color permutations!
+      const useVertexColors = ensureWhiteVertexColors(geom, atlasDisableVertexColors);
+      let baseColor = m?.color ? m.color.clone() : new THREE.Color('#66C94F');
+      let mapTex: THREE.Texture | null = m?.map || null;
+      let normalTex: THREE.Texture | null = m?.normalMap || null;
+      let normalScaleVal = 0.18;
+      let envFill = 0.42;
+      let specStrength = 0.045;
+      let specSharpness = 0.32;
+      let bevelSpec = 0.0;
+      let foliageSss = 0.0;
+
+      if (pbrKind === 'hero_atlas' && textures.heroPropsAtlas) {
+        mapTex = textures.heroPropsAtlas;
+        baseColor = new THREE.Color('#FFFFFF');
+        if (textures.heroPropsAtlasNormal) {
+          normalTex = textures.heroPropsAtlasNormal;
+          normalScaleVal = 0.58;
+        }
+        envFill = 0.42;
+        specStrength = 0.05;
+      } else if (pbrKind === 'foliage' && textures.feltWoolNormal) {
+        if (textures.feltWoolAlbedo && !mapTex) {
+          mapTex = textures.feltWoolAlbedo;
+          baseColor = new THREE.Color('#FFFFFF');
+        }
+        normalTex = textures.feltWoolNormal;
+        normalScaleVal = 0.58;
+        envFill = 0.24;
+        specStrength = 0.0;
+        foliageSss = 1.0;
+      } else if (pbrKind === 'wood' && textures.carvedWoodNormal) {
+        if (usePbrAlbedo && textures.carvedWoodAlbedo && !mapTex) {
+          mapTex = textures.carvedWoodAlbedo;
+          baseColor = new THREE.Color('#FFF6EA');
+        }
+        normalTex = textures.carvedWoodNormal;
+        normalScaleVal = 0.38;
+        envFill = 0.46;
+        specStrength = 0.055;
+      } else if (pbrKind === 'stone' && textures.mossyStoneNormal) {
+        if (usePbrAlbedo && textures.mossyStoneAlbedo && !mapTex) {
+          mapTex = textures.mossyStoneAlbedo;
+          baseColor = new THREE.Color('#FFFDF6');
+        }
+        normalTex = textures.mossyStoneNormal;
+        normalScaleVal = 0.42;
+        envFill = 0.52;
+        specStrength = 0.055;
+        bevelSpec = 0.35;
+      } else {
+        if (textures.clayNormal && !normalTex) {
+          normalTex = textures.clayNormal;
+          normalScaleVal = 0.18;
+        }
+        foliageSss = /pine|tree|bush|grass|leaf|fern|moss|vine|lily/.test(matTag) ? 1.0 : 0.0;
       }
-      applyWonderStylizedShading(cloned, {
+
+      // Zero-shadow backdrop clay trees (`pine_tree`, `tree_round_canopy`, `waterwheel` wood)
+      // reuse the ~130-line `clay-backdrop-v1` program (0 shadow fetches, 0 extra WebGLPrograms!)
+      if (useBackdropClay && !isThinLeafOrPetal) {
+        const bMat = createBackdropClayMaterial({
+          mode: 'tree',
+          color: baseColor,
+          map: mapTex,
+          normalMap: normalTex,
+          normalScale: normalTex ? normalScaleVal : 0.0,
+          emissive: m?.emissive ? m.emissive.clone() : '#000000',
+          emissiveIntensity: m?.emissive ? (m?.emissiveIntensity ?? 1.0) : 0.0,
+          wrap: 0.36,
+          shadowTint: '#56BFE8',
+          shadowTintStrength: 0.16,
+          rimColor: '#FFF5C2',
+          coolRimColor: '#90DCFF',
+          rimStrength: 0.25,
+          rimPower: 2.7,
+          bottomBounceColor: '#72CF4A',
+          bottomBounceStrength: 0.05,
+          envFill,
+          foliageSss,
+          wind:
+            windUniform && windOpts
+              ? {
+                  timeUniform: windUniform,
+                  height: windOpts.height,
+                  amp: windOpts.amp,
+                  freq: windOpts.freq,
+                }
+              : null,
+        });
+        bMat.name = m?.name || 'BackdropClayProp';
+        return bMat;
+      }
+
+      // Bind 1x1 white albedo + 1x1 flat normal when geometry has UVs so all static clay props
+      // collapse into the SAME compiled WebGLProgram (`clay-diorama-v1`)!
+      if (!mapTex && hasUv) mapTex = getSharedWhiteClayMap();
+      if (!normalTex && hasUv) {
+        normalTex = getSharedFlatNormalMap();
+        normalScaleVal = 0.0;
+      }
+
+      const clayMat = new THREE.MeshLambertMaterial({
+        color: baseColor,
+        map: mapTex,
+        normalMap: normalTex,
+        normalScale: new THREE.Vector2(normalScaleVal, normalScaleVal),
+        vertexColors: useVertexColors,
+        emissive: m?.emissive ? m.emissive.clone() : new THREE.Color(0x000000),
+        emissiveIntensity: m?.emissiveIntensity ?? 1.0,
+        transparent: Boolean(m?.transparent),
+        opacity: typeof m?.opacity === 'number' ? m.opacity : 1.0,
+        alphaTest: typeof m?.alphaTest === 'number' ? m.alphaTest : 0.0,
+        side: isThinLeafOrPetal ? (m?.side ?? THREE.DoubleSide) : THREE.FrontSide,
+      });
+      clayMat.name = m?.name || 'ClayPropMat';
+
+      applyStylizedClayShading(clayMat, {
+        mode: 'standard',
         wrap: 0.36,
         shadowTint: '#56BFE8',
         shadowTintStrength: 0.16,
@@ -1287,8 +1088,26 @@ function enhancePropPrototype(
         rimPower: 2.7,
         bottomBounceColor: '#72CF4A',
         bottomBounceStrength: 0.05,
+        envFill,
+        specStrength,
+        specSharpness,
+        bevelSpec,
+        foliageSss,
+        wind:
+          windUniform && windOpts
+            ? {
+                timeUniform: windUniform,
+                playerUniform,
+                playerVelUniform,
+                impulseUniform,
+                height: windOpts.height,
+                amp: windOpts.amp,
+                freq: windOpts.freq,
+                reactive: windOpts.reactive,
+              }
+            : null,
       });
-      return cloned;
+      return clayMat;
     });
     const prevMat = child.material;
     child.material = Array.isArray(child.material) ? upgraded : upgraded[0];
@@ -1579,12 +1398,18 @@ class ModelInstanceBatcher {
           inst.castShadow = castShadow;
           inst.receiveShadow = receiveShadow;
 
+          // Always populate instanceColor on clay/backdrop meshes so they share unified WebGLPrograms,
+          // while untinted standard PBR metal accents (e.g. AnchorIron) reuse non-color PBR programs!
+          const forceInstColor =
+            hasColor ||
+            Boolean(child.material?.userData?.__clayShadingApplied) ||
+            Boolean(child.material?.userData?.__backdropClay);
           for (let i = 0; i < chunkItems.length; i++) {
             const it = chunkItems[i];
             _tmpMat.multiplyMatrices(it.matrix, localMat);
             inst.setMatrixAt(i, _tmpMat);
-            if (hasColor) {
-              const useTint = it.color && (!it.petalOnly || isPetalMesh);
+            if (forceInstColor) {
+              const useTint = hasColor && it.color && (!it.petalOnly || isPetalMesh);
               inst.setColorAt(i, useTint && it.color ? it.color : _whiteColor);
             }
           }
@@ -2879,6 +2704,7 @@ function createValleyMistPlane({
       }
     `,
   });
+  mat.customProgramCacheKey = () => 'valley-mist-plane-v1';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = `ValleyMistPlane_${tier}`;
   mesh.position.set(centerX, centerY, z);
@@ -4431,18 +4257,41 @@ function buildWildlifeAndSetpieces(
   // 3. Rustic Spinning Waterwheels tucked beside canyon streams (Screen 1 & Screen 3 valleys)
   if (models.waterwheel) {
     const wheelXs = worldW3d > 20 ? [8.4, 18.8] : [worldW3d * 0.5];
+    const _idMat = new THREE.Matrix4();
     for (let i = 0; i < wheelXs.length; i++) {
       const wheel = models.waterwheel.clone(true);
       wheel.name = `CanyonWaterwheel_${i}`;
       wheel.position.set(wheelXs[i], 0.14, -4.15);
       wheel.rotation.y = 0.16;
       wheel.scale.setScalar(0.88);
+      const replaceMeshes: Array<{ parent: THREE.Object3D; mesh: THREE.Mesh }> = [];
       wheel.traverse((c: any) => {
         if (c.isMesh) {
           c.castShadow = false;
           c.receiveShadow = false;
+          if (c.material?.userData?.__backdropClay && c.parent) {
+            replaceMeshes.push({ parent: c.parent, mesh: c });
+          }
         }
       });
+      // Promote backdrop-clay wood submesh to a 1-instance InstancedMesh so it reuses the shared
+      // instanced `clay-backdrop-v1` program instead of compiling a separate non-instanced program!
+      for (const { parent: pNode, mesh } of replaceMeshes) {
+        const inst = new THREE.InstancedMesh(mesh.geometry, mesh.material, 1);
+        inst.name = mesh.name;
+        inst.position.copy(mesh.position);
+        inst.quaternion.copy(mesh.quaternion);
+        inst.scale.copy(mesh.scale);
+        inst.setMatrixAt(0, _idMat);
+        inst.setColorAt(0, _whiteColor);
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.castShadow = false;
+        inst.receiveShadow = false;
+        pNode.add(inst);
+        pNode.remove(mesh);
+        disposables.push(inst);
+      }
       parent.add(wheel);
       setpieces.waterwheels.push({ node: wheel, speed: 0.72 + i * 0.14 });
     }
@@ -5203,6 +5052,7 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 1.38, amp: 0.048, freq: 1.35, reactive: false },
+    useBackdropClay: true,
   });
   enhancePropPrototype(models.tree_round_canopy, textures, {
     windUniform,
@@ -5211,6 +5061,7 @@ export async function buildSandboxWorld(
     impulseUniform,
     windOpts: { height: 1.44, amp: 0.042, freq: 1.45, reactive: false },
     pbrKind: 'foliage',
+    useBackdropClay: true,
   });
   enhancePropPrototype(models.mushroom_tan, textures, {
     windUniform,
@@ -5230,21 +5081,16 @@ export async function buildSandboxWorld(
   if (models.hill_mound_striped) {
     models.hill_mound_striped.traverse((c: any) => {
       if (!c.isMesh) return;
-      promoteBakedAoAttribute(c.geometry);
-      const hasColor = Boolean(c.geometry?.attributes?.color);
+      const geom = c.geometry as THREE.BufferGeometry;
+      promoteBakedAoAttribute(geom);
+      ensureWhiteVertexColors(geom);
       const prevMat = c.material;
-      const mat: any = prevMat ? prevMat.clone() : new THREE.MeshStandardMaterial({ color: '#FFFFFF' });
-      if (hasColor) mat.vertexColors = true;
-      mat.color?.set('#FFFFFF');
-      mat.map = textures.feltWoolAlbedo || null;
-      mat.normalMap = textures.feltWoolNormal || null;
-      mat.normalScale = new THREE.Vector2(0.85, 0.85);
-      mat.metalness = 0.0;
-      mat.roughness = 0.94;
-      mat.envMapIntensity = 0.16;
-      mat.side = THREE.FrontSide;
-      applyFeltWoolHillShading(mat);
-      applyWonderStylizedShading(mat, {
+      const mat = createBackdropClayMaterial({
+        mode: 'hill',
+        color: '#FFFFFF',
+        map: textures.feltWoolAlbedo || null,
+        normalMap: textures.feltWoolNormal || null,
+        normalScale: 0.85,
         wrap: 0.42,
         shadowTint: '#5EC4EC',
         shadowTintStrength: 0.14,
@@ -5252,8 +5098,9 @@ export async function buildSandboxWorld(
         coolRimColor: '#A6E6FF',
         rimStrength: 0.28,
         rimPower: 2.1,
-        dappledLight: 0.04,
+        envFill: 0.16,
       });
+      mat.name = 'WonderHillMound';
       c.material = mat;
       if (prevMat && prevMat !== mat) prevMat.dispose?.();
     });
@@ -5265,7 +5112,11 @@ export async function buildSandboxWorld(
   enhancePropPrototype(models.ladder_rail_post, textures, { pbrKind: 'wood', usePbrAlbedo: true });
   enhancePropPrototype(models.wooden_fence, textures, { pbrKind: 'wood', usePbrAlbedo: true });
   enhancePropPrototype(models.signpost, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: true });
-  enhancePropPrototype(models.waterwheel, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: true });
+  enhancePropPrototype(models.waterwheel, textures, {
+    pbrKind: 'hero_atlas',
+    atlasDisableVertexColors: true,
+    useBackdropClay: true,
+  });
   enhancePropPrototype(models.bridge_anchor_bracket, textures, { pbrKind: 'wood', usePbrAlbedo: false });
   enhancePropPrototype(models.rope_segment, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: false });
   for (const optKey of ['lilypad', 'vine_segment']) {
@@ -5764,26 +5615,32 @@ export async function buildSandboxWorld(
 
   if (skirtMatrices.length > 0) {
     const skirtGeo = new THREE.BoxGeometry(1, 1, 1);
-    const skirtMat = new THREE.MeshStandardMaterial({
+    const hasSkirtColor = ensureWhiteVertexColors(skirtGeo);
+    const skirtMat = new THREE.MeshLambertMaterial({
       color: textures.terracottaAlbedo ? '#D6B69C' : '#9A6542',
-      map: textures.terracottaAlbedo || null,
-      normalMap: textures.terracottaNormal || textures.clayNormal || null,
+      map: textures.terracottaAlbedo || getSharedWhiteClayMap(),
+      normalMap: textures.terracottaNormal || textures.clayNormal || getSharedFlatNormalMap(),
       normalScale: new THREE.Vector2(0.32, 0.32),
-      roughnessMap: textures.terracottaRough || textures.clayRoughMap || null,
-      roughness: textures.terracottaRough || textures.clayRoughMap ? 1.0 : 0.76,
-      metalness: 0.0,
-      envMapIntensity: 0.42,
+      vertexColors: hasSkirtColor,
+      side: THREE.FrontSide,
     });
-    applyWonderStylizedShading(skirtMat, {
+    applyStylizedClayShading(skirtMat, {
+      mode: 'standard',
       wrap: 0.30,
       shadowTint: '#64B2EC',
       shadowTintStrength: 0.16,
       rimStrength: 0.14,
+      envFill: 0.42,
+      specStrength: 0.0,
     });
     const skirtInst = new THREE.InstancedMesh(skirtGeo, skirtMat, skirtMatrices.length);
     skirtInst.name = 'Inst_RearHillsideFoundation';
-    for (let i = 0; i < skirtMatrices.length; i++) skirtInst.setMatrixAt(i, skirtMatrices[i]);
+    for (let i = 0; i < skirtMatrices.length; i++) {
+      skirtInst.setMatrixAt(i, skirtMatrices[i]);
+      skirtInst.setColorAt(i, _whiteColor);
+    }
     skirtInst.instanceMatrix.needsUpdate = true;
+    if (skirtInst.instanceColor) skirtInst.instanceColor.needsUpdate = true;
     skirtInst.computeBoundingSphere();
     skirtInst.castShadow = false;
     skirtInst.receiveShadow = true;

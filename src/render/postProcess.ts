@@ -129,8 +129,8 @@ class DioramaScenePass extends Pass {
   depthTexture: THREE.DepthTexture;
   skipCopy = false;
   private _rtType: THREE.TextureDataType;
-  private _copyMat: THREE.ShaderMaterial;
-  private _fsQuad: FullScreenQuad;
+  private _copyMat: THREE.ShaderMaterial | null = null;
+  private _fsQuad: FullScreenQuad | null = null;
 
   constructor(
     scene: THREE.Scene,
@@ -150,16 +150,21 @@ class DioramaScenePass extends Pass {
     const { depthTexture, sceneRT } = this._createTargets(w, h, rtType);
     this.depthTexture = depthTexture;
     this.sceneRT = sceneRT;
+  }
 
-    this._copyMat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.clone(CopyShader.uniforms),
-      vertexShader: CopyShader.vertexShader,
-      fragmentShader: CopyShader.fragmentShader,
-      depthTest: false,
-      depthWrite: false,
-      blending: THREE.NoBlending,
-    });
-    this._fsQuad = new FullScreenQuad(this._copyMat);
+  private _ensureCopyQuad(): { mat: THREE.ShaderMaterial; quad: FullScreenQuad } {
+    if (!this._copyMat || !this._fsQuad) {
+      this._copyMat = new THREE.ShaderMaterial({
+        uniforms: THREE.UniformsUtils.clone(CopyShader.uniforms),
+        vertexShader: CopyShader.vertexShader,
+        fragmentShader: CopyShader.fragmentShader,
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.NoBlending,
+      });
+      this._fsQuad = new FullScreenQuad(this._copyMat);
+    }
+    return { mat: this._copyMat, quad: this._fsQuad };
   }
 
   private _createTargets(
@@ -194,13 +199,13 @@ class DioramaScenePass extends Pass {
     this._rtType = rtType;
     const w = Math.max(1, this.sceneRT.width);
     const h = Math.max(1, this.sceneRT.height);
-    this._copyMat.uniforms.tDiffuse.value = null;
+    if (this._copyMat) this._copyMat.uniforms.tDiffuse.value = null;
     this.sceneRT.dispose();
     this.depthTexture.dispose();
     const rebuilt = this._createTargets(w, h, this._rtType);
     this.depthTexture = rebuilt.depthTexture;
     this.sceneRT = rebuilt.sceneRT;
-    this._copyMat.needsUpdate = true;
+    if (this._copyMat) this._copyMat.needsUpdate = true;
   }
 
   override setSize(width: number, height: number): void {
@@ -228,11 +233,12 @@ class DioramaScenePass extends Pass {
     renderer.setRenderTarget(this.sceneRT);
     renderer.render(this.scene, this.camera);
 
-    // 2. When GTAO is disabled, DioramaBokehPass reads sceneRT.texture directly (saves 1 full-res HalfFloat pass!)
+    // 2. Zero-copy path: DioramaBokehPass reads sceneRT.texture directly (lazy-init copy quad only if ever needed)
     if (!this.skipCopy) {
-      this._copyMat.uniforms.tDiffuse.value = this.sceneRT.texture;
+      const { mat, quad } = this._ensureCopyQuad();
+      mat.uniforms.tDiffuse.value = this.sceneRT.texture;
       renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
-      this._fsQuad.render(renderer);
+      quad.render(renderer);
     }
 
     renderer.autoClear = prevAutoClear;
@@ -240,11 +246,17 @@ class DioramaScenePass extends Pass {
   }
 
   override dispose(): void {
-    this._copyMat.uniforms.tDiffuse.value = null;
+    if (this._copyMat) {
+      this._copyMat.uniforms.tDiffuse.value = null;
+      this._copyMat.dispose();
+      this._copyMat = null;
+    }
     this.sceneRT.dispose();
     this.depthTexture.dispose();
-    this._copyMat.dispose();
-    this._fsQuad.dispose();
+    if (this._fsQuad) {
+      this._fsQuad.dispose();
+      this._fsQuad = null;
+    }
   }
 }
 
