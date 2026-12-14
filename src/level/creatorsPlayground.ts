@@ -1,6 +1,6 @@
 /**
  * Native TypeScript definition of "Sunpetal Meadow" —
- * A Super Mario Bros. Wonder Kishōtenketsu 4-Act Course (5 screens, 2000px wide).
+ * A Super Mango Whimsy Kishōtenketsu 4-Act Course (5 screens, 2000px wide).
  * Still exported as CREATORS_PLAYGROUND with id '00_sandbox_01' for full compatibility.
  */
 import type { LevelData } from './types';
@@ -62,23 +62,23 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 212.0, y: 158.0 },
     { x: 248.0, y: 174.0 },
 
-    // Act 2 — Bridge #1 & High-route skill ring framing Big Wonder Coin #2
+    // Act 2 — Bridge #1 & High-route symmetric skill ring framing Big Whimsy Coin #2
     { x: 548.0, y: 142.0 },
     { x: 584.0, y: 142.0 },
-    { x: 624.0, y: 132.0 },
-    { x: 656.0, y: 94.0 },
-    { x: 688.0, y: 132.0 },
+    { x: 622.0, y: 122.0 },
+    { x: 660.0, y: 88.0 },
+    { x: 698.0, y: 122.0 },
 
-    // Act 2 — Low-route welcoming coins (guides up Pillar #1 vine or across low meadow)
-    { x: 444.0, y: 234.0 },
-    { x: 536.0, y: 234.0 },
+    // Act 2 — Low-route welcoming coins (clear of Pillar #1 vine wall & floating cleanly between jumping spider and Bridge #1)
+    { x: 432.0, y: 224.0 },
+    { x: 558.0, y: 210.0 },
 
-    // Act 3 — Rainbow Wonder-wave coin arc across Waterfall Canyon
-    { x: 1100.0, y: 152.0 },
-    { x: 1160.0, y: 126.0 },
-    { x: 1220.0, y: 114.0 },
-    { x: 1288.0, y: 126.0 },
-    { x: 1356.0, y: 132.0 },
+    // Act 3 — Rainbow Whimsy-wave coin arc clearing all WONDER_WAVE platform crests across Waterfall Canyon
+    { x: 1100.0, y: 134.0 },
+    { x: 1160.0, y: 116.0 },
+    { x: 1220.0, y: 108.0 },
+    { x: 1288.0, y: 116.0 },
+    { x: 1356.0, y: 118.0 },
 
     // Act 4 — Viaduct bridge & finale leap arc toward Goal Star
     { x: 1656.0, y: 142.0 },
@@ -87,26 +87,26 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 1864.0, y: 124.0 },
   ],
   star_yellows: [
-    { x: 792.0, y: 138.0 },
-    { x: 1256.0, y: 224.0 },
+    { x: 792.0, y: 130.0 },
+    { x: 1272.0, y: 218.0 },
   ],
   star_greens: [],
   star_reds: [],
   wonder_coins: [
-    // Big Wonder Coin #1 (1/3): elevated above Waterfall Gap 1
+    // Big Whimsy Coin #1 (1/3): elevated above Waterfall Gap 1
     { id: 1, x: 396.0, y: 128.0 },
-    // Big Wonder Coin #2 (2/3): inside Act 2 high-route skill coin ring
+    // Big Whimsy Coin #2 (2/3): centered inside Act 2 high-route skill coin ring
     { id: 2, x: 656.0, y: 124.0 },
-    // Big Wonder Coin #3 (3/3): high crest of Act 3 Wonder Wave surge
-    { id: 3, x: 1220.0, y: 80.0 },
+    // Big Whimsy Coin #3 (3/3): crowning peak of Act 3 Whimsy Wave surge cleanly above C14
+    { id: 3, x: 1220.0, y: 58.0 },
   ],
   wonder_buds: [
     // Act 1: 5-coin fountain pop!
     { x: 306.0, y: 232.0, reward: 'coins' },
-    // Act 2 Low Route: joyful spring bounce pop over Waterfall Gap 2!
-    { x: 586.0, y: 232.0, reward: 'bounce' },
-    // Act 4 Viaduct meadow: golden confetti sparkle pop!
-    { x: 1676.0, y: 232.0, reward: 'sparkle' },
+    // Act 2 Low Route: joyful spring bounce pop over Waterfall Gap 2 (cleanly clear of jumping spider!)
+    { x: 604.0, y: 232.0, reward: 'bounce' },
+    // Act 4 Viaduct meadow: golden confetti sparkle pop (cleanly clear of bridge spider & Pillar #3!)
+    { x: 1716.0, y: 232.0, reward: 'sparkle' },
   ],
   wonder_flower: { x: 1020.0, y: 216.0 },
   wonder_seed: { x: 1504.0, y: 124.0 },
@@ -117,12 +117,12 @@ export const CREATORS_PLAYGROUND: LevelData = {
   spiders: [
     // Act 1: gentle patrol spider right on top of Terrace #1
     { x: 188.0, vx: 42.0, patrol_x0: 148.0, patrol_x1: 282.0, frame_index: 0 },
-    // Act 4: meadow patrol spider cleanly between solid Pillar #2 (1620) & Pillar #3 (1748)
-    { x: 1656.0, vx: -46.0, patrol_x0: 1624.0, patrol_x1: 1740.0, frame_index: 1 },
+    // Act 4: meadow patrol spider cleanly between solid Pillar #2 (1620) & Whimsy Bud (1716)
+    { x: 1646.0, vx: -46.0, patrol_x0: 1624.0, patrol_x1: 1708.0, frame_index: 1 },
   ],
   jumping_spiders: [
-    // Act 2 Low Route: playful jumping spider strictly clear of solid Pillar #1 (516)
-    { x: 548.0, vx: 52.0, patrol_x0: 526.0, patrol_x1: 626.0 },
+    // Act 2 Low Route: playful jumping spider strictly clear of Pillar #1 (516) & Whimsy Bud (604)
+    { x: 530.0, vx: 52.0, patrol_x0: 520.0, patrol_x1: 604.0 },
   ],
   birds: [
     { x: 240.0, base_y: 66.0, vx: 44.0, patrol_x0: 80.0, patrol_x1: 820.0, frame_index: 0 },
@@ -149,12 +149,12 @@ export const CREATORS_PLAYGROUND: LevelData = {
   blue_flames: [],
   fire_flames: [],
   float_platforms: [
-    // Act 1: elevated platform over Waterfall Gap 1 holding Big Wonder Coin #1
+    // Act 1: elevated platform over Waterfall Gap 1 holding Big Whimsy Coin #1
     { mode: 'STATIC', x: 372.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
-    // Act 2 High Route: crumble canopy platform over Waterfall Gap 2
-    { mode: 'CRUMBLE', x: 632.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
-    // Act 3 Wonder Twist: 3 musical surging WONDER_WAVE platforms across the Waterfall Canyon!
-    { mode: 'WONDER_WAVE', x: 1076.0, y: 196.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 2.2 },
+    // Act 2 High Route: crumble canopy platform over Waterfall Gap 2 (cleanly separated from Bridge #1 post)
+    { mode: 'CRUMBLE', x: 638.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
+    // Act 3 Whimsy Twist: 3 musical surging WONDER_WAVE platforms cleanly clearing Waterfall Canyon grass lips!
+    { mode: 'WONDER_WAVE', x: 1076.0, y: 186.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 2.2 },
     { mode: 'WONDER_WAVE', x: 1196.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 1.4, speed: 2.2 },
     { mode: 'WONDER_WAVE', x: 1332.0, y: 176.0, tile_count: 4, rail_index: 0, t_offset: 2.8, speed: 2.2 },
   ],
@@ -166,7 +166,7 @@ export const CREATORS_PLAYGROUND: LevelData = {
   ],
   bouncepads_small: [{ x: 334.0, launch_vy: -410.0, pad_type: 'GREEN' }],
   bouncepads_medium: [{ x: 702.0, launch_vy: -510.0, pad_type: 'WOOD' }],
-  bouncepads_high: [{ x: 1790.0, launch_vy: -620.0, pad_type: 'RED' }],
+  bouncepads_high: [{ x: 1796.0, launch_vy: -620.0, pad_type: 'RED' }],
   vines: [
     { x: 476.0, y: 172.0, tile_count: 3 },
     { x: 1580.0, y: 172.0, tile_count: 3 },

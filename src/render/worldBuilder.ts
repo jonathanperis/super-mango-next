@@ -1312,6 +1312,172 @@ function enqueueTerrainSpan(
 const DAISY_YELLOW = new THREE.Color('#FFE04A');
 const DAISY_CORAL = new THREE.Color('#FF8678');
 
+export interface PropExclusionInterval {
+  x0: number;
+  x1: number;
+}
+
+/**
+ * Pure physics-aligned X exclusion intervals for foreground floor surface flora/bushes/tufts.
+ * Exported so automated zero-overlap physics tests can assert 1:1 surface clearances.
+ */
+export function computeFloorPropExclusions(level: Partial<LevelData> | null | undefined): PropExclusionInterval[] {
+  const exclusions: PropExclusionInterval[] = [
+    // Act 1 wooden signpost landmark behind spawn
+    { x0: wx(54) - 0.48, x1: wx(54) + 0.48 },
+  ];
+  for (const p of level?.platforms || []) {
+    const px0 = wx(Number(p.x ?? 0));
+    const pw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+    // Accounts for ±0.106m grass-cap overhang + flora radius
+    exclusions.push({ x0: px0 - 0.24, x1: px0 + pw + 0.24 });
+  }
+  for (const bp of [
+    ...(level?.bouncepads_small || []),
+    ...(level?.bouncepads_medium || []),
+    ...(level?.bouncepads_high || []),
+  ]) {
+    const cx = wx(Number(bp.x ?? 0) + 24);
+    exclusions.push({ x0: cx - 0.50, x1: cx + 0.50 });
+  }
+  for (const bud of level?.wonder_buds || []) {
+    const cx = wx(Number(bud.x ?? 0) + 11);
+    exclusions.push({ x0: cx - 0.40, x1: cx + 0.40 });
+  }
+  for (const cp of level?.checkpoints || []) {
+    if (Number(cp.y ?? FLOOR_Y) >= FLOOR_Y - 12) {
+      const cx = wx(Number(cp.x ?? 0));
+      exclusions.push({ x0: cx - 0.44, x1: cx + 0.44 });
+    }
+  }
+  for (const lad of level?.ladders || []) {
+    const cx = wx(Number(lad.x ?? 0) + 8);
+    exclusions.push({ x0: cx - 0.36, x1: cx + 0.36 });
+  }
+  for (const v of level?.vines || []) {
+    const cx = wx(Number(v.x ?? 0) + 8);
+    exclusions.push({ x0: cx - 0.32, x1: cx + 0.32 });
+  }
+  for (const r of level?.ropes || []) {
+    const cx = wx(Number(r.x ?? 0) + 8);
+    exclusions.push({ x0: cx - 0.32, x1: cx + 0.32 });
+  }
+  // Keep floor-level health stars, Whimsy Flower, and low coins strictly clear of bushes & tall flora
+  for (const s of [
+    ...(level?.star_yellows || []),
+    ...(level?.star_greens || []),
+    ...(level?.star_reds || []),
+  ]) {
+    if (Number(s.y ?? 0) >= FLOOR_Y - 56) {
+      const cx = wx(Number(s.x ?? 0) + 8);
+      exclusions.push({ x0: cx - 0.52, x1: cx + 0.52 });
+    }
+  }
+  if (level?.wonder_flower && Number(level.wonder_flower.y ?? 0) >= FLOOR_Y - 56) {
+    const cx = wx(Number(level.wonder_flower.x ?? 0) + 13);
+    exclusions.push({ x0: cx - 0.52, x1: cx + 0.52 });
+  }
+  for (const c of level?.coins || []) {
+    if (Number(c.y ?? 0) >= FLOOR_Y - 40) {
+      const cx = wx(Number(c.x ?? 0) + 8);
+      exclusions.push({ x0: cx - 0.32, x1: cx + 0.32 });
+    }
+  }
+  return exclusions;
+}
+
+/**
+ * Pure physics-aligned X exclusion intervals for decorative flora/bushes/tufts atop a solid platform.
+ * Keeps adjacent taller walls, bridge anchor posts, vines/ropes, checkpoints & low stars 100% overlap-free.
+ */
+export function computePlatformPropExclusions(
+  level: Partial<LevelData> | null | undefined,
+  platformIndex: number
+): PropExclusionInterval[] {
+  const platforms = level?.platforms || [];
+  const p = platforms[platformIndex];
+  if (!p) return [];
+  const px0 = wx(Number(p.x ?? 0));
+  const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+  const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
+  const px1 = px0 + tw;
+  const pTopPx = platformTopY(th);
+  const exclusions: PropExclusionInterval[] = [];
+
+  // 1. Adjacent taller platforms whose brick wall + grass-cap overhang border this platform
+  for (let j = 0; j < platforms.length; j++) {
+    if (j === platformIndex) continue;
+    const o = platforms[j];
+    if (!o) continue;
+    const oth = Math.max(1, Math.round(Number(o.tile_height ?? 2)));
+    const oTopPx = platformTopY(oth);
+    if (oTopPx >= pTopPx) continue; // only exclude taller neighbors
+    const ox0 = wx(Number(o.x ?? 0));
+    const ox1 = ox0 + Math.max(1, Math.round(Number(o.tile_width ?? 1)));
+    if (Math.abs(ox1 - px0) <= 0.36) {
+      exclusions.push({ x0: px0 - 0.12, x1: px0 + 0.36 });
+    }
+    if (Math.abs(ox0 - px1) <= 0.36) {
+      exclusions.push({ x0: px1 - 0.36, x1: px1 + 0.12 });
+    }
+  }
+
+  // 2. Suspension bridge end posts & anchor brackets resting on this platform top
+  for (const b of level?.bridges || []) {
+    if (!b) continue;
+    const byPx = Number(b.y ?? FLOOR_Y);
+    if (Math.abs(byPx - pTopPx) > 18) continue;
+    const bx0 = wx(Number(b.x ?? 0));
+    const bx1 = wx(Number(b.x ?? 0) + Math.max(1, Number(b.brick_count ?? 5)) * 16);
+    if (bx0 >= px0 - 0.25 && bx0 <= px1 + 0.25) {
+      exclusions.push({ x0: bx0 - 0.42, x1: bx0 + 0.42 });
+    }
+    if (bx1 >= px0 - 0.25 && bx1 <= px1 + 0.25) {
+      exclusions.push({ x0: bx1 - 0.42, x1: bx1 + 0.42 });
+    }
+  }
+
+  // 3. Vines & ropes anchored to the front edge of this platform
+  for (const cl of [...(level?.vines || []), ...(level?.ropes || [])]) {
+    const cx = wx(Number(cl.x ?? 0) + 8);
+    if (cx >= px0 - 0.2 && cx <= px1 + 0.2 && Math.abs(Number(cl.y ?? 0) - pTopPx) <= 16) {
+      exclusions.push({ x0: cx - 0.34, x1: cx + 0.34 });
+    }
+  }
+
+  // 4. Checkpoints seated on this platform top
+  for (const cp of level?.checkpoints || []) {
+    const cx = wx(Number(cp.x ?? 0));
+    if (cx >= px0 - 0.15 && cx <= px1 + 0.15 && Math.abs(Number(cp.y ?? FLOOR_Y) - pTopPx) <= 16) {
+      exclusions.push({ x0: cx - 0.46, x1: cx + 0.46 });
+    }
+  }
+
+  // 5. Low-hovering health stars, Whimsy Seed & collectibles right above this platform top
+  const platformHoverItems: Array<{ cx: number; yPx: number; pad: number }> = [];
+  for (const s of [
+    ...(level?.star_yellows || []),
+    ...(level?.star_greens || []),
+    ...(level?.star_reds || []),
+  ]) {
+    platformHoverItems.push({ cx: wx(Number(s.x ?? 0) + 8), yPx: Number(s.y ?? 0), pad: 0.56 });
+  }
+  if (level?.wonder_seed) {
+    platformHoverItems.push({
+      cx: wx(Number(level.wonder_seed.x ?? 0) + 12),
+      yPx: Number(level.wonder_seed.y ?? 0),
+      pad: 0.56,
+    });
+  }
+  for (const item of platformHoverItems) {
+    if (item.cx >= px0 - 0.2 && item.cx <= px1 + 0.2 && item.yPx >= pTopPx - 64 && item.yPx <= pTopPx + 8) {
+      exclusions.push({ x0: item.cx - item.pad, x1: item.cx + item.pad });
+    }
+  }
+
+  return exclusions;
+}
+
 function enqueueSurfaceProps(
   batcher: ModelInstanceBatcher,
   {
@@ -1338,7 +1504,7 @@ function enqueueSurfaceProps(
     excludeX?: Array<{ x0: number; x1: number }>;
   }
 ): void {
-  const margin = 0.14;
+  const margin = isFloor ? 0.28 : 0.22;
   const usableW = x1 - x0 - margin * 2;
   if (usableW <= 0.08) return;
   const halfDepth = 0.62 * scaleZ;
@@ -1350,23 +1516,23 @@ function enqueueSurfaceProps(
   };
 
   // 1. Lush multi-bloom flower clusters, dewdrop clovers, mushrooms & pebbles
-  // Pushed strictly BEHIND Mango's walkable front corridor (Z <= -0.32) and excluded from solid platforms/entities!
-  const step = isFloor ? 0.58 : 0.50;
+  // Pushed strictly BEHIND Mango's walkable front corridor (Z <= -0.32) and strictly ON solid grass turf!
+  const step = isFloor ? 0.58 : 0.52;
   const slots = Math.max(1, Math.floor(usableW / step));
   for (let s = 0; s < slots; s++) {
     if (hashUnit(seed, s, 11) < 0.28) continue;
-    const jitterX = (hashUnit(seed, s, 17) - 0.5) * step * 0.6;
+    const jitterX = (hashUnit(seed, s, 17) - 0.5) * step * 0.55;
     const px = clamp(x0 + margin + ((s + 0.5) * usableW) / slots + jitterX, x0 + margin, x1 - margin);
-    if (isExcludedX(px, 0.14)) continue;
-    const pz = zCenter - halfDepth * (0.56 + hashUnit(seed, s, 29) * 0.44);
+    if (isExcludedX(px, 0.16)) continue;
+    const pz = zCenter - halfDepth * (0.54 + hashUnit(seed, s, 29) * 0.36);
 
     const hKind = hashUnit(seed, s, 37);
     const yaw = hashUnit(seed, s, 41) * Math.PI * 2;
-    const sc = 0.84 + hashUnit(seed, s, 43) * 0.36;
+    const sc = 0.84 + hashUnit(seed, s, 43) * 0.34;
 
     if (hasWonderFlora && hKind < 0.24) {
-      // Multi-bloom Wonder flower & clover patch (pink/butter/sky blossoms!)
-      batcher.add('flower_cluster', composeMatrix(px, topY + 0.002, pz, 0, yaw, 0, sc * 0.92, sc * 0.92, sc * 0.92), {
+      // Multi-bloom Whimsy flower & clover patch (pink/butter/sky blossoms!)
+      batcher.add('flower_cluster', composeMatrix(px, topY + 0.002, pz, 0, yaw, 0, sc * 0.90, sc * 0.90, sc * 0.90), {
         castShadow: false,
         receiveShadow: true,
       });
@@ -1381,7 +1547,7 @@ function enqueueSurfaceProps(
       });
     } else if (hasWonderFlora && hKind < 0.58) {
       // Glossy ceramic dewdrop clover leaf tucked near sunlit grass edges
-      batcher.add('dewdrop_leaf', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc * 1.12, sc * 1.12, sc * 1.12), {
+      batcher.add('dewdrop_leaf', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc * 1.10, sc * 1.10, sc * 1.10), {
         castShadow: false,
         receiveShadow: true,
       });
@@ -1393,11 +1559,13 @@ function enqueueSurfaceProps(
       });
       if (hashUnit(seed, s, 59) > 0.52) {
         const bx = clamp(px + 0.14, x0 + margin, x1 - margin);
-        const bs = sc * 0.6;
-        batcher.add(mKey, composeMatrix(bx, topY + 0.004, pz + 0.06, 0, yaw + 1.15, 0, bs, bs, bs), {
-          castShadow: false,
-          receiveShadow: true,
-        });
+        if (!isExcludedX(bx, 0.14)) {
+          const bs = sc * 0.6;
+          batcher.add(mKey, composeMatrix(bx, topY + 0.004, pz + 0.06, 0, yaw + 1.15, 0, bs, bs, bs), {
+            castShadow: false,
+            receiveShadow: true,
+          });
+        }
       }
     } else {
       batcher.add('pebble', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
@@ -1407,20 +1575,23 @@ function enqueueSurfaceProps(
     }
   }
 
-  // 1b. Chunky pastel meadow bushes softening rear -Z cliff shoulders (strictly behind Z <= -0.68!)
-  if (hasWonderFlora && usableW >= 1.25) {
+  // 1b. Chunky pastel meadow bushes softening rear -Z cliff shoulders
+  // Strictly inset from waterfall/platform edges (0.56m margin > 0.48m bush radius) & seated 100% on turf!
+  const bushMargin = 0.56;
+  const bushUsableW = x1 - x0 - bushMargin * 2;
+  if (hasWonderFlora && bushUsableW >= 0.40) {
     const bushStep = isFloor ? 2.45 : 1.95;
-    const bushSlots = Math.max(1, Math.floor(usableW / bushStep));
+    const bushSlots = Math.max(1, Math.floor(bushUsableW / bushStep));
     for (let bi = 0; bi < bushSlots; bi++) {
       if (hashUnit(seed, bi, 311) < 0.34) continue;
       const bx = clamp(
-        x0 + 0.42 + ((bi + 0.5) * (usableW - 0.5)) / bushSlots + (hashUnit(seed, bi, 317) - 0.5) * 0.48,
-        x0 + 0.38,
-        x1 - 0.38
+        x0 + bushMargin + ((bi + 0.5) * bushUsableW) / bushSlots + (hashUnit(seed, bi, 317) - 0.5) * 0.42,
+        x0 + bushMargin,
+        x1 - bushMargin
       );
-      if (isExcludedX(bx, 0.34)) continue;
-      const bz = Math.min(-0.68, zCenter - halfDepth * (0.94 + hashUnit(seed, bi, 331) * 0.20));
-      const bs = (isFloor ? 0.88 : 0.72) + hashUnit(seed, bi, 337) * 0.32;
+      if (isExcludedX(bx, 0.48)) continue;
+      const bz = clamp(zCenter - halfDepth * (0.74 + hashUnit(seed, bi, 331) * 0.14), zCenter - 0.62, -0.44);
+      const bs = (isFloor ? 0.84 : 0.70) + hashUnit(seed, bi, 337) * 0.26;
       batcher.add('meadow_bush', composeMatrix(bx, topY, bz, 0, hashUnit(seed, bi, 347) * Math.PI * 2, 0, bs, bs * 0.94, bs), {
         castShadow: false,
         receiveShadow: true,
@@ -1428,32 +1599,32 @@ function enqueueSurfaceProps(
     }
   }
 
-  // 2. Crisp instanced grass tufts strictly behind Mango's corridor or on the very front outer rim!
-  const tuftMargin = 0.08;
+  // 2. Crisp instanced grass tufts strictly behind Mango's corridor or inset cleanly on the front turf rim!
+  const tuftMargin = isFloor ? 0.22 : 0.18;
   const tuftW = x1 - x0 - tuftMargin * 2;
   if (tuftW <= 0.05) return;
-  const tuftStep = 0.31;
+  const tuftStep = 0.32;
   const tuftSlots = Math.max(2, Math.floor(tuftW / tuftStep));
   const ty = topY;
 
   for (let s = 0; s < tuftSlots; s++) {
     const baseX = x0 + tuftMargin + ((s + 0.5) * tuftW) / tuftSlots;
     if (hashUnit(seed, s, 211) > 0.28) {
-      const px = clamp(baseX + (hashUnit(seed, s, 223) - 0.5) * tuftStep * 0.72, x0 + tuftMargin, x1 - tuftMargin);
-      if (!isExcludedX(px, 0.12)) {
-        const pz = zCenter - halfDepth * (0.58 + hashUnit(seed, s, 227) * 0.42);
-        const sc = 0.94 + hashUnit(seed, s, 233) * 0.38;
+      const px = clamp(baseX + (hashUnit(seed, s, 223) - 0.5) * tuftStep * 0.68, x0 + tuftMargin, x1 - tuftMargin);
+      if (!isExcludedX(px, 0.14)) {
+        const pz = zCenter - halfDepth * (0.56 + hashUnit(seed, s, 227) * 0.34);
+        const sc = 0.92 + hashUnit(seed, s, 233) * 0.36;
         batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 229) * Math.PI * 2, 0, sc, sc * 1.06, sc), {
           castShadow: false,
           receiveShadow: true,
         });
       }
     }
-    if (s % 2 === 0 && hashUnit(seed, s, 239) > (isFloor ? 0.52 : 0.70)) {
-      const px = clamp(baseX + (hashUnit(seed, s, 241) - 0.5) * tuftStep * 0.82, x0 + tuftMargin, x1 - tuftMargin);
-      if (!isExcludedX(px, 0.16)) {
-        const pz = zCenter + halfDepth * (0.98 + hashUnit(seed, s, 251) * 0.14);
-        const sc = isFloor ? 0.62 + hashUnit(seed, s, 263) * 0.24 : 0.48 + hashUnit(seed, s, 263) * 0.18;
+    if (s % 2 === 0 && hashUnit(seed, s, 239) > (isFloor ? 0.54 : 0.72)) {
+      const px = clamp(baseX + (hashUnit(seed, s, 241) - 0.5) * tuftStep * 0.76, x0 + tuftMargin, x1 - tuftMargin);
+      if (!isExcludedX(px, 0.18)) {
+        const pz = zCenter + halfDepth * (0.86 + hashUnit(seed, s, 251) * 0.12);
+        const sc = isFloor ? 0.60 + hashUnit(seed, s, 263) * 0.22 : 0.46 + hashUnit(seed, s, 263) * 0.16;
         batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 257) * Math.PI * 2, 0, sc, sc * 1.02, sc), {
           castShadow: false,
           receiveShadow: true,
@@ -1466,30 +1637,35 @@ function enqueueSurfaceProps(
 function enqueueCuratedHeroProps(
   batcher: ModelInstanceBatcher,
   level: LevelData,
-  models: Record<string, THREE.Group | null>
+  models: Record<string, THREE.Group | null>,
+  platformExclusions: PropExclusionInterval[][] = []
 ): void {
   const floorTopY = wy(FLOOR_Y);
   const maxX = wx(worldWidthPx(level));
 
-  // Dynamically anchor curated twin-mushroom & flower landmarks atop actual level platforms
-  // (works cleanly across Sunpetal Meadow 5-screen layout with zero floating props!)
+  // Dynamically anchor curated twin-mushroom landmarks atop wide terraces only (tw >= 2),
+  // strictly respecting platform exclusion zones & seated flush on solid turf (pz = -0.52)!
   if (Array.isArray(level?.platforms)) {
     for (let i = 0; i < level.platforms.length; i++) {
       const p = level.platforms[i];
       if (!p || i % 2 !== 0) continue;
       const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      if (tw < 2) continue;
       const th = Math.max(1, Math.round(Number(p.tile_height ?? 1)));
-      const surface = (p as any).surface as 'terrace' | 'pillar' | undefined;
-      const isTerrace = surface === 'terrace' || (surface !== 'pillar' && tw >= 2);
-      const px = wx(Number(p.x ?? 0) + tw * TILE_SIZE * 0.72);
+      const x0 = wx(Number(p.x ?? 0));
+      const x1 = x0 + tw;
+      const px = clamp(x0 + tw * 0.72, x0 + 0.34, x1 - 0.44);
+      const exList = platformExclusions[i] || [];
+      const blocked = exList.some((ex) => px + 0.26 >= ex.x0 && px - 0.16 <= ex.x1);
+      if (blocked) continue;
       const py = wy(platformTopY(th)) + 0.004;
-      const pz = -0.68;
-      const mKey = i % 4 === 1 ? 'mushroom_red' : 'mushroom_tan';
-      batcher.add(mKey, composeMatrix(px, py, pz, 0, i * 0.9, 0, 1.08, 1.08, 1.08), {
+      const pz = PLATFORM_Z_CENTER - 0.52;
+      const mKey = i % 4 === 0 ? 'mushroom_red' : 'mushroom_tan';
+      batcher.add(mKey, composeMatrix(px, py, pz, 0, i * 0.9, 0, 1.04, 1.04, 1.04), {
         castShadow: false,
         receiveShadow: true,
       });
-      batcher.add('mushroom_tan', composeMatrix(px + 0.14, py, pz + 0.05, 0, i * 1.4, 0, 0.65, 0.65, 0.65), {
+      batcher.add('mushroom_tan', composeMatrix(px + 0.14, py, pz + 0.05, 0, i * 1.4, 0, 0.64, 0.64, 0.64), {
         castShadow: false,
         receiveShadow: true,
       });
@@ -1497,30 +1673,46 @@ function enqueueCuratedHeroProps(
   }
 
   // Charming wooden signpost landmark welcoming players into Act 1 Sunpetal Meadow
-  // Seated cleanly BEHIND Mango's spawn (wx(54), Z = -0.68) so zero overlap with coins, fences, or Mango!
+  // Seated cleanly BEHIND Mango's spawn (wx(54), Z = -0.62) so zero overlap with coins, fences, or Mango!
   if (models.signpost && maxX > 3.5) {
-    batcher.add('signpost', composeMatrix(wx(54), floorTopY, -0.68, 0, 0.26, 0, 1.0, 1.0, 1.0), {
+    batcher.add('signpost', composeMatrix(wx(54), floorTopY, -0.62, 0, 0.26, 0, 1.0, 1.0, 1.0), {
       castShadow: false,
       receiveShadow: true,
     });
   }
 
-  // Sculpted cedar & iron anchor brackets securing both cliff ends of every suspension bridge!
+  // Sculpted cedar & iron anchor brackets ONLY on bridge ends that actually abut a solid platform!
   if (models.bridge_anchor_bracket && Array.isArray(level?.bridges)) {
+    const platforms = level?.platforms || [];
+    const hasSolidAnchorAt = (edgeX3: number, yPx: number): boolean =>
+      platforms.some((p) => {
+        if (!p) return false;
+        const pTopPx = platformTopY(Math.max(1, Math.round(Number(p.tile_height ?? 2))));
+        if (Math.abs(pTopPx - yPx) > 16) return false;
+        const p0 = wx(Number(p.x ?? 0));
+        const p1 = p0 + Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+        return Math.abs(edgeX3 - p0) <= 0.24 || Math.abs(edgeX3 - p1) <= 0.24;
+      });
+
     for (let i = 0; i < level.bridges.length; i++) {
       const b = level.bridges[i];
       if (!b) continue;
-      const bx0 = wx(Number(b.x ?? 0)) - 0.04;
-      const bx1 = wx(Number(b.x ?? 0) + Math.max(1, Number(b.brick_count ?? 5)) * 16) + 0.04;
-      const by = wy(Number(b.y ?? FLOOR_Y)) - 0.04;
-      batcher.add('bridge_anchor_bracket', composeMatrix(bx0, by, 0.44, 0, 0, 0, 0.95, 0.95, 0.95), {
-        castShadow: false,
-        receiveShadow: true,
-      });
-      batcher.add('bridge_anchor_bracket', composeMatrix(bx1, by, 0.44, 0, Math.PI, 0, 0.95, 0.95, 0.95), {
-        castShadow: false,
-        receiveShadow: true,
-      });
+      const bY = Number(b.y ?? FLOOR_Y);
+      const bx0Raw = wx(Number(b.x ?? 0));
+      const bx1Raw = wx(Number(b.x ?? 0) + Math.max(1, Number(b.brick_count ?? 5)) * 16);
+      const by = wy(bY) - 0.04;
+      if (hasSolidAnchorAt(bx0Raw, bY)) {
+        batcher.add('bridge_anchor_bracket', composeMatrix(bx0Raw - 0.04, by, 0.44, 0, 0, 0, 0.95, 0.95, 0.95), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      if (hasSolidAnchorAt(bx1Raw, bY)) {
+        batcher.add('bridge_anchor_bracket', composeMatrix(bx1Raw + 0.04, by, 0.44, 0, Math.PI, 0, 0.95, 0.95, 0.95), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
     }
   }
 }
@@ -3030,35 +3222,8 @@ export async function buildSandboxWorld(
   const floorTopY = wy(FLOOR_Y);
 
   // Build strict physics-aligned X exclusion intervals so zero decorative floor flora spawn inside
-  // solid terraces, pillars, bouncepads, Whimsy buds, checkpoints, ladders, or the Act 1 signpost!
-  const floorPropExclusions: Array<{ x0: number; x1: number }> = [
-    { x0: wx(54) - 0.42, x1: wx(54) + 0.42 },
-  ];
-  for (const p of level?.platforms || []) {
-    const px0 = wx(Number(p.x ?? 0));
-    const pw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
-    floorPropExclusions.push({ x0: px0 - 0.14, x1: px0 + pw + 0.14 });
-  }
-  for (const bp of [
-    ...(level?.bouncepads_small || []),
-    ...(level?.bouncepads_medium || []),
-    ...(level?.bouncepads_high || []),
-  ]) {
-    const cx = wx(Number(bp.x ?? 0) + 24);
-    floorPropExclusions.push({ x0: cx - 0.42, x1: cx + 0.42 });
-  }
-  for (const bud of level?.wonder_buds || []) {
-    const cx = wx(Number(bud.x ?? 0) + 11);
-    floorPropExclusions.push({ x0: cx - 0.30, x1: cx + 0.30 });
-  }
-  for (const cp of level?.checkpoints || []) {
-    const cx = wx(Number(cp.x ?? 0));
-    floorPropExclusions.push({ x0: cx - 0.34, x1: cx + 0.34 });
-  }
-  for (const lad of level?.ladders || []) {
-    const cx = wx(Number(lad.x ?? 0) + 8);
-    floorPropExclusions.push({ x0: cx - 0.32, x1: cx + 0.32 });
-  }
+  // solid terraces, pillars, bouncepads, Whimsy buds, checkpoints, ladders, stars, or the Act 1 signpost!
+  const floorPropExclusions = computeFloorPropExclusions(level);
 
   for (let i = 0; i < floorSpans.length; i++) {
     const span = floorSpans[i];
@@ -3126,6 +3291,135 @@ export async function buildSandboxWorld(
     }
   };
 
+  // Curated Act 1–4 Storybook Environmental Storytelling Landmarks on Tier A Rear Shelf (Z = -1.56..-1.92)
+  // Safely behind the Z = 0..+0.44 front walk lane & strictly anchored on solid floorSpans (+0 draw calls!).
+  const tierATopY = floorTopY - 0.16;
+  const tierAExclusions: PropExclusionInterval[] = [];
+  const isOnSolidTierASpan = (x3: number, halfSpan = 0.55): boolean =>
+    floorSpans.some((sp) => {
+      const sx0 = clamp(wx(sp.a), -3.5, worldW3d + 3.5);
+      const sx1 = clamp(wx(sp.b), -3.5, worldW3d + 3.5);
+      return x3 - halfSpan >= sx0 + 0.18 && x3 + halfSpan <= sx1 - 0.18;
+    });
+  const isExcludedTierA = (x3: number, pad = 0.45): boolean =>
+    tierAExclusions.some((ex) => x3 + pad >= ex.x0 && x3 - pad <= ex.x1);
+
+  if (worldW3d >= 38) {
+    // Act 1 — Cozy Sunpetal Meadow Entrance: welcoming bouquet & storybook broadleaf tree framing Terrace #1
+    if (models.flower_cluster && isOnSolidTierASpan(wx(92), 0.35)) {
+      batcher.add('flower_cluster', composeMatrix(wx(92), tierATopY + 0.004, -1.58, 0, 0.4, 0, 1.05, 1.05, 1.05), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+      tierAExclusions.push({ x0: wx(92) - 0.45, x1: wx(92) + 0.45 });
+    }
+    if (models.tree_round_canopy && isOnSolidTierASpan(wx(262), 0.65)) {
+      batcher.add('tree_round_canopy', composeMatrix(wx(262), tierATopY + 0.004, -1.94, 0, 0.55, 0, 0.96, 1.02, 0.96), {
+        castShadow: false,
+        receiveShadow: false,
+      });
+      tierAExclusions.push({ x0: wx(262) - 0.72, x1: wx(262) + 0.72 });
+    }
+
+    // Act 2 — Sightline Craft: stepped blossoms & canopy tree guiding Wood Bouncepad -> Vista Terrace -> Checkpoint
+    if (models.flower_cluster && isOnSolidTierASpan(wx(726), 0.35)) {
+      batcher.add('flower_cluster', composeMatrix(wx(726), tierATopY + 0.004, -1.56, 0, 1.1, 0, 1.02, 1.02, 1.02), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+      tierAExclusions.push({ x0: wx(726) - 0.45, x1: wx(726) + 0.45 });
+    }
+    if (models.tree_round_canopy && isOnSolidTierASpan(wx(836), 0.65)) {
+      batcher.add('tree_round_canopy', composeMatrix(wx(836), tierATopY + 0.004, -1.92, 0, -0.45, 0, 1.04, 1.08, 1.04), {
+        castShadow: false,
+        receiveShadow: false,
+      });
+      tierAExclusions.push({ x0: wx(836) - 0.72, x1: wx(836) + 0.72 });
+    }
+
+    // Act 3 — Whimsy Shrine Framing: botanical blossom crescent behind Whimsy Flower + mossy stone arch behind Whimsy Seed
+    if (level?.wonder_flower && isOnSolidTierASpan(wx(level.wonder_flower.x + 13), 0.65)) {
+      const wfX = wx(level.wonder_flower.x + 13);
+      if (models.flower_cluster) {
+        batcher.add('flower_cluster', composeMatrix(wfX - 0.42, tierATopY + 0.004, -1.54, 0, 0.3, 0, 1.06, 1.06, 1.06), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+        batcher.add('flower_cluster', composeMatrix(wfX + 0.42, tierATopY + 0.004, -1.54, 0, 2.2, 0, 1.02, 1.02, 1.02), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      if (models.daisy) {
+        batcher.add('daisy', composeMatrix(wfX, tierATopY + 0.004, -1.68, 0, 0.8, 0, 1.18, 1.18, 1.18), {
+          color: DAISY_YELLOW,
+          petalOnly: true,
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      tierAExclusions.push({ x0: wfX - 0.85, x1: wfX + 0.85 });
+    }
+    if (level?.wonder_seed && models.stone_arch && isOnSolidTierASpan(wx(level.wonder_seed.x + 12), 1.3)) {
+      const wsX = wx(level.wonder_seed.x + 12);
+      const shrineArchCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, 0.05);
+      batcher.add('stone_arch', composeMatrix(wsX, tierATopY - 0.04, -1.86, 0, 0.02, 0, 1.48, 1.46, 1.25), {
+        color: shrineArchCol,
+        castShadow: false,
+        receiveShadow: true,
+      });
+      if (models.flower_cluster) {
+        batcher.add('flower_cluster', composeMatrix(wsX - 1.18, tierATopY + 0.004, -1.60, 0, 0.6, 0, 1.08, 1.08, 1.08), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+        batcher.add('flower_cluster', composeMatrix(wsX + 1.18, tierATopY + 0.004, -1.60, 0, 2.5, 0, 1.08, 1.08, 1.08), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      tierAExclusions.push({ x0: wsX - 1.55, x1: wsX + 1.55 });
+    }
+
+    // Act 4 — Celebratory Viaduct -> Crowned Goal Star Finale Shrine!
+    if (level?.last_star && isOnSolidTierASpan(wx(level.last_star.x + 16), 1.5)) {
+      const goalX = wx(level.last_star.x + 16);
+      const finaleArchCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, 0.04);
+      if (models.stone_arch) {
+        batcher.add('stone_arch', composeMatrix(goalX, tierATopY - 0.04, -1.86, 0, -0.02, 0, 1.62, 1.62, 1.32), {
+          color: finaleArchCol,
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      if (models.tree_round_canopy) {
+        if (isOnSolidTierASpan(goalX - 1.95, 0.6)) {
+          batcher.add('tree_round_canopy', composeMatrix(goalX - 1.95, tierATopY + 0.004, -1.94, 0, 0.4, 0, 1.04, 1.10, 1.04), {
+            castShadow: false,
+            receiveShadow: false,
+          });
+        }
+        if (isOnSolidTierASpan(goalX + 1.95, 0.6)) {
+          batcher.add('tree_round_canopy', composeMatrix(goalX + 1.95, tierATopY + 0.004, -1.94, 0, 2.1, 0, 1.08, 1.14, 1.08), {
+            castShadow: false,
+            receiveShadow: false,
+          });
+        }
+      }
+      if (models.flower_cluster) {
+        batcher.add('flower_cluster', composeMatrix(goalX - 1.35, tierATopY + 0.004, -1.58, 0, 0.9, 0, 1.12, 1.12, 1.12), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+        batcher.add('flower_cluster', composeMatrix(goalX + 1.35, tierATopY + 0.004, -1.58, 0, 2.6, 0, 1.12, 1.12, 1.12), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      tierAExclusions.push({ x0: goalX - 2.35, x1: goalX + 2.35 });
+    }
+  }
+
   const skirtMatrices: THREE.Matrix4[] = [];
   for (let i = 0; i < floorSpans.length; i++) {
     const span = floorSpans[i];
@@ -3135,7 +3429,6 @@ export async function buildSandboxWorld(
     if (rw < 0.8) continue;
 
     // Tier A: Immediate rear grassy tabletop shelf seamlessly backing the foreground floor track
-    const tierATopY = floorTopY - 0.16;
     enqueueRearTerraceLedge(rx0 + 0.08, rx1 - 0.08, tierATopY, -1.56, 0.90, 1400 + i * 71, 0.04);
     // Solid clay-stone retaining foundation skirt anchoring Tier A down into the river gorge
     skirtMatrices.push(
@@ -3146,13 +3439,14 @@ export async function buildSandboxWorld(
     const tSlots = Math.max(1, Math.floor(rw / 2.35));
     for (let s = 0; s < tSlots; s++) {
       const px = lerp(rx0 + 0.35, rx1 - 0.35, (s + 0.5) / tSlots);
+      if (isExcludedTierA(px, 0.36)) continue;
       const pz = -1.54 + (hashUnit(1410 + i, s, 3) - 0.5) * 0.42;
       const ts = 0.80 + hashUnit(1410 + i, s, 7) * 0.38;
       batcher.add('grass_tuft', composeMatrix(px, tierATopY - 0.004, pz, 0, hashUnit(1410 + i, s, 11) * Math.PI * 2, 0, ts, ts, ts), {
         castShadow: false,
         receiveShadow: true,
       });
-      if (models.meadow_bush && hashUnit(1410 + i, s, 13) > 0.72) {
+      if (models.meadow_bush && hashUnit(1410 + i, s, 13) > 0.72 && !isExcludedTierA(px, 0.62)) {
         const bs = 0.82 + hashUnit(1410 + i, s, 15) * 0.34;
         batcher.add('meadow_bush', composeMatrix(px, tierATopY - 0.02, -1.78, 0, s * 1.3, 0, bs, bs, bs), {
           castShadow: false,
@@ -3171,9 +3465,11 @@ export async function buildSandboxWorld(
       const fStart = rx0 + 0.85;
       const fCount = Math.min(3, Math.floor((rw - 1.5) / 1.0));
       for (let fi = 0; fi < fCount; fi++) {
+        const fx = fStart + fi * 0.98;
+        if (isExcludedTierA(fx, 0.58)) continue;
         batcher.add(
           'wooden_fence',
-          composeMatrix(fStart + fi * 0.98, tierATopY + 0.002, -1.86, 0, 0.03 * (fi % 2 === 0 ? 1 : -1), 0, 1.0, 1.0, 1.0),
+          composeMatrix(fx, tierATopY + 0.002, -1.86, 0, 0.03 * (fi % 2 === 0 ? 1 : -1), 0, 1.0, 1.0, 1.0),
           { castShadow: false, receiveShadow: true }
         );
       }
@@ -3298,13 +3594,29 @@ export async function buildSandboxWorld(
   // ---- 3. Unified Front-Lane 1:1 Solid Platforms (Terraces & Pillars alike!) --
   // Every rendered platform sits flush on the front playable collision plane (Z = FLOOR_Z_CENTER - 0.014)
   // matching Rapier3D's unified solid collider 1:1 — zero ghost recessed pillars!
+  const platformExclusions: PropExclusionInterval[][] = [];
   if (Array.isArray(level?.platforms)) {
     for (let i = 0; i < level.platforms.length; i++) {
       const p = level.platforms[i];
-      if (!p) continue;
+      if (!p) {
+        platformExclusions.push([]);
+        continue;
+      }
       const px = Number(p.x ?? 0);
       const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
       const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      const pEx = computePlatformPropExclusions(level, i);
+      // Reserve space for curated twin-mushroom landmarks on wide even-indexed terraces so random flora never stack
+      if (i % 2 === 0 && tw >= 2) {
+        const x0 = wx(px);
+        const x1 = x0 + tw;
+        const mPx = clamp(x0 + tw * 0.72, x0 + 0.34, x1 - 0.44);
+        const blocked = pEx.some((ex) => mPx + 0.26 >= ex.x0 && mPx - 0.16 <= ex.x1);
+        if (!blocked) {
+          pEx.push({ x0: mPx - 0.24, x1: mPx + 0.36 });
+        }
+      }
+      platformExclusions.push(pEx);
       enqueueTerrainSpan(batcher, {
         x0: wx(px),
         x1: wx(px + tw * TILE_SIZE),
@@ -3323,11 +3635,18 @@ export async function buildSandboxWorld(
         castShadows: true,
         receiveShadows: true,
         scatterProps: true,
+        excludeX: pEx,
       });
     }
   }
 
-  enqueueCuratedHeroProps(batcher, level, models);
+  // Pass pre-curated exclusions (excluding only the reserved mushroom self-slot) to curated hero props
+  enqueueCuratedHeroProps(
+    batcher,
+    level,
+    models,
+    (level?.platforms || []).map((_, i) => computePlatformPropExclusions(level, i))
+  );
 
   // ---- 4. Instanced 3D Riveted Steel Rails ----------------------------------
   const railsGroup = new THREE.Group();

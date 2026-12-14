@@ -271,35 +271,42 @@ export function updateLastStarHalo(ctx, t) {
 }
 
 export function updateCollectiblesVisuals(ctx, dt = 0) {
-  const POP_DUR = 0.14;
+  const POP_DUR = 0.18;
   for (let i = 0; i < ctx._coins.length; i++) {
     const c = ctx._coins[i];
     if (!c.active) {
       if (c.popTimer > 0 && dt > 0) {
         c.popTimer = Math.max(0, c.popTimer - dt);
         const p = 1 - c.popTimer / POP_DUR;
-        const sc = p < 0.35 ? 1 + (p / 0.35) * 0.48 : Math.max(0, 1.48 * (1 - (p - 0.35) / 0.65));
-        c.node.scale.setScalar(sc);
-        c.node.position.set(c.basePos.x, c.basePos.y + 0.34 * Math.sin(p * Math.PI), c.basePos.z);
-        c.node.rotation.y += dt * 18;
+        // Lively elastic collect flourish: snappy scale pop -> graceful spin-rise vanish
+        const sc = p < 0.30 ? 1 + Math.sin((p / 0.30) * Math.PI * 0.5) * 0.56 : Math.max(0, 1.56 * Math.pow(1 - (p - 0.30) / 0.70, 1.35));
+        c.node.scale.set(sc * (1 + 0.08 * Math.sin(p * Math.PI * 2)), sc, sc);
+        c.node.position.set(c.basePos.x, c.basePos.y + 0.42 * Math.sin(p * Math.PI * 0.85), c.basePos.z);
+        c.node.rotation.y += dt * 24;
+        c.node.rotation.z = Math.sin(p * Math.PI * 2) * 0.18;
         if (c.popTimer === 0) {
           c.node.visible = false;
           c.node.scale.setScalar(1);
+          c.node.rotation.z = 0;
         }
       }
       continue;
     }
+    // Lively bob + subtle glint sway on ALL coins (both GLB spin-clip and fallback!)
+    const bob = 0.048 * (0.5 + 0.5 * Math.sin(ctx._time * 3.3 + c.phase));
+    c.node.position.set(c.basePos.x, c.basePos.y + bob, c.basePos.z);
     if (!c.hasSpinClip) {
-      const bob = 0.045 * (0.5 + 0.5 * Math.sin(ctx._time * 3.1 + c.phase));
-      c.node.position.set(c.basePos.x, c.basePos.y + bob, c.basePos.z);
-      c.node.rotation.y = ctx._time * 2.5 + c.phase;
+      c.node.rotation.y = ctx._time * 2.7 + c.phase;
     }
+    c.node.rotation.z = Math.sin(ctx._time * 2.2 + c.phase) * 0.065;
     if (dt > 0 && c.node.visible) {
-      c.glintTimer = (c.glintTimer ?? ctx._randRange(0.4, 2.2)) - dt;
+      c.glintTimer = (c.glintTimer ?? ctx._randRange(0.35, 1.8)) - dt;
       if (c.glintTimer <= 0) {
-        c.glintTimer = ctx._randRange(1.3, 2.8);
+        c.glintTimer = ctx._randRange(1.05, 2.25);
         const p = c.node.position;
-        ctx.particles?.emitGlint(p.x, p.y, p.z, 0xfff4a8);
+        if (ctx._isNearCamera(p.x, 10.5)) {
+          ctx.particles?.emitGlint(p.x, p.y + 0.05, p.z + 0.04, 0xfff5ad, 0.19);
+        }
       }
     }
   }
@@ -357,15 +364,21 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
   }
 }
 
+const _tmpCollectRect = { x: 0, y: 0, w: 0, h: 0 };
+
 export function checkCollectibleCollisions(ctx, phit, playerHearts) {
   for (let i = 0; i < ctx._coins.length; i++) {
     const c = ctx._coins[i];
     if (!c.active) continue;
-    if (rectsIntersect(phit, { x: c.x, y: c.y, w: COIN_W, h: COIN_H })) {
+    _tmpCollectRect.x = c.x;
+    _tmpCollectRect.y = c.y;
+    _tmpCollectRect.w = COIN_W;
+    _tmpCollectRect.h = COIN_H;
+    if (rectsIntersect(phit, _tmpCollectRect)) {
       c.active = false;
-      c.popTimer = 0.14;
+      c.popTimer = 0.18;
       c.node.visible = true;
-      c.node.scale.setScalar(1.32);
+      c.node.scale.setScalar(1.36);
       const pos = c.node.position;
       ctx.particles?.emitSparkle(pos.x, pos.y, pos.z, 10, 0xffd645);
       ctx.particles?.emitStarBurstGlints(pos.x, pos.y, pos.z, 5, 0xfff0a0, 0.78);
@@ -382,7 +395,11 @@ export function checkCollectibleCollisions(ctx, phit, playerHearts) {
     for (let i = 0; i < ctx._healthStars.length; i++) {
       const st = ctx._healthStars[i];
       if (!st.active) continue;
-      if (rectsIntersect(phit, { x: st.x, y: st.y, w: STAR_W, h: STAR_H })) {
+      _tmpCollectRect.x = st.x;
+      _tmpCollectRect.y = st.y;
+      _tmpCollectRect.w = STAR_W;
+      _tmpCollectRect.h = STAR_H;
+      if (rectsIntersect(phit, _tmpCollectRect)) {
         st.active = false;
         st.popTimer = 0.14;
         st.node.visible = true;
@@ -401,7 +418,11 @@ export function checkCollectibleCollisions(ctx, phit, playerHearts) {
 
   if (ctx._lastStar && ctx._lastStar.active) {
     const ls = ctx._lastStar;
-    if (rectsIntersect(phit, { x: ls.x, y: ls.y, w: LAST_STAR_W, h: LAST_STAR_H })) {
+    _tmpCollectRect.x = ls.x;
+    _tmpCollectRect.y = ls.y;
+    _tmpCollectRect.w = LAST_STAR_W;
+    _tmpCollectRect.h = LAST_STAR_H;
+    if (rectsIntersect(phit, _tmpCollectRect)) {
       ls.active = false;
       ls.collected = true;
       ls.node.visible = false;

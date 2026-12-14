@@ -716,9 +716,9 @@ export class SandboxEntities {
     updateAxeTraps(this, dt);
     updateCircularSaws(this, dt);
     updateFlames(this, dt);
-    updateBouncepads(this, dt);
+    updateBouncepads(this, dt, player);
     updateCollectiblesVisuals(this, dt);
-    updateWonderEntities(this, dt);
+    updateWonderEntities(this, dt, player);
 
     this._applyOffscreenCulling(this._camFocusX, 12.8);
 

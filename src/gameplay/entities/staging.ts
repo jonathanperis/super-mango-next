@@ -110,10 +110,11 @@ export function stageStartShot(ctx) {
 export function stageScreen2Shot(ctx) {
   if (ctx._jumpingSpiders.length > 0) {
     const js = ctx._jumpingSpiders[0];
-    js.x = 528;
+    js.x = 532;
     const pos3 = to3D(js.x + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
     js.node.position.copy(pos3);
     js.currPos3.copy(pos3);
+    js.node.scale.set(1, 1, 1);
     placeShadow(js.shadow, pos3.x, pos3.y, pos3.z);
     js.node.rotation.set(0, 0.68, 0);
     if (js.walkAction) {

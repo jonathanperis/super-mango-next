@@ -202,6 +202,7 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
   }
 
   // 5. Post-resolution overlap audit (verify ZERO remaining illegal overlaps!)
+  const GRASS_OVERHANG_PX = 5.1; // 0.106m * 48px
   for (const p of pillars) {
     (resolved.coins || []).forEach((c, i) => {
       if (c.x >= p.x && c.x <= p.x + p.w && c.y >= p.y && c.y <= p.y + p.h) {
@@ -219,6 +220,73 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
           overlaps.push(`star[${i}] clips float platform [${rect.x0}..${rect.x1}]`);
         }
       });
+    }
+  }
+
+  // 5b. Coins vs Big Whimsy Coins 3D clearance audit (coin r=11px + whimsy coin r=17px -> min center dist >= 28px)
+  (resolved.coins || []).forEach((c, ci) => {
+    const cx = c.x + 8;
+    const cy = c.y + 8 - 7.7; // accounts for +0.16m coin lift in spawnCoins
+    (resolved.wonder_coins || []).forEach((wc, wi) => {
+      const wcx = wc.x + 12;
+      const wcy = wc.y + 12;
+      if (Math.hypot(cx - wcx, cy - wcy) < 28) {
+        overlaps.push(`coins[${ci}] overlaps wonder_coins[${wi}]`);
+      }
+    });
+  });
+
+  // 5c. Bouncepads & Whimsy Buds must sit cleanly on solid ground, strictly clear of water gaps & platform overhangs
+  const allBouncepads = [
+    ...(resolved.bouncepads_small || []),
+    ...(resolved.bouncepads_medium || []),
+    ...(resolved.bouncepads_high || []),
+  ];
+  allBouncepads.forEach((bp, i) => {
+    const bpCx = bp.x + 24;
+    const bpHalfPx = 15; // bouncepad.glb radius 0.312m
+    if (physics.isInWaterGapPx(bpCx, -bpHalfPx)) {
+      overlaps.push(`bouncepad[${i}] at x=${bp.x} overlaps water gap`);
+    }
+    for (const p of pillars) {
+      if (bpCx + bpHalfPx > p.x - GRASS_OVERHANG_PX && bpCx - bpHalfPx < p.x + p.w + GRASS_OVERHANG_PX) {
+        overlaps.push(`bouncepad[${i}] at x=${bp.x} overlaps platform [${p.x}..${p.x + p.w}] overhang`);
+      }
+    }
+  });
+  (resolved.wonder_buds || []).forEach((bud, i) => {
+    const budCx = bud.x + 11;
+    const budHalfPx = 8; // wonder_bud.glb radius 0.16m
+    if (physics.isInWaterGapPx(budCx, -budHalfPx)) {
+      overlaps.push(`wonder_buds[${i}] at x=${bud.x} overlaps water gap`);
+    }
+    for (const p of pillars) {
+      if (budCx + budHalfPx > p.x - GRASS_OVERHANG_PX && budCx - budHalfPx < p.x + p.w + GRASS_OVERHANG_PX) {
+        overlaps.push(`wonder_buds[${i}] at x=${bud.x} overlaps platform [${p.x}..${p.x + p.w}] overhang`);
+      }
+    }
+  });
+
+  // 5d. Ground-level spiders & jumping spiders must not spawn overlapping Whimsy Buds or Bouncepads
+  const allGroundSpiders = [
+    ...(resolved.spiders || []).map((s, i) => ({ s, label: `spiders[${i}]` })),
+    ...(resolved.jumping_spiders || []).map((s, i) => ({ s, label: `jumping_spiders[${i}]` })),
+  ];
+  for (const { s, label } of allGroundSpiders) {
+    const scx = s.x + 32;
+    const onElevatedTerrace = pillars.some((p) => p.surface === 'terrace' && scx >= p.x && scx <= p.x + p.w);
+    if (onElevatedTerrace) continue;
+    for (let bi = 0; bi < (resolved.wonder_buds || []).length; bi++) {
+      const budCx = resolved.wonder_buds![bi].x + 11;
+      if (Math.abs(scx - budCx) < 26) {
+        overlaps.push(`${label} at x=${s.x} overlaps wonder_buds[${bi}]`);
+      }
+    }
+    for (let bpi = 0; bpi < allBouncepads.length; bpi++) {
+      const bpCx = allBouncepads[bpi].x + 24;
+      if (Math.abs(scx - bpCx) < 32) {
+        overlaps.push(`${label} at x=${s.x} overlaps bouncepad[${bpi}]`);
+      }
     }
   }
 

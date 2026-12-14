@@ -484,11 +484,13 @@ export function resetBridgesInPlace(ctx) {
 export function updateBridges(ctx, dt, player) {
   const landedIdx = player ? player.landedBridgeIdx : -1;
   const pcx = player ? player.getCenterX() : 0;
+  const pSpeed = player ? Math.abs(player.vx || 0) : 0;
+  const pDir = player ? Math.sign(player.vx || 0) : 0;
 
-  const SPRING_K = 120.0;
-  const COUPLE_K = 48.0;
-  const DAMP = 9.5;
-  const RIDER_LOAD_Y = -0.095;
+  const SPRING_K = 148.0;
+  const COUPLE_K = 68.0;
+  const DAMP = 7.8;
+  const RIDER_LOAD_Y = -0.115;
 
   for (let bi = 0; bi < ctx._bridges.length; bi++) {
     const b = ctx._bridges[bi];
@@ -504,7 +506,15 @@ export function updateBridges(ctx, dt, player) {
         if (touched.active && !touched.falling) {
           if (b.lastRiderBrick !== idx) {
             const landedHard = player && !player.wasOnGround;
-            impulseBridge(ctx, bi, idx, landedHard ? 1.35 : 0.82, true);
+            const runBoost = 0.85 + Math.min(0.65, pSpeed / 220);
+            impulseBridge(ctx, bi, idx, landedHard ? 1.55 : runBoost, true);
+            // Send a playful forward wave crest 1-2 planks ahead of Mango's stride!
+            if (pDir !== 0 && pSpeed > 45) {
+              const aheadIdx = idx + pDir;
+              if (aheadIdx >= 0 && aheadIdx < n && bricks[aheadIdx].active && !bricks[aheadIdx].falling) {
+                bricks[aheadIdx].dipVel += 0.55 * Math.min(1.2, pSpeed / 180);
+              }
+            }
           }
           if (touched.fallDelay < 0) {
             touched.fallDelay = 0;
@@ -534,9 +544,9 @@ export function updateBridges(ctx, dt, player) {
           distToRider === 0
             ? RIDER_LOAD_Y
             : distToRider === 1
-              ? RIDER_LOAD_Y * 0.48
+              ? RIDER_LOAD_Y * 0.52
               : distToRider === 2
-                ? RIDER_LOAD_Y * 0.16
+                ? RIDER_LOAD_Y * 0.20
                 : 0;
 
         const accel =
@@ -544,14 +554,15 @@ export function updateBridges(ctx, dt, player) {
           COUPLE_K * ((leftDip + rightDip) * 0.5 - curDip) -
           DAMP * br.dipVel;
         br.dipVel += accel * dt;
-        br.dipY = Math.max(-0.22, Math.min(0.14, curDip + br.dipVel * dt));
+        br.dipY = Math.max(-0.24, Math.min(0.16, curDip + br.dipVel * dt));
         if (Math.abs(br.dipY) < 0.0004 && Math.abs(br.dipVel) < 0.002 && weightTarget === 0) {
           br.dipY = 0;
           br.dipVel = 0;
         }
         if (Math.abs(br.dipY) > maxAbsDip) maxAbsDip = Math.abs(br.dipY);
 
-        const wavePitch = (rightDip - leftDip) * 0.55;
+        const wavePitch = (rightDip - leftDip) * 0.72;
+        const waveRollX = br.dipVel * 0.045;
         let rattleX = 0;
         let rattleY = 0;
         let rattleZ = 0;
@@ -573,7 +584,7 @@ export function updateBridges(ctx, dt, player) {
         }
 
         plank.position.set(br.baseX3 + rattleX, br.baseY3 + br.dipY + rattleY, PILLAR_TOP_Z);
-        plank.rotation.set(rattlePitchX, 0, br.baseTilt + wavePitch + rattleZ);
+        plank.rotation.set(waveRollX + rattlePitchX, 0, br.baseTilt + wavePitch + rattleZ);
       } else if (br.debrisBody) {
         br.debrisLife = (br.debrisLife ?? 0) + dt;
         br.debrisBody.readTransform(_tmpPos3, _tmpQuat);
@@ -922,13 +933,15 @@ export function updateFloatPlatforms(ctx, dt, player) {
         fp.y = cpos.y - fp.h * 0.5;
       }
     } else if (fp.mode === 'WONDER_WAVE') {
-      // Gentle hover normally; surges into a musical rhythmic vertical sine-wave ride during Wonder Mode!
+      // Gentle hover normally; surges into a musical rhythmic vertical sine-wave ride during Whimsy Mode,
+      // strictly clamped above FLOOR_Y so platform slabs NEVER kiss waterfall grass lips!
       const activeWonder = Boolean(ctx._wonderActive);
-      const targetAmp = activeWonder ? 34 : 5;
+      const targetAmp = activeWonder ? 26 : 5;
       const targetFreq = activeWonder ? Math.max(2.0, fp.speed || 2.2) : 1.1;
       fp.waveAmp = (fp.waveAmp ?? 5) + (targetAmp - (fp.waveAmp ?? 5)) * Math.min(1, dt * 3.5);
       fp.wavePhase = (fp.wavePhase ?? fp.initT) + targetFreq * dt;
-      fp.y = fp.initY + Math.sin(fp.wavePhase) * fp.waveAmp;
+      const maxSafeTopY = FLOOR_Y - FLOAT_PLATFORM_H - 22; // >= 22px (0.46m) crisp clearance above floor turf
+      fp.y = Math.min(maxSafeTopY, fp.initY + Math.sin(fp.wavePhase) * fp.waveAmp);
 
       // Animate musical Wonder emissive pulse (cyan -> magenta -> warm gold) on rune & trim materials!
       const targetGlow = activeWonder ? 1.0 : 0.0;
@@ -1094,7 +1107,7 @@ export function spawnBouncepads(ctx, level) {
 export function triggerBouncepad(ctx, padIndex) {
   const bp = ctx._bouncepads[padIndex];
   if (!bp) return;
-  bp.bounceTimer = 0.42;
+  bp.bounceTimer = 0.52;
   if (bp.bounceAction) {
     bp.bounceAction.reset();
     bp.bounceAction.enabled = true;
@@ -1108,20 +1121,60 @@ export function triggerBouncepad(ctx, padIndex) {
   ctx.particles?.emitSparkle(pos3.x, pos3.y, pos3.z, 8, 0xfff08a);
 }
 
-export function updateBouncepads(ctx, dt) {
+export function updateBouncepads(ctx, dt, player = null) {
+  const px3 = player ? player.getCenterX() / TILE_SIZE : -999;
+  const BOUNCE_DUR = 0.52;
+
   for (let i = 0; i < ctx._bouncepads.length; i++) {
     const bp = ctx._bouncepads[i];
-    if (bp.bounceTimer <= 0) continue;
-    bp.bounceTimer = Math.max(0, bp.bounceTimer - dt);
-    if (!bp.bounceAction) {
-      const progress = 1 - bp.bounceTimer / 0.42;
-      let springY = 1 + Math.sin(progress * Math.PI * 3) * 0.45 * (1 - progress);
-      if (progress < 0.14) springY = 0.65 + (1.42 - 0.65) * (progress / 0.14);
-      if (bp.springObj) {
-        bp.springObj.scale.y = bp.springRestScaleY * Math.max(0.55, Math.min(1.5, springY));
+    if (bp.bounceTimer > 0) {
+      bp.bounceTimer = Math.max(0, bp.bounceTimer - dt);
+      const progress = 1 - bp.bounceTimer / BOUNCE_DUR;
+      // Snappy compression -> tall elastic spring launch -> 3-cycle damped coil ring-out (rooted at y=0!)
+      let springY: number;
+      if (progress < 0.12) {
+        // Fast initial squash compression
+        const k = progress / 0.12;
+        springY = 1.0 - 0.42 * Math.sin(k * Math.PI * 0.5);
+      } else if (progress < 0.28) {
+        // Explosive upward spring rebound
+        const k = (progress - 0.12) / 0.16;
+        springY = 0.58 + 0.80 * Math.sin(k * Math.PI * 0.5);
+      } else {
+        // Damped harmonic coil oscillation back to rest
+        const k = (progress - 0.28) / 0.72;
+        const decay = Math.pow(1 - k, 1.65);
+        springY = 1.0 + Math.cos(k * Math.PI * 4.5) * 0.38 * decay;
       }
-      if (bp.capObj) {
-        bp.capObj.position.y = bp.capRestY * Math.max(0.65, Math.min(1.42, springY));
+      const clampedY = Math.max(0.56, Math.min(1.42, springY));
+      const invXZ = 1 / Math.sqrt(clampedY);
+      // Apply subtle additive squash-stretch to root (y=0 pivot -> base plate stays 1:1 flush on ground!)
+      const rootMix = bp.bounceAction ? 0.58 : 1.0;
+      const sy = 1 + (clampedY - 1) * rootMix;
+      const sxz = 1 + (invXZ - 1) * rootMix;
+      bp.node.scale.set(sxz, sy, sxz);
+
+      if (!bp.bounceAction) {
+        if (bp.springObj) {
+          bp.springObj.scale.y = bp.springRestScaleY * clampedY;
+        }
+        if (bp.capObj) {
+          bp.capObj.position.y = bp.capRestY * Math.max(0.65, Math.min(1.42, clampedY));
+        }
+      }
+      if (bp.bounceTimer === 0) {
+        bp.node.scale.set(1, 1, 1);
+      }
+    } else if (bp.node) {
+      // Subtle inviting spring breathe when Mango approaches within 2.4m (0 drift at ground base!)
+      const dist = Math.abs(bp.node.position.x - px3);
+      if (dist < 2.4) {
+        const prox = 1 - dist / 2.4;
+        const breathe = 1 + Math.sin(ctx._time * 6.4 + i * 1.3) * 0.045 * prox;
+        const inv = 1 / Math.sqrt(breathe);
+        bp.node.scale.set(inv, breathe, inv);
+      } else if (bp.node.scale.y !== 1) {
+        bp.node.scale.set(1, 1, 1);
       }
     }
   }
@@ -1230,14 +1283,17 @@ function _tintCheckpointFlag(cp, activated) {
   });
 }
 
+const _tmpCpBox = { x: 0, y: 0, w: 36, h: 72 };
+
 export function checkCheckpoints(ctx, player) {
   if (!player || ctx._checkpoints.length === 0) return;
   const phit = player.getHitbox();
   for (let i = 0; i < ctx._checkpoints.length; i++) {
     const cp = ctx._checkpoints[i];
     if (cp.activated) continue;
-    const box = { x: cp.x - 18, y: cp.y - 68, w: 36, h: 72 };
-    if (rectsIntersect(phit, box)) {
+    _tmpCpBox.x = cp.x - 18;
+    _tmpCpBox.y = cp.y - 68;
+    if (rectsIntersect(phit, _tmpCpBox)) {
       cp.activated = true;
       cp.raiseTimer = 0.01;
       _tintCheckpointFlag(cp, true);

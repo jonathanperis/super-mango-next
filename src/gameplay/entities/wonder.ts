@@ -163,62 +163,92 @@ export function spawnWonderSeed(ctx, raw) {
   node.visible = ctx._wonderSeed.active;
 }
 
-export function updateWonderEntities(ctx, dt = 0) {
+export function updateWonderEntities(ctx, dt = 0, player = null) {
   const t = ctx._time;
-  const POP_DUR = 0.22;
+  const POP_DUR = 0.26;
+  const px3 = player ? player.getCenterX() / 48 : -999;
 
-  // 1. Wonder Coins
+  // 1. Whimsy Coins (stately rhythmic bob, heroic tilt sway, glint pulse & celebratory spin-burst flourish!)
   for (let i = 0; i < ctx._wonderCoins.length; i++) {
     const wc = ctx._wonderCoins[i];
     if (!wc.active) {
       if (wc.popTimer > 0 && dt > 0) {
         wc.popTimer = Math.max(0, wc.popTimer - dt);
         const p = 1 - wc.popTimer / POP_DUR;
-        const sc = p < 0.35 ? 1 + (p / 0.35) * 0.62 : Math.max(0, 1.62 * (1 - (p - 0.35) / 0.65));
+        const sc = p < 0.34 ? 1 + Math.sin((p / 0.34) * Math.PI * 0.5) * 0.72 : Math.max(0, 1.72 * Math.pow(1 - (p - 0.34) / 0.66, 1.3));
         wc.node.scale.setScalar(sc);
-        wc.node.position.set(wc.basePos.x, wc.basePos.y + 0.48 * Math.sin(p * Math.PI), wc.basePos.z);
-        wc.node.rotation.y += dt * 16;
+        wc.node.position.set(wc.basePos.x, wc.basePos.y + 0.56 * Math.sin(p * Math.PI * 0.85), wc.basePos.z);
+        wc.node.rotation.y += dt * 22;
+        wc.node.rotation.z = Math.sin(p * Math.PI * 2) * 0.16;
         if (wc.popTimer === 0) {
           wc.node.visible = false;
           wc.node.scale.setScalar(1);
+          wc.node.rotation.z = 0;
         }
       }
       continue;
     }
+    const wcBob = Math.sin(t * 2.9 + wc.phase) * 0.072;
+    wc.node.position.set(wc.basePos.x, wc.basePos.y + wcBob, wc.basePos.z);
     if (!wc.hasClip) {
-      wc.node.position.set(wc.basePos.x, wc.basePos.y + Math.sin(t * 2.8 + wc.phase) * 0.07, wc.basePos.z);
-      wc.node.rotation.y = t * 2.1 + wc.phase;
+      wc.node.rotation.y = t * 2.25 + wc.phase;
     }
+    wc.node.rotation.z = Math.sin(t * 1.9 + wc.phase) * 0.08;
+    const wcPulse = 1 + Math.sin(t * 4.4 + wc.phase) * 0.032;
+    wc.node.scale.setScalar(wcPulse);
     if (dt > 0 && wc.node.visible) {
       wc.glintTimer -= dt;
       if (wc.glintTimer <= 0) {
-        wc.glintTimer = ctx._randRange(0.45, 0.9);
+        wc.glintTimer = ctx._randRange(0.38, 0.78);
         const p = wc.node.position;
-        ctx.particles?.emitGlint?.(p.x, p.y, p.z, 0xffe48a, 0.2);
+        if (ctx._isNearCamera(p.x, 11.5)) {
+          ctx.particles?.emitGlint?.(p.x, p.y + 0.06, p.z + 0.05, 0xffe48a, 0.22);
+        }
       }
     }
   }
 
-  // 2. Pop-Up Wonder Buds
+  // 2. Pop-Up Whimsy Buds (eager proximity anticipation wiggle before pop -> elastic 2-stage bloom!)
   for (let i = 0; i < ctx._wonderBuds.length; i++) {
     const bud = ctx._wonderBuds[i];
     if (!bud.bloomed) {
-      const idleBob = 1 + Math.sin(t * 3.4 + bud.phase) * 0.055;
+      const dist = Math.abs(bud.basePos.x - px3);
+      const prox = dist < 2.6 ? 1 - dist / 2.6 : 0;
+      const freq = 3.4 + prox * 6.8;
+      const amp = 0.055 + prox * 0.095;
+      const idleBob = 1 + Math.sin(t * freq + bud.phase) * amp;
       bud.node.scale.set(idleBob, 1 / Math.sqrt(idleBob), idleBob);
-      bud.node.rotation.z = Math.sin(t * 2.1 + bud.phase) * 0.06;
+      bud.node.rotation.z = Math.sin(t * (2.2 + prox * 6.4) + bud.phase) * (0.06 + prox * 0.14);
+      // Playful teaser sparkle when Mango gets close to a waiting Whimsy Bud
+      if (prox > 0.35 && dt > 0 && bud.node.visible) {
+        bud.teaseTimer = (bud.teaseTimer ?? 0.28) - dt;
+        if (bud.teaseTimer <= 0) {
+          bud.teaseTimer = 0.36;
+          const p = bud.node.position;
+          const col = bud.reward === 'bounce' ? 0x7affeb : bud.reward === 'coins' ? 0xffe866 : 0xff9cf6;
+          ctx.particles?.emitGlint?.(p.x, p.y + 0.42, p.z + 0.06, col, 0.16);
+        }
+      }
     } else if (bud.bloomProgress < 1 && dt > 0) {
-      bud.bloomProgress = Math.min(1, bud.bloomProgress + dt * 3.8);
+      bud.bloomProgress = Math.min(1, bud.bloomProgress + dt * 3.4);
       const p = bud.bloomProgress;
-      const overshoot = 1 + Math.sin(p * Math.PI) * 0.42;
-      bud.node.scale.set(overshoot, overshoot, overshoot);
+      // Elastic 2-stage bloom overshoot: snappy coil-pop -> springy settle
+      const overshoot = p < 0.28
+        ? 0.84 + (0.64) * Math.sin((p / 0.28) * Math.PI * 0.5)
+        : 1.0 + Math.cos(((p - 0.28) / 0.72) * Math.PI * 2.5) * 0.42 * (1 - p);
+      const sxz = Math.max(0.75, overshoot);
+      const sy = Math.max(0.75, 1 + (overshoot - 1) * 0.9);
+      bud.node.scale.set(sxz, sy, sxz);
+      bud.node.rotation.z = Math.sin(p * Math.PI * 3) * 0.12 * (1 - p);
       const crown = bud.node.getObjectByName('WonderBudCrown');
       if (crown) {
-        crown.scale.setScalar(0.55 + p * 0.85);
-        crown.rotation.y = p * Math.PI * 1.5;
+        crown.scale.setScalar(0.55 + p * 0.88);
+        crown.rotation.y = p * Math.PI * 1.75;
       }
     } else if (bud.bloomed) {
-      const glowPulse = 1.0 + Math.sin(t * 4.2 + bud.phase) * 0.04;
+      const glowPulse = 1.0 + Math.sin(t * 4.2 + bud.phase) * 0.045;
       bud.node.scale.setScalar(glowPulse);
+      bud.node.rotation.z = Math.sin(t * 1.8 + bud.phase) * 0.03;
     }
   }
 
@@ -306,14 +336,20 @@ export function updateWonderEntities(ctx, dt = 0) {
   }
 }
 
+const _tmpWonderRect = { x: 0, y: 0, w: 0, h: 0 };
+
 export function checkWonderCollisions(ctx, player, phit) {
-  // 1. Big Wonder Coins (3 per course)
+  // 1. Big Whimsy Coins (3 per course)
   for (let i = 0; i < ctx._wonderCoins.length; i++) {
     const wc = ctx._wonderCoins[i];
     if (!wc.active) continue;
-    if (rectsIntersect(phit, { x: wc.x, y: wc.y, w: WONDER_COIN_W, h: WONDER_COIN_H })) {
+    _tmpWonderRect.x = wc.x;
+    _tmpWonderRect.y = wc.y;
+    _tmpWonderRect.w = WONDER_COIN_W;
+    _tmpWonderRect.h = WONDER_COIN_H;
+    if (rectsIntersect(phit, _tmpWonderRect)) {
       wc.active = false;
-      wc.popTimer = 0.22;
+      wc.popTimer = 0.26;
       wc.node.visible = true;
       const pos = wc.node.position;
       const collected = ctx.getCollectedWonderCoinsCount();
@@ -327,11 +363,15 @@ export function checkWonderCollisions(ctx, player, phit) {
     }
   }
 
-  // 2. Pop-Up Wonder Buds
+  // 2. Pop-Up Whimsy Buds
   for (let i = 0; i < ctx._wonderBuds.length; i++) {
     const bud = ctx._wonderBuds[i];
     if (bud.bloomed) continue;
-    if (rectsIntersect(phit, { x: bud.x - 4, y: bud.y - 6, w: WONDER_BUD_W + 8, h: WONDER_BUD_H + 8 })) {
+    _tmpWonderRect.x = bud.x - 4;
+    _tmpWonderRect.y = bud.y - 6;
+    _tmpWonderRect.w = WONDER_BUD_W + 8;
+    _tmpWonderRect.h = WONDER_BUD_H + 8;
+    if (rectsIntersect(phit, _tmpWonderRect)) {
       bud.bloomed = true;
       bud.bloomProgress = 0.01;
       if (bud.bloomAction) {
@@ -367,10 +407,14 @@ export function checkWonderCollisions(ctx, player, phit) {
     }
   }
 
-  // 3. Wonder Flower -> activates Wonder Mode!
+  // 3. Whimsy Flower -> activates Whimsy Mode!
   const wf = ctx._wonderFlower;
   if (wf && wf.active) {
-    if (rectsIntersect(phit, { x: wf.x - 4, y: wf.y - 4, w: WONDER_FLOWER_W + 8, h: WONDER_FLOWER_H + 8 })) {
+    _tmpWonderRect.x = wf.x - 4;
+    _tmpWonderRect.y = wf.y - 4;
+    _tmpWonderRect.w = WONDER_FLOWER_W + 8;
+    _tmpWonderRect.h = WONDER_FLOWER_H + 8;
+    if (rectsIntersect(phit, _tmpWonderRect)) {
       wf.active = false;
       wf.popTimer = 0.26;
       ctx._wonderActive = true;
@@ -383,10 +427,14 @@ export function checkWonderCollisions(ctx, player, phit) {
     }
   }
 
-  // 4. Wonder Seed -> restores daylight + +1000 celebration!
+  // 4. Whimsy Seed -> restores daylight + +1000 celebration!
   const ws = ctx._wonderSeed;
   if (ws && ws.active) {
-    if (rectsIntersect(phit, { x: ws.x - 4, y: ws.y - 4, w: WONDER_SEED_W + 8, h: WONDER_SEED_H + 8 })) {
+    _tmpWonderRect.x = ws.x - 4;
+    _tmpWonderRect.y = ws.y - 4;
+    _tmpWonderRect.w = WONDER_SEED_W + 8;
+    _tmpWonderRect.h = WONDER_SEED_H + 8;
+    if (rectsIntersect(phit, _tmpWonderRect)) {
       ws.active = false;
       ws.popTimer = 0.26;
       ctx._wonderActive = false;

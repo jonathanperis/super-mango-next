@@ -28,9 +28,15 @@ import {
 import {
   WATER_ACTOR_Z,
   syncFloatPassThrough,
+  updateBouncepads,
+  updateBridges,
   updateFloatPlatforms,
 } from '../src/gameplay/entities/platforms';
 import { SandboxEntities } from '../src/gameplay/entities/index';
+import {
+  computeFloorPropExclusions,
+  computePlatformPropExclusions,
+} from '../src/render/worldBuilder';
 
 describe('Rapier3D PhysicsWorld & Volume Validator', () => {
   test('universal 1:1 solid collision: BOTH terraces AND 1-tile pillars block & support on FRONT_LANE_Z with PLAYER_WALL_HALF_W (0.36) and clean grounded spawn', async () => {
@@ -684,6 +690,130 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
           expect(overlapsX).toBe(false);
         }
       }
+
+      // 4. Every Bouncepad & Whimsy Bud clears ALL solid platform overhangs (0.106m) & water gaps
+      for (const bp of (entities as any)._bouncepads) {
+        const bpX = bp.node.position.x;
+        expect(physics.isInWaterGapPx(bpX * TILE_SIZE, -15)).toBe(false);
+        for (const p of platforms) {
+          const px0 = wx(p.x) - 0.106;
+          const px1 = wx(p.x + p.w) + 0.106;
+          expect(bpX + 0.312 <= px0 || bpX - 0.312 >= px1).toBe(true);
+        }
+      }
+      for (const bud of (entities as any)._wonderBuds) {
+        const budX = bud.node.position.x;
+        expect(physics.isInWaterGapPx(budX * TILE_SIZE, -8)).toBe(false);
+        for (const p of platforms) {
+          const px0 = wx(p.x) - 0.106;
+          const px1 = wx(p.x + p.w) + 0.106;
+          expect(budX + 0.16 <= px0 || budX - 0.16 >= px1).toBe(true);
+        }
+      }
+
+      // 5. All coins clear ALL Big Whimsy Coins (coin r=0.23m + whimsy coin r=0.352m = 0.582m)
+      for (const c of (entities as any)._coins) {
+        for (const wc of (entities as any)._wonderCoins) {
+          const dist = Math.hypot(c.basePos.x - wc.basePos.x, c.basePos.y - wc.basePos.y);
+          expect(dist).toBeGreaterThanOrEqual(0.58);
+        }
+      }
+
+      // 6. Act 2 low-route coin C11 floats cleanly above the Jumping Spider's standing height
+      const js0 = (entities as any)._jumpingSpiders[0];
+      const jsTopY3 = js0.node.position.y + 0.482;
+      for (const c of (entities as any)._coins) {
+        if (c.basePos.x >= wx(520) && c.basePos.x <= wx(604) && c.basePos.y < wy(180)) {
+          expect(c.basePos.y - 0.23).toBeGreaterThan(jsTopY3);
+        }
+      }
+
+      // 7. Floor & Platform prop exclusion zones protect every star, bud, bouncepad, bridge post, checkpoint & stepped seam
+      const floorEx = computeFloorPropExclusions(validated.level);
+      const isExcluded = (list: Array<{ x0: number; x1: number }>, x: number) =>
+        list.some((ex) => x >= ex.x0 && x <= ex.x1);
+      expect(isExcluded(floorEx, wx(54))).toBe(true); // Act 1 signpost
+      expect(isExcluded(floorEx, wx(317))).toBe(true); // Act 1 Whimsy Bud
+      expect(isExcluded(floorEx, wx(726))).toBe(true); // Act 2 Wood Bouncepad
+      expect(isExcluded(floorEx, wx(1033))).toBe(true); // Act 3 Whimsy Flower
+      expect(isExcluded(floorEx, wx(1280))).toBe(true); // Act 3 Floor Health Star
+      expect(isExcluded(floorEx, wx(1727))).toBe(true); // Act 4 Whimsy Bud
+      expect(isExcluded(floorEx, wx(1820))).toBe(true); // Act 4 Red Bouncepad
+
+      // Platform exclusions: P1 bridge post, P2 Vista Terrace star, P3 checkpoint + P2 seam, P4/P8 seams, P5 Whimsy Seed, P6/P7 bridge posts
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 1), wx(516))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 2), wx(800))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 3), wx(848))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 3), wx(940))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 4), wx(1456))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 5), wx(1516))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 6), wx(1620))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 7), wx(1748))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 8), wx(1892))).toBe(true);
+    } finally {
+      entities.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('all patrolling spiders & WONDER_WAVE platforms maintain zero overlap over 300 ticks, and tactile entity animations respond cleanly', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      entities.setWonderActive(true);
+
+      // 1. Step 300 ticks (5s) in active Whimsy Mode: verify zero spider-vs-bud overlap & WONDER_WAVE floor clearance
+      const buds = (entities as any)._wonderBuds;
+      const floorSpiders = [(entities as any)._spiders[1], (entities as any)._jumpingSpiders[0]];
+      const wavePlats = entities.getFloatPlatforms().filter((fp) => fp.mode === 'WONDER_WAVE');
+      let maxWaveY = 0;
+
+      for (let i = 0; i < 300; i++) {
+        entities.step(1 / 60, null, 3, 2000, 20);
+        for (const sp of floorSpiders) {
+          const spCx = sp.x + SPIDER_ART_X + SPIDER_ART_W * 0.5;
+          for (const bud of buds) {
+            const budCx = bud.x + 11;
+            expect(Math.abs(spCx - budCx)).toBeGreaterThanOrEqual(20);
+          }
+        }
+        for (const fp of wavePlats) {
+          maxWaveY = Math.max(maxWaveY, fp.y);
+          // Slab bottom (fp.y + 16) must stay cleanly clear above FLOOR_Y (252)
+          expect(fp.y + 16).toBeLessThanOrEqual(FLOOR_Y - 20);
+        }
+      }
+      expect(maxWaveY).toBeGreaterThan(170);
+
+      // 2. Bouncepad spring-coil squash -> rebound stretch -> clean rest settle
+      entities.triggerBouncepad(0);
+      const bp0 = (entities as any)._bouncepads[0];
+      let minScaleY = Infinity;
+      let maxScaleY = -Infinity;
+      for (let i = 0; i < 40; i++) {
+        updateBouncepads(entities, 1 / 60, null);
+        minScaleY = Math.min(minScaleY, bp0.node.scale.y);
+        maxScaleY = Math.max(maxScaleY, bp0.node.scale.y);
+      }
+      expect(minScaleY).toBeLessThan(0.85);
+      expect(maxScaleY).toBeGreaterThan(1.10);
+      expect(bp0.node.scale.y).toBeCloseTo(1.0, 2);
+
+      // 3. Suspension bridge plank wave propagates cleanly to neighboring planks when Mango runs across
+      const mockRunner = {
+        landedBridgeIdx: 0,
+        wasOnGround: true,
+        vx: 190,
+        getCenterX: () => 516 + 40,
+      };
+      updateBridges(entities, 1 / 60, mockRunner);
+      updateBridges(entities, 1 / 60, mockRunner);
+      const b0 = entities.getBridges()[0];
+      expect(b0.bricks[2].dipY).toBeLessThan(0);
+      expect(Math.abs(b0.bricks[1].dipY) + Math.abs(b0.bricks[3].dipY)).toBeGreaterThan(0.001);
     } finally {
       entities.dispose();
       physics.dispose();

@@ -20,7 +20,14 @@ export const JSPIDER_JUMP_VY = -235;
 export const JSPIDER_GRAVITY = 600;
 const SPIDER_GAP_MARGIN = 14;
 const SPIDER_BOUNCEPAD_PAD = 18;
+const SPIDER_BUD_PAD = 18;
+const SPIDER_TURN_ANTICIPATION = 0.11;
 const ENEMY_Z_TOLERANCE = 0.48;
+
+// Module-level reusable scratch collision boxes (zero per-frame GC allocations!)
+const _tmpEnemyBox = { x: 0, y: 0, w: 0, h: 0 };
+const _tmpStompBox = { x: 0, y: 0, w: 0, h: 0 };
+const _tmpHurtBox = { x: 0, y: 0, w: 0, h: 0 };
 
 export const BIRD_FRAME_W = 48;
 export const BIRD_ART_X = 17;
@@ -170,75 +177,132 @@ export function updateSpiders(ctx, dt) {
     }
 
     s.prevPos3.copy(s.currPos3);
-    let sx = s.x + s.vx * dt;
-    let svx = s.vx;
-    if (svx > 0 && sx + SPIDER_FRAME_W >= s.patrolX1) {
-      sx = s.patrolX1 - SPIDER_FRAME_W;
-      svx = -svx;
-    } else if (svx < 0 && sx <= s.patrolX0) {
-      sx = s.patrolX0;
-      svx = -svx;
-    }
-
     const centerOff = SPIDER_ART_X + SPIDER_ART_W * 0.5;
-    let artCenter = sx + centerOff;
-    const g = _findGapWithMargin(ctx, artCenter, SPIDER_GAP_MARGIN);
-    if (g >= 0) {
-      const gx = ctx._floorGaps[g];
-      if (svx > 0) {
-        sx = gx - SPIDER_GAP_MARGIN - centerOff - 0.5;
-        svx = -Math.abs(svx);
-      } else {
-        sx = gx + FLOOR_GAP_W + SPIDER_GAP_MARGIN - centerOff + 0.5;
-        svx = Math.abs(svx);
-      }
-      artCenter = sx + centerOff;
-    }
-
-    // Turn cleanly outside bouncepad bases so regular spiders never walk through springs
-    const bps = ctx._bouncepads || [];
-    for (let bi = 0; bi < bps.length; bi++) {
-      const bp = bps[bi];
-      const bpLeft = bp.x + BOUNCEPAD_ART_X;
-      const bpRight = bpLeft + BOUNCEPAD_ART_W;
-      if (svx > 0 && artCenter + SPIDER_BOUNCEPAD_PAD >= bpLeft && artCenter < bpRight) {
-        sx = bpLeft - SPIDER_BOUNCEPAD_PAD - centerOff - 0.5;
-        svx = -Math.abs(svx);
-        break;
-      } else if (svx < 0 && artCenter - SPIDER_BOUNCEPAD_PAD <= bpRight && artCenter > bpLeft) {
-        sx = bpRight + SPIDER_BOUNCEPAD_PAD - centerOff + 0.5;
-        svx = Math.abs(svx);
-        break;
-      }
-    }
-
-    // Keep floor-patrolling spiders clear of ALL solid front-lane platform walls (terraces & pillars!)
     const sGroundY = s.groundY ?? FLOOR_Y;
-    if (sGroundY >= FLOOR_Y - 1) {
-      const boxes = ctx.physics?.getSolidPillarBoxesPx?.() || [];
-      for (let ti = 0; ti < boxes.length; ti++) {
-        const t = boxes[ti];
-        if (svx > 0 && artCenter + SPIDER_GAP_MARGIN >= t.x && artCenter < t.x + t.w) {
-          sx = t.x - SPIDER_GAP_MARGIN - centerOff - 0.5;
+    let sx = s.x;
+    let svx = s.vx;
+    let turned = false;
+
+    if ((s.turnTimer ?? 0) > 0) {
+      s.turnTimer = Math.max(0, s.turnTimer - dt);
+    } else {
+      sx = s.x + s.vx * dt;
+      if (svx > 0 && sx + SPIDER_FRAME_W >= s.patrolX1) {
+        sx = s.patrolX1 - SPIDER_FRAME_W;
+        svx = -svx;
+        turned = true;
+      } else if (svx < 0 && sx <= s.patrolX0) {
+        sx = s.patrolX0;
+        svx = -svx;
+        turned = true;
+      }
+
+      let artCenter = sx + centerOff;
+      const g = _findGapWithMargin(ctx, artCenter, SPIDER_GAP_MARGIN);
+      if (g >= 0) {
+        const gx = ctx._floorGaps[g];
+        if (svx > 0) {
+          sx = gx - SPIDER_GAP_MARGIN - centerOff - 0.5;
           svx = -Math.abs(svx);
-          break;
-        } else if (svx < 0 && artCenter - SPIDER_GAP_MARGIN <= t.x + t.w && artCenter > t.x) {
-          sx = t.x + t.w + SPIDER_GAP_MARGIN - centerOff + 0.5;
+        } else {
+          sx = gx + FLOOR_GAP_W + SPIDER_GAP_MARGIN - centerOff + 0.5;
           svx = Math.abs(svx);
+        }
+        artCenter = sx + centerOff;
+        turned = true;
+      }
+
+      // Turn cleanly outside bouncepad bases so regular spiders never walk through springs
+      const bps = ctx._bouncepads || [];
+      for (let bi = 0; bi < bps.length; bi++) {
+        const bp = bps[bi];
+        const bpLeft = bp.x + BOUNCEPAD_ART_X;
+        const bpRight = bpLeft + BOUNCEPAD_ART_W;
+        if (svx > 0 && artCenter + SPIDER_BOUNCEPAD_PAD >= bpLeft && artCenter < bpRight) {
+          sx = bpLeft - SPIDER_BOUNCEPAD_PAD - centerOff - 0.5;
+          svx = -Math.abs(svx);
+          artCenter = sx + centerOff;
+          turned = true;
+          break;
+        } else if (svx < 0 && artCenter - SPIDER_BOUNCEPAD_PAD <= bpRight && artCenter > bpLeft) {
+          sx = bpRight + SPIDER_BOUNCEPAD_PAD - centerOff + 0.5;
+          svx = Math.abs(svx);
+          artCenter = sx + centerOff;
+          turned = true;
           break;
         }
+      }
+
+      // Turn cleanly outside Whimsy Buds on the floor so spiders never clip through buds
+      if (sGroundY >= FLOOR_Y - 1) {
+        const buds = ctx._wonderBuds || [];
+        for (let bi = 0; bi < buds.length; bi++) {
+          const bud = buds[bi];
+          const budLeft = bud.x;
+          const budRight = bud.x + 22;
+          if (svx > 0 && artCenter + SPIDER_BUD_PAD >= budLeft && artCenter < budRight) {
+            sx = budLeft - SPIDER_BUD_PAD - centerOff - 0.5;
+            svx = -Math.abs(svx);
+            artCenter = sx + centerOff;
+            turned = true;
+            break;
+          } else if (svx < 0 && artCenter - SPIDER_BUD_PAD <= budRight && artCenter > budLeft) {
+            sx = budRight + SPIDER_BUD_PAD - centerOff + 0.5;
+            svx = Math.abs(svx);
+            artCenter = sx + centerOff;
+            turned = true;
+            break;
+          }
+        }
+      }
+
+      // Keep floor-patrolling spiders clear of ALL solid front-lane platform walls (terraces & pillars!)
+      if (sGroundY >= FLOOR_Y - 1) {
+        const boxes = ctx.physics?.getSolidPillarBoxesPx?.() || [];
+        for (let ti = 0; ti < boxes.length; ti++) {
+          const t = boxes[ti];
+          if (svx > 0 && artCenter + SPIDER_GAP_MARGIN >= t.x && artCenter < t.x + t.w) {
+            sx = t.x - SPIDER_GAP_MARGIN - centerOff - 0.5;
+            svx = -Math.abs(svx);
+            turned = true;
+            break;
+          } else if (svx < 0 && artCenter - SPIDER_GAP_MARGIN <= t.x + t.w && artCenter > t.x) {
+            sx = t.x + t.w + SPIDER_GAP_MARGIN - centerOff + 0.5;
+            svx = Math.abs(svx);
+            turned = true;
+            break;
+          }
+        }
+      }
+
+      if (turned) {
+        s.turnTimer = SPIDER_TURN_ANTICIPATION;
       }
     }
 
     s.x = sx;
     s.vx = svx;
-    s.phase += dt * 15;
+    if ((s.turnTimer ?? 0) <= 0) {
+      s.phase += dt * 15;
+    }
     const targetYaw = svx > 0 ? Math.PI - 0.52 : 0.52;
-    s.yaw = lerpAngle(s.yaw, targetYaw, Math.min(1, dt * 12));
+    s.yaw = lerpAngle(s.yaw, targetYaw, Math.min(1, dt * 14));
 
     to3DInto(sx + centerOff, sGroundY, ACTOR_Z, s.currPos3);
     s.node.position.copy(s.currPos3);
     s.node.rotation.y = s.yaw;
+    // Expressive step cadence squash-stretch + crisp edge-turn anticipation crouch (rooted at y=0!)
+    if ((s.turnTimer ?? 0) > 0) {
+      const tp = Math.sin((s.turnTimer / SPIDER_TURN_ANTICIPATION) * Math.PI);
+      const sy = 1 - 0.14 * tp;
+      const sxz = 1 + 0.10 * tp;
+      s.node.scale.set(sxz, sy, sxz);
+    } else {
+      const stepBob = Math.sin(s.phase * 1.1) * 0.045;
+      const sy = 1 + stepBob;
+      const sxz = 1 - stepBob * 0.5;
+      s.node.scale.set(sxz, sy, sxz);
+    }
     placeShadow(s.shadow, s.currPos3.x, s.currPos3.y, s.currPos3.z);
   }
 }
@@ -336,10 +400,13 @@ export function updateJumpingSpiders(ctx, dt) {
     let svx = s.vx;
     let onG = s.onGround;
 
-    // 0.20s anticipation crouch telegraph right before leaping over gaps or bouncepads!
+    // 0.18s anticipation crouch telegraph right before leaping over gaps or bouncepads!
     const centerOff = SPIDER_ART_X + SPIDER_ART_W * 0.5;
     if (s.leapCooldown > 0) s.leapCooldown = Math.max(0, s.leapCooldown - dt);
-    if (s.telegraphTimer > 0) {
+    if ((s.landSquashTimer ?? 0) > 0) s.landSquashTimer = Math.max(0, s.landSquashTimer - dt);
+    if ((s.turnTimer ?? 0) > 0) {
+      s.turnTimer = Math.max(0, s.turnTimer - dt);
+    } else if (s.telegraphTimer > 0) {
       s.telegraphTimer -= dt;
       if (s.telegraphTimer <= 0) {
         s.telegraphTimer = 0;
@@ -355,15 +422,42 @@ export function updateJumpingSpiders(ctx, dt) {
       // Strong horizontal leap velocity (108 px/s -> ~88px arc) comfortably clears 32px gaps + 28px margins!
       const stepVx = !onG ? Math.sign(svx || 1) * Math.max(Math.abs(svx), 108) : svx;
       sx = s.x + stepVx * dt;
+      let turned = false;
       if (svx > 0 && sx + SPIDER_FRAME_W >= s.patrolX1) {
         sx = s.patrolX1 - SPIDER_FRAME_W;
         svx = -svx;
+        turned = onG;
       } else if (svx < 0 && sx <= s.patrolX0) {
         sx = s.patrolX0;
         svx = -svx;
+        turned = onG;
       }
 
-      if (onG && s.leapCooldown <= 0) {
+      if (onG && !turned) {
+        const artCenter = sx + centerOff;
+        // Turn cleanly outside Whimsy Buds so jumping spiders never clip into ground buds
+        const buds = ctx._wonderBuds || [];
+        for (let bi = 0; bi < buds.length; bi++) {
+          const bud = buds[bi];
+          const budLeft = bud.x;
+          const budRight = bud.x + 22;
+          if (svx > 0 && artCenter + SPIDER_BUD_PAD >= budLeft && artCenter < budRight) {
+            sx = budLeft - SPIDER_BUD_PAD - centerOff - 0.5;
+            svx = -Math.abs(svx);
+            turned = true;
+            break;
+          } else if (svx < 0 && artCenter - SPIDER_BUD_PAD <= budRight && artCenter > budLeft) {
+            sx = budRight + SPIDER_BUD_PAD - centerOff + 0.5;
+            svx = Math.abs(svx);
+            turned = true;
+            break;
+          }
+        }
+      }
+
+      if (turned) {
+        s.turnTimer = SPIDER_TURN_ANTICIPATION;
+      } else if (onG && s.leapCooldown <= 0) {
         const artCenter = sx + centerOff;
         const g = _findGapWithMargin(ctx, artCenter, SPIDER_GAP_MARGIN);
         if (g >= 0) {
@@ -406,6 +500,7 @@ export function updateJumpingSpiders(ctx, dt) {
         s.vy = 0;
         onG = true;
         s.leapCooldown = 0.32;
+        s.landSquashTimer = 0.18;
         const lx3 = (sx + centerOff) / TILE_SIZE;
         ctx.particles?.emitDust(lx3, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 3, 0.52);
       }
@@ -437,23 +532,39 @@ export function updateJumpingSpiders(ctx, dt) {
     s.x = sx;
     s.vx = svx;
     s.onGround = onG;
-    s.phase += dt * 16;
-    // Subtle Wonder 3/4 camera-bias yaw during Telegraph so pounce expression pops toward the lens
+    if ((s.turnTimer ?? 0) <= 0) {
+      s.phase += dt * 16;
+    }
+    // Subtle Whimsy 3/4 camera-bias yaw during Telegraph so pounce expression pops toward the lens
     const teleBias = s.telegraphTimer > 0 ? (svx > 0 ? -0.14 : 0.14) : 0;
     const targetYaw = (svx > 0 ? Math.PI - 0.52 : 0.52) + teleBias;
-    s.yaw = lerpAngle(s.yaw, targetYaw, Math.min(1, dt * 12));
+    s.yaw = lerpAngle(s.yaw, targetYaw, Math.min(1, dt * 14));
 
     to3DInto(sx + centerOff, FLOOR_Y + s.y, ACTOR_Z, s.currPos3);
     s.node.position.copy(s.currPos3);
     s.node.rotation.y = s.yaw;
     placeShadow(s.shadow, s.currPos3.x, (GAME_H - FLOOR_Y) / TILE_SIZE, s.currPos3.z, -s.y);
 
+    // Expressive hop squash-stretch (crouch anticipation -> mid-air stretch -> snappy landing squash -> step bob!)
     if (s.telegraphTimer > 0) {
-      s.node.scale.set(1.16, 0.78, 1.16);
-    } else if (!s.jumpAction) {
-      s.node.scale.set(onG ? 1 : 0.92, onG ? 1 : 1.12, onG ? 1 : 0.92);
+      const tc = Math.sin((1 - s.telegraphTimer / 0.18) * Math.PI * 0.5);
+      s.node.scale.set(1 + 0.20 * tc, 1 - 0.26 * tc, 1 + 0.20 * tc);
+    } else if (!onG) {
+      const airStretch = Math.min(0.18, Math.abs(s.vy) / 1400);
+      const sy = 1 + airStretch;
+      const sxz = 1 / Math.sqrt(sy);
+      s.node.scale.set(sxz, sy, sxz);
+    } else if ((s.landSquashTimer ?? 0) > 0) {
+      const lp = s.landSquashTimer / 0.18;
+      const sy = 1 - 0.20 * Math.sin(lp * Math.PI);
+      const sxz = 1 / Math.sqrt(sy);
+      s.node.scale.set(sxz, sy, sxz);
+    } else if ((s.turnTimer ?? 0) > 0) {
+      const tp = Math.sin((s.turnTimer / SPIDER_TURN_ANTICIPATION) * Math.PI);
+      s.node.scale.set(1 + 0.10 * tp, 1 - 0.14 * tp, 1 + 0.10 * tp);
     } else {
-      s.node.scale.set(1, 1, 1);
+      const stepBob = Math.sin(s.phase * 1.15) * 0.048;
+      s.node.scale.set(1 - stepBob * 0.5, 1 + stepBob, 1 - stepBob * 0.5);
     }
   }
 }
@@ -817,6 +928,7 @@ export function resetEnemiesInPlace(ctx) {
   for (const s of ctx._spiders) {
     s.x = s.initX;
     s.vx = s.initVx;
+    s.turnTimer = 0;
     s.alive = true;
     s.defeatTimer = 0;
     s.node.visible = true;
@@ -835,6 +947,8 @@ export function resetEnemiesInPlace(ctx) {
     s.onGround = true;
     s.telegraphTimer = 0;
     s.leapCooldown = 0;
+    s.turnTimer = 0;
+    s.landSquashTimer = 0;
     s.alive = true;
     s.defeatTimer = 0;
     s.currentClip = 'walk';
@@ -915,25 +1029,29 @@ export function testEnemyCollisions(ctx, player, phit) {
   const inActorLane = Math.abs(playerZ - ACTOR_Z) <= ENEMY_Z_TOLERANCE;
   const inWaterLane = Math.abs(playerZ - WATER_ACTOR_Z) <= ENEMY_Z_TOLERANCE;
 
-  // 1. Spiders (stompable! 3D-matched bounds + Z-lane gated!)
+  // 1. Spiders (stompable! 3D-matched bounds + Z-lane gated, zero per-frame allocations!)
   if (inActorLane) {
     for (let i = 0; i < ctx._spiders.length; i++) {
       const s = ctx._spiders[i];
       if (!s.alive) continue;
-      const box = {
-        x: s.x + SPIDER_ART_X,
-        y: (s.groundY ?? FLOOR_Y) - SPIDER_ART_H,
-        w: SPIDER_ART_W,
-        h: SPIDER_ART_H,
-      };
-      const stompBox = { x: box.x - 5, y: box.y - 10, w: box.w + 10, h: box.h + 10 };
-      if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.92 || player.isGroundPounding)) {
-        _defeatEnemy(ctx, s, player, 'spider', box);
+      _tmpEnemyBox.x = s.x + SPIDER_ART_X;
+      _tmpEnemyBox.y = (s.groundY ?? FLOOR_Y) - SPIDER_ART_H;
+      _tmpEnemyBox.w = SPIDER_ART_W;
+      _tmpEnemyBox.h = SPIDER_ART_H;
+      _tmpStompBox.x = _tmpEnemyBox.x - 5;
+      _tmpStompBox.y = _tmpEnemyBox.y - 10;
+      _tmpStompBox.w = _tmpEnemyBox.w + 10;
+      _tmpStompBox.h = _tmpEnemyBox.h + 10;
+      if (isStomping && rectsIntersect(phit, _tmpStompBox) && (feetY <= _tmpEnemyBox.y + _tmpEnemyBox.h * 0.92 || player.isGroundPounding)) {
+        _defeatEnemy(ctx, s, player, 'spider', _tmpEnemyBox);
         return true;
       }
-      const hurtBox = { x: box.x + 3, y: box.y + 4, w: box.w - 6, h: box.h - 4 };
-      if (player.hurtTimer <= 0 && rectsIntersect(phit, hurtBox)) {
-        ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'spider');
+      _tmpHurtBox.x = _tmpEnemyBox.x + 3;
+      _tmpHurtBox.y = _tmpEnemyBox.y + 4;
+      _tmpHurtBox.w = _tmpEnemyBox.w - 6;
+      _tmpHurtBox.h = _tmpEnemyBox.h - 4;
+      if (player.hurtTimer <= 0 && rectsIntersect(phit, _tmpHurtBox)) {
+        ctx.callbacks.onPlayerDamaged?.(_tmpEnemyBox.x + _tmpEnemyBox.w * 0.5, _tmpEnemyBox.y + _tmpEnemyBox.h * 0.5, 'spider');
         return true;
       }
     }
@@ -942,42 +1060,52 @@ export function testEnemyCollisions(ctx, player, phit) {
     for (let i = 0; i < ctx._jumpingSpiders.length; i++) {
       const js = ctx._jumpingSpiders[i];
       if (!js.alive) continue;
-      const box = {
-        x: js.x + SPIDER_ART_X,
-        y: FLOOR_Y - SPIDER_ART_H + js.y,
-        w: SPIDER_ART_W,
-        h: SPIDER_ART_H,
-      };
-      const stompBox = { x: box.x - 5, y: box.y - 10, w: box.w + 10, h: box.h + 10 };
-      if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.92 || player.isGroundPounding)) {
-        _defeatEnemy(ctx, js, player, 'spider', box);
+      _tmpEnemyBox.x = js.x + SPIDER_ART_X;
+      _tmpEnemyBox.y = FLOOR_Y - SPIDER_ART_H + js.y;
+      _tmpEnemyBox.w = SPIDER_ART_W;
+      _tmpEnemyBox.h = SPIDER_ART_H;
+      _tmpStompBox.x = _tmpEnemyBox.x - 5;
+      _tmpStompBox.y = _tmpEnemyBox.y - 10;
+      _tmpStompBox.w = _tmpEnemyBox.w + 10;
+      _tmpStompBox.h = _tmpEnemyBox.h + 10;
+      if (isStomping && rectsIntersect(phit, _tmpStompBox) && (feetY <= _tmpEnemyBox.y + _tmpEnemyBox.h * 0.92 || player.isGroundPounding)) {
+        _defeatEnemy(ctx, js, player, 'spider', _tmpEnemyBox);
         return true;
       }
-      const hurtBox = { x: box.x + 3, y: box.y + 4, w: box.w - 6, h: box.h - 4 };
-      if (player.hurtTimer <= 0 && rectsIntersect(phit, hurtBox)) {
-        ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'jumping_spider');
+      _tmpHurtBox.x = _tmpEnemyBox.x + 3;
+      _tmpHurtBox.y = _tmpEnemyBox.y + 4;
+      _tmpHurtBox.w = _tmpEnemyBox.w - 6;
+      _tmpHurtBox.h = _tmpEnemyBox.h - 4;
+      if (player.hurtTimer <= 0 && rectsIntersect(phit, _tmpHurtBox)) {
+        ctx.callbacks.onPlayerDamaged?.(_tmpEnemyBox.x + _tmpEnemyBox.w * 0.5, _tmpEnemyBox.y + _tmpEnemyBox.h * 0.5, 'jumping_spider');
         return true;
       }
     }
 
     // 3. Birds & Faster Birds (stompable!)
-    const birdGroups = [
-      [ctx._birds, BIRD_WAVE_FREQ, BIRD_WAVE_AMP, 'bird'],
-      [ctx._fasterBirds, FBIRD_WAVE_FREQ, FBIRD_WAVE_AMP, 'faster_bird'],
-    ];
-    for (const [arr, freq, amp, tag] of birdGroups) {
+    for (let g = 0; g < 2; g++) {
+      const arr = g === 0 ? ctx._birds : ctx._fasterBirds;
+      const freq = g === 0 ? BIRD_WAVE_FREQ : FBIRD_WAVE_FREQ;
+      const amp = g === 0 ? BIRD_WAVE_AMP : FBIRD_WAVE_AMP;
+      const tag = g === 0 ? 'bird' : 'faster_bird';
       for (let i = 0; i < arr.length; i++) {
         const b = arr[i];
         if (!b.alive) continue;
         const by = b.baseY + Math.sin(b.x * freq) * amp;
-        const box = { x: b.x + BIRD_ART_X, y: by, w: BIRD_ART_W, h: BIRD_ART_H };
-        const stompBox = { x: box.x - 4, y: box.y - 8, w: box.w + 8, h: box.h + 8 };
-        if (isStomping && rectsIntersect(phit, stompBox) && (feetY <= box.y + box.h * 0.85 || player.isGroundPounding)) {
-          _defeatEnemy(ctx, b, player, 'bird', box);
+        _tmpEnemyBox.x = b.x + BIRD_ART_X;
+        _tmpEnemyBox.y = by;
+        _tmpEnemyBox.w = BIRD_ART_W;
+        _tmpEnemyBox.h = BIRD_ART_H;
+        _tmpStompBox.x = _tmpEnemyBox.x - 4;
+        _tmpStompBox.y = _tmpEnemyBox.y - 8;
+        _tmpStompBox.w = _tmpEnemyBox.w + 8;
+        _tmpStompBox.h = _tmpEnemyBox.h + 8;
+        if (isStomping && rectsIntersect(phit, _tmpStompBox) && (feetY <= _tmpEnemyBox.y + _tmpEnemyBox.h * 0.85 || player.isGroundPounding)) {
+          _defeatEnemy(ctx, b, player, 'bird', _tmpEnemyBox);
           return true;
         }
-        if (player.hurtTimer <= 0 && rectsIntersect(phit, box)) {
-          ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, tag);
+        if (player.hurtTimer <= 0 && rectsIntersect(phit, _tmpEnemyBox)) {
+          ctx.callbacks.onPlayerDamaged?.(_tmpEnemyBox.x + _tmpEnemyBox.w * 0.5, _tmpEnemyBox.y + _tmpEnemyBox.h * 0.5, tag);
           return true;
         }
       }
@@ -986,18 +1114,17 @@ export function testEnemyCollisions(ctx, player, phit) {
 
   // 4. Fish & Faster Fish (contact damage only while visibly airborne/breaching, Z-lane gated!)
   if (inWaterLane && player.hurtTimer <= 0) {
-    for (const arr of [ctx._fish, ctx._fasterFish]) {
+    for (let g = 0; g < 2; g++) {
+      const arr = g === 0 ? ctx._fish : ctx._fasterFish;
       for (let i = 0; i < arr.length; i++) {
         const f = arr[i];
         if (f.submerged || f.y >= FLOOR_Y + 12) continue;
-        const box = {
-          x: f.x + FISH_HITBOX_PAD_X,
-          y: f.y + FISH_HITBOX_PAD_Y,
-          w: FISH_RENDER_W - 2 * FISH_HITBOX_PAD_X,
-          h: FISH_RENDER_H - FISH_HITBOX_PAD_Y - 16,
-        };
-        if (rectsIntersect(phit, box)) {
-          ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'fish');
+        _tmpEnemyBox.x = f.x + FISH_HITBOX_PAD_X;
+        _tmpEnemyBox.y = f.y + FISH_HITBOX_PAD_Y;
+        _tmpEnemyBox.w = FISH_RENDER_W - 2 * FISH_HITBOX_PAD_X;
+        _tmpEnemyBox.h = FISH_RENDER_H - FISH_HITBOX_PAD_Y - 16;
+        if (rectsIntersect(phit, _tmpEnemyBox)) {
+          ctx.callbacks.onPlayerDamaged?.(_tmpEnemyBox.x + _tmpEnemyBox.w * 0.5, _tmpEnemyBox.y + _tmpEnemyBox.h * 0.5, 'fish');
           return true;
         }
       }
@@ -1007,15 +1134,21 @@ export function testEnemyCollisions(ctx, player, phit) {
   return false;
 }
 
-export function interpolateEnemies(ctx, alpha) {
-  const lists = [ctx._spiders, ctx._jumpingSpiders, ctx._birds, ctx._fasterBirds, ctx._fish, ctx._fasterFish];
-  for (const arr of lists) {
-    for (let i = 0; i < arr.length; i++) {
-      const e = arr[i];
-      if (e.alive === false || !e.prevPos3 || !e.currPos3) continue;
-      e.node.position.lerpVectors(e.prevPos3, e.currPos3, alpha);
-    }
+function _lerpEnemyList(arr, alpha) {
+  for (let i = 0; i < arr.length; i++) {
+    const e = arr[i];
+    if (e.alive === false || !e.prevPos3 || !e.currPos3) continue;
+    e.node.position.lerpVectors(e.prevPos3, e.currPos3, alpha);
   }
+}
+
+export function interpolateEnemies(ctx, alpha) {
+  _lerpEnemyList(ctx._spiders, alpha);
+  _lerpEnemyList(ctx._jumpingSpiders, alpha);
+  _lerpEnemyList(ctx._birds, alpha);
+  _lerpEnemyList(ctx._fasterBirds, alpha);
+  _lerpEnemyList(ctx._fish, alpha);
+  _lerpEnemyList(ctx._fasterFish, alpha);
 }
 
 export function makeFallbackSpider(shellColor, legColor) {

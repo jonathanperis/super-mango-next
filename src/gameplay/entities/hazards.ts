@@ -556,6 +556,8 @@ export function resetHazardsInPlace(ctx) {
   }
 }
 
+const _tmpHazBox = { x: 0, y: 0, w: 0, h: 0 };
+
 export function testHazardDamage(ctx, phit) {
   for (let i = 0; i < ctx._axeTraps.length; i++) {
     const a = ctx._axeTraps[i];
@@ -564,8 +566,11 @@ export function testHazardDamage(ctx, phit) {
     const rad = THREE.MathUtils.degToRad(a.angle);
     const bladeCx = a.x - arm * Math.sin(rad);
     const bladeCy = a.y + 4 + arm * Math.cos(rad);
-    const box = { x: bladeCx - 14, y: bladeCy - 14, w: 28, h: 28 };
-    if (rectsIntersect(phit, box)) {
+    _tmpHazBox.x = bladeCx - 14;
+    _tmpHazBox.y = bladeCy - 14;
+    _tmpHazBox.w = 28;
+    _tmpHazBox.h = 28;
+    if (rectsIntersect(phit, _tmpHazBox)) {
       ctx.callbacks.onPlayerDamaged?.(bladeCx, bladeCy, 'axe');
       return true;
     }
@@ -574,9 +579,12 @@ export function testHazardDamage(ctx, phit) {
   for (let i = 0; i < ctx._circularSaws.length; i++) {
     const s = ctx._circularSaws[i];
     if (!s.active) continue;
-    const box = { x: s.x + 4, y: s.y + 4, w: SAW_DISPLAY_W - 8, h: SAW_DISPLAY_H - 8 };
-    if (rectsIntersect(phit, box)) {
-      ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'saw');
+    _tmpHazBox.x = s.x + 4;
+    _tmpHazBox.y = s.y + 4;
+    _tmpHazBox.w = SAW_DISPLAY_W - 8;
+    _tmpHazBox.h = SAW_DISPLAY_H - 8;
+    if (rectsIntersect(phit, _tmpHazBox)) {
+      ctx.callbacks.onPlayerDamaged?.(_tmpHazBox.x + _tmpHazBox.w * 0.5, _tmpHazBox.y + _tmpHazBox.h * 0.5, 'saw');
       return true;
     }
   }
@@ -584,9 +592,12 @@ export function testHazardDamage(ctx, phit) {
   for (let i = 0; i < ctx._spikeBlocks.length; i++) {
     const sb = ctx._spikeBlocks[i];
     if (!sb.active) continue;
-    const box = { x: sb.x, y: sb.y, w: sb.w, h: sb.h };
-    if (rectsIntersect(phit, box)) {
-      ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'spike_block');
+    _tmpHazBox.x = sb.x;
+    _tmpHazBox.y = sb.y;
+    _tmpHazBox.w = sb.w;
+    _tmpHazBox.h = sb.h;
+    if (rectsIntersect(phit, _tmpHazBox)) {
+      ctx.callbacks.onPlayerDamaged?.(_tmpHazBox.x + _tmpHazBox.w * 0.5, _tmpHazBox.y + _tmpHazBox.h * 0.5, 'spike_block');
       return true;
     }
   }
@@ -595,9 +606,12 @@ export function testHazardDamage(ctx, phit) {
     const sr = ctx._spikeRows[i];
     if (!sr.active) continue;
     for (let t = 0; t < sr.count; t++) {
-      const box = { x: sr.x + t * SPIKE_TILE_W, y: sr.y, w: SPIKE_TILE_W, h: SPIKE_TILE_H };
-      if (rectsIntersect(phit, box)) {
-        ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'spike');
+      _tmpHazBox.x = sr.x + t * SPIKE_TILE_W;
+      _tmpHazBox.y = sr.y;
+      _tmpHazBox.w = SPIKE_TILE_W;
+      _tmpHazBox.h = SPIKE_TILE_H;
+      if (rectsIntersect(phit, _tmpHazBox)) {
+        ctx.callbacks.onPlayerDamaged?.(_tmpHazBox.x + _tmpHazBox.w * 0.5, _tmpHazBox.y + _tmpHazBox.h * 0.5, 'spike');
         return true;
       }
     }
@@ -606,9 +620,12 @@ export function testHazardDamage(ctx, phit) {
   for (let i = 0; i < ctx._spikePlatforms.length; i++) {
     const sp = ctx._spikePlatforms[i];
     if (!sp.active) continue;
-    const box = { x: sp.x, y: sp.y - 2, w: sp.w, h: SPIKE_PLAT_SRC_H + 2 };
-    if (rectsIntersect(phit, box)) {
-      ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'spike_platform');
+    _tmpHazBox.x = sp.x;
+    _tmpHazBox.y = sp.y - 2;
+    _tmpHazBox.w = sp.w;
+    _tmpHazBox.h = SPIKE_PLAT_SRC_H + 2;
+    if (rectsIntersect(phit, _tmpHazBox)) {
+      ctx.callbacks.onPlayerDamaged?.(_tmpHazBox.x + _tmpHazBox.w * 0.5, _tmpHazBox.y + _tmpHazBox.h * 0.5, 'spike_platform');
       return true;
     }
   }
@@ -616,9 +633,12 @@ export function testHazardDamage(ctx, phit) {
   for (let i = 0; i < ctx._flames.length; i++) {
     const f = ctx._flames[i];
     if (!f.active || f.state === 0) continue;
-    const box = { x: f.x + 17, y: f.y + 17, w: 14, h: 15 };
-    if (rectsIntersect(phit, box)) {
-      ctx.callbacks.onPlayerDamaged?.(box.x + box.w * 0.5, box.y + box.h * 0.5, 'flame');
+    _tmpHazBox.x = f.x + 17;
+    _tmpHazBox.y = f.y + 17;
+    _tmpHazBox.w = 14;
+    _tmpHazBox.h = 15;
+    if (rectsIntersect(phit, _tmpHazBox)) {
+      ctx.callbacks.onPlayerDamaged?.(_tmpHazBox.x + _tmpHazBox.w * 0.5, _tmpHazBox.y + _tmpHazBox.h * 0.5, 'flame');
       return true;
     }
   }
