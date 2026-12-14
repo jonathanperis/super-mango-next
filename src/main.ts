@@ -225,6 +225,10 @@ async function boot(): Promise<void> {
   const dioramaFx = diorama as unknown as DioramaFxHandle;
   const waterfallAnchors = worldExtras.waterGapAnchors ?? null;
   const updateFoliagePlayerFn = worldExtras.updateFoliagePlayer ?? null;
+  // Pre-cached 3D X centers of the interior Waterfall Gaps for zero-alloc proximity ambience
+  const interiorWaterfallXs: number[] = (level.floor_gaps || [])
+    .filter((gx) => gx > 0)
+    .map((gx) => (gx + 16) / TILE_SIZE);
 
   // 5. Audio (non-blocking raw ArrayBuffer prefetch during splash — 0 AudioContext autoplay warnings!),
   // Input Controller, Instanced Particles, Entities, Player & Glass HUD
@@ -279,6 +283,10 @@ async function boot(): Promise<void> {
   let dampedPlayerVx = 0;
   let dampedPlayerVy = 0;
   let waterfallMistTimer = 0;
+  let prevRollJumping = false;
+  let prevVineMantled = false;
+  let prevSideFlipping = false;
+  let accumulator = 0;
 
   let entities!: SandboxEntities;
   let player!: MangoPlayer;
@@ -340,6 +348,7 @@ async function boot(): Promise<void> {
       inputCtrl.clearKeys();
       hud.clearTouchInput();
       audio.setSawProximity(0, 0);
+      audio.setWaterfallProximity(0, 0);
       audio.playPauseOpen();
       hud.syncSettingsUi(settings, audio.getVolumes());
       hud.updatePersonalBest(pbRecord, level.par_time || 28);
@@ -381,12 +390,16 @@ async function boot(): Promise<void> {
     state.lives = Math.max(0, state.lives - 1);
     hud.pulseHurt();
     inputCtrl.triggerRumble(160, 0.5, 0.85);
-    audio.resetCoinCombo?.();
+    audio.resetCoinCombo();
+    audio.setWaterfallProximity(0, 0);
+    prevRollJumping = false;
+    prevVineMantled = false;
+    prevSideFlipping = false;
     if (state.lives <= 0) {
       state.hearts = 0;
       state.phase = 'gameover';
-      audio.setSawProximity?.(0, 0);
-      audio.playGameOver?.();
+      audio.setSawProximity(0, 0);
+      audio.playGameOver();
       syncHud();
       hud.showGameOver({
         score: state.score,
@@ -396,6 +409,7 @@ async function boot(): Promise<void> {
       return;
     }
     state.hearts = state.maxHearts;
+    state.hitstopTimer = 0;
     state.wonderActive = false;
     diorama.setWonderMode(false, 0, true);
     audio.setWonderTempo(false);
@@ -407,6 +421,10 @@ async function boot(): Promise<void> {
     camFx.fovPunchVel = 0;
     camFx.fovDirty = true;
     camFx.shake = 0;
+    camFx.shakePhase = 0;
+    dampedPlayerVx = 0;
+    dampedPlayerVy = 0;
+    accumulator = 0;
     syncHud();
     entities.resetToCheckpoint();
     const cp = entities.getActiveCheckpointSpawn();
@@ -430,10 +448,17 @@ async function boot(): Promise<void> {
     state.wonderActive = false;
     state.wonderSeedCollected = false;
     state.wonderCoinsCollected = 0;
+    state.musicIntensity = 0.35;
+    prevRollJumping = false;
+    prevVineMantled = false;
+    prevSideFlipping = false;
+    dampedPlayerVx = 0;
+    dampedPlayerVy = 0;
+    waterfallMistTimer = 0;
+    accumulator = 0;
     diorama.setWonderMode(false, 0, true);
-    audio.setWonderTempo(false);
-    audio.setPaused(false);
-    audio.resetCoinCombo();
+    audio.resetPlaybackState();
+    audio.setMusicIntensity(0.35);
     camFx.dipY = 0;
     camFx.dipVel = 0;
     camFx.punchZ = 0;
@@ -442,11 +467,9 @@ async function boot(): Promise<void> {
     camFx.fovPunchVel = 0;
     camFx.fovDirty = true;
     camFx.shake = 0;
-    audio.setSawProximity?.(0, 0);
-    audio.setMusicIntensity?.(0.35);
-    hud.closeDrawer();
-    hud.setHudVisible(true);
-    hud.hideModal();
+    camFx.shakePhase = 0;
+    inputCtrl.clearKeys();
+    hud.resetForRestart();
     entities.resetFull();
     player.resetToSpawn();
     particles.clearDynamic();
@@ -612,12 +635,16 @@ async function boot(): Promise<void> {
         state.hitstopTimer = 0.06;
         dioramaFx.triggerSparkleRush?.(1.0);
         audio.setSawProximity(0, 0);
+        audio.setWaterfallProximity(0, 0);
         audio.setMusicIntensity(0.45);
         player.startVictoryCelebration();
         inputCtrl.triggerRumble(180, 0.45, 0.65);
 
         const coinsCollected = entities.getCollectedCoinsCount();
         const totalCoins = entities.getTotalCoins();
+        const wonderCoinsCollected = entities.getCollectedWonderCoinsCount();
+        const wonderCoinsTotal = entities.getTotalWonderCoins();
+        const hasWonderSeed = entities.hasWonderSeed();
         const parTime = Number(level.par_time ?? 28);
         const mastery = {
           allCoins: totalCoins > 0 && coinsCollected >= totalCoins,
@@ -643,6 +670,10 @@ async function boot(): Promise<void> {
           coinsCollected,
           totalCoins,
           timeSec: state.elapsedPlaySec,
+          bestTimeSec: pbRecord.bestTime,
+          wonderCoinsCollected,
+          wonderCoinsTotal,
+          hasWonderSeed,
           mastery,
           isNewPb,
         });
@@ -682,13 +713,18 @@ async function boot(): Promise<void> {
         entities.triggerBouncepad(padIndex);
         const isHigh = tier === 'high';
         const isMed = tier === 'medium';
+        const isSuperBoost = Boolean((player as { lastBounceSuperBoosted?: boolean }).lastBounceSuperBoosted);
         triggerHitstop(isHigh ? 0.036 : isMed ? 0.028 : 0.02);
         addCamImpulse({
-          punchZ: isHigh ? 0.44 : isMed ? 0.3 : 0.18,
-          dipVel: isHigh ? 0.66 : isMed ? 0.5 : 0.36,
-          fovPunch: isHigh ? 0.95 : isMed ? 0.52 : 0.24,
+          punchZ: (isHigh ? 0.44 : isMed ? 0.3 : 0.18) + (isSuperBoost ? 0.08 : 0),
+          dipVel: (isHigh ? 0.66 : isMed ? 0.5 : 0.36) + (isSuperBoost ? 0.12 : 0),
+          fovPunch: (isHigh ? 0.95 : isMed ? 0.52 : 0.24) + (isSuperBoost ? 0.26 : 0),
         });
-        inputCtrl.triggerRumble(75, 0.3, 0.55);
+        if (isSuperBoost) {
+          audio.playMoveFlourish('super_boost');
+          dioramaFx.triggerSparkleRush?.(0.32);
+        }
+        inputCtrl.triggerRumble(75, 0.3, isSuperBoost ? 0.68 : 0.55);
       },
       onSplashStart() {
         camFx.shake = settings.reducedShake ? 0.05 : 0.18;
@@ -1189,7 +1225,6 @@ async function boot(): Promise<void> {
 
   // 9. Live 60 Hz Fixed-Timestep Loop + Render-Alpha Interpolation + Adaptive FPS Governor
   let lastTs = performance.now();
-  let accumulator = 0;
   let elapsed = 0;
   let govFrames = 0;
   let govTimeAccum = 0;
@@ -1228,12 +1263,55 @@ async function boot(): Promise<void> {
         const camRevealX = camPx + GAME_W + 48;
         entities.step(dt, player, state.hearts, camRevealX, camTarget.x);
 
+        // Edge-triggered subtle foley & micro-impulse for expressive movement moves (zero allocs)
+        const pExt = player as unknown as {
+          isRollJumping?: boolean;
+          lastVineMantled?: boolean;
+          isSideFlipping?: boolean;
+        };
+        const curRollJump = Boolean(pExt.isRollJumping);
+        if (curRollJump && !prevRollJumping) {
+          audio.playMoveFlourish('roll_jump');
+          addCamImpulse({ fovPunch: 0.22, punchZ: 0.1 });
+        }
+        prevRollJumping = curRollJump;
+
+        const curVineMantle = Boolean(pExt.lastVineMantled);
+        if (curVineMantle && !prevVineMantled) {
+          audio.playMoveFlourish('vine_mantle');
+          addCamImpulse({ dipVel: 0.18 });
+        }
+        prevVineMantled = curVineMantle;
+
+        const curSideFlip = Boolean(pExt.isSideFlipping);
+        if (curSideFlip && !prevSideFlipping) {
+          audio.playMoveFlourish('side_flip');
+          addCamImpulse({ dipVel: 0.22, fovPunch: 0.28 });
+        }
+        prevSideFlipping = curSideFlip;
+
+        // Zero-allocation proximity waterfall ambience modulation across the 4 interior Waterfall Gaps
+        const playerX3 = player.getCenterX() / TILE_SIZE;
+        let nearestWfDist = 999;
+        let nearestWfDx = 0;
+        for (let i = 0; i < interiorWaterfallXs.length; i++) {
+          const dx = interiorWaterfallXs[i] - playerX3;
+          const adx = dx < 0 ? -dx : dx;
+          if (adx < nearestWfDist) {
+            nearestWfDist = adx;
+            nearestWfDx = dx;
+          }
+        }
+        const wfProx = nearestWfDist < 4.4 ? Math.pow(1 - nearestWfDist / 4.4, 1.55) : 0;
+        const wfPan = wfProx > 0 ? clamp(nearestWfDx / 4.4, -0.75, 0.75) : 0;
+        audio.setWaterfallProximity(wfProx, wfPan);
+
         const progress = clamp(player.getCenterX() / Math.max(1, worldWPx), 0, 1);
         const speedEnergy = clamp(Math.abs(player.vx) / 250, 0, 1);
         const dangerBoost = state.hearts === 1 ? 0.32 : 0;
         const targetInt = clamp(0.28 + progress * 0.45 + speedEnergy * 0.22 + dangerBoost, 0.25, 1.0);
         state.musicIntensity += (targetInt - state.musicIntensity) * Math.min(1, dt * 2.0);
-        audio.setMusicIntensity?.(state.musicIntensity);
+        audio.setMusicIntensity(state.musicIntensity);
       } else if (state.phase === 'clear') {
         state.clearTime += dt;
         player.stepVictory(dt, entities);

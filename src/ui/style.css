@@ -739,10 +739,112 @@ select:focus-visible,
 }
 
 .win-modal-stats {
-  font-size: 15px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--parchment-warm);
-  line-height: 1.45;
+  line-height: 1.4;
+}
+
+.win-whimsy-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(64, 46, 128, 0.72) 0%, rgba(36, 26, 86, 0.84) 100%);
+  border: 2px solid rgba(255, 240, 192, 0.72);
+  box-shadow: 0 3px 0 rgba(20, 14, 54, 0.5), inset 0 1px 0 rgba(255, 252, 240, 0.28);
+}
+
+.win-whimsy-row.hidden {
+  display: none;
+}
+
+.win-whimsy-medals {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.win-whimsy-medal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+  background: rgba(255, 248, 224, 0.1);
+  border: 2px dashed rgba(255, 236, 184, 0.44);
+  color: rgba(255, 236, 184, 0.36);
+  animation: badgePopIn 0.42s cubic-bezier(0.22, 1.7, 0.36, 1) calc(var(--badge-idx, 0) * 85ms) both;
+}
+
+.win-whimsy-medal.earned {
+  border-style: solid;
+  border-color: var(--parchment-cream);
+  background: linear-gradient(135deg, #ffe960 0%, #ff9f2e 55%, #b852ff 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(84, 24, 108, 0.75);
+  box-shadow: 0 0 12px rgba(255, 216, 84, 0.78), inset 0 1.5px 0 rgba(255, 255, 255, 0.75);
+}
+
+.win-whimsy-label {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: var(--parchment-warm);
+}
+
+.win-whimsy-label.complete {
+  color: var(--accent-gold);
+  text-shadow: 0 0 10px rgba(255, 222, 84, 0.52);
+}
+
+.win-seed-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  background: linear-gradient(135deg, #5ef4ff 0%, #6ee898 55%, #ffe45c 100%);
+  color: #163a5c;
+  border: 1.5px solid var(--parchment-cream);
+}
+
+.win-stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 248, 228, 0.08);
+  border: 1.5px solid rgba(255, 242, 206, 0.18);
+}
+
+.win-stat-key {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: rgba(246, 243, 232, 0.72);
+}
+
+.win-stat-val {
+  font-variant-numeric: tabular-nums;
+  font-size: 13.5px;
+  font-weight: 900;
+  color: var(--parchment-cream);
 }
 
 .mastery-stars {
@@ -1401,7 +1503,8 @@ select:focus-visible,
   .wonder-active-badge,
   .wonder-active-badge.bloom-in,
   .hud-toast.toast-pop,
-  .mastery-badge {
+  .mastery-badge,
+  .win-whimsy-medal {
     animation: none;
   }
 

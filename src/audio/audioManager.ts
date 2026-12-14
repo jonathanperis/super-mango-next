@@ -161,6 +161,15 @@ export class AudioManager {
   private _sawPanner: StereoPannerNode | null = null;
   private _sawTargetIntensity = 0;
   private _sawTargetPan = 0;
+  private _waterfallSource: AudioBufferSourceNode | null = null;
+  private _waterfallFilter: BiquadFilterNode | null = null;
+  private _waterfallLowpass: BiquadFilterNode | null = null;
+  private _waterfallGain: GainNode | null = null;
+  private _waterfallPanner: StereoPannerNode | null = null;
+  private _waterfallTargetIntensity = 0;
+  private _waterfallTargetPan = 0;
+  private _lastWaterfallGain = -1;
+  private _lastWaterfallPan = 99;
 
   private _lastPlayedMs = new Map<string, number>();
   private _hopVoiceCounter = 0;
@@ -350,6 +359,73 @@ export class AudioManager {
   }
 
   /**
+   * Hardened full playback-state reset for rapid Restart (R) / Respawn flows:
+   * cancels any stale duck/filter/Whimsy sweeps, silences proximity loops, and
+   * restores clean sunlit BGM clarity with zero audio pops or pre-gesture leaks.
+   */
+  resetPlaybackState(): void {
+    this._coinComboStep = 0;
+    this._lastCoinPickupMs = -Infinity;
+    this._paused = false;
+    this._wonderTempo = false;
+    this._sawTargetIntensity = 0;
+    this._sawTargetPan = 0;
+    this._waterfallTargetIntensity = 0;
+    this._waterfallTargetPan = 0;
+    this._lastWaterfallGain = 0;
+    this._silenceSaw(0.03);
+    this._silenceWaterfall(0.04);
+
+    const ctx = this._ctx;
+    if (!ctx || ctx.state === 'closed') return;
+    const now = ctx.currentTime;
+    for (const src of this._bgmSources.values()) {
+      try {
+        src.playbackRate.cancelScheduledValues(now);
+        src.playbackRate.setValueAtTime(src.playbackRate.value, now);
+        src.playbackRate.setTargetAtTime(1.0, now, 0.06);
+      } catch {}
+    }
+    if (this._musicDuck) {
+      try {
+        const g = this._musicDuck.gain;
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(clamp(g.value, 0.0001, 1.5), now);
+        g.setTargetAtTime(1.0, now, 0.06);
+      } catch {}
+    }
+    if (this._musicFilter) {
+      try {
+        const f = this._musicFilter.frequency;
+        const q = this._musicFilter.Q;
+        f.cancelScheduledValues(now);
+        q.cancelScheduledValues(now);
+        f.setValueAtTime(clamp(f.value || 18000, 400, 20000), now);
+        q.setValueAtTime(clamp(q.value || 0.7, 0.5, 4.0), now);
+        f.setTargetAtTime(18000, now, 0.06);
+        q.setTargetAtTime(0.7, now, 0.06);
+      } catch {}
+    }
+    if (this._musicShimmer) {
+      try {
+        const sg = this._musicShimmer.gain;
+        sg.cancelScheduledValues(now);
+        sg.setValueAtTime(sg.value, now);
+        sg.setTargetAtTime(0.0, now, 0.06);
+      } catch {}
+    }
+    if (this._ambienceBus) {
+      try {
+        const ag = this._ambienceBus.gain;
+        ag.cancelScheduledValues(now);
+        ag.setValueAtTime(clamp(ag.value, 0.0001, 1.5), now);
+        ag.setTargetAtTime(this._ambienceVolume, now, 0.06);
+      } catch {}
+    }
+    this._applyStemMix(0.08);
+  }
+
+  /**
    * Gentle Pause drawer low-pass + gain ducking (restores smoothly on Resume;
    * NEVER constructs or resumes AudioContext pre-gesture).
    */
@@ -424,6 +500,7 @@ export class AudioManager {
     }
     if (this._muted) {
       this._silenceSaw(0.03);
+      this._silenceWaterfall(0.03);
     } else {
       this.preload();
       if (this._gestureUnlocked) {
@@ -433,6 +510,9 @@ export class AudioManager {
         }
         if (this._sawTargetIntensity > 0.005) {
           this.setSawProximity(this._sawTargetIntensity, this._sawTargetPan);
+        }
+        if (this._waterfallTargetIntensity > 0.005) {
+          this.setWaterfallProximity(this._waterfallTargetIntensity, this._waterfallTargetPan);
         }
       }
     }
@@ -1058,6 +1138,175 @@ export class AudioManager {
     }
   }
 
+  /**
+   * Proximity waterfall rush soundscape: smoothly modulates warm alpine water spray
+   * through `_ambienceBus` -> master safety limiter as Mango approaches Waterfall Gaps.
+   * Zero per-frame allocations & strict pre-gesture gating (`0` autoplay warnings).
+   */
+  setWaterfallProximity(intensity = 0, pan = 0): void {
+    const level = clamp(Number(intensity) || 0, 0, 1);
+    const p = clamp(Number(pan) || 0, -1, 1);
+    this._waterfallTargetIntensity = level;
+    this._waterfallTargetPan = p;
+
+    if (!this._gestureUnlocked || this._muted || this._disposed || this._hiddenSuspended || this._paused) {
+      this._silenceWaterfall(0.05);
+      return;
+    }
+
+    if (level <= 0.008) {
+      this._silenceWaterfall(0.08);
+      return;
+    }
+
+    const ctx = this._ctx;
+    if (!ctx || !this._ambienceBus || !this._noiseBuffer || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+
+    if (!this._waterfallSource) {
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = this._noiseBuffer;
+        src.loop = true;
+
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 720;
+        bp.Q.value = 0.65;
+
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 2400;
+        lp.Q.value = 0.7;
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, now);
+
+        const panner = this._createPanner(ctx, p);
+        src.connect(bp);
+        bp.connect(lp);
+        lp.connect(gain);
+        if (panner) {
+          gain.connect(panner);
+          panner.connect(this._ambienceBus);
+        } else {
+          gain.connect(this._ambienceBus);
+        }
+        src.start(now);
+
+        this._waterfallSource = src;
+        this._waterfallFilter = bp;
+        this._waterfallLowpass = lp;
+        this._waterfallGain = gain;
+        this._waterfallPanner = panner;
+      } catch {
+        return;
+      }
+    }
+
+    const targetGain = level * level * 0.24;
+    if (Math.abs(targetGain - this._lastWaterfallGain) > 0.003) {
+      this._lastWaterfallGain = targetGain;
+      try {
+        this._waterfallGain?.gain.setTargetAtTime(targetGain, now, 0.09);
+        this._waterfallFilter?.frequency.setTargetAtTime(560 + level * 460, now, 0.11);
+        this._waterfallLowpass?.frequency.setTargetAtTime(1600 + level * 1500, now, 0.11);
+      } catch {}
+    }
+    if (this._waterfallPanner && Math.abs(p - this._lastWaterfallPan) > 0.02) {
+      this._lastWaterfallPan = p;
+      try {
+        this._waterfallPanner.pan.setTargetAtTime(p, now, 0.08);
+      } catch {}
+    }
+  }
+
+  private _silenceWaterfall(tau = 0.06): void {
+    if (this._lastWaterfallGain === 0 && !this._waterfallGain) return;
+    this._lastWaterfallGain = 0;
+    if (this._waterfallGain && this._ctx && this._ctx.state !== 'closed') {
+      try {
+        this._waterfallGain.gain.setTargetAtTime(0.0, this._ctx.currentTime, tau);
+      } catch {}
+    }
+  }
+
+  /**
+   * Subtle celebratory foley sparkles for Mango's expressive platforming moves
+   * (Hold-Jump Spring Super-Boost, Roll-Jump, Vine/Rope Mantle, Skid Side-Flip).
+   */
+  playMoveFlourish(kind: 'super_boost' | 'roll_jump' | 'vine_mantle' | 'side_flip', pan = 0): void {
+    if (!this._gestureUnlocked || !this._allowTrigger(`flourish_${kind}`, 90)) return;
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;
+    if (panner) panner.connect(this._sfxBus);
+    const dest: AudioNode = panner || this._sfxBus;
+
+    try {
+      if (kind === 'super_boost') {
+        const freqs = [659.25, 987.77, 1318.51];
+        for (let i = 0; i < freqs.length; i++) {
+          const t = now + i * 0.032;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freqs[i], t);
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(0.068, t + 0.009);
+          gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.16);
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start(t);
+          osc.stop(t + 0.18);
+        }
+      } else if (kind === 'roll_jump') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(420, now);
+        osc.frequency.exponentialRampToValueAtTime(810, now + 0.11);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.072, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.13);
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(now);
+        osc.stop(now + 0.15);
+      } else if (kind === 'vine_mantle') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.exponentialRampToValueAtTime(760, now + 0.085);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.062, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.11);
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(now);
+        osc.stop(now + 0.13);
+      } else if (kind === 'side_flip') {
+        const freqs = [587.33, 880.0, 1174.66];
+        for (let i = 0; i < freqs.length; i++) {
+          const t = now + i * 0.028;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freqs[i], t);
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(0.065, t + 0.008);
+          gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.14);
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start(t);
+          osc.stop(t + 0.16);
+        }
+      }
+    } catch {}
+  }
+
   playStep(surface = 'grass', pan = 0): void {
     if (!this._gestureUnlocked || !this._allowTrigger('step', 55)) return;
     const isWood = surface === 'wood' || surface === 'bridge';
@@ -1326,10 +1575,26 @@ export class AudioManager {
   }
 
   private _createNoiseBuffer(ctx: AudioContext): AudioBuffer {
-    const length = Math.floor(ctx.sampleRate * 0.25);
+    // 1.2s pink-tinted noise loop for smooth, non-periodic alpine waterfall rush & foley
+    const length = Math.floor(ctx.sampleRate * 1.2);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
-    for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99765 * b0 + white * 0.099046;
+      b1 = 0.963 * b1 + white * 0.2965164;
+      b2 = 0.57 * b2 + white * 1.0526913;
+      data[i] = clamp((b0 + b1 + b2 + white * 0.1848) * 0.18, -0.95, 0.95);
+    }
+    // Crossfade last 256 samples into first 256 for click-free seamless looping
+    const fade = Math.min(256, Math.floor(length / 8));
+    for (let i = 0; i < fade; i++) {
+      const w = i / fade;
+      data[i] = data[i] * w + data[length - fade + i] * (1 - w);
+    }
     return buffer;
   }
 
@@ -1658,6 +1923,22 @@ export class AudioManager {
       } catch {}
       this._sawSource = null;
     }
+    if (this._waterfallSource) {
+      try {
+        this._waterfallSource.stop();
+        this._waterfallSource.disconnect();
+      } catch {}
+      this._waterfallSource = null;
+    }
+    for (const node of [this._waterfallFilter, this._waterfallLowpass, this._waterfallGain, this._waterfallPanner]) {
+      try {
+        node?.disconnect();
+      } catch {}
+    }
+    this._waterfallFilter = null;
+    this._waterfallLowpass = null;
+    this._waterfallGain = null;
+    this._waterfallPanner = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointerdown', this._handleGesture);
       window.removeEventListener('touchstart', this._handleGesture);

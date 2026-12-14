@@ -24,6 +24,10 @@ export interface StageClearPayload {
   coinsCollected: number;
   totalCoins: number;
   timeSec: number;
+  bestTimeSec?: number;
+  wonderCoinsCollected?: number;
+  wonderCoinsTotal?: number;
+  hasWonderSeed?: boolean;
   mastery?: {
     allCoins: boolean;
     noDamage: boolean;
@@ -102,6 +106,7 @@ export class HudUI {
   private _toastEl!: HTMLDivElement;
   private _modalEl!: HTMLDivElement;
   private _modalTitle!: HTMLDivElement;
+  private _modalWhimsyRow!: HTMLDivElement;
   private _masteryRow!: HTMLDivElement;
   private _modalStats!: HTMLDivElement;
   private _modalBtn!: HTMLButtonElement;
@@ -332,6 +337,10 @@ export class HudUI {
     title.textContent = 'STAGE CLEAR!';
     this._modalTitle = title;
 
+    const whimsyRow = document.createElement('div');
+    whimsyRow.className = 'win-whimsy-row hidden';
+    this._modalWhimsyRow = whimsyRow;
+
     const masteryRow = document.createElement('div');
     masteryRow.className = 'mastery-stars';
     this._masteryRow = masteryRow;
@@ -357,6 +366,7 @@ export class HudUI {
     modalActions.appendChild(replayBtn);
 
     card.appendChild(title);
+    card.appendChild(whimsyRow);
     card.appendChild(masteryRow);
     card.appendChild(stats);
     card.appendChild(modalActions);
@@ -1032,14 +1042,77 @@ export class HudUI {
     }, durationMs);
   }
 
-  showStageClear({ score, coinsCollected, totalCoins, timeSec, mastery, isNewPb = false }: StageClearPayload): void {
+  private _formatTime(sec: number): string {
+    const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    const mins = Math.floor(safe / 60);
+    const secs = (safe % 60).toFixed(1).padStart(4, '0');
+    return mins > 0 ? `${mins}:${secs}` : `${secs}s`;
+  }
+
+  showStageClear({
+    score,
+    coinsCollected,
+    totalCoins,
+    timeSec,
+    bestTimeSec,
+    wonderCoinsCollected = this._wonderCoinsCollected,
+    wonderCoinsTotal = this._wonderCoinsTotal,
+    hasWonderSeed = this._hasWonderSeed,
+    mastery,
+    isNewPb = false,
+  }: StageClearPayload): void {
     this._modalTitle.textContent = isNewPb ? 'STAGE CLEAR · NEW PB!' : 'STAGE CLEAR!';
     this._modalTitle.classList.remove('gameover');
-    const mins = Math.floor(timeSec / 60);
-    const secs = (timeSec % 60).toFixed(1).padStart(4, '0');
-    const timeStr = mins > 0 ? `${mins}:${secs}` : `${secs}s`;
-    this._modalStats.textContent =
-      `SCORE ${score}  ·  COINS ${coinsCollected}/${totalCoins}  ·  TIME ${timeStr}`;
+
+    // Proudly display collected Whimsy Coins (X/3) medallions + Whimsy Seed badge
+    const wTotal = Math.max(0, Math.min(3, Math.round(wonderCoinsTotal || 3)));
+    const wEarned = Math.max(0, Math.min(wTotal, Math.round(wonderCoinsCollected || 0)));
+    this._modalWhimsyRow.innerHTML = '';
+    const medalsWrap = document.createElement('div');
+    medalsWrap.className = 'win-whimsy-medals';
+    for (let i = 0; i < wTotal; i++) {
+      const m = document.createElement('span');
+      m.className = `win-whimsy-medal${i < wEarned ? ' earned' : ''}`;
+      m.style.setProperty('--badge-idx', String(i));
+      m.setAttribute('aria-label', `Whimsy Coin ${i + 1} ${i < wEarned ? 'collected' : 'missed'}`);
+      m.textContent = '★';
+      medalsWrap.appendChild(m);
+    }
+    const wLbl = document.createElement('span');
+    wLbl.className = `win-whimsy-label${wEarned >= wTotal && wTotal > 0 ? ' complete' : ''}`;
+    wLbl.textContent = `WHIMSY COINS ${wEarned}/${wTotal}`;
+    this._modalWhimsyRow.appendChild(medalsWrap);
+    this._modalWhimsyRow.appendChild(wLbl);
+    if (hasWonderSeed) {
+      const seedBadge = document.createElement('span');
+      seedBadge.className = 'win-seed-pill';
+      seedBadge.textContent = '✦ SEED';
+      this._modalWhimsyRow.appendChild(seedBadge);
+    }
+    this._modalWhimsyRow.classList.remove('hidden');
+
+    const timeStr = this._formatTime(timeSec);
+    const bestStr = Number.isFinite(bestTimeSec) ? this._formatTime(bestTimeSec as number) : timeStr;
+    this._modalStats.innerHTML = '';
+    const statPairs: Array<[string, string]> = [
+      ['SCORE', String(score)],
+      ['COINS', `${coinsCollected}/${totalCoins}`],
+      ['TIME', timeStr],
+      ['BEST', bestStr],
+    ];
+    for (const [k, v] of statPairs) {
+      const chip = document.createElement('span');
+      chip.className = 'win-stat-chip';
+      const kEl = document.createElement('span');
+      kEl.className = 'win-stat-key';
+      kEl.textContent = k;
+      const vEl = document.createElement('span');
+      vEl.className = 'win-stat-val';
+      vEl.textContent = v;
+      chip.appendChild(kEl);
+      chip.appendChild(vEl);
+      this._modalStats.appendChild(chip);
+    }
 
     this._masteryRow.innerHTML = '';
     const badges: Array<[string, boolean]> = [
@@ -1057,19 +1130,59 @@ export class HudUI {
 
     this._modalBtn.textContent = 'Play Again (R / Enter)';
     this._modalEl.classList.remove('hidden');
+    this._modalBtn.focus?.({ preventScroll: true });
   }
 
   showGameOver({ score, coinsCollected, totalCoins }: { score: number; coinsCollected: number; totalCoins: number }): void {
     this._modalTitle.textContent = 'GAME OVER';
     this._modalTitle.classList.add('gameover');
+    this._modalWhimsyRow.classList.add('hidden');
+    this._modalWhimsyRow.innerHTML = '';
     this._masteryRow.innerHTML = '';
     this._modalStats.textContent = `SCORE ${score}  ·  COINS ${coinsCollected}/${totalCoins}`;
     this._modalBtn.textContent = 'Try Again (R / Enter)';
     this._modalEl.classList.remove('hidden');
+    this._modalBtn.focus?.({ preventScroll: true });
   }
 
   hideModal(): void {
     this._modalEl.classList.add('hidden');
+  }
+
+  /**
+   * Cleanly resets transient timers, score roll-up, toast queue, and pop animations
+   * during rapid Restart (R) / Replay so no stale UI animation races with the fresh run.
+   */
+  resetForRestart(): void {
+    if (this._toastTimer) {
+      clearTimeout(this._toastTimer);
+      this._toastTimer = null;
+    }
+    this._toastEl.classList.remove(
+      'visible',
+      'toast-pop',
+      'hud-toast--default',
+      'hud-toast--checkpoint',
+      'hud-toast--whimsy',
+      'hud-toast--life',
+    );
+    this._cancelScoreRoll();
+    this._lastTimerText = '';
+    this._leftPill.classList.remove('pop', 'hurt');
+    this._rightPill.classList.remove('pop', 'hurt');
+    this._wonderPill.classList.remove('pop', 'all-whimsy-coins');
+    this._wonderActiveBadge.classList.remove('bloom-in', 'bump');
+    for (const slot of this._wonderCoinSlots) {
+      slot.classList.remove('bloom-pop', 'bump');
+    }
+    this._wonderSeedSlot.classList.remove('bloom-pop', 'bump');
+    for (const img of this._heartImgs) {
+      img.classList.remove('heart-pulse', 'low-health', 'bump');
+    }
+    this.closeDrawer();
+    this.hideModal();
+    this.setHudVisible(true);
+    this.clearTouchInput();
   }
 
   dispose(): void {
