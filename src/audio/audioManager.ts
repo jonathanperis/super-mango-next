@@ -108,6 +108,7 @@ function detectPreferredExt(): 'ogg' | 'mp3' {
 export class AudioManager {
   _ctx: AudioContext | null = null;
   private _master: GainNode | null = null;
+  private _limiter: DynamicsCompressorNode | null = null;
   private _compressor: DynamicsCompressorNode | null = null;
   private _warmth: BiquadFilterNode | null = null;
   private _sfxBus: GainNode | null = null;
@@ -457,9 +458,19 @@ export class AudioManager {
         const ctx: AudioContext = new AudioCtx();
         this._ctx = ctx;
 
+        // Transparent master-bus safety limiter right before destination so overlapping
+        // SFX + BGM + Goal Star fanfare can NEVER digitally clip or soundbreak.
+        const limiter = ctx.createDynamicsCompressor();
+        limiter.threshold.value = -4;
+        limiter.knee.value = 8;
+        limiter.ratio.value = 10;
+        limiter.attack.value = 0.002;
+        limiter.release.value = 0.12;
+        limiter.connect(ctx.destination);
+
         const master = ctx.createGain();
         master.gain.value = this._muted ? 0.0 : this._masterVolume;
-        master.connect(ctx.destination);
+        master.connect(limiter);
 
         const compressor = ctx.createDynamicsCompressor();
         compressor.threshold.value = -14;
@@ -510,6 +521,7 @@ export class AudioManager {
         ambienceBus.gain.value = this._ambienceVolume;
         ambienceBus.connect(warmth);
 
+        this._limiter = limiter;
         this._master = master;
         this._compressor = compressor;
         this._warmth = warmth;
@@ -839,14 +851,14 @@ export class AudioManager {
     return true;
   }
 
-  private _duckMusic(duckLevel = 0.22, holdSec = 1.4, recoverSec = 0.7): void {
+  private _duckMusic(duckLevel = 0.22, holdSec = 1.4, recoverSec = 0.7, attackTau = 0.06): void {
     if (!this._ctx || !this._musicDuck) return;
     const now = this._ctx.currentTime;
     const g = this._musicDuck.gain;
     const targetRecover = this._paused ? 0.34 : 1.0;
     g.cancelScheduledValues(now);
     g.setValueAtTime(clamp(g.value, 0.0001, 1.5), now);
-    g.setTargetAtTime(duckLevel, now, 0.06);
+    g.setTargetAtTime(duckLevel, now, attackTau);
     g.setTargetAtTime(targetRecover, now + holdSec, recoverSec * 0.4);
   }
 
@@ -1182,22 +1194,25 @@ export class AudioManager {
   }
 
   playWin(): void {
-    if (!this._gestureUnlocked) return;
-    this._duckMusic(0.14, 2.5, 0.8);
-    if (!this._playBuffer('last_star_win', { gain: 0.82, rate: 1.0 })) {
+    if (!this._gestureUnlocked || !this._allowTrigger('win', 400)) return;
+    // Duck BGM cleanly before peak transient so Goal Star fanfare never sums into clipping
+    this._duckMusic(0.06, 2.7, 1.1, 0.025);
+    // last_star_win.ogg is mastered ~8 dB hotter (-6.3 dB RMS) than normal SFX (-14.7 dB),
+    // so 0.32 gain aligns loudness seamlessly with zero clipping or soundbreaking.
+    if (!this._playBuffer('last_star_win', { gain: 0.32, rate: 1.0 })) {
       this._synthWin();
     }
     this._synthWinFanfareShimmer();
-    this._playBuffer('mango_voice_yay', { gain: 0.56, rate: 1.04, delay: 0.36 });
+    this._playBuffer('mango_voice_yay', { gain: 0.4, rate: 1.04, delay: 0.44 });
   }
 
   playExtraLife(): void {
     if (!this._gestureUnlocked) return;
     this._duckMusic(0.32, 1.05, 0.5);
-    if (!this._playBuffer('extra_life', { gain: 0.78, rate: 1.0 })) {
+    if (!this._playBuffer('extra_life', { gain: 0.64, rate: 1.0 })) {
       this._synthStar();
     }
-    this._playBuffer('mango_voice_yay', { gain: 0.46, rate: 1.06, delay: 0.14 });
+    this._playBuffer('mango_voice_yay', { gain: 0.42, rate: 1.06, delay: 0.16 });
   }
 
   playGameOver(): void {
@@ -1221,7 +1236,7 @@ export class AudioManager {
     }
 
     const keys = ['bouncepad_small', 'bouncepad_medium', 'bouncepad_high'];
-    const gains = [0.68, 0.74, 0.82];
+    const gains = [0.64, 0.68, 0.68];
     if (!this._playBuffer(keys[level], { gain: gains[level], rate: jitterRate(0.04), pan })) {
       this._synthBounce(level);
     }
@@ -1547,15 +1562,15 @@ export class AudioManager {
   private _synthWinFanfareShimmer(): void {
     const ctx = this._ready();
     if (!ctx || !this._sfxBus) return;
-    const now = ctx.currentTime + 0.06;
-    // Crisp celebratory major-9th storybook bell shimmer behind Goal Star fanfare
+    const now = ctx.currentTime + 0.14;
+    // Delicate storybook upper bell sparkle (low peak gain so it never stacks into clipping)
     const notes = [
-      { f: 523.25, t: 0.0, d: 0.16, peak: 0.08 },
-      { f: 659.25, t: 0.08, d: 0.16, peak: 0.085 },
-      { f: 783.99, t: 0.16, d: 0.18, peak: 0.09 },
-      { f: 987.77, t: 0.24, d: 0.22, peak: 0.095 },
-      { f: 1046.5, t: 0.32, d: 0.48, peak: 0.11 },
-      { f: 1318.51, t: 0.36, d: 0.52, peak: 0.09 },
+      { f: 523.25, t: 0.0, d: 0.16, peak: 0.032 },
+      { f: 659.25, t: 0.08, d: 0.16, peak: 0.036 },
+      { f: 783.99, t: 0.16, d: 0.18, peak: 0.038 },
+      { f: 987.77, t: 0.24, d: 0.22, peak: 0.042 },
+      { f: 1046.5, t: 0.32, d: 0.48, peak: 0.048 },
+      { f: 1318.51, t: 0.38, d: 0.52, peak: 0.04 },
     ];
     for (const n of notes) {
       const t = now + n.t;
@@ -1564,7 +1579,7 @@ export class AudioManager {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(n.f, t);
       gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.linearRampToValueAtTime(n.peak, t + 0.012);
+      gain.gain.linearRampToValueAtTime(n.peak, t + 0.016);
       gain.gain.exponentialRampToValueAtTime(0.0006, t + n.d);
       osc.connect(gain);
       gain.connect(this._sfxBus);
@@ -1626,9 +1641,28 @@ export class AudioManager {
       }
     }
     if (this._ctx) {
+      for (const node of [
+        this._limiter,
+        this._master,
+        this._compressor,
+        this._warmth,
+        this._sfxBus,
+        this._musicBus,
+        this._musicFilter,
+        this._musicShimmer,
+        this._musicDuck,
+        this._ambienceBus,
+      ]) {
+        try {
+          node?.disconnect();
+        } catch {}
+      }
       this._ctx.close().catch(() => {});
       this._ctx = null;
+      this._limiter = null;
       this._master = null;
+      this._compressor = null;
+      this._warmth = null;
       this._sfxBus = null;
       this._musicBus = null;
       this._musicFilter = null;

@@ -614,8 +614,8 @@ async function boot(): Promise<void> {
         state.clearTime = 0;
         state.hitstopTimer = 0.06;
         dioramaFx.triggerSparkleRush?.(1.0);
-        audio.setSawProximity?.(0, 0);
-        audio.setMusicIntensity?.(1.0);
+        audio.setSawProximity(0, 0);
+        audio.setMusicIntensity(0.45);
         player.startVictoryCelebration();
         inputCtrl.triggerRumble(180, 0.45, 0.65);
 
