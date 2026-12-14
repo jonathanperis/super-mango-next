@@ -49,13 +49,14 @@ from .common import (
 
 def build_bridge_plank() -> Dict[str, object]:
     """
-    Chunky rustic cedar bridge slat (0.315 x 0.115 x 0.98, top flush at Y = 0),
-    warm rustic cedar (#B86E3E, zero clearcoat) with sculpted wood-grain flutes,
-    braided hemp edge lashings, and warm-to-dark rope-crease & underside COLOR_0 AO!
+    Art Pass 5 chunky rustic cedar bridge slat (0.315 x 0.115 x 0.98, top flush at Y = 0),
+    rich warm weathered cedar (#C0723E, zero clearcoat) with crisper sculpted wood-grain flutes,
+    weathered bevel edge highlights, braided hemp edge lashings with twist contrast,
+    and deep warm-espresso rope-crease & underside COLOR_0 AO!
     """
     reset_scene()
-    mat_wood = make_material("BridgeWood", "#B86E3E", roughness=0.72)
-    mat_rope = make_material("BridgeLashing", "#DCC08A", roughness=0.84)
+    mat_wood = make_material("BridgeWood", "#C0723E", roughness=0.72)
+    mat_rope = make_material("BridgeLashing", "#E6CA90", roughness=0.84)
 
     bm = bmesh.new()
     m = Matrix.Translation((0.0, 0.0, -0.0575)) @ Matrix.Diagonal((0.315, 0.98, 0.115, 1.0))
@@ -68,18 +69,21 @@ def build_bridge_plank() -> Dict[str, object]:
     for v in bm2.verts:
         gx, gy, gz = b2g(v.co)
         if abs(gy) < 0.002 or abs(gy + 0.115) < 0.002:
-            grain = 0.0052 * math.sin(gx * 38.0 + 0.7 * math.sin(gz * 4.8)) + 0.0022 * math.cos(gx * 74.0 - gz * 2.5)
+            grain = (
+                0.0064 * math.sin(gx * 40.0 + 0.85 * math.sin(gz * 4.8))
+                + 0.0028 * math.cos(gx * 78.0 - gz * 2.8)
+            )
             if gy > -0.02:
                 gy = min(0.0, gy - abs(grain))
             else:
-                gy += grain * 0.6
-        gx *= 1.0 + 0.026 * math.sin(gz * 4.2 + 0.4)
+                gy += grain * 0.65
+        gx *= 1.0 + 0.030 * math.sin(gz * 4.4 + 0.4)
         v.co = g2b(gx, gy, gz)
     bm2.to_mesh(obj.data)
     bm2.free()
 
     bev = obj.modifiers.new("PlankBevel", "BEVEL")
-    bev.width = 0.020
+    bev.width = 0.022
     bev.segments = 2
     bev.limit_method = "ANGLE"
     bev.angle_limit = math.radians(35.0)
@@ -101,8 +105,8 @@ def build_bridge_plank() -> Dict[str, object]:
                 cx_u, cy_u = math.cos(th), math.sin(th)
                 sx = math.copysign(abs(cx_u) ** 0.55, cx_u) * 0.164
                 sy = -0.058 + math.copysign(abs(cy_u) ** 0.55, cy_u) * 0.052
-                pts.append(Vector((sx, min(-0.009, sy), lz + off_z + 0.0025 * math.sin(th * 6.0))))
-                rads.append(0.010)
+                pts.append(Vector((sx, min(-0.009, sy), lz + off_z + 0.0030 * math.sin(th * 6.0))))
+                rads.append(0.0105)
             add_tube_along_points(bm3, pts, rads, ring_segs=6, closed_loop=True, cap_ends=False, mat_idx=1)
 
     bm3.to_mesh(obj.data)
@@ -112,27 +116,44 @@ def build_bridge_plank() -> Dict[str, object]:
 
     def plank_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 0:
-            lash = max(math.exp(-((gz - 0.37) / 0.055) ** 2), math.exp(-((gz + 0.37) / 0.055) ** 2)) * 0.55
-            under = smoothstep(-0.015, -0.115, gy) * 0.58
-            grain_ao = (0.5 - 0.5 * math.sin(gx * 38.0 + 0.7 * math.sin(gz * 4.8))) * 0.18
-            return lerp_rgb((1.0, 1.0, 0.96), (0.44, 0.30, 0.20), min(1.0, lash + under + grain_ao))
-        return lerp_rgb((1.0, 1.0, 0.96), (0.62, 0.50, 0.36), smoothstep(0.1, -0.7, gny) * 0.55)
+            lash = max(math.exp(-((gz - 0.37) / 0.058) ** 2), math.exp(-((gz + 0.37) / 0.058) ** 2)) * 0.64
+            under = smoothstep(-0.012, -0.115, gy) * 0.64
+            grain_wave = 0.5 - 0.5 * math.sin(gx * 40.0 + 0.85 * math.sin(gz * 4.8))
+            grain_fine = 0.5 - 0.5 * math.cos(gx * 78.0 - gz * 2.8)
+            grain_ao = (0.70 * grain_wave + 0.30 * grain_fine) * 0.30
+            # Crisp sunlit honey-cedar weathered bevel edge catchlight along upper plank lips!
+            bevel_hi = smoothstep(0.112, 0.156, abs(gx)) * smoothstep(0.20, 0.78, gny) * (1.0 - lash)
+            end_wear = smoothstep(0.42, 0.49, abs(gz)) * smoothstep(-0.02, 0.65, gny)
+            hi_col = lerp_rgb((1.00, 0.99, 0.94), (1.00, 1.00, 0.84), min(1.0, bevel_hi * 0.85 + end_wear * 0.45))[:3]
+            return lerp_rgb(hi_col, (0.34, 0.20, 0.12), min(1.0, lash + under + grain_ao))
+        # Braided hemp lashing: bright golden straw ridges vs deep warm-umber twist valleys
+        ang_l = math.atan2(gy + 0.058, gx)
+        twist_groove = (0.5 - 0.5 * math.sin(ang_l * 7.0 + gz * 65.0)) * 0.36
+        under_r = smoothstep(0.15, -0.75, gny) * 0.58
+        return lerp_rgb((1.00, 0.99, 0.92), (0.48, 0.35, 0.22), min(1.0, under_r + twist_groove))
 
     bake_vertex_ao(obj, plank_ao)
-    mat_plank_unified = make_material("BridgePlankClay", "#FFFFFF", roughness=0.75)
+    mat_plank_unified = make_material("BridgePlankClay", "#FFFFFF", roughness=0.73)
     merge_materials_to_vertex_color(obj, mat_plank_unified)
     return export_glb("bridge_plank.glb", has_vertex_color=True)
 
 
 def build_bridge_post() -> Dict[str, object]:
-    """Chunky timber post (Y in [0, 0.58]) + 3 lean twisted 2-strand braided hemp rope rings."""
+    """Art Pass 5 chunky weathered cedar post (Y in [0, 0.58]) + 3 twisted 2-strand braided hemp rope rings."""
     reset_scene()
-    mat_post = make_material("BridgePostWood", "#8F5431", roughness=0.76)
-    mat_rope = make_material("HempRope", "#DCC08A", roughness=0.84)
+    mat_post = make_material("BridgePostWood", "#985832", roughness=0.75)
+    mat_rope = make_material("HempRope", "#E8CC92", roughness=0.84)
 
     bm = bmesh.new()
     post_prof = [(0.082, 0.000), (0.086, 0.018), (0.083, 0.14), (0.079, 0.34), (0.083, 0.49), (0.084, 0.554), (0.074, 0.573), (0.048, 0.580)]
-    add_lathe_profile(bm, post_prof, segs=16, mat_idx=0)
+    verts_p = add_lathe_profile(bm, post_prof, segs=16, mat_idx=0)
+    # Subtle sculpted weathered cedar flutes around the vertical shaft (preserves exact Y in [0, 0.58]!)
+    for v in verts_p:
+        gx, gy, gz = b2g(v.co)
+        if 0.025 < gy < 0.555:
+            ang = math.atan2(gz, gx)
+            flute = 1.0 + 0.028 * math.sin(ang * 7.0 + gy * 3.5) + 0.014 * math.cos(ang * 13.0 - gy * 2.0)
+            v.co = g2b(gx * flute, gy, gz * flute)
 
     for r_idx, ry in enumerate([0.392, 0.439, 0.486]):
         ring_rad, strand_r, n_pts = 0.095, 0.020, 20
@@ -142,8 +163,8 @@ def build_bridge_post() -> Dict[str, object]:
             for k in range(n_pts):
                 th = 2.0 * math.pi * k / n_pts
                 twist = th * 7.0 + phase_s
-                rr = ring_rad + 0.009 * math.cos(twist)
-                yy = ry + 0.009 * math.sin(twist) + 0.005 * math.sin(th + r_idx)
+                rr = ring_rad + 0.010 * math.cos(twist)
+                yy = ry + 0.010 * math.sin(twist) + 0.005 * math.sin(th + r_idx)
                 pts.append(Vector((rr * math.cos(th), yy, rr * math.sin(th))))
                 rads.append(strand_r)
             add_tube_along_points(bm, pts, rads, ring_segs=6, closed_loop=True, cap_ends=False, mat_idx=1)
@@ -152,14 +173,24 @@ def build_bridge_post() -> Dict[str, object]:
     ensure_uv_box(obj, scale=1.5)
 
     def post_ao(gx, gy, gz, gnx, gny, gnz, midx):
+        ang = math.atan2(gz, gx)
         if midx == 0:
-            g_t = (1.0 - smoothstep(0.0, 0.09, gy)) * 0.50
-            r_t = math.exp(-((gy - 0.44) / 0.078) ** 2) * 0.62
-            return lerp_rgb((1.0, 1.0, 0.96), (0.44, 0.30, 0.20), min(1.0, g_t + r_t))
-        return lerp_rgb((1.0, 1.0, 0.96), (0.64, 0.52, 0.38), smoothstep(0.2, -0.7, gny) * 0.55)
+            g_t = (1.0 - smoothstep(0.0, 0.10, gy)) * 0.56
+            r_t = math.exp(-((gy - 0.44) / 0.082) ** 2) * 0.68
+            grain_t = (0.5 - 0.5 * math.sin(ang * 7.0 + gy * 3.5)) * 0.24
+            # Sun-kissed weathered golden-cedar top bevel cap
+            cap_hi = smoothstep(0.540, 0.578, gy) * smoothstep(0.25, 0.85, gny)
+            hi_col = lerp_rgb((1.00, 0.99, 0.94), (1.00, 1.00, 0.84), cap_hi * 0.85)[:3]
+            return lerp_rgb(hi_col, (0.34, 0.20, 0.12), min(1.0, g_t + r_t + grain_t))
+        # Braided 2-strand hemp rope: crisp sunlit straw ridge vs deep warm-brown strand valley & inner post crease
+        rad_xz = math.hypot(gx, gz)
+        inner_crease = (1.0 - smoothstep(0.082, 0.106, rad_xz)) * 0.44
+        twist_groove = (0.5 - 0.5 * math.sin(ang * 7.0 + gy * 28.0)) * 0.28
+        under_r = smoothstep(0.25, -0.75, gny) * 0.54
+        return lerp_rgb((1.00, 0.99, 0.90), (0.48, 0.35, 0.22), min(1.0, inner_crease + twist_groove + under_r))
 
     bake_vertex_ao(obj, post_ao)
-    mat_post_unified = make_material("BridgePostClay", "#FFFFFF", roughness=0.78)
+    mat_post_unified = make_material("BridgePostClay", "#FFFFFF", roughness=0.76)
     merge_materials_to_vertex_color(obj, mat_post_unified)
     return export_glb("bridge_post.glb", has_vertex_color=True)
 

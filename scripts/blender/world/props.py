@@ -599,27 +599,36 @@ def build_signpost() -> Dict[str, object]:
     obj = join_objects(parts, "Signpost")
     ensure_uv_box(obj, scale=1.5)
 
-    c_post_hi, c_post_lo = hex_to_linear("#965834")[:3], hex_to_linear("#4E2C18")[:3]
-    c_brd_hi, c_brd_lo = hex_to_linear("#CE844A")[:3], hex_to_linear("#784824")[:3]
-    c_rope_hi, c_rope_lo = hex_to_linear("#E4C892")[:3], hex_to_linear("#9E8052")[:3]
-    c_carve = hex_to_linear("#5E3218")
+    c_post_hi, c_post_lo = hex_to_linear("#9E5B34")[:3], hex_to_linear("#3E2110")[:3]
+    c_brd_hi, c_brd_lo = hex_to_linear("#D88C4C")[:3], hex_to_linear("#683B1B")[:3]
+    c_brd_bevel = hex_to_linear("#F0AF6C")[:3]
+    c_rope_hi, c_rope_lo = hex_to_linear("#EED296")[:3], hex_to_linear("#7E5F36")[:3]
+    c_carve = hex_to_linear("#44200C")
 
     def sign_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 1:
-            return lerp_rgb((0.68, 0.72, 0.76), (1.0, 1.0, 1.0), smoothstep(0.0, 0.05, gy))
+            return lerp_rgb((0.64, 0.68, 0.72), (1.0, 1.0, 0.96), smoothstep(0.0, 0.05, gy))
         if gz > 0.093 and abs(gy - 0.540) < 0.075 and -0.17 < gx < 0.185:
             if abs(gx) < 0.082 and gz > 0.100:
-                return lerp_rgb(c_rope_hi, c_rope_lo, smoothstep(0.2, -0.7, gny) * 0.52)
+                twist = (0.5 - 0.5 * math.sin((gx + gy) * 65.0)) * 0.34
+                return lerp_rgb(c_rope_hi, c_rope_lo, min(1.0, smoothstep(0.2, -0.7, gny) * 0.54 + twist))
             return c_carve
         if abs(gx) < 0.086 and 0.425 < gy < 0.655 and (gz > 0.094 or gz < -0.058):
-            return lerp_rgb(c_rope_hi, c_rope_lo, smoothstep(0.2, -0.7, gny) * 0.52)
+            twist = (0.5 - 0.5 * math.sin((gx - gy) * 65.0)) * 0.34
+            return lerp_rgb(c_rope_hi, c_rope_lo, min(1.0, smoothstep(0.2, -0.7, gny) * 0.54 + twist))
         if 0.428 < gy < 0.652 and gz > 0.020 and (abs(gx) > 0.064 or gz > 0.055):
-            under = smoothstep(0.05, -0.7, gny) * 0.42
-            rope_sh = math.exp(-(gx / 0.09) ** 2) * 0.30
-            return lerp_rgb(c_brd_hi, c_brd_lo, min(1.0, under + rope_sh))
-        base = (1.0 - smoothstep(0.0, 0.14, gy)) * 0.52
-        board_sh = math.exp(-((gy - 0.54) / 0.12) ** 2) * smoothstep(-0.02, 0.05, gz) * 0.45
-        return lerp_rgb(c_post_hi, c_post_lo, min(1.0, base + board_sh))
+            under = smoothstep(0.05, -0.7, gny) * 0.48
+            rope_sh = math.exp(-(gx / 0.088) ** 2) * 0.38
+            grain = (0.5 - 0.5 * math.sin(gy * 72.0 + math.sin(gx * 9.0) * 0.8)) * 0.18
+            bevel_hi = smoothstep(0.618, 0.648, gy) * smoothstep(0.25, 0.80, gny)
+            hi_brd = lerp_rgb(c_brd_hi, c_brd_bevel, bevel_hi * 0.85)[:3]
+            return lerp_rgb(hi_brd, c_brd_lo, min(1.0, under + rope_sh + grain))
+        base = (1.0 - smoothstep(0.0, 0.15, gy)) * 0.58
+        board_sh = math.exp(-((gy - 0.54) / 0.12) ** 2) * smoothstep(-0.02, 0.05, gz) * 0.52
+        post_grain = (0.5 - 0.5 * math.sin(math.atan2(gz, gx) * 7.0 + gy * 4.0)) * 0.20
+        cap_hi = smoothstep(0.745, 0.782, gy) * smoothstep(0.30, 0.85, gny)
+        hi_post = lerp_rgb(c_post_hi, c_brd_bevel, cap_hi * 0.55)[:3]
+        return lerp_rgb(hi_post, c_post_lo, min(1.0, base + board_sh + post_grain))
 
     bake_vertex_ao(obj, sign_ao)
     mat_sign_unified = make_material("SignpostClay", "#FFFFFF", roughness=0.72)

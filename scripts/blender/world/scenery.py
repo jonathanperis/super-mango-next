@@ -627,18 +627,24 @@ def build_hill_mound_striped() -> Dict[str, object]:
 
 def build_stone_arch() -> Dict[str, object]:
     """
-    NEW P1 mossy carved limestone storybook viaduct arch (base Y = 0, H = 1.48, span X in [-0.88, +0.88]):
-    1 material (`MossyArchStone`), matte, beveled voussoirs + proud keystone + sculpted moss pillows in COLOR_0!
+    Art Pass 5 mossy carved limestone storybook viaduct arch (base Y = 0, H = 1.48, span X in [-0.88, +0.88]):
+    1 consolidated material (`MossyArchStone`), matte, beveled voussoirs + proud keystone + sculpted moss pillows
+    + graceful trailing sculpted ivy vines & sunlit miniature leaf clusters baked cleanly in COLOR_0 (< 2,400 tris)!
     """
     reset_scene()
     mat_stone = make_material("MossyArchStone", "#EFE8D6", roughness=0.80)
+    # Temporary semantic tag materials for crisp zero-bleed COLOR_0 baking, collapsed back to 1 material before export!
+    mat_moss = make_material("_ArchMossTag", "#68B844", roughness=0.80)
+    mat_vine = make_material("_ArchVineTag", "#467A2C", roughness=0.80)
+    mat_leaf = make_material("_ArchLeafTag", "#78CC46", roughness=0.80)
+    all_mats = [mat_stone, mat_moss, mat_vine, mat_leaf]
     parts: List[bpy.types.Object] = []
 
     def add_bevel_box(name: str, center_g: Tuple[float, float, float], size_g: Tuple[float, float, float], rot_z_g: float = 0.0, bw: float = 0.024) -> None:
         bm_b = bmesh.new()
         sx, sy, sz = size_g
         bmesh.ops.create_cube(bm_b, size=1.0, matrix=Matrix.Diagonal((sx, sz, sy, 1.0)))
-        o = link_mesh(name, bm_b, material=mat_stone, smooth=True)
+        o = link_mesh(name, bm_b, materials=all_mats, smooth=True)
         bev = o.modifiers.new("Bevel", "BEVEL")
         bev.width = bw
         bev.segments = 2
@@ -674,15 +680,144 @@ def build_stone_arch() -> Dict[str, object]:
         d_blk = 0.50 if is_key else 0.44
         add_bevel_box(f"Voussoir_{i}", (vx, vy, 0.0), (w_blk, h_blk, d_blk), rot_z_g=(ang - math.pi * 0.5), bw=0.024)
 
-    # 3. Three chunky mossy cushion puffs perched on arch shoulders & keystone crown!
+    # 3. Three chunky mossy cushion puffs perched on arch shoulders & crown (lean 8x5 topology)
     bm_m = bmesh.new()
     for mx, my, mz, rx, ry, rz in [
         (-0.56, 1.18,  0.04, 0.18, 0.11, 0.22),
         (-0.36, 1.32, -0.02, 0.15, 0.09, 0.19),
         ( 0.48, 1.24,  0.05, 0.16, 0.10, 0.21),
     ]:
-        add_ellipsoid(bm_m, (mx, my, mz), (rx, ry, rz), u_segs=10, v_rings=6, mat_idx=0)
-    parts.append(link_mesh("ArchMoss", bm_m, material=mat_stone, smooth=True))
+        add_ellipsoid(bm_m, (mx, my, mz), (rx, ry, rz), u_segs=8, v_rings=5, mat_idx=1)
+
+    # 4. Art Pass 5: Delicate sculpted trailing ivy vines & miniature sunlit leaf clusters draping the voussoirs!
+    def add_sculpted_ivy_leaf(
+        bm: bmesh.types.BMesh,
+        origin_g: Tuple[float, float, float],
+        dir_g: Tuple[float, float, float],
+        length: float,
+        width: float,
+        thick: float = 0.011,
+        roll: float = 0.0,
+    ) -> None:
+        """Crisp 6-vert, 8-tri sculpted 3D double-sided teardrop ivy leaf (zero back-face holes!)."""
+        o = Vector(origin_g)
+        fwd = Vector(dir_g)
+        fwd = fwd.normalized() if fwd.length > 1e-6 else Vector((0.0, -1.0, 0.2)).normalized()
+        out_ref = Vector((0.0, 0.0, 1.0))
+        if abs(fwd.dot(out_ref)) > 0.92:
+            out_ref = Vector((0.0, 1.0, 0.0))
+        side = fwd.cross(out_ref).normalized()
+        up = side.cross(fwd).normalized()
+        if abs(roll) > 1e-4:
+            rot_r = Matrix.Rotation(roll, 3, fwd)
+            side = (rot_r @ side).normalized()
+            up = (rot_r @ up).normalized()
+
+        # Slightly cupped Pixar-style miniature ivy leaf silhouette
+        p_base = o
+        p_tip = o + fwd * length - up * (length * 0.10)
+        p_left = o + fwd * (length * 0.40) - side * (width * 0.52) + up * (thick * 0.25)
+        p_right = o + fwd * (length * 0.40) + side * (width * 0.52) + up * (thick * 0.25)
+        p_top = o + fwd * (length * 0.44) + up * thick
+        p_bot = o + fwd * (length * 0.44) - up * (thick * 0.72)
+
+        v_base = bm.verts.new(g2b(*p_base))
+        v_tip = bm.verts.new(g2b(*p_tip))
+        v_left = bm.verts.new(g2b(*p_left))
+        v_right = bm.verts.new(g2b(*p_right))
+        v_top = bm.verts.new(g2b(*p_top))
+        v_bot = bm.verts.new(g2b(*p_bot))
+
+        for tri in (
+            (v_base, v_right, v_top),
+            (v_top, v_right, v_tip),
+            (v_base, v_top, v_left),
+            (v_left, v_top, v_tip),
+            (v_base, v_bot, v_right),
+            (v_right, v_bot, v_tip),
+            (v_base, v_left, v_bot),
+            (v_bot, v_left, v_tip),
+        ):
+            f = bm.faces.new(tri)
+            f.material_index = 3
+            f.smooth = True
+
+    # Three graceful trailing ivy runners hugging the front (+Z) & upper shoulders of the arch
+    ivy_runners = [
+        # (points_gltf, radii)
+        (
+            [
+                Vector((-0.26, 1.41, 0.22)),
+                Vector((-0.44, 1.32, 0.25)),
+                Vector((-0.58, 1.16, 0.25)),
+                Vector((-0.66, 0.96, 0.25)),
+                Vector((-0.68, 0.78, 0.27)),
+                Vector((-0.62, 0.62, 0.26)),
+            ],
+            [0.015, 0.014, 0.013, 0.011, 0.010, 0.006],
+        ),
+        # Delicate inner-left trailing tendril hanging gracefully off the carved voussoir intrados
+        (
+            [
+                Vector((-0.48, 1.20, 0.24)),
+                Vector((-0.43, 1.04, 0.24)),
+                Vector((-0.38, 0.89, 0.23)),
+                Vector((-0.41, 0.75, 0.22)),
+            ],
+            [0.012, 0.010, 0.008, 0.005],
+        ),
+        # Right-crown sweeping garland draping over keystone shoulder & right voussoirs
+        (
+            [
+                Vector(( 0.10, 1.45, 0.24)),
+                Vector(( 0.30, 1.38, 0.25)),
+                Vector(( 0.49, 1.24, 0.25)),
+                Vector(( 0.63, 1.05, 0.25)),
+                Vector(( 0.67, 0.84, 0.26)),
+            ],
+            [0.014, 0.013, 0.012, 0.010, 0.006],
+        ),
+    ]
+    for pts, rads in ivy_runners:
+        add_tube_along_points(bm_m, pts, rads, ring_segs=4, closed_loop=False, cap_ends=True, mat_idx=2)
+
+    # Clustered miniature ivy leaves perched along the runners & moss crowns (26 leaves = 208 tris)
+    ivy_leaves = [
+        # Left cascading runner clusters
+        ((-0.32, 1.38, 0.24), (-0.7,  0.5, 0.4), 0.115, 0.088,  0.25),
+        ((-0.39, 1.34, 0.25), ( 0.3, -0.8, 0.5), 0.105, 0.082, -0.30),
+        ((-0.49, 1.26, 0.26), (-0.8, -0.4, 0.4), 0.120, 0.092,  0.20),
+        ((-0.54, 1.20, 0.26), ( 0.4, -0.7, 0.5), 0.100, 0.078, -0.35),
+        ((-0.61, 1.09, 0.26), (-0.6, -0.6, 0.5), 0.115, 0.086,  0.30),
+        ((-0.65, 1.01, 0.26), ( 0.5, -0.7, 0.5), 0.105, 0.082, -0.25),
+        ((-0.68, 0.90, 0.26), (-0.7, -0.5, 0.4), 0.110, 0.084,  0.18),
+        ((-0.67, 0.80, 0.28), ( 0.4, -0.8, 0.5), 0.102, 0.080, -0.28),
+        ((-0.65, 0.70, 0.27), (-0.5, -0.8, 0.4), 0.095, 0.074,  0.22),
+        ((-0.61, 0.62, 0.26), ( 0.2, -0.9, 0.4), 0.088, 0.068, -0.15),
+        # Inner-left draping tendril leaves (super readable against sky in the arch opening!)
+        ((-0.46, 1.13, 0.25), ( 0.7, -0.5, 0.4), 0.105, 0.082, -0.20),
+        ((-0.42, 1.02, 0.25), (-0.5, -0.7, 0.5), 0.098, 0.076,  0.30),
+        ((-0.39, 0.92, 0.24), ( 0.6, -0.6, 0.4), 0.095, 0.074, -0.25),
+        ((-0.40, 0.82, 0.23), (-0.4, -0.8, 0.4), 0.090, 0.070,  0.20),
+        ((-0.41, 0.74, 0.22), ( 0.1, -0.9, 0.3), 0.082, 0.064, -0.10),
+        # Keystone & right-crown sweeping garland clusters
+        (( 0.08, 1.46, 0.25), (-0.4,  0.6, 0.5), 0.108, 0.084,  0.25),
+        (( 0.18, 1.43, 0.26), ( 0.5,  0.5, 0.5), 0.112, 0.086, -0.20),
+        (( 0.26, 1.39, 0.26), (-0.3, -0.8, 0.5), 0.105, 0.082,  0.30),
+        (( 0.38, 1.33, 0.26), ( 0.7,  0.3, 0.5), 0.118, 0.090, -0.28),
+        (( 0.46, 1.26, 0.26), (-0.4, -0.7, 0.5), 0.108, 0.084,  0.22),
+        (( 0.54, 1.18, 0.26), ( 0.7, -0.4, 0.5), 0.114, 0.088, -0.25),
+        (( 0.60, 1.09, 0.26), (-0.5, -0.7, 0.4), 0.102, 0.080,  0.28),
+        (( 0.65, 0.99, 0.26), ( 0.6, -0.6, 0.4), 0.104, 0.080, -0.22),
+        (( 0.67, 0.90, 0.27), (-0.4, -0.8, 0.4), 0.094, 0.074,  0.20),
+        (( 0.66, 0.82, 0.26), ( 0.3, -0.9, 0.4), 0.086, 0.066, -0.18),
+        # Crown moss accent leaf peeking over left shoulder
+        ((-0.20, 1.42, 0.23), ( 0.3,  0.7, 0.5), 0.102, 0.080, -0.20),
+    ]
+    for origin_g, dir_g, l_len, l_w, l_roll in ivy_leaves:
+        add_sculpted_ivy_leaf(bm_m, origin_g, dir_g, l_len, l_w, thick=0.012, roll=l_roll)
+
+    parts.append(link_mesh("ArchMossAndIvy", bm_m, materials=all_mats, smooth=True))
 
     obj = join_objects(parts, "StoneArch")
     # Clamp strictly grounded at Y = 0
@@ -697,22 +832,46 @@ def build_stone_arch() -> Dict[str, object]:
     bm_fix.free()
     ensure_uv_box(obj, scale=0.8)
 
-    def arch_ao(gx, gy, gz, gnx, gny, gnz, _m):
-        # Detect top mossy cushions & moss-kissed upper stone ledges via height + upward normal
+    def arch_ao(gx, gy, gz, gnx, gny, gnz, midx):
+        if midx == 3:
+            # Sunlit miniature ivy leaves: bright golden-chartreuse upper tips -> rich emerald leaf shade!
+            sun_t = smoothstep(-0.35, 0.65, gny * 0.72 + gnz * 0.38)
+            var_t = 0.5 + 0.5 * math.sin(gx * 17.0 + gy * 13.0)
+            hi_leaf = lerp_rgb((0.46, 0.90, 0.24), (0.64, 0.96, 0.28), var_t)[:3]
+            lo_leaf = (0.18, 0.50, 0.15)
+            return lerp_rgb(lo_leaf, hi_leaf, sun_t)
+        if midx == 2:
+            # Woody olive-emerald trailing ivy stems
+            sun_t = smoothstep(-0.4, 0.6, gny * 0.6 + gnz * 0.4)
+            return lerp_rgb((0.16, 0.36, 0.12), (0.34, 0.64, 0.20), sun_t)
+        if midx == 1:
+            # Plush mossy shoulder cushions
+            sun_t = smoothstep(-0.4, 0.7, gny)
+            return lerp_rgb((0.24, 0.52, 0.20), (0.48, 0.84, 0.32), sun_t)
+
+        # Carved limestone voussoirs & stepped piers: warm sunlit ivory -> cool vault shadow + moss-kissed crown!
         moss_blobs = max(
-            1.0 - smoothstep(0.10, 0.24, math.hypot(gx + 0.56, gy - 1.18)),
-            1.0 - smoothstep(0.08, 0.20, math.hypot(gx + 0.36, gy - 1.32)),
-            1.0 - smoothstep(0.08, 0.22, math.hypot(gx - 0.48, gy - 1.24)),
+            1.0 - smoothstep(0.10, 0.23, math.hypot(gx + 0.56, gy - 1.18)),
+            1.0 - smoothstep(0.08, 0.19, math.hypot(gx + 0.36, gy - 1.32)),
+            1.0 - smoothstep(0.08, 0.21, math.hypot(gx - 0.48, gy - 1.24)),
         )
-        moss_t = min(1.0, max(moss_blobs, smoothstep(1.22, 1.44, gy) * smoothstep(0.35, 0.85, gny) * 0.65))
-        # Warm sunlit limestone vs soft cool under-arch vault shadow + ground base moss
-        under_arch = smoothstep(0.15, -0.75, gny) * 0.52
-        base_sh = (1.0 - smoothstep(0.0, 0.22, gy)) * 0.38
-        stone_col = lerp_rgb((0.98, 0.96, 0.90), (0.58, 0.56, 0.52), min(1.0, under_arch + base_sh))[:3]
-        moss_col = lerp_rgb((0.46, 0.78, 0.34), (0.26, 0.54, 0.22), smoothstep(0.4, -0.4, gny))[:3]
+        moss_t = min(0.85, max(moss_blobs * 0.75, smoothstep(1.24, 1.44, gy) * smoothstep(0.40, 0.88, gny) * 0.58))
+        under_arch = smoothstep(0.15, -0.75, gny) * 0.54
+        base_sh = (1.0 - smoothstep(0.0, 0.22, gy)) * 0.40
+        # Subtle warm/cool block-to-block limestone carving variation
+        blk_var = 0.045 * math.sin(gx * 7.5 + gy * 5.2)
+        hi_stone = (min(1.0, 0.99 + blk_var), min(1.0, 0.96 + blk_var * 0.7), min(1.0, 0.89 - blk_var * 0.5))
+        stone_col = lerp_rgb(hi_stone, (0.54, 0.52, 0.48), min(1.0, under_arch + base_sh))[:3]
+        moss_col = lerp_rgb((0.46, 0.78, 0.32), (0.24, 0.52, 0.20), smoothstep(0.4, -0.4, gny))[:3]
         return lerp_rgb(stone_col, moss_col, moss_t)
 
     bake_vertex_ao(obj, arch_ao)
+    # Collapse cleanly to the sole canonical material `MossyArchStone` (+0 draw calls!)
+    mesh = obj.data
+    for poly in mesh.polygons:
+        poly.material_index = 0
+    mesh.materials.clear()
+    mesh.materials.append(mat_stone)
     return export_glb("stone_arch.glb", has_vertex_color=True)
 
 
