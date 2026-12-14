@@ -75,6 +75,7 @@ export interface AudioManagerOptions {
   onMuteChange?: (muted: boolean) => void;
   bindMuteKey?: boolean;
   autoMusic?: boolean;
+  deferPreload?: boolean;
 }
 
 export interface AudioVolumes {
@@ -131,10 +132,13 @@ export class AudioManager {
   private _sfxVolume: number;
   private _ambienceVolume: number;
   private _musicIntensity = 0.5;
+  private _lastAppliedIntensity = -1;
+  private _lastAppliedWonderTempo: boolean | null = null;
 
   private _onMuteChange: ((muted: boolean) => void) | null;
   private _bindMuteKeyFlag: boolean;
   private _autoMusic: boolean;
+  private _deferPreload: boolean;
 
   private _gestureUnlocked = false;
   private _hiddenSuspended = false;
@@ -199,6 +203,7 @@ export class AudioManager {
     this._onMuteChange = typeof options.onMuteChange === 'function' ? options.onMuteChange : null;
     this._bindMuteKeyFlag = Boolean(options.bindMuteKey ?? false);
     this._autoMusic = options.autoMusic !== false;
+    this._deferPreload = Boolean(options.deferPreload ?? false);
 
     this._handleGesture = this._handleGesture.bind(this);
     this._handleKeyDown = this._handleKeyDown.bind(this);
@@ -214,7 +219,7 @@ export class AudioManager {
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', this._handleVisibility);
       }
-      if (!this._muted) {
+      if (!this._muted && !this._deferPreload) {
         this.preload();
       }
     }
@@ -284,7 +289,15 @@ export class AudioManager {
   }
 
   setMusicIntensity(level01: number): void {
-    this._musicIntensity = clamp(Number(level01) || 0, 0, 1);
+    const next = clamp(Number(level01) || 0, 0, 1);
+    this._musicIntensity = next;
+    if (
+      this._lastAppliedIntensity >= 0 &&
+      Math.abs(next - this._lastAppliedIntensity) < 0.005 &&
+      this._lastAppliedWonderTempo === this._wonderTempo
+    ) {
+      return;
+    }
     this._applyStemMix(0.28);
   }
 
@@ -376,6 +389,8 @@ export class AudioManager {
     this._lastCoinPickupMs = -Infinity;
     this._paused = false;
     this._wonderTempo = false;
+    this._lastAppliedIntensity = -1;
+    this._lastAppliedWonderTempo = null;
     this._sawTargetIntensity = 0;
     this._sawTargetPan = 0;
     this._waterfallTargetIntensity = 0;
@@ -479,15 +494,14 @@ export class AudioManager {
     const now = this._ctx.currentTime;
     const x = this._musicIntensity;
     const whimsyBoost = this._wonderTempo ? 0.18 : 0;
-    const targets: Record<string, number> = {
-      bgm_rhythm_bass: 0.78 + 0.16 * x,
-      bgm_melody_flute: 0.45 + 0.55 * Math.min(1, x * 1.45),
-      bgm_sparkle_perc: clamp(0.06 + 0.90 * Math.pow(x, 1.25) + whimsyBoost, 0.06, 1.02),
-    };
-    for (const [stem, val] of Object.entries(targets)) {
-      const node = this._stemGains.get(stem);
-      if (node) node.gain.setTargetAtTime(val, now, tau);
-    }
+    const bass = this._stemGains.get('bgm_rhythm_bass');
+    if (bass) bass.gain.setTargetAtTime(0.78 + 0.16 * x, now, tau);
+    const flute = this._stemGains.get('bgm_melody_flute');
+    if (flute) flute.gain.setTargetAtTime(0.45 + 0.55 * Math.min(1, x * 1.45), now, tau);
+    const sparkle = this._stemGains.get('bgm_sparkle_perc');
+    if (sparkle) sparkle.gain.setTargetAtTime(clamp(0.06 + 0.90 * Math.pow(x, 1.25) + whimsyBoost, 0.06, 1.02), now, tau);
+    this._lastAppliedIntensity = x;
+    this._lastAppliedWonderTempo = this._wonderTempo;
   }
 
   bindMuteKey(onToggle?: (muted: boolean) => void): void {
@@ -2429,6 +2443,8 @@ export class AudioManager {
       this._ambienceBus = null;
       this._stemGains.clear();
     }
+    this._lastAppliedIntensity = -1;
+    this._lastAppliedWonderTempo = null;
     this._rawCache.clear();
     this._rawFormat.clear();
     this._buffers.clear();

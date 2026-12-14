@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GAME_H, TILE_SIZE, platformTopY } from '../../level/coordinates';
 import { isTerracePlatform } from '../../physics/physicsWorld';
 import { ACTOR_Z, PILLAR_TOP_Z, FLOAT_Z } from '../player';
-import { to3D, rectsIntersect, posMod, cloneMaterialsUnique, findAction } from './platforms';
+import { to3D, rectsIntersect, posMod, cloneMaterialsUnique, enforceSolidFrontSide, findAction } from './platforms';
 
 export const COIN_W = 16;
 export const COIN_H = 16;
@@ -119,24 +119,44 @@ export function syncCoinInstances(ctx) {
   const batches = ctx._coinInstancedMeshes;
   if (!Array.isArray(batches) || batches.length === 0) return;
   const coins = ctx._coins;
-  for (let b = 0; b < batches.length; b++) {
-    const entry = batches[b];
-    const inst = entry.mesh;
-    const localMat = entry.localMat;
-    let anyVisible = false;
-    for (let i = 0; i < coins.length; i++) {
-      const c = coins[i];
-      if (!c.node.visible) {
-        inst.setMatrixAt(i, _tmpZeroMat);
-        continue;
-      }
+  let anyVisible = false;
+  for (let i = 0; i < coins.length; i++) {
+    if (coins[i].node.visible) {
       anyVisible = true;
-      _tmpCoinQuat.setFromEuler(c.node.rotation);
-      _tmpCoinMat.compose(c.node.position, _tmpCoinQuat, c.node.scale);
-      _tmpCoinFinal.multiplyMatrices(_tmpCoinMat, localMat);
-      inst.setMatrixAt(i, _tmpCoinFinal);
+      break;
     }
-    inst.visible = anyVisible;
+  }
+  const batchCount = batches.length;
+  if (!anyVisible) {
+    for (let b = 0; b < batchCount; b++) {
+      batches[b].mesh.visible = false;
+    }
+    return;
+  }
+
+  for (let i = 0; i < coins.length; i++) {
+    const c = coins[i];
+    if (!c.node.visible) {
+      if (!c._instZeroed) {
+        c._instZeroed = true;
+        for (let b = 0; b < batchCount; b++) {
+          batches[b].mesh.setMatrixAt(i, _tmpZeroMat);
+        }
+      }
+      continue;
+    }
+    c._instZeroed = false;
+    _tmpCoinQuat.setFromEuler(c.node.rotation);
+    _tmpCoinMat.compose(c.node.position, _tmpCoinQuat, c.node.scale);
+    for (let b = 0; b < batchCount; b++) {
+      const entry = batches[b];
+      _tmpCoinFinal.multiplyMatrices(_tmpCoinMat, entry.localMat);
+      entry.mesh.setMatrixAt(i, _tmpCoinFinal);
+    }
+  }
+  for (let b = 0; b < batchCount; b++) {
+    const inst = batches[b].mesh;
+    inst.visible = true;
     inst.instanceMatrix.needsUpdate = true;
   }
 }
@@ -149,6 +169,7 @@ export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
   const gltf = ctx._assets?.coin;
   const isFallback = !(gltf && gltf.scene);
   const proto: THREE.Object3D = isFallback ? makeFallbackCoin() : gltf.scene;
+  enforceSolidFrontSide(proto);
   proto.updateMatrixWorld(true);
 
   const subMeshes: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material; localMat: THREE.Matrix4 }> = [];
@@ -206,6 +227,7 @@ export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
       basePos,
       phase,
       node,
+      _instZeroed: false,
       hasSpinClip: false,
       spinAction: null,
       mixer: null,
@@ -335,6 +357,7 @@ export function spawnLastStar(ctx, lsRaw) {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     toneMapped: true,
   });
   const sunburst = new THREE.Mesh(sunburstGeo, sunburstMat);

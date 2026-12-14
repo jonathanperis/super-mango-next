@@ -236,12 +236,25 @@ function createInstancedBillboardMaterial(map, { additive = false } = {}) {
 function createAmbientMoteMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
+      uTime: { value: 0.0 },
+      uCamFocusX: { value: 4.0 },
       uWonderMix: { value: 0.0 },
+      uWonderPulse: { value: 0.0 },
+      uDriftTime: { value: new THREE.Vector2(0.0, 0.0) },
     },
     vertexShader: /* glsl */ `
-      attribute vec4 aPosScale;
-      attribute vec4 aColAlpha;
-      attribute vec3 aRotKindFlap;
+      uniform float uTime;
+      uniform float uCamFocusX;
+      uniform float uWonderMix;
+      uniform float uWonderPulse;
+      uniform vec2 uDriftTime;
+
+      attribute vec4 aSeedPos;      // (initOffsetX, baseY, baseZ, speedX)
+      attribute vec4 aSeedAnim;     // (bobFreq, bobAmp, phase, spinOrFlapFreq)
+      attribute vec4 aSeedStyle;    // (baseScale, dayOpacity, kind, 0.0)
+      attribute vec3 aDayColor;
+      attribute vec3 aFireflyColor;
+
       varying vec2 vUv;
       varying vec4 vColAlpha;
       varying float vKind;
@@ -249,17 +262,54 @@ function createAmbientMoteMaterial() {
 
       void main() {
         vUv = uv;
-        vColAlpha = aColAlpha;
-        vKind = aRotKindFlap.y;
-        vFlap = aRotKindFlap.z;
-        float sc = aPosScale.w;
-        if (sc <= 0.0001 || aColAlpha.a <= 0.001) {
+        float kind = aSeedStyle.z;
+        vKind = kind;
+        float isButterfly = step(1.5, kind);
+
+        float wrapHalf = 8.6;
+        float wrapSpan = 17.2;
+        float driftT = mix(uDriftTime.x, uDriftTime.y, isButterfly);
+        float offsetX = mod(aSeedPos.x + aSeedPos.w * driftT + wrapHalf, wrapSpan) - wrapHalf;
+
+        float bobFreq = aSeedAnim.x;
+        float bobAmp = aSeedAnim.y;
+        float phase = aSeedAnim.z;
+
+        float spiralB = sin(uTime * (bobFreq * 0.7) + phase) * 0.28;
+        float spiralM = (uWonderMix + uWonderPulse * 0.85) * sin(uTime * (bobFreq * 1.45) + phase * 1.7) * 0.24;
+        float x = uCamFocusX + offsetX + mix(spiralM, spiralB, isButterfly);
+
+        float yWaveB = sin(uTime * bobFreq + phase) * bobAmp + cos(uTime * bobFreq * 0.45 + phase * 1.3) * 0.12;
+        float yWaveM = sin(uTime * (bobFreq * (1.0 + 0.35 * uWonderMix)) + phase) * (bobAmp * (1.0 + 0.55 * uWonderMix));
+        float y = aSeedPos.y + mix(yWaveM, yWaveB, isButterfly) + uWonderPulse * 0.18;
+        float z = aSeedPos.z + cos(uTime * bobFreq * 0.72 + phase) * 0.16;
+
+        float dayPulse = mix(0.78 + 0.28 * sin(uTime * 2.0 + phase), 1.0, isButterfly);
+        float fireflyTwinkle = 0.58 + 0.68 * (0.5 + 0.5 * sin(uTime * (3.6 + bobFreq) + phase * 2.3));
+        float pulse = mix(dayPulse, fireflyTwinkle, uWonderMix);
+        float sc = aSeedStyle.x * (1.0 + mix(0.42, 0.22, isButterfly) * uWonderMix + uWonderPulse * 0.36) * pulse;
+
+        float edgeFade = min(1.0, (wrapHalf - abs(offsetX)) * 0.75);
+        float baseAlpha = mix(aSeedStyle.y, 0.72 + 0.26 * fireflyTwinkle, uWonderMix) + uWonderPulse * 0.22;
+        float alpha = clamp(baseAlpha * edgeFade, 0.0, 1.0);
+
+        vec3 rgb = mix(aDayColor, aFireflyColor, uWonderMix);
+        vColAlpha = vec4(rgb, alpha);
+
+        float dirSign = aSeedPos.w >= 0.0 ? 1.0 : -1.0;
+        float slopeTilt = cos(uTime * bobFreq + phase) * 0.24 * dirSign;
+        float rotB = slopeTilt + (dirSign < 0.0 ? 3.14159265 * uWonderMix : 0.0);
+        float rotM = uTime * aSeedAnim.w + phase;
+        float rot = mix(rotM, rotB, isButterfly);
+        vFlap = mix(1.0, 0.30 + 0.70 * abs(sin(uTime * aSeedAnim.w + phase)), isButterfly);
+
+        if (sc <= 0.0001 || alpha <= 0.001) {
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           return;
         }
-        vec4 mvCenter = modelViewMatrix * vec4(aPosScale.xyz, 1.0);
-        float c = cos(aRotKindFlap.x);
-        float s = sin(aRotKindFlap.x);
+        vec4 mvCenter = modelViewMatrix * vec4(x, y, z, 1.0);
+        float c = cos(rot);
+        float s = sin(rot);
         vec2 quad = vec2(
           position.x * c - position.y * s,
           position.x * s + position.y * c
@@ -421,6 +471,7 @@ function createInstancedRingMaterial(): THREE.ShaderMaterial {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
 }
 
@@ -547,6 +598,8 @@ export class ParticleSystem {
   _ringHasActive: boolean;
   _popupHasActive: boolean;
   _lastPollenWonderMix: number;
+  _pollenDriftTime: number;
+  _butterflyDriftTime: number;
 
   constructor(scene: THREE.Scene) {
     this._scene = scene;
@@ -709,6 +762,8 @@ export class ParticleSystem {
     this._ringHasActive = false;
     this._popupHasActive = false;
     this._lastPollenWonderMix = -1;
+    this._pollenDriftTime = 0;
+    this._butterflyDriftTime = 0;
 
     this.clearDynamic();
   }
@@ -769,22 +824,42 @@ export class ParticleSystem {
     geo.attributes.uv = this._quadGeo.attributes.uv;
     geo.instanceCount = count;
 
-    const posScale = new Float32Array(count * 4);
-    const colAlpha = new Float32Array(count * 4);
-    const rotKindFlap = new Float32Array(count * 3);
+    const seedPos = new Float32Array(count * 4);
+    const seedAnim = new Float32Array(count * 4);
+    const seedStyle = new Float32Array(count * 4);
+    const dayCol = new Float32Array(count * 3);
+    const fireflyCol = new Float32Array(count * 3);
 
-    const posScaleAttr = new THREE.InstancedBufferAttribute(posScale, 4);
-    const colAlphaAttr = new THREE.InstancedBufferAttribute(colAlpha, 4);
-    const rotKindFlapAttr = new THREE.InstancedBufferAttribute(rotKindFlap, 3);
-    posScaleAttr.setUsage(THREE.DynamicDrawUsage);
-    colAlphaAttr.setUsage(THREE.DynamicDrawUsage);
-    rotKindFlapAttr.setUsage(THREE.DynamicDrawUsage);
+    const seedPosAttr = new THREE.InstancedBufferAttribute(seedPos, 4);
+    const seedAnimAttr = new THREE.InstancedBufferAttribute(seedAnim, 4);
+    const seedStyleAttr = new THREE.InstancedBufferAttribute(seedStyle, 4);
+    const dayColAttr = new THREE.InstancedBufferAttribute(dayCol, 3);
+    const fireflyColAttr = new THREE.InstancedBufferAttribute(fireflyCol, 3);
+    seedPosAttr.setUsage(THREE.StaticDrawUsage);
+    seedAnimAttr.setUsage(THREE.StaticDrawUsage);
+    seedStyleAttr.setUsage(THREE.StaticDrawUsage);
+    dayColAttr.setUsage(THREE.StaticDrawUsage);
+    fireflyColAttr.setUsage(THREE.StaticDrawUsage);
 
-    geo.setAttribute('aPosScale', posScaleAttr);
-    geo.setAttribute('aColAlpha', colAlphaAttr);
-    geo.setAttribute('aRotKindFlap', rotKindFlapAttr);
+    geo.setAttribute('aSeedPos', seedPosAttr);
+    geo.setAttribute('aSeedAnim', seedAnimAttr);
+    geo.setAttribute('aSeedStyle', seedStyleAttr);
+    geo.setAttribute('aDayColor', dayColAttr);
+    geo.setAttribute('aFireflyColor', fireflyColAttr);
 
-    return { geo, posScale, colAlpha, rotKindFlap, posScaleAttr, colAlphaAttr, rotKindFlapAttr };
+    return {
+      geo,
+      seedPos,
+      seedAnim,
+      seedStyle,
+      dayCol,
+      fireflyCol,
+      seedPosAttr,
+      seedAnimAttr,
+      seedStyleAttr,
+      dayColAttr,
+      fireflyColAttr,
+    };
   }
 
   _rand() {
@@ -1032,7 +1107,7 @@ export class ParticleSystem {
       const fg = _tmpColor.g;
       const fb = _tmpColor.b;
 
-      motes[i] = {
+      const m = {
         offsetX: this._randRange(-8.5, 8.5),
         baseY: isButterfly ? this._randRange(1.55, 3.85) : this._randRange(0.95, 4.15),
         baseZ: isButterfly ? this._randRange(-0.55, 1.05) : this._randRange(-0.9, 1.32),
@@ -1068,7 +1143,35 @@ export class ParticleSystem {
         fg,
         fb,
       };
+      motes[i] = m;
+
+      // Upload static per-instance seeds ONCE into GPU VBOs (0 CPU trig, 0 per-frame bufferSubData uploads!)
+      const o4 = i * 4;
+      const o3 = i * 3;
+      this._pollenGeo.seedPos[o4] = m.offsetX;
+      this._pollenGeo.seedPos[o4 + 1] = m.baseY;
+      this._pollenGeo.seedPos[o4 + 2] = m.baseZ;
+      this._pollenGeo.seedPos[o4 + 3] = m.speedX;
+      this._pollenGeo.seedAnim[o4] = m.bobFreq;
+      this._pollenGeo.seedAnim[o4 + 1] = m.bobAmp;
+      this._pollenGeo.seedAnim[o4 + 2] = m.phase;
+      this._pollenGeo.seedAnim[o4 + 3] = isButterfly ? m.flapFreq : m.spinSpeed;
+      this._pollenGeo.seedStyle[o4] = m.baseScale;
+      this._pollenGeo.seedStyle[o4 + 1] = m.dayOpacity;
+      this._pollenGeo.seedStyle[o4 + 2] = m.kind;
+      this._pollenGeo.seedStyle[o4 + 3] = 0;
+      this._pollenGeo.dayCol[o3] = m.dr;
+      this._pollenGeo.dayCol[o3 + 1] = m.dg;
+      this._pollenGeo.dayCol[o3 + 2] = m.db;
+      this._pollenGeo.fireflyCol[o3] = m.fr;
+      this._pollenGeo.fireflyCol[o3 + 1] = m.fg;
+      this._pollenGeo.fireflyCol[o3 + 2] = m.fb;
     }
+    this._pollenGeo.seedPosAttr.needsUpdate = true;
+    this._pollenGeo.seedAnimAttr.needsUpdate = true;
+    this._pollenGeo.seedStyleAttr.needsUpdate = true;
+    this._pollenGeo.dayColAttr.needsUpdate = true;
+    this._pollenGeo.fireflyColAttr.needsUpdate = true;
     return motes;
   }
 
@@ -1954,9 +2057,10 @@ export class ParticleSystem {
   update(dt, camFocusX = 4.0) {
     this._time = (this._time + dt) % 3600;
 
-    // 1. Instanced Clay Dust Puffs (skip loop & GPU upload when pool is completely idle!)
+    // 1. Instanced Clay Dust Puffs (strictly dirty-gated: 0 loops & 0 GPU uploads when idle!)
     if (this._dustHasActive) {
       let anyDust = false;
+      let dustDirty = false;
       const dPos = this._dustGeo.posScale;
       const dCol = this._dustGeo.colAlpha;
       const dRot = this._dustGeo.rot;
@@ -1964,8 +2068,11 @@ export class ParticleSystem {
         const p = this._dustPool[i];
         const o = i * 4;
         if (!p.active) {
-          dPos[o + 3] = 0;
-          dCol[o + 3] = 0;
+          if (dPos[o + 3] !== 0 || dCol[o + 3] !== 0) {
+            dPos[o + 3] = 0;
+            dCol[o + 3] = 0;
+            dustDirty = true;
+          }
           continue;
         }
         p.age += dt;
@@ -1973,9 +2080,12 @@ export class ParticleSystem {
           p.active = false;
           dPos[o + 3] = 0;
           dCol[o + 3] = 0;
+          dustDirty = true;
           continue;
         }
         anyDust = true;
+        if (dt === 0 && dPos[o + 3] > 0) continue;
+        dustDirty = true;
         const damp = Math.max(0, 1 - p.drag * dt);
         p.vx *= damp;
         p.vz *= damp;
@@ -2005,18 +2115,21 @@ export class ParticleSystem {
         dCol[o + 3] = p.maxOpacity * fadeIn * Math.max(0, fadeOut);
         dRot[i] = p.rot;
       }
-      this._dustGeo.posScaleAttr.needsUpdate = true;
-      this._dustGeo.colAlphaAttr.needsUpdate = true;
-      this._dustGeo.rotAttr.needsUpdate = true;
+      if (dustDirty) {
+        this._dustGeo.posScaleAttr.needsUpdate = true;
+        this._dustGeo.colAlphaAttr.needsUpdate = true;
+        this._dustGeo.rotAttr.needsUpdate = true;
+      }
       this._dustHasActive = anyDust;
       this._dustMesh.visible = anyDust;
     } else if (this._dustMesh.visible) {
       this._dustMesh.visible = false;
     }
 
-    // 2. Instanced 4-Point Additive Star-Glints
+    // 2. Instanced 4-Point Additive Star-Glints (strictly dirty-gated: 0 uploads when idle!)
     if (this._glintHasActive) {
       let anyGlint = false;
+      let glintDirty = false;
       const gPos = this._glintGeo.posScale;
       const gCol = this._glintGeo.colAlpha;
       const gRot = this._glintGeo.rot;
@@ -2024,8 +2137,11 @@ export class ParticleSystem {
         const p = this._glintPool[i];
         const o = i * 4;
         if (!p.active) {
-          gPos[o + 3] = 0;
-          gCol[o + 3] = 0;
+          if (gPos[o + 3] !== 0 || gCol[o + 3] !== 0) {
+            gPos[o + 3] = 0;
+            gCol[o + 3] = 0;
+            glintDirty = true;
+          }
           continue;
         }
         p.age += dt;
@@ -2033,9 +2149,12 @@ export class ParticleSystem {
           p.active = false;
           gPos[o + 3] = 0;
           gCol[o + 3] = 0;
+          glintDirty = true;
           continue;
         }
         anyGlint = true;
+        if (dt === 0 && gPos[o + 3] > 0) continue;
+        glintDirty = true;
         const damp = Math.max(0, 1 - p.drag * dt);
         p.vx = (p.vx + (p.ax || 0) * dt) * damp;
         p.vy = (p.vy + (p.ay || 0) * dt) * damp;
@@ -2059,9 +2178,11 @@ export class ParticleSystem {
         gCol[o + 3] = p.maxOpacity * alpha;
         gRot[i] = p.rot;
       }
-      this._glintGeo.posScaleAttr.needsUpdate = true;
-      this._glintGeo.colAlphaAttr.needsUpdate = true;
-      this._glintGeo.rotAttr.needsUpdate = true;
+      if (glintDirty) {
+        this._glintGeo.posScaleAttr.needsUpdate = true;
+        this._glintGeo.colAlphaAttr.needsUpdate = true;
+        this._glintGeo.rotAttr.needsUpdate = true;
+      }
       this._glintHasActive = anyGlint;
       this._glintMesh.visible = anyGlint;
     } else if (this._glintMesh.visible) {
@@ -2331,76 +2452,25 @@ export class ParticleSystem {
       this._popupMesh.visible = false;
     }
 
-    // 9. Instanced Sunlit Golden Sun-Motes, Dandelion Petals & Fluttering Pastel Meadow Butterflies
-    //    -> Morphing smoothly into Glowing Starlight Fireflies & Drifting Starlight Wisps in Whimsy Mode (1 draw call!)
+    // 9. GPU-Driven Instanced Sunlit Golden Sun-Motes, Dandelion Petals & Fluttering Pastel Meadow Butterflies
+    //    (0 CPU loop, 0 CPU trig, 0 per-frame gl.bufferSubData uploads — pure vertex-shader uniforms!)
     const wonderW = typeof this._scene?.userData?.getWonderMode === 'function'
       ? Math.max(0, Math.min(1, Number(this._scene.userData.getWonderMode()) || 0))
       : 0;
     const pulseW = typeof this._scene?.userData?.getWonderPulse === 'function'
       ? Math.max(0, Math.min(1, Number(this._scene.userData.getWonderPulse()) || 0))
       : 0;
+    this._pollenDriftTime += dt * (1.0 - 0.35 * wonderW);
+    this._butterflyDriftTime += dt * (1.0 - 0.15 * wonderW);
+    const pu = this._pollenMat.uniforms;
+    pu.uTime.value = this._time;
+    pu.uCamFocusX.value = camFocusX;
     if (Math.abs(wonderW - this._lastPollenWonderMix) > 0.0004) {
       this._lastPollenWonderMix = wonderW;
-      this._pollenMat.uniforms.uWonderMix.value = wonderW;
+      pu.uWonderMix.value = wonderW;
     }
-    const pPos = this._pollenGeo.posScale;
-    const pCol = this._pollenGeo.colAlpha;
-    const pRKF = this._pollenGeo.rotKindFlap;
-    const wrapHalf = 8.6;
-    for (let i = 0; i < POLLEN_COUNT; i++) {
-      const m = this._pollen[i];
-      const o = i * 4;
-      const rkfo = i * 3;
-      const isButterfly = m.kind > 1.5;
-      const speedScale = isButterfly ? (1.0 - 0.15 * wonderW) : (1.0 - 0.35 * wonderW);
-      m.offsetX += m.speedX * speedScale * dt;
-      if (m.offsetX > wrapHalf) m.offsetX -= wrapHalf * 2;
-      else if (m.offsetX < -wrapHalf) m.offsetX += wrapHalf * 2;
-
-      const spiral = isButterfly
-        ? Math.sin(this._time * (m.bobFreq * 0.7) + m.phase) * 0.28
-        : (wonderW + pulseW * 0.85) * Math.sin(this._time * (m.bobFreq * 1.45) + m.phase * 1.7) * 0.24;
-      const x = camFocusX + m.offsetX + spiral;
-      const yWave = isButterfly
-        ? Math.sin(this._time * m.bobFreq + m.phase) * m.bobAmp + Math.cos(this._time * m.bobFreq * 0.45 + m.phase * 1.3) * 0.12
-        : Math.sin(this._time * (m.bobFreq * (1.0 + 0.35 * wonderW)) + m.phase) * (m.bobAmp * (1.0 + 0.55 * wonderW));
-      const y = m.baseY + yWave + pulseW * 0.18;
-      const z = m.baseZ + Math.cos(this._time * m.bobFreq * 0.72 + m.phase) * 0.16;
-
-      // Butterflies keep steady scale with crisp wing-flap; motes flare softly during Whimsy transition pulse!
-      const dayPulse = isButterfly ? 1.0 : (0.78 + 0.28 * Math.sin(this._time * 2.0 + m.phase));
-      const fireflyTwinkle = 0.58 + 0.68 * (0.5 + 0.5 * Math.sin(this._time * (3.6 + m.bobFreq) + m.phase * 2.3));
-      const pulse = dayPulse * (1.0 - wonderW) + fireflyTwinkle * wonderW;
-      const s = m.baseScale * (1.0 + (isButterfly ? 0.22 : 0.42) * wonderW + pulseW * 0.36) * pulse;
-
-      // Edge-fade near horizontal wrap boundary so motes/butterflies never pop in/out abruptly
-      const edgeFade = Math.min(1.0, (wrapHalf - Math.abs(m.offsetX)) * 0.75);
-      const baseAlpha = m.dayOpacity * (1.0 - wonderW) + (0.72 + 0.26 * fireflyTwinkle) * wonderW + pulseW * 0.22;
-
-      pPos[o] = x;
-      pPos[o + 1] = y;
-      pPos[o + 2] = z;
-      pPos[o + 3] = s;
-      pCol[o] = m.dr + (m.fr - m.dr) * wonderW;
-      pCol[o + 1] = m.dg + (m.fg - m.dg) * wonderW;
-      pCol[o + 2] = m.db + (m.fb - m.db) * wonderW;
-      pCol[o + 3] = Math.max(0, Math.min(1, baseAlpha * edgeFade));
-      if (isButterfly) {
-        // Gentle banking tilt following vertical flutter & facing direction in daylight / wisp flight
-        const dirSign = m.speedX >= 0 ? 1 : -1;
-        const slopeTilt = Math.cos(this._time * m.bobFreq + m.phase) * 0.24 * dirSign;
-        pRKF[rkfo] = slopeTilt + (dirSign < 0 ? Math.PI * wonderW : 0);
-        pRKF[rkfo + 1] = m.kind;
-        pRKF[rkfo + 2] = 0.30 + 0.70 * Math.abs(Math.sin(this._time * m.flapFreq + m.phase));
-      } else {
-        pRKF[rkfo] = this._time * m.spinSpeed + m.phase;
-        pRKF[rkfo + 1] = m.kind;
-        pRKF[rkfo + 2] = 1.0;
-      }
-    }
-    this._pollenGeo.posScaleAttr.needsUpdate = true;
-    this._pollenGeo.colAlphaAttr.needsUpdate = true;
-    this._pollenGeo.rotKindFlapAttr.needsUpdate = true;
+    pu.uWonderPulse.value = pulseW;
+    pu.uDriftTime.value.set(this._pollenDriftTime, this._butterflyDriftTime);
   }
 
   /**
@@ -2418,9 +2488,11 @@ export class ParticleSystem {
     this._glintGeo.posScaleAttr.needsUpdate = true;
     this._glintGeo.colAlphaAttr.needsUpdate = true;
     this._glintGeo.rotAttr.needsUpdate = true;
-    this._pollenGeo.posScaleAttr.needsUpdate = true;
-    this._pollenGeo.colAlphaAttr.needsUpdate = true;
-    this._pollenGeo.rotKindFlapAttr.needsUpdate = true;
+    this._pollenGeo.seedPosAttr.needsUpdate = true;
+    this._pollenGeo.seedAnimAttr.needsUpdate = true;
+    this._pollenGeo.seedStyleAttr.needsUpdate = true;
+    this._pollenGeo.dayColAttr.needsUpdate = true;
+    this._pollenGeo.fireflyColAttr.needsUpdate = true;
     this._popupGeo.posScaleXAttr.needsUpdate = true;
     this._popupGeo.scaleYOpacitySlotAttr.needsUpdate = true;
 

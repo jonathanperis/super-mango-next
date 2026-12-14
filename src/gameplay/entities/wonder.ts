@@ -297,6 +297,7 @@ export function spawnWonderSeed(ctx, raw) {
       color: 0xffdf68,
       transparent: true,
       opacity: 0.78,
+      forceSinglePass: true,
       depthWrite: false,
     });
     haloRing = new THREE.Mesh(haloGeo, haloMat);
@@ -574,6 +575,7 @@ export function spawnWhimsyLightRibbons(ctx) {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     toneMapped: true,
   });
 
@@ -1066,6 +1068,7 @@ export function spawnSecretStashes(ctx, stashesRaw = []) {
     transparent: true,
     opacity: 0.84,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,

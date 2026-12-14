@@ -1607,8 +1607,9 @@ describe('Track A Physics, Character Controller & Input P0 Regression Guards', (
         entities.step(DT, player, 3, 2000, 4.35);
       }
       const stepsDelta = physics.getStepCount() - stepsBefore;
-      // Exact 1x world.step() per frame — ZERO extra QUERY_SYNC_DT BVH rebuilds!
-      expect(stepsDelta).toBe(N);
+      // Debris-gated step() eliminates per-frame world.step() thrashing (only BVH syncs on drift, strictly <= 1x/frame!)
+      expect(stepsDelta).toBeLessThanOrEqual(N);
+      expect(stepsDelta).toBeLessThan(N);
     } finally {
       entities.dispose();
       player.dispose();

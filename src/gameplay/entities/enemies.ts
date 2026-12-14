@@ -814,6 +814,7 @@ export function spawnFish(ctx, fishRaw, isFaster) {
           transparent: true,
           opacity: 0.78,
           side: THREE.DoubleSide,
+          forceSinglePass: true,
           depthWrite: false,
         });
       }

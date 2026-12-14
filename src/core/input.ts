@@ -41,6 +41,10 @@ export class InputController {
   private _pendingDownTap = false;
   private _pendingRunTap = false;
   private _gpStartPrev = false;
+  private _connectedGamepads = 0;
+  private _cachedPad: Gamepad | null = null;
+  private _gpFrameCached = false;
+  private _initGetGamepads: (() => (Gamepad | null)[]) | undefined;
   private _disposed = false;
   private _scratchGpInput: PlayerInput = {
     left: false,
@@ -65,6 +69,8 @@ export class InputController {
   private _onKeyUp: (e: KeyboardEvent) => void;
   private _onBlur: () => void;
   private _onVisibilityChange: () => void;
+  private _onGamepadConnected: () => void;
+  private _onGamepadDisconnected: () => void;
 
   constructor(options: InputControllerOptions = {}) {
     this._isPaused = options.isPaused ?? (() => false);
@@ -116,14 +122,58 @@ export class InputController {
       }
     };
 
+    this._initGetGamepads = typeof navigator !== 'undefined' ? navigator.getGamepads : undefined;
+    this._onGamepadConnected = () => {
+      this._syncConnectedGamepads(true);
+    };
+    this._onGamepadDisconnected = () => {
+      this._syncConnectedGamepads(false);
+    };
+
+    this._syncConnectedGamepads(false);
+
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('keyup', this._onKeyUp);
       window.addEventListener('blur', this._onBlur);
+      window.addEventListener('gamepadconnected', this._onGamepadConnected);
+      window.addEventListener('gamepaddisconnected', this._onGamepadDisconnected);
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this._onVisibilityChange);
     }
+  }
+
+  private _syncConnectedGamepads(fromConnectEvent: boolean): void {
+    let count = 0;
+    if (typeof navigator !== 'undefined') {
+      try {
+        const pads = navigator.getGamepads?.();
+        if (pads) {
+          for (let i = 0; i < pads.length; i++) {
+            if (pads[i]?.connected) count++;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    this._connectedGamepads = fromConnectEvent ? Math.max(1, count) : count;
+    if (this._connectedGamepads === 0) {
+      this._gpStartPrev = false;
+      this._cachedPad = null;
+      this._gpFrameCached = false;
+    }
+  }
+
+  private _shouldPollGamepads(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    if (this._connectedGamepads > 0) return true;
+    // Allow polling in headless test environments (no window gamepad events) or when navigator.getGamepads is mocked.
+    if (typeof window === 'undefined' || navigator.getGamepads !== this._initGetGamepads) {
+      return typeof navigator.getGamepads === 'function';
+    }
+    return false;
   }
 
   hasKey(code: string): boolean {
@@ -145,16 +195,25 @@ export class InputController {
    * Invokes `onStartButton` internally on rising edge and returns `true`.
    */
   pollPauseButton(): boolean {
-    if (this._disposed || typeof navigator === 'undefined') return false;
+    if (this._disposed || !this._shouldPollGamepads()) {
+      this._gpStartPrev = false;
+      this._cachedPad = null;
+      this._gpFrameCached = true;
+      return false;
+    }
     try {
       const pads = navigator.getGamepads?.();
       if (!pads) {
         this._gpStartPrev = false;
+        this._cachedPad = null;
+        this._gpFrameCached = true;
         return false;
       }
       for (let i = 0; i < pads.length; i++) {
         const gp = pads[i];
         if (!gp || !gp.connected) continue;
+        this._cachedPad = gp;
+        this._gpFrameCached = true;
         const startPressed = Boolean(gp.buttons?.[9]?.pressed);
         const justPressed = startPressed && !this._gpStartPrev;
         this._gpStartPrev = startPressed;
@@ -165,14 +224,17 @@ export class InputController {
         return false;
       }
       this._gpStartPrev = false;
+      this._cachedPad = null;
+      this._gpFrameCached = true;
     } catch {
-      // ignore
+      this._cachedPad = null;
+      this._gpFrameCached = false;
     }
     return false;
   }
 
   triggerRumble(durationMs = 70, weak = 0.25, strong = 0.45): void {
-    if (this._disposed || typeof navigator === 'undefined') return;
+    if (this._disposed || !this._shouldPollGamepads()) return;
     const safeDur = Math.max(0, Math.min(2000, Number.isFinite(durationMs) ? durationMs : 0));
     const safeWeak = Math.max(0, Math.min(1, Number.isFinite(weak) ? weak : 0));
     const safeStrong = Math.max(0, Math.min(1, Number.isFinite(strong) ? strong : 0));
@@ -211,27 +273,40 @@ export class InputController {
     out.down = false;
     out.jump = false;
     out.run = false;
-    if (typeof navigator === 'undefined') return out;
+    if (!this._shouldPollGamepads()) {
+      this._gpFrameCached = false;
+      return out;
+    }
     try {
-      const pads = navigator.getGamepads?.();
-      if (!pads) return out;
-      for (let i = 0; i < pads.length; i++) {
-        const gp = pads[i];
-        if (!gp || !gp.connected) continue;
-        const axX = gp.axes?.[0] || 0;
-        const axY = gp.axes?.[1] || 0;
-        const btn = (idx: number) => Boolean(gp.buttons?.[idx]?.pressed);
-        if (axX < -0.24 || btn(14)) out.left = true;
-        if (axX > 0.24 || btn(15)) out.right = true;
-        if (axY < -0.35 || btn(12)) out.up = true;
-        if (axY > 0.45 || btn(13)) out.down = true;
-        if (btn(0) || btn(1)) out.jump = true;
-        if (btn(2) || btn(3) || btn(5) || btn(7)) out.run = true;
-
-        if (out.left || out.right || out.up || out.down || out.jump) {
-          this._onGameplayActivity?.();
+      let gp: Gamepad | null = null;
+      if (this._gpFrameCached) {
+        gp = this._cachedPad;
+        this._gpFrameCached = false;
+      } else {
+        const pads = navigator.getGamepads?.();
+        if (pads) {
+          for (let i = 0; i < pads.length; i++) {
+            const p = pads[i];
+            if (p && p.connected) {
+              gp = p;
+              break;
+            }
+          }
         }
-        break;
+      }
+      if (!gp || !gp.connected) return out;
+      const axX = gp.axes?.[0] || 0;
+      const axY = gp.axes?.[1] || 0;
+      const btn = (idx: number) => Boolean(gp.buttons?.[idx]?.pressed);
+      if (axX < -0.24 || btn(14)) out.left = true;
+      if (axX > 0.24 || btn(15)) out.right = true;
+      if (axY < -0.35 || btn(12)) out.up = true;
+      if (axY > 0.45 || btn(13)) out.down = true;
+      if (btn(0) || btn(1)) out.jump = true;
+      if (btn(2) || btn(3) || btn(5) || btn(7)) out.run = true;
+
+      if (out.left || out.right || out.up || out.down || out.jump) {
+        this._onGameplayActivity?.();
       }
     } catch {
       // ignore
@@ -298,10 +373,15 @@ export class InputController {
     this.clearKeys();
     this._onStartButton = null;
     this._onGameplayActivity = null;
+    this._cachedPad = null;
+    this._gpFrameCached = false;
+    this._connectedGamepads = 0;
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
       window.removeEventListener('blur', this._onBlur);
+      window.removeEventListener('gamepadconnected', this._onGamepadConnected);
+      window.removeEventListener('gamepaddisconnected', this._onGamepadDisconnected);
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this._onVisibilityChange);

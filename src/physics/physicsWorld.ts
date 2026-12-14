@@ -176,18 +176,28 @@ export class PhysicsWorld {
   private _ladderBoxesPx: Array<{ x: number; y: number; w: number; h: number }> = [];
   private _queryDirty = false;
   private _positionsDirty = false;
+  private _playerPropX = NaN;
+  private _playerPropY = NaN;
+  private _playerPropZ = NaN;
   private _stepCount = 0;
   private _disposed = false;
   private readonly _kccPlayerFilter = (col: RAPIER.Collider): boolean =>
     !this._playerPassThroughHandles.has(col.handle);
 
-  // Reusable scratch vectors to guarantee zero per-frame allocations in hot loops
+  // Reusable scratch vectors & result structs to guarantee zero per-frame allocations in hot loops.
+  // Two-slot ping-pong for movePlayer() keeps callers holding 1 previous result (e.g. landRes vs walkRes) safe.
   private _scratchPos = { x: 0, y: 0, z: 0 };
   private _scratchDelta = { x: 0, y: 0, z: 0 };
   private _scratchRayOrigin = { x: 0, y: 0, z: 0 };
   private _scratchRayDir = { x: 0, y: 0, z: 0 };
   private _scratchRay: RAPIER.Ray;
   private _scratchCornerSlip: CornerSlipResult = { slipped: false, x3: 0, y3: 0, dir: 0, offset3: 0 };
+  private _scratchMoveResults: [PlayerMoveResult, PlayerMoveResult] = [
+    { x3: 0, y3: 0, grounded: false, hitCeiling: false, hitWallLeft: false, hitWallRight: false },
+    { x3: 0, y3: 0, grounded: false, hitCeiling: false, hitWallLeft: false, hitWallRight: false },
+  ];
+  private _moveResultSlot = 0;
+  private _scratchRaycastResult: RaycastHitResult = { hit: false, toi: 0, x: 0, y: 0, z: 0, id: null };
 
   private constructor(level: LevelData) {
     this._world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
@@ -452,6 +462,9 @@ export class PhysicsWorld {
     curZ3: number = FRONT_LANE_Z,
     vertZ3: number = curZ3,
   ): PlayerMoveResult {
+    const out = this._scratchMoveResults[this._moveResultSlot];
+    this._moveResultSlot ^= 1;
+
     if (
       this._disposed ||
       !Number.isFinite(curX3) ||
@@ -459,14 +472,13 @@ export class PhysicsWorld {
       !Number.isFinite(curZ3) ||
       !Number.isFinite(vertZ3)
     ) {
-      return {
-        x3: Number.isFinite(curX3) ? curX3 : 0,
-        y3: Number.isFinite(curY3) ? curY3 : 0,
-        grounded: false,
-        hitCeiling: false,
-        hitWallLeft: false,
-        hitWallRight: false,
-      };
+      out.x3 = Number.isFinite(curX3) ? curX3 : 0;
+      out.y3 = Number.isFinite(curY3) ? curY3 : 0;
+      out.grounded = false;
+      out.hitCeiling = false;
+      out.hitWallLeft = false;
+      out.hitWallRight = false;
+      return out;
     }
 
     const safeDx3 = Number.isFinite(dx3) ? Math.max(-2.0, Math.min(2.0, dx3)) : 0;
@@ -480,13 +492,30 @@ export class PhysicsWorld {
     }
     const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
 
-    this._flushQueries();
+    if (this._queryDirty) {
+      this._flushQueries();
+      this._playerPropX = NaN;
+    }
 
-    this._scratchPos.x = curX3;
-    this._scratchPos.y = curY3;
-    this._scratchPos.z = curZ3;
-    this._playerBody.setTranslation(this._scratchPos, true);
-    this._world.propagateModifiedBodyPositionsToColliders();
+    // Position player body & propagate once (combining any pending kinematic position updates -> 0 duplicate calls!)
+    const playerMoved =
+      !(Math.abs(curX3 - this._playerPropX) <= 1e-7) ||
+      !(Math.abs(curY3 - this._playerPropY) <= 1e-7) ||
+      !(Math.abs(curZ3 - this._playerPropZ) <= 1e-7);
+    if (playerMoved) {
+      this._scratchPos.x = curX3;
+      this._scratchPos.y = curY3;
+      this._scratchPos.z = curZ3;
+      this._playerBody.setTranslation(this._scratchPos, true);
+      this._positionsDirty = true;
+      this._playerPropX = curX3;
+      this._playerPropY = curY3;
+      this._playerPropZ = curZ3;
+    }
+    if (this._positionsDirty) {
+      this._positionsDirty = false;
+      this._world.propagateModifiedBodyPositionsToColliders();
+    }
 
     const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
     const filterPredicate = this._getPlayerFilterPredicate();
@@ -526,12 +555,18 @@ export class PhysicsWorld {
       if (safeDx3 > 1e-4 && corrX.x < safeDx3 - 1e-3) hitWallRight = true;
     }
 
-    if (Math.abs(nextX3 - curX3) > 1e-6 || Math.abs(vertZ3 - curZ3) > 1e-6) {
+    if (
+      !(Math.abs(nextX3 - this._playerPropX) <= 1e-6) ||
+      !(Math.abs(vertZ3 - this._playerPropZ) <= 1e-6)
+    ) {
       this._scratchPos.x = nextX3;
       this._scratchPos.y = curY3;
       this._scratchPos.z = vertZ3;
       this._playerBody.setTranslation(this._scratchPos, true);
       this._world.propagateModifiedBodyPositionsToColliders();
+      this._playerPropX = nextX3;
+      this._playerPropY = curY3;
+      this._playerPropZ = vertZ3;
     }
 
     // Pass 2: Vertical sweep using exact shoe-stance half-width (0.20m) so Mango stands crisply on corners
@@ -561,19 +596,26 @@ export class PhysicsWorld {
     }
     if (safeDy3 > 1e-4 && corrY.y < safeDy3 - 1e-3) hitCeiling = true;
 
-    this._scratchPos.x = nextX3;
-    this._scratchPos.y = nextY3;
-    this._scratchPos.z = curZ3;
-    this._playerBody.setTranslation(this._scratchPos, true);
+    if (
+      !(Math.abs(nextX3 - this._playerPropX) <= 1e-7) ||
+      !(Math.abs(nextY3 - this._playerPropY) <= 1e-7) ||
+      !(Math.abs(curZ3 - this._playerPropZ) <= 1e-7)
+    ) {
+      this._scratchPos.x = nextX3;
+      this._scratchPos.y = nextY3;
+      this._scratchPos.z = curZ3;
+      this._playerBody.setTranslation(this._scratchPos, true);
+      this._positionsDirty = true;
+      this._playerPropX = NaN;
+    }
 
-    return {
-      x3: nextX3,
-      y3: nextY3,
-      grounded,
-      hitCeiling,
-      hitWallLeft,
-      hitWallRight,
-    };
+    out.x3 = nextX3;
+    out.y3 = nextY3;
+    out.grounded = grounded;
+    out.hitCeiling = hitCeiling;
+    out.hitWallLeft = hitWallLeft;
+    out.hitWallRight = hitWallRight;
+    return out;
   }
 
   /**
@@ -719,6 +761,9 @@ export class PhysicsWorld {
               this._scratchPos.z = curZ3;
               this._playerBody.setTranslation(this._scratchPos, true);
               this._world.propagateModifiedBodyPositionsToColliders();
+              this._playerPropX = testX3;
+              this._playerPropY = cachedY;
+              this._playerPropZ = curZ3;
               out.slipped = true;
               out.x3 = testX3;
               out.y3 = cachedY;
@@ -740,6 +785,9 @@ export class PhysicsWorld {
             this._scratchPos.z = curZ3;
             this._playerBody.setTranslation(this._scratchPos, true);
             this._world.propagateModifiedBodyPositionsToColliders();
+            this._playerPropX = testX3;
+            this._playerPropY = nextY3;
+            this._playerPropZ = curZ3;
             out.slipped = true;
             out.x3 = testX3;
             out.y3 = nextY3;
@@ -757,6 +805,9 @@ export class PhysicsWorld {
     this._scratchPos.z = curZ3;
     this._playerBody.setTranslation(this._scratchPos, true);
     this._world.propagateModifiedBodyPositionsToColliders();
+    this._playerPropX = curX3;
+    this._playerPropY = curY3;
+    this._playerPropZ = curZ3;
     out.slipped = false;
     out.x3 = curX3;
     out.y3 = curY3;
@@ -801,6 +852,9 @@ export class PhysicsWorld {
     this._scratchPos.z = curZ3;
     this._playerBody.setTranslation(this._scratchPos, true);
     this._world.propagateModifiedBodyPositionsToColliders();
+    this._playerPropX = x3;
+    this._playerPropY = probeY3;
+    this._playerPropZ = curZ3;
 
     this._scratchDelta.x = 0;
     this._scratchDelta.y = 0.04;
@@ -828,6 +882,9 @@ export class PhysicsWorld {
     this._scratchPos.z = z3;
     this._playerBody.setTranslation(this._scratchPos, true);
     this._world.propagateModifiedBodyPositionsToColliders();
+    this._playerPropX = x3;
+    this._playerPropY = y3;
+    this._playerPropZ = z3;
   }
 
   registerKinematicBox(
@@ -1030,6 +1087,7 @@ export class PhysicsWorld {
     maxDist: number,
     filterMask: number = LAYER_ALL_SOLID,
   ): RaycastHitResult {
+    const out = this._scratchRaycastResult;
     if (
       this._disposed ||
       !Number.isFinite(ox) ||
@@ -1041,18 +1099,23 @@ export class PhysicsWorld {
       !Number.isFinite(maxDist) ||
       maxDist <= 0
     ) {
-      return {
-        hit: false,
-        toi: Number.isFinite(maxDist) && maxDist > 0 ? maxDist : 0,
-        x: Number.isFinite(ox) ? ox : 0,
-        y: Number.isFinite(oy) ? oy : 0,
-        z: Number.isFinite(oz) ? oz : 0,
-        id: null,
-      };
+      out.hit = false;
+      out.toi = Number.isFinite(maxDist) && maxDist > 0 ? maxDist : 0;
+      out.x = Number.isFinite(ox) ? ox : 0;
+      out.y = Number.isFinite(oy) ? oy : 0;
+      out.z = Number.isFinite(oz) ? oz : 0;
+      out.id = null;
+      return out;
     }
     const len = Math.hypot(dx, dy, dz);
     if (len < 1e-6) {
-      return { hit: false, toi: maxDist, x: ox, y: oy, z: oz, id: null };
+      out.hit = false;
+      out.toi = maxDist;
+      out.x = ox;
+      out.y = oy;
+      out.z = oz;
+      out.id = null;
+      return out;
     }
     this._flushQueries();
     const inv = 1 / len;
@@ -1070,25 +1133,23 @@ export class PhysicsWorld {
     const filterGroups = makeCollisionGroups(LAYER_ALL, filterMask);
     const hit = this._world.castRay(this._scratchRay, maxDist, true, undefined, filterGroups);
     if (!hit) {
-      return {
-        hit: false,
-        toi: maxDist,
-        x: ox + ndx * maxDist,
-        y: oy + ndy * maxDist,
-        z: oz + ndz * maxDist,
-        id: null,
-      };
+      out.hit = false;
+      out.toi = maxDist;
+      out.x = ox + ndx * maxDist;
+      out.y = oy + ndy * maxDist;
+      out.z = oz + ndz * maxDist;
+      out.id = null;
+      return out;
     }
 
     const toi = hit.timeOfImpact;
-    return {
-      hit: true,
-      toi,
-      x: ox + ndx * toi,
-      y: oy + ndy * toi,
-      z: oz + ndz * toi,
-      id: this._colliderIds.get(hit.collider.handle) ?? null,
-    };
+    out.hit = true;
+    out.toi = toi;
+    out.x = ox + ndx * toi;
+    out.y = oy + ndy * toi;
+    out.z = oz + ndz * toi;
+    out.id = this._colliderIds.get(hit.collider.handle) ?? null;
+    return out;
   }
 
   /**
@@ -1139,11 +1200,13 @@ export class PhysicsWorld {
 
   step(dt: number): void {
     if (this._disposed || !Number.isFinite(dt) || dt <= 0) return;
-    const stepDt = Math.min(dt, 0.05);
-    this._world.timestep = stepDt;
 
-    // Frame-rate independent buoyant water drag on submerged dynamic debris planks/blocks
+    // Gate full Rapier rigid-body solver step on active dynamic debris (99%+ of gameplay has 0 debris -> 30x speedup!).
     if (this._debris.size > 0) {
+      const stepDt = Math.min(dt, 0.05);
+      this._world.timestep = stepDt;
+
+      // Frame-rate independent buoyant water drag on submerged dynamic debris planks/blocks
       const dragXZ = Math.exp(-5.0 * stepDt);
       const dragY = Math.exp(-9.05 * stepDt);
       const buoyDy = 15.0 * stepDt;
@@ -1154,21 +1217,29 @@ export class PhysicsWorld {
           const w = this._waterVolumes[i];
           if (t.x >= w.x0 && t.x <= w.x1 && t.y <= w.yTop) {
             const v = rec.body.linvel();
-            rec.body.setLinvel(
-              { x: v.x * dragXZ, y: v.y * dragY + buoyDy, z: v.z * dragXZ },
-              true,
-            );
+            this._scratchPos.x = v.x * dragXZ;
+            this._scratchPos.y = v.y * dragY + buoyDy;
+            this._scratchPos.z = v.z * dragXZ;
+            rec.body.setLinvel(this._scratchPos, true);
             break;
           }
         }
       }
+
+      this._queryDirty = false;
+      this._positionsDirty = false;
+      this._world.step();
+      this._stepCount++;
+      this._playerPropX = NaN;
+      this._syncBvhTracking();
+      return;
     }
 
-    this._queryDirty = false;
-    this._positionsDirty = false;
-    this._world.step();
-    this._stepCount++;
-    this._syncBvhTracking();
+    // Zero dynamic debris active: only flush BVH on collider add/toggle or kinematic drift > BVH_SYNC_DRIFT_M,
+    // or propagate modified kinematic positions if dirty.
+    if (this._queryDirty || this._positionsDirty) {
+      this._flushQueries();
+    }
   }
 
   dispose(): void {

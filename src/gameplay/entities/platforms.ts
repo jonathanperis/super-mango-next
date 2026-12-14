@@ -94,6 +94,23 @@ export function createBraidedRopeTexture() {
   return tex;
 }
 
+const _THIN_DOUBLE_SIDE_RE = /(leaf|leaves|wing|halo|cloth|banner|ribbon|petal|frond|fern|moss|drape|fin|feather)/i;
+
+export function enforceSolidFrontSide(root) {
+  root.traverse((obj) => {
+    if (!(obj.isMesh || obj.isSkinnedMesh) || !obj.material) return;
+    const objName = String(obj.name || '');
+    const objThin = _THIN_DOUBLE_SIDE_RE.test(objName);
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i];
+      if (!m || m.side !== THREE.DoubleSide) continue;
+      if (objThin || m.transparent || _THIN_DOUBLE_SIDE_RE.test(String(m.name || ''))) continue;
+      m.side = THREE.FrontSide;
+    }
+  });
+}
+
 export function enableShadowsAndSkinSafety(root) {
   root.traverse((obj) => {
     if (obj.isMesh || obj.isSkinnedMesh) {
@@ -104,6 +121,7 @@ export function enableShadowsAndSkinSafety(root) {
       }
     }
   });
+  enforceSolidFrontSide(root);
 }
 
 export function cloneMaterialsUnique(root) {
@@ -204,6 +222,7 @@ const _tmpBridgePos = new THREE.Vector3();
 const _tmpBridgeScale = new THREE.Vector3(1, 1, 1);
 
 function _extractSubMeshes(proto: THREE.Object3D) {
+  enforceSolidFrontSide(proto);
   proto.updateMatrixWorld(true);
   const subs: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material; localMat: THREE.Matrix4 }> = [];
   proto.traverse((child: any) => {
@@ -516,7 +535,9 @@ export function spawnBridges(ctx, bridgesRaw) {
       ropeDeformers,
       lastRiderBrick: -1,
       prevDipBuf: new Float32Array(bcount),
-      _planksDirty: true,
+      _planksDirty: false,
+      _ropesDirty: false,
+      _settled: true,
       root: bridgeGroup,
     };
     _syncBridgePlankInstances(bridgeRec);
@@ -527,6 +548,7 @@ export function spawnBridges(ctx, bridgesRaw) {
 export function impulseBridge(ctx, bridgeIdx, brickIdx, strength = 1.0, emitWood = true) {
   const b = ctx._bridges[bridgeIdx];
   if (!b) return;
+  b._settled = false;
   const bricks = b.bricks;
   for (let offset = -2; offset <= 2; offset++) {
     const k = brickIdx + offset;
@@ -572,32 +594,15 @@ function _detachBridgePlankToDebris(ctx, br, k, extraDownVy = 0) {
 }
 
 export function syncBridgePassThrough(ctx, _playerFeetY, _playerVy) {
-  if (!ctx.physics) return;
-  for (let bi = 0; bi < ctx._bridges.length; bi++) {
-    const b = ctx._bridges[bi];
-    for (let k = 0; k < b.bricks.length; k++) {
-      const br = b.bricks[k];
-      const intact = br.active && !br.falling;
-      ctx.physics.setColliderEnabled(br.colliderId, intact);
-      if (intact) {
-        // 100% solid from top, bottom, and sides while intact — zero underside/side pass-through!
-        ctx.physics.setKinematicPlayerSolid(br.colliderId, true);
-      }
-    }
-  }
+  // Intact bridge planks are permanently solid (registered enabled + playerSolid = true);
+  // detach, shatter, and reset toggle their Rapier colliders directly — zero per-tick Map.get() churn.
+  if (!ctx?.physics) return;
 }
 
 export function syncFloatPassThrough(ctx, _playerFeetY, _playerVy) {
-  if (!ctx.physics) return;
-  for (let i = 0; i < ctx._floatPlatforms.length; i++) {
-    const fp = ctx._floatPlatforms[i];
-    const intact = fp.active && !fp.falling;
-    ctx.physics.setColliderEnabled(fp.colliderId, intact);
-    if (intact) {
-      // 100% solid from top, bottom, and sides ALWAYS while intact — zero upward or downward pass-through!
-      ctx.physics.setKinematicPlayerSolid(fp.colliderId, true);
-    }
-  }
+  // Intact floating platforms are permanently solid (registered enabled + playerSolid = true);
+  // crumble fall, respawn, and reset toggle their Rapier colliders directly — zero per-tick Map.get() churn.
+  if (!ctx?.physics) return;
 }
 
 /**
@@ -625,6 +630,7 @@ export function shatterBridgeAt(ctx, bridgeIdx, wxCenter) {
     }
   }
   if (brokeAny) {
+    b._settled = false;
     b._planksDirty = true;
     _syncBridgePlankInstances(b);
   }
@@ -634,7 +640,7 @@ export function shatterBridgeAt(ctx, bridgeIdx, wxCenter) {
 export function resetBridgesInPlace(ctx) {
   for (const b of ctx._bridges) {
     b.lastRiderBrick = -1;
-    b._ropesDirty = true;
+    b._ropesDirty = false;
     for (const br of b.bricks) {
       br.debrisBody?.dispose?.();
       br.debrisBody = null;
@@ -656,7 +662,8 @@ export function resetBridgesInPlace(ctx) {
       br.node.position.set(br.baseX3, br.baseY3, PILLAR_TOP_Z);
       br.node.rotation.set(0, 0, br.baseTilt);
     }
-    b._planksDirty = true;
+    b._planksDirty = false;
+    b._settled = true;
     _syncBridgePlankInstances(b);
     if (b.ropeDeformers) {
       for (const def of b.ropeDeformers) {
@@ -682,6 +689,11 @@ export function updateBridges(ctx, dt, player) {
 
   for (let bi = 0; bi < ctx._bridges.length; bi++) {
     const b = ctx._bridges[bi];
+    // Fast-path skip when no rider is on this bridge and all planks/ropes are completely at rest!
+    if (landedIdx !== bi && b._settled && !b._planksDirty && !b._ropesDirty) {
+      b.lastRiderBrick = -1;
+      continue;
+    }
     const bricks = b.bricks;
     const n = bricks.length;
     let riderBrick = -1;
@@ -840,6 +852,8 @@ export function updateBridges(ctx, dt, player) {
         posAttr.needsUpdate = true;
       }
     }
+
+    b._settled = riderBrick < 0 && !anyPlankMoving && !b._planksDirty && !b._ropesDirty && maxAbsDip <= 0.0005;
   }
 }
 
@@ -954,6 +968,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       baseIntensity: number;
       effBaseIntensity: number;
     }> = [];
+    let hasDedicatedRune = false;
     if (mode === 'WONDER_WAVE') {
       slab.traverse((obj: any) => {
         if (!obj.isMesh || !obj.material) return;
@@ -974,6 +989,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
             emissiveLum > 0.05;
           const isGoldTrim = !isRune && (mname.includes('gold') || mname.includes('trim') || mname.includes('bevel'));
           if (isRune) {
+            hasDedicatedRune = true;
             if (m.color) m.color.setHex(0x4ff6ff);
             m.roughness = Math.min(0.10, Number.isFinite(m.roughness) ? m.roughness : 0.10);
             if ('clearcoat' in m) {
@@ -1058,6 +1074,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       wavePhase: tOffset,
       waveAmp: 5,
       wonderGlow: 0,
+      hasDedicatedRune,
       wonderSparkleTimer: 0.08 + (fpIdx % 3) * 0.06,
       prevWaveSin: Math.sin(tOffset),
       wonderMats,
@@ -1086,6 +1103,14 @@ export function resetFloatPlatformsInPlace(ctx) {
     fp.direction = 1;
     fp.wavePhase = fp.initT;
     fp.waveAmp = 5;
+    if (fp.wonderGlow > 0 && fp.wonderMats) {
+      for (let mi = 0; mi < fp.wonderMats.length; mi++) {
+        const entry = fp.wonderMats[mi];
+        entry.mat.emissive.copy(entry.baseEmissive);
+        entry.mat.emissiveIntensity = entry.baseIntensity;
+      }
+    }
+    fp.wonderGlow = 0;
     fp.active = true;
     fp.standTimer = 0;
     fp.falling = false;
@@ -1107,6 +1132,9 @@ export function resetFloatPlatformsInPlace(ctx) {
 
 export function updateFloatPlatforms(ctx, dt, player) {
   const landedIdx = player ? player.landedFpIdx : -1;
+  const hasCamFocus = typeof ctx._camFocusX === 'number' && Number.isFinite(ctx._camFocusX);
+  const camXPx = hasCamFocus ? ctx._camFocusX * TILE_SIZE : NaN;
+  const playerXPx = typeof player?.getCenterX === 'function' ? player.getCenterX() : NaN;
   for (let i = 0; i < ctx._floatPlatforms.length; i++) {
     const fp = ctx._floatPlatforms[i];
     if (!fp.active) {
@@ -1284,23 +1312,42 @@ export function updateFloatPlatforms(ctx, dt, player) {
       const targetFreq = activeWonder ? Math.max(2.0, fp.speed || 2.2) : 1.1;
       fp.waveAmp = (fp.waveAmp ?? 5) + (targetAmp - (fp.waveAmp ?? 5)) * Math.min(1, dt * 3.5);
       fp.wavePhase = (fp.wavePhase ?? fp.initT) + targetFreq * dt;
+
+      // Skip offscreen kinematic oscillation when Wonder Mode is off & platform is > 600px from both camera & player
+      // (syncs cleanly immediately when approaching or when Wonder Mode activates!).
+      const farOffscreen =
+        !activeWonder &&
+        landedIdx !== i &&
+        hasCamFocus &&
+        Math.abs(fp.x - camXPx) > 600 &&
+        !(Number.isFinite(playerXPx) && Math.abs(fp.x - playerXPx) <= 600);
+
+      const prevGlow = fp.wonderGlow ?? 0;
+      const targetGlow = activeWonder ? 1.0 : 0.0;
+      let nextGlow = prevGlow + (targetGlow - prevGlow) * Math.min(1, dt * 4.2);
+      if (Math.abs(nextGlow - targetGlow) < 1e-4) nextGlow = targetGlow;
+      fp.wonderGlow = nextGlow;
+      const glowChanged = Math.abs(nextGlow - prevGlow) > 1e-4;
+
+      if (farOffscreen && nextGlow <= 0.005 && !glowChanged) {
+        continue;
+      }
+
       const maxSafeTopY = FLOOR_Y - FLOAT_PLATFORM_H - 22; // >= 22px (0.46m) crisp clearance above floor turf
-      fp.y = Math.min(maxSafeTopY, fp.initY + Math.sin(fp.wavePhase) * fp.waveAmp);
+      const waveSin = Math.sin(fp.wavePhase);
+      fp.y = Math.min(maxSafeTopY, fp.initY + waveSin * fp.waveAmp);
 
       // Animate musical Whimsy crystal rune glow synchronized directly to wave CREST (min screen Y -> sin = -1)!
-      const waveSin = Math.sin(fp.wavePhase);
-      const crest = 0.5 - 0.5 * waveSin; // 1.0 at peak height, 0.0 at trough
-      const crestGlow = crest * crest;
-      const targetGlow = activeWonder ? 1.0 : 0.0;
-      fp.wonderGlow = (fp.wonderGlow ?? 0) + (targetGlow - (fp.wonderGlow ?? 0)) * Math.min(1, dt * 4.2);
-      if (fp.wonderMats && fp.wonderMats.length > 0 && (fp.wonderGlow > 0.005 || targetGlow === 0)) {
-        const g = fp.wonderGlow;
+      if (fp.wonderMats && fp.wonderMats.length > 0 && (nextGlow > 0.005 || glowChanged)) {
+        const g = nextGlow;
+        const crest = 0.5 - 0.5 * waveSin; // 1.0 at peak height, 0.0 at trough
+        const crestGlow = crest * crest;
         // Electric aqua-cyan filigree glow (#4ff6ff -> #9efffe) on carved crystal runes contrasting
         // crisply against warm antique-gold bronze corners (zero yellow mud, zero flat-white blowout!)
         const breath = 0.5 + 0.5 * Math.sin(ctx._time * 2.8 + fp.initT * 1.15);
         _tmpWaveColor.lerpColors(_WONDER_CYAN, _WONDER_AQUA, crestGlow * 0.55 + breath * 0.22);
 
-        const hasDedicatedRune = fp.wonderMats.some((e: any) => e.isRune);
+        const hasDedicatedRune = Boolean(fp.hasDedicatedRune);
         for (let mi = 0; mi < fp.wonderMats.length; mi++) {
           const entry = fp.wonderMats[mi];
           if (g <= 0.005) {
