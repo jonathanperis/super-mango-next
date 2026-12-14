@@ -31,9 +31,10 @@ export const BRIDGE_FALL_INITIAL_VY = 20;
 export const BOUNCEPAD_SRC_H = 18;
 
 export const _tmpPos3 = new THREE.Vector3();
-const _WONDER_CYAN = new THREE.Color(0x4cf2ff);
-const _WONDER_MAGENTA = new THREE.Color(0xff64e8);
-const _WONDER_GOLD = new THREE.Color(0xffdc52);
+const _WONDER_CYAN = new THREE.Color(0x1ce6ff);
+const _WONDER_AQUA = new THREE.Color(0x48ffe8);
+const _WONDER_GOLD = new THREE.Color(0xffda58);
+const _WONDER_TRIM_GOLD = new THREE.Color(0xffcc48);
 const _tmpWaveColor = new THREE.Color();
 
 export function to3D(wxPx: number, wyPx: number, zPlane: number): THREE.Vector3 {
@@ -881,6 +882,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     const wonderMats: Array<{
       mat: THREE.MeshStandardMaterial;
       isRune: boolean;
+      isGoldTrim: boolean;
       baseEmissive: THREE.Color;
       baseIntensity: number;
       effBaseIntensity: number;
@@ -903,10 +905,20 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
             oname.includes('rune') ||
             oname.includes('crystal') ||
             emissiveLum > 0.05;
+          const isGoldTrim = !isRune && (mname.includes('gold') || mname.includes('trim') || mname.includes('bevel'));
+          if (isRune) {
+            if (m.color) m.color.setHex(0x2cf2ff);
+            m.roughness = Math.min(0.14, Number.isFinite(m.roughness) ? m.roughness : 0.14);
+            if ('clearcoat' in m) {
+              m.clearcoat = 0.9;
+              m.clearcoatRoughness = 0.08;
+            }
+          }
           const rawIntensity = Number.isFinite(m.emissiveIntensity) ? m.emissiveIntensity : 0;
           wonderMats.push({
             mat: m,
             isRune,
+            isGoldTrim,
             baseEmissive: m.emissive.clone(),
             baseIntensity: rawIntensity,
             effBaseIntensity: emissiveLum > 0.01 ? rawIntensity : 0,
@@ -1212,27 +1224,31 @@ export function updateFloatPlatforms(ctx, dt, player) {
       fp.wonderGlow = (fp.wonderGlow ?? 0) + (targetGlow - (fp.wonderGlow ?? 0)) * Math.min(1, dt * 4.2);
       if (fp.wonderMats && fp.wonderMats.length > 0 && (fp.wonderGlow > 0.005 || targetGlow === 0)) {
         const g = fp.wonderGlow;
-        const hueCycle = (ctx._time * 0.65 + fp.initT * 0.35) % 3;
-        if (hueCycle < 1) {
-          _tmpWaveColor.lerpColors(_WONDER_CYAN, _WONDER_MAGENTA, hueCycle);
-        } else if (hueCycle < 2) {
-          _tmpWaveColor.lerpColors(_WONDER_MAGENTA, _WONDER_GOLD, hueCycle - 1);
-        } else {
-          _tmpWaveColor.lerpColors(_WONDER_GOLD, _WONDER_CYAN, hueCycle - 2);
-        }
+        // Deep luminous turquoise-cyan -> warm golden shimmer on carved crystal runes synchronized with wave crest
+        // (stays vibrant & crisp without blowing out to flat white in bloom!)
+        const breath = 0.5 + 0.5 * Math.sin(ctx._time * 2.8 + fp.initT * 1.15);
+        _tmpWaveColor.lerpColors(_WONDER_CYAN, _WONDER_AQUA, 0.30 + 0.40 * breath);
+        _tmpWaveColor.lerp(_WONDER_GOLD, crestGlow * 0.24 + breath * 0.06);
+
         const hasDedicatedRune = fp.wonderMats.some((e: any) => e.isRune);
         for (let mi = 0; mi < fp.wonderMats.length; mi++) {
           const entry = fp.wonderMats[mi];
           if (g <= 0.005) {
             entry.mat.emissive.copy(entry.baseEmissive);
             entry.mat.emissiveIntensity = entry.baseIntensity;
+          } else if (entry.isRune) {
+            entry.mat.emissive.lerpColors(entry.baseEmissive, _tmpWaveColor, g);
+            const boost = 0.68 + 0.90 * crestGlow + 0.07 * breath;
+            entry.mat.emissiveIntensity = entry.effBaseIntensity * (1 - g) + boost * g;
+          } else if (entry.isGoldTrim) {
+            entry.mat.emissive.lerpColors(entry.baseEmissive, _WONDER_TRIM_GOLD, g);
+            const trimBoost = 0.07 + 0.13 * crestGlow;
+            entry.mat.emissiveIntensity = entry.effBaseIntensity * (1 - g) + trimBoost * g;
           } else {
             entry.mat.emissive.lerpColors(entry.baseEmissive, _tmpWaveColor, g);
-            const boost = entry.isRune
-              ? 0.85 + 1.15 * crestGlow
-              : hasDedicatedRune
-                ? 0.04 + 0.05 * crestGlow
-                : 0.14 + 0.16 * crestGlow;
+            const boost = hasDedicatedRune
+              ? 0.02 + 0.04 * crestGlow
+              : 0.14 + 0.16 * crestGlow;
             entry.mat.emissiveIntensity = entry.effBaseIntensity * (1 - g) + boost * g;
           }
         }

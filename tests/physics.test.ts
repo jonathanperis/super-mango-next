@@ -1433,4 +1433,146 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       physics.dispose();
     }
   });
+
+  test('Art Pass 5 entity FX: WhimsyLightRibbons visibility toggle, GoalStarSunburst billboard, Fresnel Whimsy Seed, cyan-gold runes & 10-cycle zero-leak rebuild', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    try {
+      // Seed mock wonder_seed & float_platform prototypes matching GLB material names
+      const seedScene = new THREE.Group();
+      seedScene.add(
+        new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.24, 1),
+          new THREE.MeshPhysicalMaterial({ name: 'WonderSeedCrystal', color: 0x4effc8 })
+        ),
+        new THREE.Mesh(
+          new THREE.SphereGeometry(0.10, 8, 6),
+          new THREE.MeshStandardMaterial({ name: 'WonderSeedHeart', color: 0xffd84a, emissive: 0xffc830 })
+        ),
+        new THREE.Mesh(
+          new THREE.TorusGeometry(0.18, 0.02, 6, 12),
+          new THREE.MeshStandardMaterial({ name: 'WonderSeedGold', color: 0xffd23f })
+        )
+      );
+      entities._assets.wonder_seed = { scene: seedScene, animations: [] };
+
+      const floatGeo = new THREE.BoxGeometry(1, 0.36, 1);
+      const floatScene = new THREE.Group();
+      floatScene.add(
+        new THREE.Mesh(floatGeo, new THREE.MeshStandardMaterial({ name: 'FloatWonderStone', color: 0xf4ece0 })),
+        new THREE.Mesh(floatGeo, new THREE.MeshStandardMaterial({ name: 'FloatGoldTrim', color: 0xe6b84c })),
+        new THREE.Mesh(
+          floatGeo,
+          new THREE.MeshStandardMaterial({
+            name: 'FloatCrystalRune',
+            color: 0x32f0e8,
+            emissive: 0x20ecfa,
+            emissiveIntensity: 0.9,
+          })
+        )
+      );
+      entities._assets.float_platform = { scene: floatScene, animations: [] };
+
+      entities.buildLevel(validated.level);
+
+      // 1. WhimsyLightRibbons: hidden in daylight (0 extra draw calls!), visible ONLY when wonderActive is true
+      const ribbons = entities.group.getObjectByName('WhimsyLightRibbons') as THREE.Mesh | undefined;
+      expect(ribbons).toBeDefined();
+      expect(ribbons!.visible).toBe(false);
+      const ribbonMat = ribbons!.material as THREE.ShaderMaterial;
+      expect(ribbonMat.depthWrite).toBe(false);
+      expect(ribbonMat.blending).toBe(THREE.AdditiveBlending);
+      expect(ribbonMat.uniforms.uOpacity.value).toBe(0);
+
+      // Verify all ribbon vertices sit safely behind Mango & WONDER_WAVE platforms (Z <= -0.34)
+      const posAttr = ribbons!.geometry.attributes.position;
+      let maxZ = -Infinity;
+      for (let i = 0; i < posAttr.count; i++) {
+        maxZ = Math.max(maxZ, posAttr.getZ(i));
+      }
+      expect(maxZ).toBeLessThanOrEqual(-0.34);
+
+      entities.setWonderActive(true);
+      expect(ribbons!.visible).toBe(true);
+      entities.step(1 / 60, null, 3, 2000, 25.8);
+      expect(ribbons!.visible).toBe(true);
+      expect(ribbonMat.uniforms.uOpacity.value).toBeGreaterThan(0);
+
+      // Turning off Whimsy Mode or resetting to checkpoint immediately hides WhimsyLightRibbons
+      entities.setWonderActive(false);
+      expect(ribbons!.visible).toBe(false);
+      expect(ribbonMat.uniforms.uOpacity.value).toBe(0);
+
+      entities.setWonderActive(true);
+      expect(ribbons!.visible).toBe(true);
+      entities.resetToCheckpoint();
+      expect(ribbons!.visible).toBe(false);
+
+      // 2. GoalStarSunburst: additive ShaderMaterial radial sunburst tucked behind last_star, culled when offscreen
+      const sunburst = entities.group.getObjectByName('GoalStarSunburst') as THREE.Mesh | undefined;
+      expect(sunburst).toBeDefined();
+      expect(sunburst!.position.z).toBeLessThan(0);
+      const sbMat = sunburst!.material as THREE.ShaderMaterial;
+      expect(sbMat.depthWrite).toBe(false);
+      expect(sbMat.blending).toBe(THREE.AdditiveBlending);
+      entities.step(0.1, null, 3, 2000, 39.8);
+      expect((entities as any)._lastStar.haloGroup.visible).toBe(true);
+      expect(sbMat.uniforms.uTime.value).toBeGreaterThan(0);
+      // Offscreen camera in Act 1 culls haloGroup + GoalStarSunburst
+      entities.step(1 / 60, null, 3, 2000, 4.35);
+      expect((entities as any)._lastStar.haloGroup.visible).toBe(false);
+
+      // 3. Translucent Fresnel Whimsy Seed + floating halo ring
+      const ws = (entities as any)._wonderSeed;
+      expect(ws.haloRing).toBeDefined();
+      expect(ws.haloRing.name).toBe('WhimsySeedHaloRing');
+      let foundCrystalFresnel = false;
+      ws.node.traverse((obj: any) => {
+        if (obj.isMesh && obj.material?.name === 'WonderSeedCrystal') {
+          foundCrystalFresnel =
+            obj.material.transparent === true &&
+            typeof obj.material.onBeforeCompile === 'function' &&
+            obj.material.customProgramCacheKey?.() === 'whimsy_seed_fresnel_v1';
+        }
+      });
+      expect(foundCrystalFresnel).toBe(true);
+
+      // 4. Act 3 WONDER_WAVE FloatCrystalRune deepens cyan-gold glow without blowing out to white (< 1.75)
+      entities.setWonderActive(true);
+      const waveFp = entities.getFloatPlatforms().find((fp: any) => fp.mode === 'WONDER_WAVE');
+      expect(waveFp).toBeDefined();
+      waveFp.wonderGlow = 1.0;
+      waveFp.wavePhase = -Math.PI * 0.5;
+      updateFloatPlatforms(entities, 0.001, null);
+      const runeEntry = waveFp.wonderMats.find((e: any) => e.isRune);
+      expect(runeEntry).toBeDefined();
+      expect(runeEntry.mat.emissiveIntensity).toBeGreaterThan(1.4);
+      expect(runeEntry.mat.emissiveIntensity).toBeLessThan(1.75);
+
+      // 5. Clean 10-cycle rebuild zero-leak invariance (including WhimsyLightRibbons, GoalStarSunburst & WhimsySeedHaloRing)
+      const baseChildren = entities.group.children.length;
+      const baseMixers = entities._mixers.length;
+      for (let cycle = 0; cycle < 10; cycle++) {
+        entities.setWonderActive(cycle % 2 === 0);
+        entities.step(1 / 60, null, 3, 2000, 25.8);
+        entities.resetFull();
+        expect(entities.group.children.length).toBe(baseChildren);
+        expect(entities._mixers.length).toBe(baseMixers);
+        const curRibbon = entities.group.getObjectByName('WhimsyLightRibbons');
+        expect(curRibbon).toBeDefined();
+        expect(curRibbon!.visible).toBe(false);
+      }
+
+      entities.dispose();
+      expect(entities.group.children.length).toBe(0);
+      expect((entities as any)._whimsyRibbons).toBeNull();
+      expect((entities as any)._lastStar).toBeNull();
+      expect((entities as any)._wonderSeed).toBeNull();
+    } finally {
+      entities.dispose();
+      physics.dispose();
+    }
+  });
 });

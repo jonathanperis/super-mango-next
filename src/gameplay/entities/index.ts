@@ -42,6 +42,8 @@ import {
   spawnWonderBuds,
   spawnWonderFlower,
   spawnWonderSeed,
+  spawnWhimsyLightRibbons,
+  syncWhimsyLightRibbonsVisibility,
   spawnSecretStashes,
   updateWonderEntities,
   updateSecretStashes,
@@ -153,6 +155,14 @@ export class SandboxEntities {
   _wonderBuds: any[];
   _wonderFlower: any;
   _wonderSeed: any;
+  _whimsyRibbons: {
+    mesh: THREE.Mesh;
+    geo: THREE.BufferGeometry;
+    mat: THREE.ShaderMaterial;
+    opacity: number;
+    centerX3: number;
+    halfSpanX3: number;
+  } | null;
   _secretStashes: any[];
   _secretStashInst: { mesh: THREE.InstancedMesh; geo: THREE.BufferGeometry; mat: THREE.Material } | null;
   _fishHaloGeo: THREE.RingGeometry | null;
@@ -240,6 +250,7 @@ export class SandboxEntities {
     this._wonderBuds = [];
     this._wonderFlower = null;
     this._wonderSeed = null;
+    this._whimsyRibbons = null;
     this._secretStashes = [];
     this._secretStashInst = null;
     this._fishHaloGeo = null;
@@ -360,6 +371,7 @@ export class SandboxEntities {
 
   setWonderActive(active: boolean) {
     this._wonderActive = Boolean(active);
+    syncWhimsyLightRibbonsVisibility(this);
   }
 
   getSummary() {
@@ -569,6 +581,12 @@ export class SandboxEntities {
     spawnWonderBuds(this, level?.wonder_buds || []);
     spawnWonderFlower(this, level?.wonder_flower || null);
     spawnWonderSeed(this, level?.wonder_seed || null);
+    if (
+      level?.wonder_flower ||
+      (level?.float_platforms || []).some((fp: any) => String(fp.mode || '').toUpperCase() === 'WONDER_WAVE')
+    ) {
+      spawnWhimsyLightRibbons(this);
+    }
     spawnSecretStashes(this, level?.secret_stashes || []);
     spawnSpiders(this, level?.spiders || []);
     spawnJumpingSpiders(this, level?.jumping_spiders || []);
@@ -646,6 +664,16 @@ export class SandboxEntities {
     if (this._lastStar) this._disposeClonedMaterials(this._lastStar.node);
     for (const wb of this._wonderBuds) this._disposeClonedMaterials(wb.node);
     if (this._wonderFlower) this._disposeClonedMaterials(this._wonderFlower.node);
+    if (this._wonderSeed) {
+      this._disposeClonedMaterials(this._wonderSeed.node);
+      this._wonderSeed.haloGeo?.dispose?.();
+      this._wonderSeed.haloMat?.dispose?.();
+    }
+    if (this._whimsyRibbons) {
+      this._whimsyRibbons.geo.dispose();
+      this._whimsyRibbons.mat.dispose();
+      this._whimsyRibbons = null;
+    }
     for (const bp of this._bouncepads) {
       bp.mixer?.stopAllAction?.();
       this._disposeClonedMaterials(bp.node);
@@ -670,6 +698,8 @@ export class SandboxEntities {
     if (this._lastStar?.haloStars) {
       for (const h of this._lastStar.haloStars) h.mat?.dispose();
     }
+    if (this._lastStar?.sunburstGeo) this._lastStar.sunburstGeo.dispose();
+    if (this._lastStar?.sunburstMat) this._lastStar.sunburstMat.dispose();
     this._lastStar = null;
     if (this._secretStashInst) {
       this._secretStashInst.geo.dispose();
@@ -682,6 +712,7 @@ export class SandboxEntities {
     this._wonderBuds = [];
     this._wonderFlower = null;
     this._wonderSeed = null;
+    this._whimsyRibbons = null;
     this._secretStashes = [];
     this._secretStashInst = null;
     this._fishHaloGeo = null;
@@ -771,6 +802,11 @@ export class SandboxEntities {
     }
     if (this._wonderSeed && this._wonderSeed.active) {
       this._wonderSeed.node.visible = !cull || Math.abs(this._wonderSeed.basePos.x - camX) <= maxDist;
+    }
+    if (this._whimsyRibbons) {
+      this._whimsyRibbons.mesh.visible =
+        Boolean(this._wonderActive) &&
+        (!cull || Math.abs(this._whimsyRibbons.centerX3 - camX) <= this._whimsyRibbons.halfSpanX3 + maxDist + 1.0);
     }
     for (let i = 0; i < this._spiders.length; i++) {
       const s = this._spiders[i];

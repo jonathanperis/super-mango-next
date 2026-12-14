@@ -12,6 +12,62 @@ export const LAST_STAR_W = 24;
 export const LAST_STAR_H = 24;
 export const MAX_HEARTS = 3;
 
+const GOAL_SUNBURST_VERT = /* glsl */ `
+  uniform float uScale;
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    vec4 mvCenter = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+    mvCenter.xy += position.xy * uScale;
+    gl_Position = projectionMatrix * mvCenter;
+  }
+`;
+
+const GOAL_SUNBURST_FRAG = /* glsl */ `
+  uniform float uTime;
+  varying vec2 vUv;
+
+  void main() {
+    vec2 p = (vUv - 0.5) * 2.0;
+    float r = length(p);
+    if (r >= 1.0) discard;
+
+    float a = atan(p.y, p.x);
+
+    // Soft warm heirloom halo calibrated BELOW bloom blow-out so the 24K Goal Star's face & crown stay crisp!
+    float innerCore = exp(-r * r * 10.0) * 0.22;
+    float midHalo = exp(-r * r * 3.8) * 0.16;
+
+    // Graceful rotating primary 12 golden sunbeams + delicate counter-drifting 18 secondary rays
+    float a1 = a + uTime * 0.22;
+    float a2 = a - uTime * 0.13;
+    float raysPrimary = pow(0.5 + 0.5 * cos(a1 * 12.0), 4.6);
+    float raysSecondary = pow(0.5 + 0.5 * cos(a2 * 18.0 + 0.65), 6.8);
+
+    float radialFade = smoothstep(1.0, 0.16, r);
+    float edgeSoft = smoothstep(1.0, 0.70, r);
+    float rayMask = smoothstep(0.18, 0.34, r) * radialFade;
+
+    float breath = 0.90 + 0.10 * sin(uTime * 2.8);
+    float shimmer = 0.86 + 0.14 * sin(uTime * 3.8 + a * 3.0 - r * 4.5);
+
+    float rayEnergy = (raysPrimary * 0.32 + raysSecondary * 0.18 * smoothstep(0.86, 0.22, r)) * rayMask * shimmer;
+    float totalGlow = (innerCore + midHalo + rayEnergy) * edgeSoft * breath;
+
+    vec3 creamGold = vec3(1.0, 0.92, 0.62);
+    vec3 royalGold = vec3(1.0, 0.72, 0.18);
+    vec3 warmAmber = vec3(0.98, 0.56, 0.12);
+
+    vec3 col = mix(creamGold, royalGold, smoothstep(0.10, 0.62, r));
+    col = mix(col, warmAmber, smoothstep(0.58, 0.96, r) * 0.5);
+
+    float alpha = clamp(totalGlow, 0.0, 1.0);
+    if (alpha < 0.004) discard;
+    gl_FragColor = vec4(col * totalGlow, alpha);
+  }
+`;
+
 export function resolveCollectibleZ(ctx, cxPx: number, cyPx: number): number {
   const level = ctx._levelCache;
   for (const fp of level?.float_platforms || []) {
@@ -227,12 +283,20 @@ export function spawnLastStar(ctx, lsRaw) {
     if (!obj.isMesh || !obj.material) return;
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const m of mats) {
-      if (m.emissive) {
-        const baseEmissive = Number.isFinite(m.emissiveIntensity) ? m.emissiveIntensity : 0.2;
-        if (m.emissive.r + m.emissive.g + m.emissive.b < 0.05) {
-          m.emissive.setHex(0xffc830);
-        }
-        shimmerMats.push({ mat: m, base: Math.max(0.14, baseEmissive) });
+      if (!m || !m.emissive) continue;
+      const mn = String(m.name || '').toLowerCase();
+      // Preserve crisp glossy obsidian EyePupil, EyeWhite, and EyeCatch!
+      if (mn.includes('eye') || mn.includes('pupil') || mn.includes('catch')) continue;
+      const hadEmissive = m.emissive.r + m.emissive.g + m.emissive.b >= 0.05;
+      if (!hadEmissive) {
+        m.emissive.setHex(0xd99a18);
+        m.emissiveIntensity = 0.10;
+        shimmerMats.push({ mat: m, base: 0.10, amp: 0.10 });
+      } else {
+        const rawInt = Number.isFinite(m.emissiveIntensity) ? m.emissiveIntensity : 0.35;
+        const clampedBase = Math.min(0.48, Math.max(0.14, rawInt * 0.45));
+        m.emissiveIntensity = clampedBase;
+        shimmerMats.push({ mat: m, base: clampedBase, amp: 0.16 });
       }
     }
   });
@@ -248,8 +312,8 @@ export function spawnLastStar(ctx, lsRaw) {
   node.position.copy(basePos);
   ctx.group.add(node);
 
-  const glow = new THREE.PointLight(0xffe066, 2.2, 4.2, 1.6);
-  glow.position.set(0, 0.05, 0.25);
+  const glow = new THREE.PointLight(0xffe066, 1.35, 4.2, 1.6);
+  glow.position.set(0, 0.05, 0.35);
   node.add(glow);
 
   const haloGroup = new THREE.Group();
@@ -257,6 +321,30 @@ export function spawnLastStar(ctx, lsRaw) {
   haloGroup.userData.excludeFromAO = true;
   haloGroup.position.copy(basePos);
   ctx.group.add(haloGroup);
+
+  // Radiant golden radial sunburst-ray billboard tucked cleanly behind last_star.glb (+1 draw call when visible!)
+  const sunburstGeo = new THREE.PlaneGeometry(2.55, 2.55);
+  const sunburstMat = new THREE.ShaderMaterial({
+    vertexShader: GOAL_SUNBURST_VERT,
+    fragmentShader: GOAL_SUNBURST_FRAG,
+    uniforms: {
+      uTime: { value: 0 },
+      uScale: { value: 1 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    toneMapped: true,
+  });
+  const sunburst = new THREE.Mesh(sunburstGeo, sunburstMat);
+  sunburst.name = 'GoalStarSunburst';
+  sunburst.position.set(0, 0.04, -0.34);
+  sunburst.castShadow = false;
+  sunburst.receiveShadow = false;
+  sunburst.renderOrder = 5;
+  sunburst.userData.excludeFromAO = true;
+  haloGroup.add(sunburst);
 
   const haloStars = [];
   const glintCount = 6;
@@ -295,6 +383,9 @@ export function spawnLastStar(ctx, lsRaw) {
     node,
     orbitals,
     haloGroup,
+    sunburst,
+    sunburstGeo,
+    sunburstMat,
     haloStars,
     shimmerMats,
     hasFloatClip: Boolean(floatAct),
@@ -309,11 +400,16 @@ export function updateLastStarHalo(ctx, t) {
   if (!ls.haloGroup.visible) return;
   ls.haloGroup.position.copy(ls.node.position);
 
+  if (ls.sunburstMat) {
+    ls.sunburstMat.uniforms.uTime.value = t;
+    ls.sunburstMat.uniforms.uScale.value = 1.0 + Math.sin(t * 2.4) * 0.045;
+  }
+
   // Double-harmonic radiant crown pulse (golden glow + royal breath)
   const shimmer = 0.5 + 0.35 * Math.sin(t * 3.6) + 0.15 * Math.sin(t * 7.2 + 0.8);
   for (let i = 0; i < ls.shimmerMats.length; i++) {
     const entry = ls.shimmerMats[i];
-    entry.mat.emissiveIntensity = entry.base + 0.22 * shimmer;
+    entry.mat.emissiveIntensity = entry.base + (entry.amp ?? 0.14) * shimmer;
   }
 
   const tilt = 0.34 + Math.sin(t * 1.1) * 0.08;

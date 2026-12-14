@@ -194,6 +194,104 @@ export function spawnWonderSeed(ctx, raw) {
   const y = Number(raw.y ?? 124);
   const inst = ctx._instantiateAsset('wonder_seed', () => makeFallbackWonderSeed());
   const node = inst.node;
+  cloneMaterialsUnique(node);
+
+  // Translucent aqua-gold Fresnel crystal rim glow so wonder_seed.glb reads like a luminous dewdrop gem!
+  const fresnelUniforms = {
+    uTime: { value: 0 },
+    uWonderBoost: { value: 0 },
+  };
+  node.traverse((obj: any) => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (!m) continue;
+      const mn = String(m.name || '').toLowerCase();
+      if (mn.includes('crystal') || (!mn && inst.isFallback)) {
+        if (m.color) m.color.setHex(0x22e6d2);
+        m.transparent = true;
+        m.opacity = 0.88;
+        m.depthWrite = false;
+        m.side = THREE.FrontSide;
+        m.roughness = 0.06;
+        m.metalness = 0.08;
+        if ('clearcoat' in m) {
+          m.clearcoat = 1.0;
+          m.clearcoatRoughness = 0.04;
+        }
+        if ('ior' in m) m.ior = 1.48;
+        if (m.emissive) {
+          m.emissive.setHex(0x0ec8b4);
+          m.emissiveIntensity = 0.28;
+        }
+        obj.renderOrder = 4;
+        m.customProgramCacheKey = () => 'whimsy_seed_fresnel_v1';
+        m.onBeforeCompile = (shader: any) => {
+          shader.uniforms.uSeedTime = fresnelUniforms.uTime;
+          shader.uniforms.uSeedBoost = fresnelUniforms.uWonderBoost;
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <emissivemap_pars_fragment>',
+              `#include <emissivemap_pars_fragment>
+               uniform float uSeedTime;
+               uniform float uSeedBoost;`
+            )
+            .replace(
+              '#include <emissivemap_fragment>',
+              `#include <emissivemap_fragment>
+               vec3 wsViewDir = normalize(vViewPosition);
+               float wsNdotV = clamp(abs(dot(normalize(normal), wsViewDir)), 0.0, 1.0);
+               float wsFresnel = pow(1.0 - wsNdotV, 2.5);
+               float wsPulse = 0.86 + 0.14 * sin(uSeedTime * 3.4);
+               vec3 wsAqua = vec3(0.16, 0.96, 0.88);
+               vec3 wsGold = vec3(1.0, 0.86, 0.36);
+               vec3 wsRimCol = mix(wsAqua, wsGold, 0.28 + 0.24 * sin(uSeedTime * 2.1 + wsFresnel * 2.2));
+               totalEmissiveRadiance += wsRimCol * wsFresnel * (0.64 + 0.32 * uSeedBoost) * wsPulse;`
+            );
+        };
+        m.needsUpdate = true;
+      } else if (mn.includes('heart')) {
+        if (m.emissive) {
+          m.emissive.setHex(0xffd84a);
+          m.emissiveIntensity = 0.72;
+        }
+        m.roughness = 0.08;
+        obj.renderOrder = 2;
+      } else if (mn.includes('gold')) {
+        m.roughness = 0.12;
+        m.metalness = 0.88;
+        if (m.emissive) {
+          m.emissive.setHex(0xffc942);
+          m.emissiveIntensity = 0.18;
+        }
+        obj.renderOrder = 3;
+      }
+    }
+  });
+
+  // Delicate floating golden-aqua filigree halo ring hugging the crystal Whimsy Seed
+  let haloRing: THREE.Mesh | null = null;
+  let haloGeo: THREE.TorusGeometry | null = null;
+  let haloMat: THREE.MeshBasicMaterial | null = null;
+  if (!inst.isFallback) {
+    haloGeo = new THREE.TorusGeometry(0.265, 0.012, 10, 32);
+    haloMat = new THREE.MeshBasicMaterial({
+      color: 0xffdf68,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    haloRing = new THREE.Mesh(haloGeo, haloMat);
+    haloRing.name = 'WhimsySeedHaloRing';
+    haloRing.position.set(0, -0.02, 0);
+    haloRing.rotation.set(Math.PI * 0.40, 0, 0.18);
+    haloRing.castShadow = false;
+    haloRing.receiveShadow = false;
+    haloRing.renderOrder = 5;
+    haloRing.userData.excludeFromAO = true;
+    node.add(haloRing);
+  }
+
   const zPlane = resolveCollectibleZ(ctx, x + WONDER_SEED_W * 0.5, y + WONDER_SEED_H * 0.5);
   const basePos = to3D(x + WONDER_SEED_W * 0.5, y + WONDER_SEED_H * 0.5, zPlane);
   node.position.copy(basePos);
@@ -205,8 +303,8 @@ export function spawnWonderSeed(ctx, raw) {
     floatAct.play();
   }
 
-  const glow = new THREE.PointLight(0x4effd6, 2.0, 4.4, 1.6);
-  glow.position.set(0, 0.06, 0.25);
+  const glow = new THREE.PointLight(0x52ffde, 1.85, 4.4, 1.6);
+  glow.position.set(0, 0.06, 0.28);
   node.add(glow);
 
   ctx._wonderSeed = {
@@ -217,10 +315,267 @@ export function spawnWonderSeed(ctx, raw) {
     basePos,
     node,
     light: glow,
+    haloRing,
+    haloGeo,
+    haloMat,
+    fresnelUniforms,
     hasClip: Boolean(floatAct),
     glintTimer: 0.3,
   };
   node.visible = ctx._wonderSeed.active;
+}
+
+// ---------------------------------------------------------------------------
+// Sweeping Whimsy Starlight Bézier Light Ribbons (1 merged mesh, +1 draw call ONLY in Whimsy Mode!)
+// ---------------------------------------------------------------------------
+
+const WHIMSY_RIBBON_VERT = /* glsl */ `
+  attribute float aRibbonId;
+  uniform float uTime;
+  varying vec2 vUv;
+  varying float vRibbonId;
+
+  void main() {
+    vUv = uv;
+    vRibbonId = aRibbonId;
+    vec3 pos = position;
+    float env = sin(uv.x * 3.14159265);
+    pos.y += sin(uv.x * 10.5 - uTime * 1.65 + aRibbonId * 2.15) * 0.055 * env;
+    pos.z += cos(uv.x * 7.5 - uTime * 1.15 + aRibbonId * 1.7) * 0.025 * env;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+  }
+`;
+
+const WHIMSY_RIBBON_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uOpacity;
+  varying vec2 vUv;
+  varying float vRibbonId;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  void main() {
+    float endFade = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
+    float yCentered = (vUv.y - 0.5) * 2.0;
+    float d = abs(yCentered);
+    float edgeFade = smoothstep(1.0, 0.18, d);
+
+    // Whisper-thin delicate golden filament meandering softly through the gossamer veil
+    float coreOff = sin(vUv.x * 13.0 - uTime * 1.9 + vRibbonId * 2.4) * 0.12;
+    float dCore = abs(yCentered - coreOff);
+    float coreThread = exp(-dCore * dCore * 92.0);
+
+    // Secondary airy cyan-orchid gossamer wisp
+    float secOff = cos(vUv.x * 10.5 - uTime * 1.45 + vRibbonId * 3.1) * 0.24;
+    float dSec = abs(yCentered - secOff);
+    float secThread = exp(-dSec * dSec * 36.0) * 0.38;
+
+    // Sheer, translucent silk glow (never thick or opaque!)
+    float silkWave = 0.62 + 0.38 * sin(vUv.x * 15.0 - uTime * 2.1 + vRibbonId * 1.9);
+    float gossamer = exp(-d * d * 6.5) * 0.16 * silkWave;
+
+    // Crisp twinkling fairy-dust starlight dots drifting around the sweeping curve
+    vec2 spUv1 = vec2(vUv.x * 54.0 - uTime * 0.42 + vRibbonId * 7.3, vUv.y * 5.2);
+    vec2 c1 = floor(spUv1);
+    vec2 f1 = fract(spUv1) - 0.5;
+    float h1 = hash21(c1);
+    float h1b = hash21(c1 + 19.7);
+    vec2 j1 = vec2(h1 - 0.5, h1b - 0.5) * 0.58;
+    float dist1 = length((f1 - j1) * vec2(1.0, 1.3));
+    float tw1 = pow(0.5 + 0.5 * sin(uTime * (3.8 + h1 * 3.0) + h1b * 6.2831), 2.4);
+    float spark1 = smoothstep(0.19, 0.02, dist1) * step(0.36, h1) * (0.25 + 0.75 * tw1);
+
+    vec2 spUv2 = vec2(vUv.x * 32.0 - uTime * 0.24 + vRibbonId * 13.7, vUv.y * 3.4);
+    vec2 c2 = floor(spUv2);
+    vec2 f2 = fract(spUv2) - 0.5;
+    float h2 = hash21(c2 + 7.1);
+    float h2b = hash21(c2 + 31.3);
+    vec2 j2 = vec2(h2 - 0.5, h2b - 0.5) * 0.52;
+    float dist2 = length((f2 - j2) * vec2(1.0, 1.2));
+    float tw2 = pow(0.5 + 0.5 * sin(uTime * (2.8 + h2 * 2.5) + h2b * 6.2831), 2.0);
+    float spark2 = smoothstep(0.22, 0.03, dist2) * step(0.50, h2) * (0.3 + 0.7 * tw2);
+
+    float sparkles = (spark1 * 0.78 + spark2 * 0.58) * edgeFade;
+
+    vec3 colGold = vec3(1.0, 0.84, 0.42);
+    vec3 colCyan = vec3(0.30, 0.92, 1.0);
+    vec3 colOrchid = vec3(0.84, 0.48, 1.0);
+    float flowMix = 0.5 + 0.5 * sin(vUv.x * 7.0 - uTime * 0.8 + vRibbonId * 2.1);
+    vec3 auraCol = mix(colCyan, colOrchid, 0.32 + 0.32 * sin(vUv.x * 5.0 + vRibbonId * 1.8));
+    vec3 baseCol = mix(colGold, auraCol, smoothstep(0.06, 0.68, d) * (0.48 + 0.34 * flowMix));
+
+    vec3 rgb = baseCol * (gossamer + secThread * 0.42)
+             + colGold * (coreThread * 0.36)
+             + vec3(1.0, 0.93, 0.68) * sparkles;
+
+    float fade = endFade * uOpacity;
+    float alpha = clamp((gossamer + secThread * 0.36 + coreThread * 0.38 + sparkles * 0.85) * fade, 0.0, 1.0);
+    if (alpha < 0.004) discard;
+    gl_FragColor = vec4(rgb * fade, alpha);
+  }
+`;
+
+export function spawnWhimsyLightRibbons(ctx) {
+  const ribbonSpecs: Array<{
+    halfW: number;
+    pts: Array<[number, number, number]>;
+  }> = [
+    // Primary sweeping gossamer golden-cyan ribbon curving behind Act 3 floating platforms (x = 1020..1520, Z = -0.38..-0.46)
+    {
+      halfW: 0.28,
+      pts: [
+        [1020, 198, -0.38],
+        [1092, 162, -0.42],
+        [1168, 144, -0.39],
+        [1238, 162, -0.45],
+        [1318, 134, -0.40],
+        [1392, 160, -0.46],
+        [1464, 146, -0.42],
+        [1520, 126, -0.39],
+      ],
+    },
+    // Secondary counter-weaving lower golden-aqua fairy-dust ribbon gliding gracefully beneath the wave platforms (Z = -0.47..-0.54)
+    {
+      halfW: 0.24,
+      pts: [
+        [1048, 152, -0.48],
+        [1128, 194, -0.52],
+        [1212, 188, -0.47],
+        [1288, 166, -0.52],
+        [1366, 200, -0.49],
+        [1442, 174, -0.54],
+        [1514, 152, -0.48],
+      ],
+    },
+  ];
+
+  const SEGMENTS = 72;
+  const vertsPerRibbon = (SEGMENTS + 1) * 2;
+  const indicesPerRibbon = SEGMENTS * 6;
+  const totalVerts = ribbonSpecs.length * vertsPerRibbon;
+  const totalIndices = ribbonSpecs.length * indicesPerRibbon;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const ribbonIds = new Float32Array(totalVerts);
+  const indices = new Uint16Array(totalIndices);
+
+  const zAxis = new THREE.Vector3(0, 0, 1);
+  const pt = new THREE.Vector3();
+  const tan = new THREE.Vector3();
+  const side = new THREE.Vector3();
+
+  let vCursor = 0;
+  let iCursor = 0;
+
+  for (let r = 0; r < ribbonSpecs.length; r++) {
+    const spec = ribbonSpecs[r];
+    const ctrlPts = spec.pts.map(([xPx, yPx, z3]) => to3D(xPx, yPx, z3));
+    const curve = new THREE.CatmullRomCurve3(ctrlPts, false, 'centripetal', 0.5);
+    const baseVertex = vCursor;
+
+    for (let s = 0; s <= SEGMENTS; s++) {
+      const u = s / SEGMENTS;
+      curve.getPoint(u, pt);
+      curve.getTangent(u, tan);
+      side.crossVectors(tan, zAxis);
+      if (side.lengthSq() < 1e-6) side.set(0, 1, 0);
+      else side.normalize();
+
+      // Gentle 3D ribbon twist for silky volume without edge-on pinching
+      const zTwist = Math.sin(u * Math.PI * 3.0 + r * 1.4) * 0.032;
+      const hw = spec.halfW * (0.78 + 0.22 * Math.sin(u * Math.PI));
+
+      // Bottom edge (v = 0)
+      positions[vCursor * 3] = pt.x - side.x * hw;
+      positions[vCursor * 3 + 1] = pt.y - side.y * hw;
+      positions[vCursor * 3 + 2] = pt.z - zTwist;
+      uvs[vCursor * 2] = u;
+      uvs[vCursor * 2 + 1] = 0;
+      ribbonIds[vCursor] = r;
+      vCursor++;
+
+      // Top edge (v = 1)
+      positions[vCursor * 3] = pt.x + side.x * hw;
+      positions[vCursor * 3 + 1] = pt.y + side.y * hw;
+      positions[vCursor * 3 + 2] = pt.z + zTwist;
+      uvs[vCursor * 2] = u;
+      uvs[vCursor * 2 + 1] = 1;
+      ribbonIds[vCursor] = r;
+      vCursor++;
+    }
+
+    for (let s = 0; s < SEGMENTS; s++) {
+      const a = baseVertex + s * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices[iCursor++] = a;
+      indices[iCursor++] = c;
+      indices[iCursor++] = b;
+      indices[iCursor++] = b;
+      indices[iCursor++] = c;
+      indices[iCursor++] = d;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('aRibbonId', new THREE.BufferAttribute(ribbonIds, 1));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeBoundingSphere();
+
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: WHIMSY_RIBBON_VERT,
+    fragmentShader: WHIMSY_RIBBON_FRAG,
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    toneMapped: true,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'WhimsyLightRibbons';
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.renderOrder = 6;
+  mesh.userData.excludeFromAO = true;
+  mesh.visible = Boolean(ctx._wonderActive);
+  ctx.group.add(mesh);
+
+  ctx._whimsyRibbons = {
+    mesh,
+    geo,
+    mat,
+    opacity: ctx._wonderActive ? 1 : 0,
+    centerX3: (1020 + 1520) * 0.5 / 48,
+    halfSpanX3: (1520 - 1020) * 0.5 / 48,
+  };
+}
+
+export function syncWhimsyLightRibbonsVisibility(ctx) {
+  const rb = ctx._whimsyRibbons;
+  if (!rb) return;
+  const active = Boolean(ctx._wonderActive);
+  if (!active) {
+    rb.opacity = 0;
+    rb.mat.uniforms.uOpacity.value = 0;
+    rb.mesh.visible = false;
+  } else {
+    if (rb.opacity < 0.05) rb.opacity = 1;
+    rb.mat.uniforms.uOpacity.value = rb.opacity;
+    rb.mesh.visible = true;
+  }
 }
 
 export function updateWonderEntities(ctx, dt = 0, player = null) {
@@ -383,7 +738,18 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       ws.node.rotation.y = t * 2.0;
       const sc = (ctx._wonderActive ? 1.12 : 1.0) + Math.sin(t * 4.8) * 0.06;
       ws.node.scale.setScalar(sc);
-      if (ws.light) ws.light.intensity = ctx._wonderActive ? 2.6 : 1.6;
+      if (ws.fresnelUniforms) {
+        ws.fresnelUniforms.uTime.value = t;
+        ws.fresnelUniforms.uWonderBoost.value = ctx._wonderActive ? 1.0 : 0.0;
+      }
+      if (ws.haloRing && ws.haloMat) {
+        ws.haloRing.rotation.x = Math.PI * 0.37 + Math.sin(t * 1.9) * 0.14;
+        ws.haloRing.rotation.z = 0.2 + Math.cos(t * 1.5) * 0.18;
+        const ringPulse = 1.0 + Math.sin(t * 3.6) * 0.055;
+        ws.haloRing.scale.setScalar(ringPulse);
+        ws.haloMat.opacity = (ctx._wonderActive ? 0.86 : 0.68) + 0.12 * Math.sin(t * 4.2);
+      }
+      if (ws.light) ws.light.intensity = ctx._wonderActive ? 2.4 : 1.55;
       if (dt > 0 && ws.node.visible) {
         ws.glintTimer -= dt;
         if (ws.glintTimer <= 0) {
@@ -410,6 +776,21 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       ws.node.rotation.y += dt * 18;
       if (ws.light) ws.light.intensity = 2.8 * (1 - p);
       if (ws.popTimer === 0) ws.node.visible = false;
+    }
+  }
+
+  // 5. Sweeping Whimsy Starlight Bézier Light Ribbons (visible ONLY in Whimsy Mode!)
+  const rb = ctx._whimsyRibbons;
+  if (rb) {
+    if (ctx._wonderActive) {
+      rb.opacity = dt > 0 ? Math.min(1, rb.opacity + dt * 3.2) : 1;
+      rb.mat.uniforms.uTime.value = t;
+      rb.mat.uniforms.uOpacity.value = rb.opacity;
+      rb.mesh.visible = true;
+    } else {
+      rb.opacity = 0;
+      rb.mat.uniforms.uOpacity.value = 0;
+      rb.mesh.visible = false;
     }
   }
 }
@@ -514,6 +895,7 @@ export function checkWonderCollisions(ctx, player, phit) {
       wf.active = false;
       wf.popTimer = 0.26;
       ctx._wonderActive = true;
+      syncWhimsyLightRibbonsVisibility(ctx);
       const pos = wf.node.position;
       ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 26);
       ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y, pos.z);
@@ -534,6 +916,7 @@ export function checkWonderCollisions(ctx, player, phit) {
       ws.popTimer = 0.26;
       ctx._wonderActive = false;
       ctx._wonderSeedCollected = true;
+      syncWhimsyLightRibbonsVisibility(ctx);
       const pos = ws.node.position;
       ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 28);
       ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y, pos.z);
@@ -545,6 +928,7 @@ export function checkWonderCollisions(ctx, player, phit) {
 
 export function resetWonderInPlace(ctx) {
   ctx._wonderActive = false;
+  syncWhimsyLightRibbonsVisibility(ctx);
   if (ctx._wonderFlower && !ctx._wonderSeedCollected) {
     ctx._wonderFlower.active = true;
     ctx._wonderFlower.popTimer = 0;
