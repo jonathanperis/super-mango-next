@@ -25,6 +25,7 @@ import {
   PLAYER_FRAME_W,
   PLAYER_PHYS_PAD_TOP,
   ROLL_BURST_SPEED,
+  SPRING_HOLD_BOOST,
 } from '../src/gameplay/player';
 import { SandboxEntities } from '../src/gameplay/entities/index';
 
@@ -875,6 +876,219 @@ describe('Movement & Game-Feel Foundations', () => {
       physics.dispose();
     } finally {
       ic.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('hold-jump spring super-boost grants ~12% faster launch and higher apex while neutral contact keeps standard bounce', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(CREATORS_PLAYGROUND);
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      const smallPad = CREATORS_PLAYGROUND.bouncepads_small[0];
+
+      // (a) Neutral contact on bouncepad -> reliable standard launch velocity
+      player.wx = smallPad.x + 24 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 4 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 120;
+      player.step(DT, EMPTY_INPUT, entities);
+      const neutralLaunchVy = player.vy;
+      expect(player.lastBounceSuperBoosted).toBe(false);
+      expect(neutralLaunchVy).toBeCloseTo(smallPad.launch_vy, 1);
+
+      let neutralMinFeetY = player.getFeetY();
+      for (let i = 0; i < 45; i++) {
+        player.step(DT, EMPTY_INPUT, entities);
+        neutralMinFeetY = Math.min(neutralMinFeetY, player.getFeetY());
+      }
+
+      // (b) Holding Jump on bouncepad contact -> joyful ~12% super-boost launch & noticeably taller apex!
+      player.resetToSpawn();
+      player.wx = smallPad.x + 24 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 4 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.jumpHeld = true;
+      player.vy = 120;
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, entities);
+      const boostedLaunchVy = player.vy;
+      expect(player.lastBounceSuperBoosted).toBe(true);
+      expect(boostedLaunchVy).toBeCloseTo(smallPad.launch_vy * SPRING_HOLD_BOOST, 1);
+      expect(player.visualPivot.scale.y).toBeGreaterThan(1.3);
+
+      let boostedMinFeetY = player.getFeetY();
+      for (let i = 0; i < 55; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, entities);
+        boostedMinFeetY = Math.min(boostedMinFeetY, player.getFeetY());
+      }
+
+      const neutralHeight = FLOOR_Y - neutralMinFeetY;
+      const boostedHeight = FLOOR_Y - boostedMinFeetY;
+      expect(boostedHeight).toBeGreaterThan(neutralHeight * 1.2);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('roll-jump transfers forward momentum past run_max_speed across mid-air frames with playful tuck flourish', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+      // Place in open Act 2 meadow (x = 530px, open until Gap 2 at 640px)
+      player.wx = 530 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = true;
+
+      // Start Crouch-Roll right, then jump out on tick 2 while holding Right + Jump
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true, right: true }, null);
+      expect(player.isRolling).toBe(true);
+      player.step(DT, { ...EMPTY_INPUT, jump: true, right: true, run: true }, null);
+      expect(player.isRolling).toBe(false);
+      expect(player.isRollJumping).toBe(true);
+      expect(player.onGround).toBe(false);
+      expect(player.vx).toBeGreaterThan(player.physics.run_max_speed + 20);
+
+      let sawFlourishSpin = false;
+      for (let i = 0; i < 10; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true, right: true, run: true }, null);
+        // Carried momentum is preserved cleanly above run_max_speed (never clamped down to 250 on frame 1!)
+        expect(player.vx).toBeGreaterThan(player.physics.run_max_speed + 10);
+        expect(player.visualPivot.position.y).toBeGreaterThanOrEqual(0);
+        if (player.visualPivot.rotation.z < -0.5) sawFlourishSpin = true;
+      }
+      expect(sawFlourishSpin).toBe(true);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('vine and rope top mantle smoothly vaults Mango onto adjacent pillar tops (y=172) without falling off', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Act 2 Vine 0 (x=476, y=172) on Pillar 1 (468..516, y=172)
+      player.onVine = true;
+      player.climbSource = 0;
+      player.vineIndex = 0;
+      player.onGround = false;
+      player.wx = 476 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wy = 176 - PLAYER_PHYS_PAD_TOP; // just below crest
+
+      let vineMantled = false;
+      for (let i = 0; i < 12; i++) {
+        player.step(DT, { ...EMPTY_INPUT, up: true }, null);
+        if (player.lastVineMantled) {
+          vineMantled = true;
+          break;
+        }
+      }
+      expect(vineMantled).toBe(true);
+      expect(player.onVine).toBe(false);
+      expect(player.vy).toBeLessThan(-80);
+
+      // Let Mango finish the smooth upward vault and land solidly on Pillar 1 top (y = 172)
+      for (let i = 0; i < 30; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        if (player.onGround) break;
+      }
+      expect(player.onGround).toBe(true);
+      expect(Math.abs(player.getFeetY() - 172)).toBeLessThan(1.2);
+      expect(player.getCenterX()).toBeGreaterThanOrEqual(468);
+      expect(player.getCenterX()).toBeLessThanOrEqual(516);
+
+      // (b) Act 4 Rope 0 (x=1756, y=172) on Pillar 7 (1748..1796, y=172)
+      player.resetToSpawn();
+      player.onVine = true;
+      player.climbSource = 2;
+      player.vineIndex = 0;
+      player.onGround = false;
+      player.wx = 1756 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wy = 176 - PLAYER_PHYS_PAD_TOP;
+
+      let ropeMantled = false;
+      for (let i = 0; i < 12; i++) {
+        player.step(DT, { ...EMPTY_INPUT, up: true }, null);
+        if (player.lastVineMantled) {
+          ropeMantled = true;
+          break;
+        }
+      }
+      expect(ropeMantled).toBe(true);
+      expect(player.onVine).toBe(false);
+
+      for (let i = 0; i < 30; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        if (player.onGround) break;
+      }
+      expect(player.onGround).toBe(true);
+      expect(Math.abs(player.getFeetY() - 172)).toBeLessThan(1.2);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('fast-fall stomp forgiveness and PhysicsWorld NaN / extreme-dt / rapid-respawn resilience', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Fast-fall stomp bounce grants extra crisp rebound velocity vs normal stomp
+      player.isFastFalling = false;
+      player.jumpHeld = false;
+      player.applyStompBounce();
+      const normalStompVy = player.vy;
+
+      player.isFastFalling = true;
+      player.jumpHeld = false;
+      player.applyStompBounce();
+      const fastFallStompVy = player.vy;
+      expect(fastFallStompVy).toBeLessThan(normalStompVy);
+
+      // (b) PhysicsWorld guards against NaN, Infinity & extreme dt without crashing or corrupting state
+      const nanMove = physics.movePlayer(NaN, NaN, NaN, Infinity, NaN, NaN, NaN);
+      expect(Number.isFinite(nanMove.x3)).toBe(true);
+      expect(Number.isFinite(nanMove.y3)).toBe(true);
+
+      const nanSlip = physics.tryCeilingCornerSlip(NaN, 2, 0.2, 0.36, 0.2, FRONT_LANE_Z);
+      expect(nanSlip.slipped).toBe(false);
+      expect(physics.hasHeadroomAt(NaN, 2, 0.36, 0.2)).toBe(false);
+
+      const nanRay = physics.raycastSolid(NaN, 1, 0, 1, 0, 0, 5);
+      expect(nanRay.hit).toBe(false);
+      physics.setKinematicBoxPos('missing', NaN, Infinity, 0);
+      physics.step(NaN);
+      physics.step(-1);
+      physics.step(10); // extreme dt spike clamped cleanly
+
+      // (c) 25 rapid respawn resets (including NaN overridePos) keep Mango 100% grounded on FLOOR_Y
+      for (let i = 0; i < 25; i++) {
+        player.step(DT, { ...EMPTY_INPUT, right: true, jump: i % 2 === 0, down: i % 3 === 0, run: true }, null);
+        player.resetToSpawn(i === 5 ? { x: NaN, y: NaN } : null);
+        player.step(DT, EMPTY_INPUT, null);
+        physics.step(DT);
+        expect(Number.isFinite(player.wx)).toBe(true);
+        expect(Number.isFinite(player.wy)).toBe(true);
+        expect(player.onGround).toBe(true);
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+        expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+      }
+    } finally {
       player.dispose();
       physics.dispose();
     }

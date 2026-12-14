@@ -360,10 +360,15 @@ export class PhysicsWorld {
     halfH3: number,
     curZ3: number = FRONT_LANE_Z,
   ): PlayerMoveResult {
-    if (this._disposed) {
+    if (
+      this._disposed ||
+      !Number.isFinite(curX3) ||
+      !Number.isFinite(curY3) ||
+      !Number.isFinite(curZ3)
+    ) {
       return {
-        x3: curX3 + dx3,
-        y3: curY3 + dy3,
+        x3: Number.isFinite(curX3) ? curX3 : 0,
+        y3: Number.isFinite(curY3) ? curY3 : 0,
         grounded: false,
         hitCeiling: false,
         hitWallLeft: false,
@@ -371,9 +376,11 @@ export class PhysicsWorld {
       };
     }
 
-    const wallHalfW = Math.max(0.05, halfW3);
+    const safeDx3 = Number.isFinite(dx3) ? Math.max(-2.0, Math.min(2.0, dx3)) : 0;
+    const safeDy3 = Number.isFinite(dy3) ? Math.max(-2.0, Math.min(2.0, dy3)) : 0;
+    const wallHalfW = Math.max(0.05, Number.isFinite(halfW3) ? halfW3 : PLAYER_WALL_HALF_W);
     const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
-    const safeHalfH = Math.max(0.05, halfH3);
+    const safeHalfH = Math.max(0.05, Number.isFinite(halfH3) ? halfH3 : 0.32);
 
     this._flushQueries();
 
@@ -393,7 +400,7 @@ export class PhysicsWorld {
     let hitWallRight = false;
 
     // Pass 1: Horizontal sweep using full visual body+arms half-width (0.36m) so Mango never clips brick walls!
-    if (Math.abs(dx3) > 1e-6) {
+    if (Math.abs(safeDx3) > 1e-6) {
       if (Math.abs(wallHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
         this._playerHalfW = wallHalfW;
         this._playerHalfH = safeHalfH;
@@ -403,7 +410,7 @@ export class PhysicsWorld {
           z: PLAYER_COLLIDER_HZ,
         });
       }
-      this._scratchDelta.x = dx3;
+      this._scratchDelta.x = safeDx3;
       this._scratchDelta.y = 0;
       this._scratchDelta.z = 0;
       this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
@@ -418,14 +425,16 @@ export class PhysicsWorld {
         if (n.x > 0.55) hitWallLeft = true;
         if (n.x < -0.55) hitWallRight = true;
       }
-      if (dx3 < -1e-4 && corrX.x > dx3 + 1e-3) hitWallLeft = true;
-      if (dx3 > 1e-4 && corrX.x < dx3 - 1e-3) hitWallRight = true;
+      if (safeDx3 < -1e-4 && corrX.x > safeDx3 + 1e-3) hitWallLeft = true;
+      if (safeDx3 > 1e-4 && corrX.x < safeDx3 - 1e-3) hitWallRight = true;
 
-      this._scratchPos.x = nextX3;
-      this._scratchPos.y = curY3;
-      this._scratchPos.z = curZ3;
-      this._playerBody.setTranslation(this._scratchPos, true);
-      this._world.propagateModifiedBodyPositionsToColliders();
+      if (Math.abs(corrX.x) > 1e-6) {
+        this._scratchPos.x = nextX3;
+        this._scratchPos.y = curY3;
+        this._scratchPos.z = curZ3;
+        this._playerBody.setTranslation(this._scratchPos, true);
+        this._world.propagateModifiedBodyPositionsToColliders();
+      }
     }
 
     // Pass 2: Vertical sweep using exact shoe-stance half-width (0.20m) so Mango stands crisply on corners
@@ -440,7 +449,7 @@ export class PhysicsWorld {
       });
     }
     this._scratchDelta.x = 0;
-    this._scratchDelta.y = dy3;
+    this._scratchDelta.y = safeDy3;
     this._scratchDelta.z = 0;
     this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
     const corrY = this._kcc.computedMovement();
@@ -455,7 +464,7 @@ export class PhysicsWorld {
       if (n.y > 0.55) grounded = true;
       if (n.y < -0.55) hitCeiling = true;
     }
-    if (dy3 > 1e-4 && corrY.y < dy3 - 1e-3) hitCeiling = true;
+    if (safeDy3 > 1e-4 && corrY.y < safeDy3 - 1e-3) hitCeiling = true;
 
     this._scratchPos.x = nextX3;
     this._scratchPos.y = nextY3;
@@ -488,10 +497,19 @@ export class PhysicsWorld {
     preferredDir: number = 0,
   ): CornerSlipResult {
     const out = this._scratchCornerSlip;
-    if (this._disposed || dy3 <= 1e-5 || maxSlip3 <= 1e-4) {
+    if (
+      this._disposed ||
+      !Number.isFinite(curX3) ||
+      !Number.isFinite(curY3) ||
+      !Number.isFinite(dy3) ||
+      !Number.isFinite(curZ3) ||
+      !Number.isFinite(maxSlip3) ||
+      dy3 <= 1e-5 ||
+      maxSlip3 <= 1e-4
+    ) {
       out.slipped = false;
-      out.x3 = curX3;
-      out.y3 = curY3;
+      out.x3 = Number.isFinite(curX3) ? curX3 : 0;
+      out.y3 = Number.isFinite(curY3) ? curY3 : 0;
       out.dir = 0;
       out.offset3 = 0;
       return out;
@@ -616,7 +634,16 @@ export class PhysicsWorld {
     halfH3: number,
     curZ3: number = FRONT_LANE_Z,
   ): boolean {
-    if (this._disposed) return true;
+    if (
+      this._disposed ||
+      !Number.isFinite(x3) ||
+      !Number.isFinite(feetY3) ||
+      !Number.isFinite(halfW3) ||
+      !Number.isFinite(halfH3) ||
+      !Number.isFinite(curZ3)
+    ) {
+      return false;
+    }
     const footHalfW = Math.min(Math.max(0.05, halfW3), PLAYER_FOOT_HALF_W);
     const safeHalfH = Math.max(0.05, halfH3);
     const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
@@ -647,6 +674,20 @@ export class PhysicsWorld {
     this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
     const corr = this._kcc.computedMovement();
     return corr.y >= 0.032;
+  }
+
+  /**
+   * Immediately resync Rapier's kinematic player body on respawn/teleport so rapid resets carry zero stale state.
+   */
+  resetPlayerPosition(x3: number, y3: number, z3: number = FRONT_LANE_Z): void {
+    if (this._disposed || !Number.isFinite(x3) || !Number.isFinite(y3) || !Number.isFinite(z3)) {
+      return;
+    }
+    this._scratchPos.x = x3;
+    this._scratchPos.y = y3;
+    this._scratchPos.z = z3;
+    this._playerBody.setTranslation(this._scratchPos, true);
+    this._world.propagateModifiedBodyPositionsToColliders();
   }
 
   registerKinematicBox(
@@ -695,7 +736,7 @@ export class PhysicsWorld {
   }
 
   setKinematicBoxPos(id: string, cx: number, cy: number, cz: number): void {
-    if (this._disposed) return;
+    if (this._disposed || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) return;
     const entry = this._kinematics.get(id);
     if (!entry) return;
     if (
@@ -832,8 +873,28 @@ export class PhysicsWorld {
     maxDist: number,
     filterMask: number = LAYER_ALL_SOLID,
   ): RaycastHitResult {
+    if (
+      this._disposed ||
+      !Number.isFinite(ox) ||
+      !Number.isFinite(oy) ||
+      !Number.isFinite(oz) ||
+      !Number.isFinite(dx) ||
+      !Number.isFinite(dy) ||
+      !Number.isFinite(dz) ||
+      !Number.isFinite(maxDist) ||
+      maxDist <= 0
+    ) {
+      return {
+        hit: false,
+        toi: Number.isFinite(maxDist) && maxDist > 0 ? maxDist : 0,
+        x: Number.isFinite(ox) ? ox : 0,
+        y: Number.isFinite(oy) ? oy : 0,
+        z: Number.isFinite(oz) ? oz : 0,
+        id: null,
+      };
+    }
     const len = Math.hypot(dx, dy, dz);
-    if (this._disposed || len < 1e-6 || maxDist <= 0) {
+    if (len < 1e-6) {
       return { hit: false, toi: maxDist, x: ox, y: oy, z: oz, id: null };
     }
     this._flushQueries();
@@ -920,10 +981,8 @@ export class PhysicsWorld {
   }
 
   step(dt: number): void {
-    if (this._disposed) return;
-    if (dt > 0) {
-      this._world.timestep = dt;
-    }
+    if (this._disposed || !Number.isFinite(dt) || dt <= 0) return;
+    this._world.timestep = Math.min(dt, 0.05);
 
     // Gentle buoyant water drag on submerged dynamic debris planks/blocks
     if (this._debris.size > 0) {
