@@ -467,9 +467,11 @@ export function updateJumpingSpiders(ctx, dt) {
           if (svx > 0 && artCenter < gapMid) {
             sx = gx - SPIDER_GAP_MARGIN - centerOff;
             s.telegraphTimer = 0.18;
+            ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
           } else if (svx < 0 && artCenter > gapMid) {
             sx = gx + FLOOR_GAP_W + SPIDER_GAP_MARGIN - centerOff;
             s.telegraphTimer = 0.18;
+            ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
           }
         } else {
           // Smoothly telegraph & leap cleanly over bouncepads on the walkway
@@ -481,10 +483,12 @@ export function updateJumpingSpiders(ctx, dt) {
             if (svx > 0 && artCenter + SPIDER_BOUNCEPAD_PAD >= bpLeft && artCenter < bpLeft) {
               sx = bpLeft - SPIDER_BOUNCEPAD_PAD - centerOff;
               s.telegraphTimer = 0.18;
+              ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
               break;
             } else if (svx < 0 && artCenter - SPIDER_BOUNCEPAD_PAD <= bpRight && artCenter > bpRight) {
               sx = bpRight + SPIDER_BOUNCEPAD_PAD - centerOff;
               s.telegraphTimer = 0.18;
+              ctx.particles?.emitDust?.((sx + centerOff) / TILE_SIZE, (GAME_H - FLOOR_Y) / TILE_SIZE, ACTOR_Z, 2, 0.42);
               break;
             }
           }
@@ -545,26 +549,33 @@ export function updateJumpingSpiders(ctx, dt) {
     s.node.rotation.y = s.yaw;
     placeShadow(s.shadow, s.currPos3.x, (GAME_H - FLOOR_Y) / TILE_SIZE, s.currPos3.z, -s.y);
 
-    // Expressive hop squash-stretch (crouch anticipation -> mid-air stretch -> snappy landing squash -> step bob!)
+    // Expressive hop-anticipation crouch squash + forward pounce lean -> mid-air pitch & stretch -> snappy landing squash!
     if (s.telegraphTimer > 0) {
-      const tc = Math.sin((1 - s.telegraphTimer / 0.18) * Math.PI * 0.5);
-      s.node.scale.set(1 + 0.20 * tc, 1 - 0.26 * tc, 1 + 0.20 * tc);
+      const p = 1 - s.telegraphTimer / 0.18;
+      const tc = Math.sin(p * Math.PI * 0.5);
+      const coilJitter = Math.sin((ctx._time || 0) * 58) * 0.025 * p;
+      s.node.scale.set(1 + 0.24 * tc + coilJitter, 1 - 0.30 * tc, 1 + 0.24 * tc - coilJitter);
+      s.node.rotation.x = 0.20 * tc;
     } else if (!onG) {
-      const airStretch = Math.min(0.18, Math.abs(s.vy) / 1400);
+      const airStretch = Math.min(0.20, Math.abs(s.vy) / 1300);
       const sy = 1 + airStretch;
       const sxz = 1 / Math.sqrt(sy);
       s.node.scale.set(sxz, sy, sxz);
+      s.node.rotation.x = Math.max(-0.24, Math.min(0.24, s.vy * 0.00085));
     } else if ((s.landSquashTimer ?? 0) > 0) {
       const lp = s.landSquashTimer / 0.18;
-      const sy = 1 - 0.20 * Math.sin(lp * Math.PI);
+      const sy = 1 - 0.22 * Math.sin(lp * Math.PI);
       const sxz = 1 / Math.sqrt(sy);
       s.node.scale.set(sxz, sy, sxz);
+      s.node.rotation.x *= 0.72;
     } else if ((s.turnTimer ?? 0) > 0) {
       const tp = Math.sin((s.turnTimer / SPIDER_TURN_ANTICIPATION) * Math.PI);
       s.node.scale.set(1 + 0.10 * tp, 1 - 0.14 * tp, 1 + 0.10 * tp);
+      s.node.rotation.x = 0;
     } else {
       const stepBob = Math.sin(s.phase * 1.15) * 0.048;
       s.node.scale.set(1 - stepBob * 0.5, 1 + stepBob, 1 - stepBob * 0.5);
+      s.node.rotation.x = 0;
     }
   }
 }
@@ -842,13 +853,15 @@ export function updateFish(ctx, arr, isFaster, dt) {
     f.vy += GRAVITY * dt;
     f.y += f.vy * dt;
 
-    // Breach splash burst as fish bursts upward through the waterfall surface!
+    // Breach splash burst + sunlit aqua surface sparkle as fish bursts upward through the waterfall!
     if (!f.splashedOut && f.vy < 0 && f.y + 22.5 <= surfaceY + 8) {
       f.splashedOut = true;
       const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, surfaceY, WATER_ACTOR_Z, _tmpPos3);
       if (ctx._isNearCamera(splashPos.x, 12)) {
         ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 11);
         ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.68);
+        ctx.particles?.emitSparkle?.(splashPos.x, splashPos.y + 0.06, splashPos.z + 0.04, 5, 0x8ef6ff);
+        ctx.particles?.emitGlint?.(splashPos.x, splashPos.y + 0.08, splashPos.z + 0.06, 0xd8fcff, 0.22);
       }
       if (ctx._isNearCamera(splashPos.x)) {
         ctx.audio?.playFishBreach(ctx._audioPan(splashPos.x));
@@ -886,13 +899,15 @@ export function updateFish(ctx, arr, isFaster, dt) {
       }
     }
 
-    // Re-entry splash when diving back through waterfall surface
+    // Re-entry splash + crisp droplet sparkle when diving back through waterfall surface
     if (!f.splashedIn && f.vy > 0 && prevY + 22.5 < surfaceY && f.y + 22.5 >= surfaceY) {
       f.splashedIn = true;
       const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, surfaceY, WATER_ACTOR_Z, _tmpPos3);
       if (ctx._isNearCamera(splashPos.x, 12)) {
         ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 10);
         ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.72);
+        ctx.particles?.emitSparkle?.(splashPos.x, splashPos.y + 0.05, splashPos.z + 0.04, 4, 0x9cf8ff);
+        ctx.particles?.emitGlint?.(splashPos.x, splashPos.y + 0.06, splashPos.z + 0.05, 0xe4feff, 0.18);
       }
       if (ctx._isNearCamera(splashPos.x)) {
         ctx.audio?.playSplash(0.85, ctx._audioPan(splashPos.x));

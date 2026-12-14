@@ -1059,4 +1059,92 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       physics.dispose();
     }
   });
+
+  test('repeated buildLevel/resetFull rebuilds leak zero Three.js nodes/mixers or Rapier colliders, and tactile enemy/collectible bursts fire cleanly', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const shockwaves: number[] = [];
+    const sparkles: number[] = [];
+    const glints: number[] = [];
+    const entities = new SandboxEntities(scene, {
+      physics,
+      particles: {
+        emitShockwave: (_x: number, _y: number, _z: number, col: number) => shockwaves.push(col),
+        emitSparkle: (_x: number, _y: number, _z: number, count: number) => sparkles.push(count),
+        emitGlint: (_x: number, _y: number, _z: number, col: number) => glints.push(col),
+        emitSplash() {},
+        emitWaterRipple() {},
+        emitWaterBubbles() {},
+        emitDust() {},
+        emitWoodDust() {},
+        emitWonderPetalBurst() {},
+        emitStarBurstGlints() {},
+        emitCelebrationBurst() {},
+        emitPopup() {},
+      },
+    });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      const baseChildren = entities.group.children.length;
+      const baseMixers = entities._mixers.length;
+      const baseKinematics = (physics as any)._kinematics.size;
+      const baseColliderIds = (physics as any)._colliderIds.size;
+      expect(baseChildren).toBeGreaterThan(10);
+      expect(baseKinematics).toBeGreaterThan(10);
+
+      // Simulate 10 full Restart (R) rebuild cycles including active debris!
+      for (let cycle = 0; cycle < 10; cycle++) {
+        entities.shatterBridgeAt(0, validated.level.bridges![0].x + 24);
+        entities.step(1 / 60, null, 3, 2000, 12);
+        entities.resetFull();
+        expect(entities.group.children.length).toBe(baseChildren);
+        expect(entities._mixers.length).toBe(baseMixers);
+        expect((physics as any)._kinematics.size).toBe(baseKinematics);
+        expect((physics as any)._colliderIds.size).toBe(baseColliderIds);
+        expect((physics as any)._debris.size).toBe(0);
+      }
+
+      // Whimsy Coin 1/3 -> 2/3 -> 3/3 fires escalating shockwave rings (including double ring on 3/3)
+      player.configureLevel(validated.level);
+      shockwaves.length = 0;
+      for (const wc of validated.level.wonder_coins || []) {
+        player.wx = wc.x + 12 - PLAYER_FRAME_W * 0.5;
+        player.wy = wc.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+        entities.step(1 / 60, player, 3, 2000, wc.x / TILE_SIZE);
+      }
+      expect(shockwaves.length).toBe(4); // 1 + 1 + 2 celebratory double ring on 3/3!
+
+      // Jumping Spider hop-anticipation crouch squash & forward lean right before leap
+      const js0 = (entities as any)._jumpingSpiders[0];
+      js0.telegraphTimer = 0.09;
+      js0.onGround = true;
+      updateJumpingSpiders(entities, 1 / 60);
+      expect(js0.node.scale.y).toBeLessThan(0.82);
+      expect(js0.node.rotation.x).toBeGreaterThan(0.08);
+
+      // Leaping Fish emits sunlit surface sparkles & glints on breach AND re-entry
+      sparkles.length = 0;
+      glints.length = 0;
+      const f0 = (entities as any)._fish[0];
+      f0.jumpTimer = 0.01;
+      (entities as any)._camFocusX = f0.initX / TILE_SIZE;
+      for (let i = 0; i < 120; i++) {
+        updateFish(entities, [f0], false, 1 / 60);
+      }
+      expect(sparkles.length).toBeGreaterThanOrEqual(2);
+      expect(glints.length).toBeGreaterThanOrEqual(2);
+
+      // Final dispose leaves zero children, zero mixers, and zero active debris
+      entities.dispose();
+      expect(entities.group.children.length).toBe(0);
+      expect(entities._mixers.length).toBe(0);
+      expect((physics as any)._debris.size).toBe(0);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
 });

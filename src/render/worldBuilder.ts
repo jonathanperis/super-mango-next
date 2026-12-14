@@ -618,8 +618,9 @@ function enhanceTerrainPrototype(
         bottomBounceStrength: 0.06,
       });
     }
-    child.material = mat;
-  });
+      child.material = mat;
+      if (origMat && origMat !== mat) origMat.dispose();
+    });
   return proto;
 }
 
@@ -665,7 +666,10 @@ function enhanceCloudPrototype(proto: THREE.Group | null | undefined): THREE.Gro
       bottomBounceColor: '#A8D4FF',
       bottomBounceStrength: 0.08,
     });
+    const prevMat = child.material;
     child.material = cloudMat;
+    if (Array.isArray(prevMat)) prevMat.forEach((m: any) => m?.dispose?.());
+    else prevMat?.dispose?.();
     child.castShadow = false;
     child.receiveShadow = false;
   });
@@ -700,7 +704,10 @@ function enhanceMountainPrototype(proto: THREE.Group | null | undefined): THREE.
       cloned.needsUpdate = true;
       return cloned;
     });
+    const prevMat = child.material;
     child.material = Array.isArray(child.material) ? upgraded : upgraded[0];
+    if (Array.isArray(prevMat)) prevMat.forEach((m: any) => m?.dispose?.());
+    else prevMat?.dispose?.();
   });
   return proto;
 }
@@ -822,7 +829,10 @@ function enhancePropPrototype(
       });
       return cloned;
     });
+    const prevMat = child.material;
     child.material = Array.isArray(child.material) ? upgraded : upgraded[0];
+    if (Array.isArray(prevMat)) prevMat.forEach((m: any) => m?.dispose?.());
+    else prevMat?.dispose?.();
   });
   return proto;
 }
@@ -1168,22 +1178,22 @@ function enqueueTerrainSpan(
     if (nCols > 1) {
       if (ci === 0) capName = 'grass_cap_left';
       else if (ci === nCols - 1) capName = 'grass_cap_right';
-      else capName = hasGrassMidB && valleyBlend === 0 && hashUnit(seed, ci, 541) > 0.56 ? 'grass_cap_mid_b' : 'grass_cap_mid';
+      else capName = 'grass_cap_mid';
     }
+    // Elevated platforms cast crisp grass-overhang shadows onto the floor below;
+    // floor-level caps sit at ground bottom and share the castShadow=0 bucket (-5 draw calls, -70K shadow tris!)
     batcher.add(capName, composeMatrix(cx, capY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
       color: capColor,
-      castShadow: castShadows,
+      castShadow: castShadows && !isFloor,
       receiveShadow: receiveShadows,
     });
 
-    // Keep full A/B brick variation on floor spans; unify platform Row 0 to dirt_zigzag_block (saves 2 shadow+scene calls/chunk)
-    const zigKey =
-      isFloor && hasZigzagB && valleyBlend === 0 && hashUnit(seed, ci, 577) > 0.48
-        ? 'dirt_zigzag_block_b'
-        : 'dirt_zigzag_block';
+    // Single unified zigzag masonry bucket with alternating yaw flip + terracotta PBR + 5-tone brick colors (-1 call/chunk)
+    const zigKey = 'dirt_zigzag_block';
+    const zigFlip = isFloor && valleyBlend === 0 && hashUnit(seed, ci, 577) > 0.48 ? Math.PI : 0;
     const zJit = (hashUnit(seed, ci, 602) - 0.5) * 0.028;
     const tilt = (hashUnit(seed, ci, 603) - 0.5) * 0.014;
-    batcher.add(zigKey, composeMatrix(cx, blockTopY, zCenter + zJit, 0, 0, tilt, colW, 1, scaleZ), {
+    batcher.add(zigKey, composeMatrix(cx, blockTopY, zCenter + zJit, 0, zigFlip, tilt, colW, 1, scaleZ), {
       color: computeBrickColor(seed, ci, 601, 1.0, valleyBlend),
       castShadow: castShadows && !isFloor && blockTopY > floorGroundY + 0.05,
       receiveShadow: receiveShadows,
@@ -2083,26 +2093,25 @@ function buildClimbables(
       swayingVines.push(vine);
 
       if (hasSculptedVine && models.vine_segment) {
-        // vine_segment.glb spans local y=[0..1.0], pivot at bottom -> tile flush from 0 down to -totalH
+        // Instance all segments of this swaying vine inside its pivot group (-50% non-instanced vine draw calls!)
         const nSegs = Math.max(1, Math.round(totalH));
         const stepH = totalH / nSegs;
+        const vineBatcher = new ModelInstanceBatcher(false);
         for (let si = 0; si < nSegs; si++) {
           const syLocal = -(si + 1) * stepH;
-          const segObj = models.vine_segment.clone(true);
-          segObj.position.set(Math.sin(si * 1.4) * 0.014, syLocal, 0);
-          segObj.scale.set(1.0, stepH, 1.0);
-          segObj.rotation.y = si % 2 === 0 ? 0 : Math.PI;
-          segObj.traverse((c: any) => {
-            if (c.isMesh) {
-              c.castShadow = false;
-              c.receiveShadow = true;
-              if (isBrown) {
-                const isLeaf = (c.material?.name || '').toLowerCase().includes('leaf');
-                c.material = isLeaf ? leafBrown : stemBrown;
-              }
-            }
-          });
-          vine.add(segObj);
+          vineBatcher.add(
+            'vine_segment',
+            composeMatrix(Math.sin(si * 1.4) * 0.014, syLocal, 0, 0, si % 2 === 0 ? 0 : Math.PI, 0, 1.0, stepH, 1.0),
+            { castShadow: false, receiveShadow: true }
+          );
+        }
+        const builtVineMeshes = vineBatcher.build(vine, models, disposables);
+        if (isBrown) {
+          for (let mi = 0; mi < builtVineMeshes.length; mi++) {
+            const bm = builtVineMeshes[mi];
+            const isLeaf = ((bm.material as any)?.name || '').toLowerCase().includes('leaf');
+            bm.material = isLeaf ? leafBrown : stemBrown;
+          }
         }
       } else {
         const sMat = isBrown ? stemBrown : stemGreen;
@@ -2551,7 +2560,8 @@ function enqueuePanoramicBackdrop(
     const syA = 7.0 + hashUnit(401, idxA, 7) * 1.1;
     const sxA = 6.0 + hashUnit(401, idxA, 11) * 1.3;
     const baseYA = -5.3 + hashUnit(401, idxA, 13) * 0.4;
-    const mKey = hasMtnB && idxA % 2 === 1 ? 'mountain_alpine_b' : 'mountain_alpine';
+    // Unified alpine peak InstancedMesh with varied yaw & aspect silhouette (-2 draw calls behind DoF!)
+    const mKey = 'mountain_alpine';
     batcher.add(
       mKey,
       composeMatrix(curX, baseYA, zA, 0, (hashUnit(401, idxA, 19) - 0.5) * Math.PI * 2, 0, sxA, syA, sxA * 0.92),
@@ -2570,7 +2580,7 @@ function enqueuePanoramicBackdrop(
     const syB = 5.6 + hashUnit(509, idxB, 9) * 1.3;
     const sxB = 5.8 + hashUnit(509, idxB, 15) * 1.3;
     const baseYB = -8.1 + hashUnit(509, idxB, 21) * 0.55;
-    const mKey = hasMtnB && idxB % 2 === 0 ? 'mountain_alpine_b' : 'mountain_alpine';
+    const mKey = 'mountain_alpine';
     batcher.add(
       mKey,
       composeMatrix(
@@ -2774,35 +2784,44 @@ function enqueuePanoramicBackdrop(
     idxI++;
   }
 
-  // 4. Instanced Drifting Puffy Cumulus Clouds across 3 Sculpted Variants (breaks stamp repetition!)
+  // 4. Single Instanced Drifting Cumulus Cloud Mesh with 3 sculpted aspect profiles (-2 calls & 1 matrix upload/frame!)
   const cloudGroup = new THREE.Group();
   cloudGroup.name = 'DioramaClouds';
   parent.add(cloudGroup);
   const wrapMinX = minX - 4.0;
   const wrapMaxX = maxX + 4.0;
-  const cloudVariantKeys = ['cloud_puff', 'cloud_puff_wide', 'cloud_puff_tall'].filter((k) => Boolean(models[k]));
-  if (cloudVariantKeys.length === 0) cloudVariantKeys.push('cloud_puff');
+  const cloudVariantKeys = ['cloud_puff'];
+  const cloudAspectProfiles: Array<[number, number]> = [
+    [1.0, 0.94],
+    [1.26, 0.80],
+    [0.88, 1.12],
+  ];
 
   const cloudSpecsByVariant: Array<
     Array<{
       x: number;
       y: number;
       z: number;
-      s: number;
+      sx: number;
+      sy: number;
+      sz: number;
       driftSpeed: number;
       phase: number;
     }>
-  > = cloudVariantKeys.map(() => []);
+  > = [[]];
 
   let xC = minX - 1.8;
   let idxC = 0;
   while (xC <= maxX + 2.0) {
-    const vIdx = idxC % cloudVariantKeys.length;
-    cloudSpecsByVariant[vIdx].push({
+    const [ax, ay] = cloudAspectProfiles[idxC % cloudAspectProfiles.length];
+    const baseS = 0.72 + hashUnit(727, idxC, 11) * 0.46;
+    cloudSpecsByVariant[0].push({
       x: xC,
       y: 3.85 + hashUnit(727, idxC, 7) * 1.38,
       z: -9.2 - hashUnit(727, idxC, 3) * 6.4,
-      s: 0.72 + hashUnit(727, idxC, 11) * 0.46,
+      sx: baseS * ax,
+      sy: baseS * ay,
+      sz: baseS,
       driftSpeed: 0.10 + hashUnit(727, idxC, 13) * 0.14,
       phase: hashUnit(727, idxC, 19) * Math.PI * 2,
     });
@@ -2835,7 +2854,7 @@ function enqueuePanoramicBackdrop(
       const sp = specs[i];
       const proxy = new THREE.Object3D();
       proxy.position.set(sp.x, sp.y, sp.z);
-      proxy.scale.set(sp.s, sp.s * 0.94, sp.s);
+      proxy.scale.set(sp.sx, sp.sy, sp.sz);
       proxy.userData = {
         driftSpeed: sp.driftSpeed,
         baseY: sp.y,
@@ -2846,7 +2865,7 @@ function enqueuePanoramicBackdrop(
         cloudIndex: i,
         cloudLocalMat: localMat,
       };
-      composeMatrixInto(_tmpMat, sp.x, sp.y, sp.z, 0, 0, 0, sp.s, sp.s * 0.94, sp.s);
+      composeMatrixInto(_tmpMat, sp.x, sp.y, sp.z, 0, 0, 0, sp.sx, sp.sy, sp.sz);
       _tmpMat.multiply(localMat);
       cloudInst.setMatrixAt(i, _tmpMat);
       clouds.push(proxy);
@@ -2998,12 +3017,14 @@ function stepSetpieces(
   setpieces: SetpieceState | null | undefined,
   t: number,
   lastState: { prevT: number | null },
-  scene?: THREE.Scene | null
+  scene?: THREE.Scene | null,
+  playerX?: number
 ): void {
   if (!setpieces) return;
   const time = Number.isFinite(t) ? t : 0;
   const dt = lastState.prevT === null ? 0.016 : clamp(time - lastState.prevT, 0, 0.05);
   lastState.prevT = time;
+  const focusX = typeof playerX === 'number' && playerX > -500 ? playerX : null;
 
   // Spinning valley waterwheels
   for (let i = 0; i < setpieces.waterwheels.length; i++) {
@@ -3015,13 +3036,16 @@ function stepSetpieces(
     const p = setpieces.lilypads[i];
     p.node.position.y = p.baseY + Math.sin(time * 2.4 + p.phase) * 0.014;
   }
-  // Fluttering valley butterflies (lemniscate flight path)
-  for (let i = 0; i < setpieces.butterflyMixers.length; i++) {
-    setpieces.butterflyMixers[i].update(dt);
-  }
+  // Fluttering valley butterflies (lemniscate flight path; skip off-screen mixer skinning for lower CPU!)
   for (let i = 0; i < setpieces.butterflies.length; i++) {
     const b = setpieces.butterflies[i];
     const { cx, cy, cz, phase, wingL, wingR } = b.userData;
+    const isNear = focusX === null || Math.abs(cx - focusX) <= 11.5;
+    b.visible = isNear;
+    if (!isNear) continue;
+    if (setpieces.butterflyMixers[i]) {
+      setpieces.butterflyMixers[i].update(dt);
+    }
     const a = time * 0.72 + phase;
     const nx = cx + Math.sin(a) * 1.15;
     const ny = cy + Math.sin(a * 2.0) * 0.34;
@@ -3850,7 +3874,7 @@ export async function buildSandboxWorld(
       updateFoliagePlayer(foliageHandles, x, y, z, speed, vx, vy);
     },
     updateSetpieces(t: number) {
-      stepSetpieces(setpieces, t, setpieceState, scene);
+      stepSetpieces(setpieces, t, setpieceState, scene, playerUniform.value.x);
     },
     dispose() {
       for (const mixer of setpieces.butterflyMixers) {

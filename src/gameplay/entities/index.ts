@@ -90,6 +90,8 @@ const NO_SHADOW_ASSETS = new Set([
   'wonder_seed',
   'wonder_bud',
   'bouncepad',
+  'spider',
+  'jumping_spider',
   'bird',
   'faster_bird',
   'fish',
@@ -548,7 +550,10 @@ export class SandboxEntities {
 
   _clearEntities() {
     for (const b of this._bridges) {
-      for (const br of b.bricks || []) br.debrisBody?.dispose?.();
+      for (const br of b.bricks || []) {
+        br.debrisBody?.dispose?.();
+        if (br.colliderId) this.physics?.setColliderEnabled?.(br.colliderId, false);
+      }
       for (const d of b.disposables || []) d?.dispose?.();
     }
     for (const ci of this._coinInstancedMeshes || []) {
@@ -562,6 +567,7 @@ export class SandboxEntities {
     this._coinInstancedMeshes = [];
     for (const fp of this._floatPlatforms) {
       fp.debrisBody?.dispose?.();
+      if (fp.colliderId) this.physics?.setColliderEnabled?.(fp.colliderId, false);
       if (fp.mode === 'WONDER_WAVE') this._disposeClonedMaterials(fp.node);
       for (const d of fp.disposables || []) d?.dispose?.();
     }
@@ -641,7 +647,7 @@ export class SandboxEntities {
     }
   }
 
-  _applyOffscreenCulling(camX: number, maxDist = 7.4) {
+  _applyOffscreenCulling(camX: number, maxDist = 6.4) {
     const cull = this._cullingEnabled;
     let coinVisChanged = false;
     for (let i = 0; i < this._coins.length; i++) {
@@ -732,14 +738,15 @@ export class SandboxEntities {
     }
     for (let i = 0; i < this._bridges.length; i++) {
       const b = this._bridges[i];
-      const midX = (b.x + b.brickCount * 8) / 48;
-      b.root.visible = !cull || Math.abs(midX - camX) <= maxDist + 1.6;
+      const halfSpan = (b.brickCount * 8) / 48;
+      const midX = b.x / 48 + halfSpan;
+      b.root.visible = !cull || Math.abs(midX - camX) <= maxDist + Math.max(0.4, halfSpan - 0.15);
     }
     for (let i = 0; i < this._floatPlatforms.length; i++) {
       const fp = this._floatPlatforms[i];
       if (!fp.active) continue;
       const midX = (fp.x + fp.w * 0.5) / 48;
-      fp.node.visible = !cull || Math.abs(midX - camX) <= maxDist + 0.9;
+      fp.node.visible = !cull || Math.abs(midX - camX) <= maxDist + 0.6;
     }
   }
 
@@ -774,7 +781,7 @@ export class SandboxEntities {
     updateCollectiblesVisuals(this, dt);
     updateWonderEntities(this, dt, player);
 
-    this._applyOffscreenCulling(this._camFocusX, 7.4);
+    this._applyOffscreenCulling(this._camFocusX, 6.4);
 
     // Only step AnimationMixers for visible near-camera entities (~65% CPU skinning savings!)
     for (let i = 0; i < this._mixerEntries.length; i++) {

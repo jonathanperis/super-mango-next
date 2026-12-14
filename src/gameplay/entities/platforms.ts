@@ -815,6 +815,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     const w3 = wPx / TILE_SIZE;
     const h3 = hPx / TILE_SIZE;
 
+    const fpDisposables: Array<{ dispose?: () => void }> = [];
     const { node: slab, isFallback } = ctx._instantiateAsset('float_platform', () => {
       usedSandMat = true;
       return makeFallbackFloatPlatform(w3, h3, sandMat);
@@ -833,6 +834,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
             }
             cloned.color.multiply(new THREE.Color(0xf2d9bc));
             obj.material = cloned;
+            if (mode !== 'WONDER_WAVE') fpDisposables.push(cloned);
           }
         }
       });
@@ -876,7 +878,6 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     }
     fpGroup.add(slab);
 
-    const fpDisposables: Array<{ dispose?: () => void }> = [];
     let crumbleTrimMatInst: THREE.MeshStandardMaterial | null = null;
     if (mode === 'CRUMBLE') {
       const trimGeo = new THREE.BoxGeometry(w3 * 0.86, 0.036, 1.12);

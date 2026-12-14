@@ -410,10 +410,28 @@ export function checkWonderCollisions(ctx, player, phit) {
       const pos = wc.node.position;
       const collected = ctx.getCollectedWonderCoinsCount();
       const total = ctx._wonderCoins.length;
-      ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, 18);
-      ctx.particles?.emitSparkle?.(pos.x, pos.y, pos.z, 14, 0xffd94a);
-      ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y, pos.z, 8, 0xc996ff, 1.05);
-      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.22, pos.z, `WHIMSY ${collected}/${total}!`, '#ffe66e', 1.14);
+      const isFinalCoin = collected >= total;
+      const ringHex = isFinalCoin ? 0x78f5ff : collected === 2 ? 0xff8ef6 : 0xffe468;
+      const ringRadius = isFinalCoin ? 1.12 : collected === 2 ? 0.92 : 0.78;
+      ctx.particles?.emitShockwave?.(pos.x, pos.y, pos.z + 0.04, ringHex, ringRadius);
+      if (isFinalCoin) {
+        ctx.particles?.emitShockwave?.(pos.x, pos.y, pos.z + 0.06, 0xffe866, 0.78);
+        ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y + 0.08, pos.z);
+        ctx.particles?.emitGlint?.(pos.x, pos.y + 0.14, pos.z + 0.08, 0xfff6b8, 0.34);
+      } else {
+        ctx.particles?.emitGlint?.(pos.x, pos.y + 0.10, pos.z + 0.06, ringHex, 0.26);
+      }
+      ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y, pos.z, isFinalCoin ? 24 : 18);
+      ctx.particles?.emitSparkle?.(pos.x, pos.y, pos.z, isFinalCoin ? 18 : 14, 0xffd94a);
+      ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y, pos.z, isFinalCoin ? 10 : 8, isFinalCoin ? 0x78f5ff : 0xc996ff, isFinalCoin ? 1.2 : 1.05);
+      ctx.particles?.emitPopup?.(
+        pos.x,
+        pos.y + 0.22,
+        pos.z,
+        isFinalCoin ? `ALL ${total}/${total} WHIMSY!` : `WHIMSY ${collected}/${total}!`,
+        isFinalCoin ? '#78f5ff' : '#ffe66e',
+        isFinalCoin ? 1.22 : 1.14
+      );
       ctx.audio?.playStar?.(ctx._audioPan(pos.x));
       ctx.callbacks.onWonderCoinCollected?.(wc.id, collected, total, pos);
     }
