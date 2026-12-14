@@ -97,6 +97,16 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
       'textures/clay_normal.webp',
       'textures/clay_bump.webp',
       'textures/float_stone_top.webp',
+      'textures/grass_turf_albedo.webp',
+      'textures/grass_turf_normal.webp',
+      'textures/grass_turf_rough.webp',
+      'textures/terracotta_clay_albedo.webp',
+      'textures/terracotta_clay_normal.webp',
+      'textures/terracotta_clay_rough.webp',
+      'textures/river_boulders_albedo.webp',
+      'textures/river_boulders_normal.webp',
+      'textures/river_boulders_rough.webp',
+      'textures/meadow_flora_atlas.webp',
       'ui/super_mango_whimsy_logo.webp',
       'ui/icon_star.webp',
       'ui/icon_mango.webp',
@@ -107,6 +117,7 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
       'models/characters/wonder_coin.glb',
       'models/characters/wonder_bud.glb',
       'models/world/grass_cap_mid.glb',
+      'models/world/river_cliff_base.glb',
     ]) {
       const full = path.join(PUBLIC_DIR, rel);
       expect(fs.existsSync(full)).toBe(true);

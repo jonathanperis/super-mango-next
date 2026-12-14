@@ -10,6 +10,7 @@ import {
   wsize,
   platformTopY,
   worldWidthPx,
+  effectiveSpawn,
 } from '../level/coordinates';
 import type { LevelData, LightingPreset, RailData } from '../level/types';
 import { applyWonderStylizedShading, LIGHTING_PRESETS } from './dioramaScene';
@@ -57,7 +58,7 @@ const WORLD_BASE_MODELS = [
   'dirt_zigzag_block',
   'dirt_deep_block',
   'dirt_slab_wide',
-  'dirt_stone_inlay',
+  'river_cliff_base',
   'cliff_moss_drape',
   'waterfall_rocks',
   'meadow_bush',
@@ -69,11 +70,9 @@ const WORLD_BASE_MODELS = [
   'pine_tree',
   'cloud_puff',
   'fg_fern_frond',
-  'daisy',
   'mushroom_tan',
   'mushroom_red',
   'grass_tuft',
-  'dewdrop_leaf',
   'pebble',
   'wooden_fence',
   'signpost',
@@ -151,6 +150,10 @@ interface ClayTextures {
   mossyStoneAlbedo: THREE.Texture | null;
   mossyStoneNormal: THREE.Texture | null;
   mossyStoneRough: THREE.Texture | null;
+  riverBouldersAlbedo: THREE.Texture | null;
+  riverBouldersNormal: THREE.Texture | null;
+  riverBouldersRough: THREE.Texture | null;
+  meadowFloraAtlas: THREE.Texture | null;
 }
 
 interface Disposable {
@@ -243,9 +246,32 @@ function remapGrayscaleToRange(
   return out;
 }
 
+async function loadAtlasTextureSafe(
+  texLoader: THREE.TextureLoader,
+  url: string
+): Promise<THREE.Texture | null> {
+  try {
+    const tex = await new Promise<THREE.Texture>((resolve, reject) => {
+      texLoader.load(url, resolve, undefined, reject);
+    });
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.repeat.set(1, 1);
+    tex.flipY = true;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 4;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  } catch {
+    return null;
+  }
+}
+
 async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTextures> {
   const [
-    clayNormal,
     grassTurfAlbedo,
     grassTurfNormal,
     grassTurfRough,
@@ -258,8 +284,11 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     mossyStoneAlbedo,
     mossyStoneNormal,
     mossyStoneRough,
+    riverBouldersAlbedo,
+    riverBouldersNormal,
+    riverBouldersRough,
+    meadowFloraAtlas,
   ] = await Promise.all([
-    loadTextureSafe(texLoader, ['./textures/clay_normal.webp']),
     loadTextureSafe(texLoader, ['./textures/grass_turf_albedo.webp'], { repeatX: 1.5, repeatY: 1.5, srgb: true }),
     loadTextureSafe(texLoader, ['./textures/grass_turf_normal.webp'], { repeatX: 1.5, repeatY: 1.5 }),
     loadTextureSafe(texLoader, ['./textures/grass_turf_rough.webp'], { repeatX: 1.5, repeatY: 1.5 }),
@@ -272,10 +301,17 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     loadTextureSafe(texLoader, ['./textures/mossy_stone_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
     loadTextureSafe(texLoader, ['./textures/mossy_stone_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
     loadTextureSafe(texLoader, ['./textures/mossy_stone_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, ['./textures/river_boulders_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
+    loadTextureSafe(texLoader, ['./textures/river_boulders_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, ['./textures/river_boulders_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadAtlasTextureSafe(texLoader, './textures/meadow_flora_atlas.webp'),
   ]);
-  // Skip loading clay_bump.webp and CPU canvas rough-map synthesis when WebP rough maps load (-81 KB wire, -4 MB VRAM!)
+  // Skip loading legacy clay_normal/clay_bump fallbacks when Nano Banana PBR sets load (-95 KB wire, -4 MB VRAM!)
   const needClayFallback = !terracottaRough;
   const needGrassFallback = !grassTurfRough;
+  const clayNormal = !terracottaNormal
+    ? await loadTextureSafe(texLoader, ['./textures/clay_normal.webp'])
+    : null;
   const clayBump =
     needClayFallback || needGrassFallback
       ? await loadTextureSafe(texLoader, ['./textures/clay_bump.webp'])
@@ -299,6 +335,10 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     mossyStoneAlbedo,
     mossyStoneNormal,
     mossyStoneRough,
+    riverBouldersAlbedo,
+    riverBouldersNormal,
+    riverBouldersRough,
+    meadowFloraAtlas,
   };
 }
 
@@ -677,41 +717,128 @@ function applyFoliageWindSway(
 
 // ---- Alpine Prototype Material Enhancement ----------------------------------
 
-function applyWorldSpaceTerracottaUv(mat: THREE.MeshStandardMaterial): void {
-  const key = 'world-terracotta-uv-v1';
+function applyRiverCliffContactAndWetness(
+  mat: THREE.MeshStandardMaterial,
+  waterGapUniforms: WaterGapUniforms,
+  brickBaseY: number
+): void {
+  const key = 'river-cliff-contact-wet-v1';
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
   mat.onBeforeCompile = (shader, renderer) => {
     if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <uv_vertex>',
-      [
-        '#include <uv_vertex>',
-        '#ifdef USE_INSTANCING',
-        '  vec4 wSlabPos = modelMatrix * instanceMatrix * vec4( position, 1.0 );',
-        '  vec3 wSlabNrm = abs( normalize( mat3( modelMatrix * instanceMatrix ) * normal ) );',
-        '#else',
-        '  vec4 wSlabPos = modelMatrix * vec4( position, 1.0 );',
-        '  vec3 wSlabNrm = abs( normalize( mat3( modelMatrix ) * normal ) );',
-        '#endif',
-        'vec2 wSlabUv = wSlabNrm.x > 0.65 ? wSlabPos.zy : wSlabPos.xy;',
-        '#ifdef USE_MAP',
-        '  vMapUv = wSlabUv;',
-        '#endif',
-        '#ifdef USE_NORMALMAP',
-        '  vNormalMapUv = wSlabUv;',
-        '#endif',
-        '#ifdef USE_ROUGHNESSMAP',
-        '  vRoughnessMapUv = wSlabUv;',
-        '#endif',
-      ].join('\n')
-    );
+    shader.uniforms.uWaterGapXs = waterGapUniforms.xs;
+    shader.uniforms.uWaterGapCount = waterGapUniforms.count;
+    shader.uniforms.uBrickBaseY = { value: brickBaseY };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRiverWorld;')
+      .replace(
+        '#include <begin_vertex>',
+        [
+          '#include <begin_vertex>',
+          '#ifdef USE_INSTANCING',
+          '  vRiverWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;',
+          '#else',
+          '  vRiverWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+          '#endif',
+        ].join('\n')
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        [
+          '#include <common>',
+          'varying vec3 vRiverWorld;',
+          'uniform float uWaterGapXs[8];',
+          'uniform int uWaterGapCount;',
+          'uniform float uBrickBaseY;',
+          'float computeRiverWetMask(vec3 wp) {',
+          '  if (uWaterGapCount <= 0 || wp.z < -0.95) return 0.0;',
+          '  float minD = 99.0;',
+          '  for (int i = 0; i < 8; i++) {',
+          '    if (i >= uWaterGapCount) break;',
+          '    minD = min(minD, abs(wp.x - uWaterGapXs[i]));',
+          '  }',
+          '  return 1.0 - smoothstep(0.36, 1.24, minD);',
+          '}',
+        ].join('\n')
+      )
+      .replace(
+        '#include <color_fragment>',
+        [
+          '#include <color_fragment>',
+          '// Warm sunlit river-stone lift matching vision_act1_sunlit lower river masonry (never dark pebbles!)',
+          'float rVar = sin(vRiverWorld.x * 0.95 + vRiverWorld.y * 0.72) * 0.5 + 0.5;',
+          'vec3 rWarm = vec3(1.28, 1.22, 1.13);',
+          'vec3 rMoss = vec3(1.16, 1.21, 1.12);',
+          'diffuseColor.rgb *= mix(rMoss, rWarm, rVar);',
+          '// Grounded contact shadow crease directly beneath Row 0 terracotta brick base',
+          'float topContact = mix(0.84, 1.0, smoothstep(uBrickBaseY - 0.14, uBrickBaseY + 0.02, vRiverWorld.y));',
+          'diffuseColor.rgb *= topContact;',
+          '// Damp mineral darkening alongside foreground plunging waterfalls',
+          'float rWet = computeRiverWetMask(vRiverWorld);',
+          'diffuseColor.rgb *= mix(1.0, 0.86, rWet);',
+        ].join('\n')
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        [
+          '#include <roughnessmap_fragment>',
+          'float rWetR = computeRiverWetMask(vRiverWorld);',
+          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.28), rWetR * 0.72);',
+        ].join('\n')
+      );
   };
   mat.customProgramCacheKey = () => {
     const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
     return base ? `${base}|${key}` : key;
   };
   mat.needsUpdate = true;
+}
+
+function enhanceRiverCliffPrototype(
+  proto: THREE.Group | null | undefined,
+  textures: ClayTextures,
+  waterGapUniforms: WaterGapUniforms,
+  brickBaseY: number
+): THREE.Group | null {
+  if (!proto) return null;
+  const hasRiverMap = Boolean(textures.riverBouldersAlbedo);
+  proto.traverse((child: any) => {
+    if (!child.isMesh) return;
+    const geom = child.geometry as THREE.BufferGeometry;
+    promoteBakedAoAttribute(geom);
+    const hasColor = Boolean(geom?.attributes?.color);
+    const origMat = child.material as THREE.MeshStandardMaterial | undefined;
+
+    const mat = new THREE.MeshStandardMaterial({
+      // Full neutral white base so Nano Banana warm-grey mossy river boulders stay rich & readable (never dark blobs!)
+      color: new THREE.Color(hasRiverMap ? '#FFFFFF' : '#968B7E'),
+      map: textures.riverBouldersAlbedo || null,
+      normalMap: textures.riverBouldersNormal || textures.clayNormal || null,
+      normalScale: new THREE.Vector2(hasRiverMap ? 0.82 : 0.45, hasRiverMap ? 0.82 : 0.45),
+      roughnessMap: textures.riverBouldersRough || null,
+      roughness: textures.riverBouldersRough ? 0.94 : 0.62,
+      metalness: 0.02,
+      vertexColors: hasColor,
+      envMapIntensity: 0.72,
+    });
+    applyRiverCliffContactAndWetness(mat, waterGapUniforms, brickBaseY);
+    applyWonderStylizedShading(mat, {
+      wrap: 0.30,
+      shadowTint: '#528CC0',
+      shadowTintStrength: 0.16,
+      rimColor: '#F5EFE2',
+      coolRimColor: '#8ED4FF',
+      rimStrength: 0.22,
+      rimPower: 2.8,
+      bottomBounceColor: '#485E4B',
+      bottomBounceStrength: 0.06,
+    });
+    child.material = mat;
+    if (origMat && origMat !== mat) origMat.dispose();
+  });
+  return proto;
 }
 
 function enhanceTerrainPrototype(
@@ -764,7 +891,7 @@ function enhanceTerrainPrototype(
       // so slate cobbles stay cool grey-blue while terracotta clay masonry reads rich & tactile!
       const useClayAlbedo = hasClayMap && kind !== 'inlay';
       const baseCol = useClayAlbedo
-        ? new THREE.Color(kind === 'zigzag' ? '#FFF6EC' : '#F4E5D8')
+        ? new THREE.Color(kind === 'zigzag' ? '#FFF8F0' : '#F6EAE0')
         : origMat?.color
           ? origMat.color.clone()
           : new THREE.Color(defaultCol);
@@ -773,16 +900,13 @@ function enhanceTerrainPrototype(
         map: useClayAlbedo ? textures.terracottaAlbedo : null,
         vertexColors: hasColor,
         normalMap: textures.terracottaNormal || textures.clayNormal || null,
-        normalScale: new THREE.Vector2(hasClayMap ? 0.44 : 0.32, hasClayMap ? 0.44 : 0.32),
+        normalScale: new THREE.Vector2(hasClayMap ? 0.52 : 0.32, hasClayMap ? 0.52 : 0.32),
         roughnessMap: textures.terracottaRough || textures.clayRoughMap || null,
-        roughness: textures.terracottaRough || textures.clayRoughMap ? 1.0 : 0.62,
+        roughness: textures.terracottaRough || textures.clayRoughMap ? 0.96 : 0.62,
         metalness: 0.0,
-        envMapIntensity: 0.58,
+        envMapIntensity: 0.56,
       });
-      // World-space XY UV projection on dirt_slab_wide guarantees square terracotta bricks at ANY stretch width!
-      if (kind === 'slab' && useClayAlbedo) {
-        applyWorldSpaceTerracottaUv(mat);
-      }
+      // Keep baked 1:1 front UVs on heightmap-displaced dirt_slab_wide so 3D pillowed clay bricks match PBR normals 1:1!
       applyWetSplashZoneGloss(mat, waterGapUniforms);
       applyWonderStylizedShading(mat, {
         wrap: 0.32,
@@ -1742,29 +1866,14 @@ function enqueueSurfaceProps(
     const yaw = hashUnit(seed, s, 41) * Math.PI * 2;
     const sc = 0.84 + hashUnit(seed, s, 43) * 0.34;
 
-    if (hasWonderFlora && hKind < 0.24) {
+    if (hasWonderFlora && hKind < 0.28) {
       // Multi-bloom Whimsy flower & clover patch (pink/butter/sky blossoms!)
       batcher.add('flower_cluster', composeMatrix(px, topY + 0.002, pz, 0, yaw, 0, sc * 0.90, sc * 0.90, sc * 0.90), {
         castShadow: false,
         receiveShadow: true,
       });
-    } else if (hKind < 0.46) {
-      const ht = hashUnit(seed, s, 47);
-      const daisyCol = ht > 0.67 ? DAISY_CORAL : ht > 0.34 ? DAISY_YELLOW : null;
-      batcher.add('daisy', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
-        color: daisyCol,
-        petalOnly: true,
-        castShadow: false,
-        receiveShadow: true,
-      });
-    } else if (hasWonderFlora && hKind < 0.58) {
-      // Glossy ceramic dewdrop clover leaf tucked near sunlit grass edges
-      batcher.add('dewdrop_leaf', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc * 1.10, sc * 1.10, sc * 1.10), {
-        castShadow: false,
-        receiveShadow: true,
-      });
-    } else if (hKind < 0.85) {
-      const mKey = hKind < 0.72 ? 'mushroom_tan' : 'mushroom_red';
+    } else if (hKind < 0.78) {
+      const mKey = hKind < 0.54 ? 'mushroom_tan' : 'mushroom_red';
       batcher.add(mKey, composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
         castShadow: false,
         receiveShadow: true,
@@ -2725,6 +2834,7 @@ function buildFluffyGrassShells(
   parent: THREE.Object3D,
   spans: FluffyGrassSpan[],
   level: Partial<LevelData> | null | undefined,
+  grassTurfAlbedo: THREE.Texture | null,
   windUniform: { value: number },
   playerUniform: { value: THREE.Vector4 },
   playerVelUniform: { value: THREE.Vector3 },
@@ -2766,6 +2876,8 @@ function buildFluffyGrassShells(
     depthTest: true,
     side: THREE.FrontSide,
     uniforms: {
+      uTurfMap: { value: grassTurfAlbedo },
+      uHasTurfMap: { value: grassTurfAlbedo ? 1.0 : 0.0 },
       uWindTime: windUniform,
       uPlayerPos: playerUniform,
       uPlayerVel: playerVelUniform,
@@ -2812,6 +2924,8 @@ function buildFluffyGrassShells(
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform sampler2D uTurfMap;
+      uniform float uHasTurfMap;
       uniform float uWindTime;
       uniform vec4 uPlayerPos;
       uniform vec3 uPlayerVel;
@@ -2834,18 +2948,6 @@ function buildFluffyGrassShells(
       varying vec2 vShell;
       varying float vValleyBlend;
 
-      vec2 hash22(vec2 p) {
-        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-        p3 += dot(p3, p3.yzx + 33.33);
-        return fract((p3.xx + p3.yz) * p3.zy);
-      }
-
-      float hash21(vec2 p) {
-        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-        p3 += dot(p3, p3.yzx + 33.33);
-        return fract((p3.x + p3.y) * p3.z);
-      }
-
       float computeWetEdge(vec3 wp) {
         if (uWaterGapCount <= 0 || wp.y > 1.38 || wp.z < -0.95) return 0.0;
         float minD = 99.0;
@@ -2864,7 +2966,7 @@ function buildFluffyGrassShells(
         float gust = 0.78 + 0.34 * sin(uWindTime * 0.62 - vWorldPos.x * 0.32 + vWorldPos.z * 0.18);
         float wWave = (sin(uWindTime * 2.35 + vWorldPos.x * 1.55 + vWorldPos.z * 1.05)
                      + 0.42 * sin(uWindTime * 3.95 - vWorldPos.x * 2.35 + vWorldPos.z * 1.4)) * gust;
-        vec2 dispXZ = vec2(wWave * 0.022, wWave * 0.009) * bendT;
+        vec2 dispXZ = vec2(wWave * 0.024, wWave * 0.010) * bendT;
 
         // Interactive Mango foot-wake parting + clean shoe clearance (never buries Mango's shoes!)
         float footContactAO = 1.0;
@@ -2912,136 +3014,87 @@ function buildFluffyGrassShells(
         float effShell = shellT + shoeTrim * 0.58 + stashClear * 0.75 + rimTrim;
         if (effShell > 1.04) discard;
 
-        // Soft domain-warped broader velvet felt micro-tufts (anti-aliased soft alpha, ZERO salt-and-pepper stipple!)
+        // Sample real Nano Banana grass_turf_albedo.webp in exact world-space UVs matching grass_cap_* 1:1!
         vec2 p = vWorldPos.xz - dispXZ;
-        vec2 warp = vec2(sin(p.y * 7.8 + p.x * 2.1), cos(p.x * 7.8 - p.y * 2.4)) * 0.068;
-        vec2 pw = p + warp;
-
-        // Primary broad velvety meadow tufts (~14.5 tufts/m -> plush soft Astro Bot / Pixar felt pile!)
-        vec2 gA = pw * 14.5;
-        vec2 idA = floor(gA);
-        vec2 fA = fract(gA) - 0.5;
-        vec2 rndA = hash22(idA);
-        vec2 offA = (rndA - 0.5) * 0.30;
-        float hVarA = 0.84 + 0.22 * hash21(idA + vec2(17.3, 41.7));
-        float dA = length(fA - offA);
-        float rA = clamp((0.49 - effShell * 0.27) * hVarA, 0.0, 0.48);
-
-        // Secondary fine plush velvet pile rotated 38 deg (~21.5 tufts/m)
-        vec2 rotP = vec2(pw.x * 0.788 - pw.y * 0.616, pw.x * 0.616 + pw.y * 0.788) + vec2(0.37, 0.61);
-        vec2 gB = rotP * 21.5;
-        vec2 idB = floor(gB);
-        vec2 fB = fract(gB) - 0.5;
-        vec2 rndB = hash22(idB + vec2(73.1, 19.4));
-        vec2 offB = (rndB - 0.5) * 0.30;
-        float hVarB = 0.82 + 0.22 * hash21(idB + vec2(5.9, 89.2));
-        float dB = length(fB - offB);
-        float rB = clamp((0.47 - effShell * 0.28) * hVarB, 0.0, 0.46);
-
-        float bladeSdf = max(rA - dA, rB - dB);
-        // Silky soft-feathered alpha transition eliminates harsh binary pixel aliasing across all resolutions!
-        float bladeAlpha = smoothstep(-0.075, 0.135, bladeSdf) * mix(0.84, 0.52, shellT) * rimFade;
-        // Softly fade under Mango's soles & Secret Stash rings so shoes & rings stay 100% crisp
-        bladeAlpha *= (1.0 - shoeTrim * 0.72 * smoothstep(0.35, 0.90, shellT)) * (1.0 - stashClear * 0.92);
-
-        // Crisp recognizable 5-petal miniature white daisies & golden buttercups nestled in upper velvet (Layer 2)
-        float flowerAlpha = 0.0;
-        vec3 flowerCol = vec3(0.96, 0.95, 0.86);
-        if (shellT > 0.60 && shellT < 0.86 && shoeTrim < 0.1 && stashClear < 0.1 && rimFade > 0.55 && vValleyBlend < 0.02) {
-          vec2 flGrid = p * 2.15;
-          vec2 flId = floor(flGrid);
-          vec2 flF = fract(flGrid) - 0.5;
-          vec2 flRnd = hash22(flId + vec2(127.1, 311.7));
-          if (flRnd.x > 0.78) {
-            vec2 flCenter = (flRnd - 0.5) * 0.50;
-            vec2 fv = flF - flCenter;
-            float flD = length(fv);
-            float flAng = atan(fv.y, fv.x);
-            float petalR = 0.074 + 0.026 * cos(flAng * 5.0 + flRnd.y * 6.28318);
-            flowerAlpha = smoothstep(petalR + 0.016, petalR - 0.014, flD) * 0.94;
-            if (flowerAlpha > 0.02) {
-              float isButtercup = step(0.915, flRnd.x);
-              vec3 petal = mix(vec3(0.98, 0.97, 0.90), vec3(1.0, 0.86, 0.14), isButtercup);
-              vec3 center = mix(vec3(1.0, 0.76, 0.06), vec3(0.96, 0.52, 0.04), isButtercup);
-              flowerCol = mix(petal, center, 1.0 - smoothstep(0.022, 0.038, flD));
-            }
-          }
+        vec2 turfUv = p * 0.42;
+        vec3 turfBase = vec3(0.14, 0.48, 0.04);
+        float tuftHeight = 0.65;
+        if (uHasTurfMap > 0.5) {
+          vec3 texA = texture2D(uTurfMap, turfUv).rgb;
+          vec3 texB = texture2D(uTurfMap, turfUv * 2.12 + vec2(0.37, 0.61)).rgb;
+          turfBase = mix(texA, texB, 0.20) * vec3(0.92, 1.02, 0.84);
+          // Derive genuine 3D velvet felt pile height from Nano Banana sunlit blade luminance vs shaded pockets
+          float lumA = dot(texA, vec3(0.28, 0.62, 0.10));
+          float lumB = dot(texB, vec3(0.28, 0.62, 0.10));
+          float hA = smoothstep(0.18, 0.64, sqrt(max(lumA, 0.0)));
+          float hB = smoothstep(0.20, 0.62, sqrt(max(lumB, 0.0)));
+          tuftHeight = clamp(hA * 0.72 + hB * 0.28 + 0.14, 0.0, 1.0);
         }
 
-        float finalAlpha = max(bladeAlpha, flowerAlpha);
-        if (finalAlpha < 0.015) discard;
+        // Silky 4-layer velvet felt alpha Driven 100% by Nano Banana turf pile relief (zero stipple noise!)
+        float pileSdf = tuftHeight - effShell * 0.76;
+        float bladeAlpha = smoothstep(-0.15, 0.17, pileSdf) * mix(0.84, 0.56, shellT) * rimFade;
+        bladeAlpha *= (1.0 - shoeTrim * 0.76 * smoothstep(0.32, 0.88, shellT)) * (1.0 - stashClear * 0.92);
+        if (bladeAlpha < 0.015) discard;
 
         // World-space meadow sunlit/emerald patch harmony matching applyGrassClayVariation
         vec2 gp = vWorldPos.xz;
         float gBroad = sin(gp.x * 1.15 + sin(gp.y * 1.65) * 1.35) * 0.55 + cos(gp.x * 0.62 - gp.y * 0.95 + 0.8) * 0.45;
         float gFine = sin(gp.x * 2.4 - gp.y * 2.1 + 1.4) * 0.6 + sin(gp.y * 3.8 + gp.x * 1.5) * 0.4;
         float gn = clamp((gBroad * 0.74 + gFine * 0.26) * 0.5 + 0.5, 0.0, 1.0);
-        // Gentle felt-tuft tonal variation (much softer than stipple noise!)
-        float microTint = 0.965 + 0.07 * hash21(idA + idB * 0.5);
 
-        // Calibrated Pixar velvet meadow felt vertical gradient:
-        // Daylight: lush warm sunlit meadow emerald #4aa628 -> #82d945
-        vec3 rootDay = vec3(0.068, 0.355, 0.020);
-        vec3 midDay = vec3(0.125, 0.505, 0.032);
-        vec3 tipDay = vec3(0.222, 0.685, 0.058);
+        // Plush root-to-tip velvet lift directly on the real NB grass turf albedo
+        vec3 depthTint = mix(vec3(0.76, 0.84, 0.74), vec3(1.16, 1.18, 0.92), smoothstep(0.20, 1.0, shellT));
+        vec3 bladeAlbedo = turfBase * depthTint;
 
-        // Whimsy Mode: rich velvety moonlit emerald-teal #1f6e4a -> #3db87a (ZERO chalky stipple!)
-        vec3 rootWhimsy = vec3(0.014, 0.156, 0.068);
-        vec3 midWhimsy = vec3(0.027, 0.296, 0.117);
-        vec3 tipWhimsy = vec3(0.047, 0.479, 0.194);
+        // Mood warmth: Act 1 emerald -> Act 4 golden amber sunlit felt tips
+        vec3 goldenAmber = mix(vec3(1.0), vec3(1.28, 1.07, 0.66), uMoodWarmth * (0.30 + 0.56 * shellT));
+        bladeAlbedo *= goldenAmber;
 
-        vec3 rootCol = mix(rootDay, rootWhimsy, uWonderMode * 0.88);
-        vec3 midCol = mix(midDay, midWhimsy, uWonderMode * 0.88);
-        vec3 tipCol = mix(tipDay, tipWhimsy, uWonderMode * 0.88);
+        // Act 3 Whimsy Mode: richer moonlit twilight emerald with bioluminescent violet-teal velvet aura
+        vec3 whimsyFelt = bladeAlbedo * vec3(0.36, 0.78, 1.12) + vec3(0.014, 0.044, 0.070) * (0.50 + 0.50 * shellT);
+        bladeAlbedo = mix(bladeAlbedo, whimsyFelt, uWonderMode * 0.88);
 
-        vec3 bladeAlbedo = shellT < 0.55
-          ? mix(rootCol, midCol, clamp((shellT - 0.20) / 0.35, 0.0, 1.0))
-          : mix(midCol, tipCol, clamp((shellT - 0.55) / 0.45, 0.0, 1.0));
-
-        vec3 warmSunPatch = mix(vec3(1.07, 1.04, 0.84), vec3(0.92, 1.05, 0.98), uWonderMode * 0.75);
-        vec3 lushEmeraldDip = mix(vec3(0.88, 0.97, 0.90), vec3(0.76, 0.92, 0.88), uWonderMode * 0.75);
-        bladeAlbedo *= mix(lushEmeraldDip, warmSunPatch, smoothstep(0.14, 0.86, gn)) * microTint;
+        vec3 warmSunPatch = mix(vec3(1.07, 1.04, 0.84), vec3(0.88, 1.06, 1.08), uWonderMode * 0.75);
+        vec3 lushEmeraldDip = mix(vec3(0.88, 0.97, 0.90), vec3(0.74, 0.88, 0.98), uWonderMode * 0.75);
+        bladeAlbedo *= mix(lushEmeraldDip, warmSunPatch, smoothstep(0.14, 0.86, gn));
 
         // Wet waterfall-edge darkening
         float wetEdge = computeWetEdge(vWorldPos);
         bladeAlbedo *= mix(1.0, 0.84, wetEdge);
-
-        // Blend crisp recognizable daisy/buttercup blossoms cleanly over velvet blades
-        float flMix = clamp(flowerAlpha / max(finalAlpha, 0.001), 0.0, 1.0);
-        vec3 baseCol = mix(bladeAlbedo, flowerCol, flMix);
 
         // Stylized Pixar sunlit wrap + gentle backlit tip translucency + silky velvet Fresnel sheen
         vec3 N = normalize(vWorldNormal);
         vec3 L = normalize(uSunDir);
         vec3 V = normalize(cameraPosition - vWorldPos);
         float ndotl = clamp((dot(N, L) + 0.38) / 1.38, 0.0, 1.0);
-        float fresnel = pow(max(0.0, 1.0 - max(dot(N, V), 0.0)), 2.6);
+        float fresnel = pow(max(0.0, 1.0 - max(dot(N, V), 0.0)), 2.5);
         float backlit = smoothstep(-0.35, 0.85, dot(-V, L) * 0.5 + 0.5);
 
-        // Gentle velvety self-shadowing across shell depth (soft lush roots -> sunlit felt tips)
-        float shellAO = mix(0.84, 1.04, smoothstep(0.18, 0.96, shellT)) * footContactAO;
+        float shellAO = mix(0.84, 1.06, smoothstep(0.18, 0.96, shellT)) * footContactAO;
 
-        vec3 sunKey = uSunColor * (0.76 + 0.28 * ndotl);
+        vec3 sunKey = uSunColor * (0.78 + 0.28 * ndotl);
         vec3 skyFill = uShadowTint * (0.24 + 0.10 * (1.0 - ndotl));
-        vec3 col = baseCol * (sunKey + skyFill) * shellAO;
+        vec3 col = bladeAlbedo * (sunKey + skyFill) * shellAO;
 
-        // Soft sunlit backlit tip sheen (warm golden-lime in daylight; subtle moonlit emerald-teal in Whimsy Mode)
-        vec3 tipTransDay = mix(vec3(0.38, 0.72, 0.10), uWarmRim * vec3(0.98, 0.86, 0.42), 0.36 + 0.44 * uMoodWarmth);
-        vec3 tipTransWhimsy = vec3(0.08, 0.46, 0.34);
-        vec3 tipTransCol = mix(tipTransDay, tipTransWhimsy, uWonderMode * 0.85);
-        float tipMask = smoothstep(0.50, 1.0, shellT) * (1.0 - flMix * 0.85);
-        col += tipTransCol * (tipMask * (0.045 + 0.068 * fresnel + 0.036 * backlit) * footContactAO);
+        // Soft sunlit backlit tip sheen (warm golden-lime in Act 1, golden-amber in Act 4, bioluminescent violet-teal in Act 3 Whimsy!)
+        vec3 tipTransDay = mix(vec3(0.38, 0.72, 0.12), uWarmRim * vec3(1.08, 0.88, 0.38), 0.34 + 0.54 * uMoodWarmth);
+        float auroraWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.65 + uWindTime * 1.15);
+        vec3 tipTransWhimsy = mix(vec3(0.10, 0.68, 0.60), vec3(0.52, 0.28, 0.90), auroraWave * 0.62);
+        vec3 tipTransCol = mix(tipTransDay, tipTransWhimsy, uWonderMode * 0.90);
+        float tipMask = smoothstep(0.44, 1.0, shellT);
+        col += tipTransCol * (tipMask * (0.052 + 0.088 * fresnel + 0.042 * backlit) * footContactAO);
 
         // Subtle alpine valley atmosphere blend for Tier A rear grassy shelf
         if (vValleyBlend > 0.001) {
           col = mix(col, col * uValleyTint, vValleyBlend);
         }
 
-        gl_FragColor = vec4(col, finalAlpha);
+        gl_FragColor = vec4(col, bladeAlpha);
       }
     `,
   });
-  mat.customProgramCacheKey = () => 'fluffy-grass-shells-v1';
+  mat.customProgramCacheKey = () => 'fluffy-grass-shells-v2';
 
   const inst = new THREE.InstancedMesh(geo, mat, spans.length);
   inst.name = 'FluffyGrassShells';
@@ -3178,73 +3231,12 @@ function buildGroundContactAO(
   return mat;
 }
 
-function createRiverBoulderGeometry(): THREE.BufferGeometry {
-  // Organic rounded sculpted wet river boulder with natural geological facets & smooth water-worn shoulders
-  const geo = new THREE.SphereGeometry(0.52, 12, 8);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
-
-  // Subtle planar rock-cleave normals so each boulder feels hand-carved organic stone (never a smooth ball or flat brick!)
-  const planes: Array<[number, number, number, number]> = [
-    [0.18, 0.96, 0.22, 0.39],
-    [-0.25, -0.92, 0.30, 0.40],
-    [0.86, 0.28, 0.42, 0.44],
-    [-0.84, 0.32, 0.44, 0.44],
-    [0.12, 0.24, 0.96, 0.43],
-  ];
-
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-
-    // Multi-frequency organic river-rock swell
-    const swell =
-      1.0 +
-      0.11 * Math.sin(x * 5.8 + y * 4.2 + 0.6) +
-      0.08 * Math.cos(z * 6.4 - x * 4.6) +
-      0.05 * Math.sin(y * 8.5 + z * 7.2);
-    x *= swell * 1.06;
-    y *= swell * 0.88;
-    z *= swell * 0.94;
-
-    // Softly press against organic cleave planes (preserving rounded water-worn shoulders!)
-    for (let pi = 0; pi < planes.length; pi++) {
-      const [nx, ny, nz, limit] = planes[pi];
-      const d = x * nx + y * ny + z * nz;
-      if (d > limit) {
-        const push = (d - limit) * 0.58;
-        x -= nx * push;
-        y -= ny * push;
-        z -= nz * push;
-      }
-    }
-    pos.setXYZ(i, x, y, z);
-
-    // Rich wet river-rock AO: deep dark crevices underneath, warm river-slate mid, subtle damp moss on upper shoulders!
-    const upT = clamp(y * 1.55 + 0.52, 0, 1);
-    const sideAO = clamp(1.0 - (Math.abs(x) * 0.26 + Math.max(0, -y) * 0.34), 0.56, 1.0);
-    const mossMask =
-      clamp((y - 0.14) * 3.0, 0, 1) *
-      clamp(0.42 + 0.58 * Math.sin(x * 7.2 + z * 5.4 + 0.9), 0, 1);
-    const shade = (0.52 + 0.48 * upT) * sideAO;
-    colors[i * 3] = shade * (1.0 - mossMask * 0.22);
-    colors[i * 3 + 1] = shade * (1.0 + mossMask * 0.20);
-    colors[i * 3 + 2] = shade * (1.0 - mossMask * 0.36);
-  }
-  pos.needsUpdate = true;
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-  geo.computeBoundingSphere();
-  return geo;
-}
-
 function buildWetRiverStoneFoundation(
   mainParent: THREE.Object3D,
   subterraneanParent: THREE.Object3D,
   floorSpans: SpanInterval[],
-  worldW3d: number,
   floorTopY: number,
+  riverCliffProto: THREE.Group | null | undefined,
   textures: ClayTextures,
   disposables: Disposable[]
 ): void {
@@ -3253,110 +3245,135 @@ function buildWetRiverStoneFoundation(
   const deepMatrices: THREE.Matrix4[] = [];
   const deepColors: THREE.Color[] = [];
 
-  // Dark wet mossy river-boulder palette matching Act 1 Nano Banana vision foundation!
+  // Subtle warm/mossy stone tint variation layered over Nano Banana river_boulders_albedo.webp
   const stonePalette = [
-    new THREE.Color('#7A6E62'),
-    new THREE.Color('#6B6157'),
-    new THREE.Color('#86796B'),
-    new THREE.Color('#666A5D'),
-    new THREE.Color('#74675B'),
+    new THREE.Color('#FFFFFF'),
+    new THREE.Color('#F5EFE8'),
+    new THREE.Color('#ECECE6'),
+    new THREE.Color('#E8EFE6'),
+    new THREE.Color('#F3ECE3'),
   ];
-  const deepTint = new THREE.Color('#47403A');
+  const deepShadowTint = new THREE.Color('#8A827A');
 
-  // Row 0 terracotta brick ends at blockTopY - 1.0 = floorTopY - 0.045 - 0.04 - 1.0 = floorTopY - 1.085 (~ -0.085m).
-  // Seat staggered organic rounded wet river boulders snugly beneath Row 0 brick (zero waterfall overlap!)
+  // Row 0 terracotta brick ends at brickBaseY = floorTopY - 0.045 - 0.04 - 1.0 = floorTopY - 1.085 (~ -0.085m).
+  // Tuck river_cliff_base top 3.5cm into Row 0 brick bottom bevel -> ZERO horizontal seam crack!
+  // Exact local bounds of river_cliff_base.glb: X in [-0.5..0.5], Y in [-1.0..0.0], Z in [-0.86..0.86] (z_edge = +0.775).
   const brickBaseY = floorTopY - GRASS_CAP_TOP_OFFSET - 0.04 - 1.0;
-  const frontZ = FLOOR_Z_CENTER + 0.68 * FLOOR_SCALE_Z;
+  const course0TopY = brickBaseY + 0.035;
+  const courseHeight = 2.35;
+  const courseStepY = 2.32; // 3cm vertical overlap between deep courses -> ZERO horizontal cracks!
+  const cliffScaleZ = 1.12; // z_edge world = 0.08 + 0.775*1.12 = +0.948m (chunky 3D stone ledge under Row 0 brick!)
+  const targetTileW = 2.38; // Matches chunky hand-carved river-boulder scale in vision_act1_sunlit 1:1 (-38% cliff tris!)
+
+  const enqueueAbuttedCourse = (
+    x0: number,
+    x1: number,
+    topY: number,
+    seedBase: number,
+    staggered: boolean,
+    darkenBlend: number,
+    outMatrices: THREE.Matrix4[],
+    outColors: THREE.Color[]
+  ) => {
+    const w = x1 - x0;
+    if (w <= 0.04) return;
+    const nCols = Math.max(1, Math.round(w / targetTileW));
+    const colW = w / nCols;
+
+    if (staggered && nCols >= 2) {
+      const halfW = colW * 0.5;
+      // Left half-slab flush at x0 (never intrudes into waterfall gap!)
+      outMatrices.push(composeMatrix(x0 + halfW * 0.5, topY, FLOOR_Z_CENTER, 0, 0, 0, halfW, courseHeight, cliffScaleZ));
+      const cL = stonePalette[Math.floor(hashUnit(seedBase, 0, 29) * stonePalette.length)].clone();
+      if (darkenBlend > 0) cL.lerp(deepShadowTint, darkenBlend);
+      outColors.push(cL);
+
+      for (let ci = 0; ci < nCols - 1; ci++) {
+        const cx = x0 + halfW + (ci + 0.5) * colW;
+        outMatrices.push(composeMatrix(cx, topY, FLOOR_Z_CENTER, 0, 0, 0, colW, courseHeight, cliffScaleZ));
+        const cM = stonePalette[Math.floor(hashUnit(seedBase, ci + 1, 29) * stonePalette.length)].clone();
+        if (darkenBlend > 0) cM.lerp(deepShadowTint, darkenBlend);
+        outColors.push(cM);
+      }
+
+      // Right half-slab flush at x1 (never intrudes into waterfall gap!)
+      outMatrices.push(composeMatrix(x1 - halfW * 0.5, topY, FLOOR_Z_CENTER, 0, 0, 0, halfW, courseHeight, cliffScaleZ));
+      const cR = stonePalette[Math.floor(hashUnit(seedBase, nCols, 29) * stonePalette.length)].clone();
+      if (darkenBlend > 0) cR.lerp(deepShadowTint, darkenBlend);
+      outColors.push(cR);
+    } else {
+      for (let ci = 0; ci < nCols; ci++) {
+        const cx = x0 + (ci + 0.5) * colW;
+        outMatrices.push(composeMatrix(cx, topY, FLOOR_Z_CENTER, 0, 0, 0, colW, courseHeight, cliffScaleZ));
+        const c = stonePalette[Math.floor(hashUnit(seedBase, ci, 29) * stonePalette.length)].clone();
+        if (darkenBlend > 0) c.lerp(deepShadowTint, darkenBlend);
+        outColors.push(c);
+      }
+    }
+  };
 
   for (let si = 0; si < floorSpans.length; si++) {
     const sp = floorSpans[si];
-    const x0 = clamp(wx(sp.a), -3.2, worldW3d + 3.2) + 0.22;
-    const x1 = clamp(wx(sp.b), -3.2, worldW3d + 3.2) - 0.22;
-    const w = x1 - x0;
-    if (w < 0.35) continue;
+    // Strictly align to Row 0 solid floor spans [wx(sp.a), wx(sp.b)] — 100% disjoint from waterfall gaps!
+    const x0 = wx(sp.a);
+    const x1 = wx(sp.b);
+    if (x1 - x0 <= 0.04) continue;
 
-    // Upper organic wet river-boulder shelf visible right under Row 0 terracotta bricks (16:9 + portrait!)
-    const step = 0.66;
-    const count = Math.max(1, Math.round(w / step));
-    const dx = w / count;
-    for (let i = 0; i < count; i++) {
-      const seed = 3100 + si * 97 + i * 13;
-      const isBig = hashUnit(seed, i, 2) > 0.42;
-      const bx = x0 + (i + 0.5) * dx + (hashUnit(seed, i, 3) - 0.5) * dx * 0.16;
-      const sx = dx * (isBig ? 1.28 + hashUnit(seed, i, 5) * 0.24 : 1.08 + hashUnit(seed, i, 5) * 0.20);
-      const sy = isBig ? 0.68 + hashUnit(seed, i, 7) * 0.16 : 0.56 + hashUnit(seed, i, 7) * 0.14;
-      const sz = isBig ? 0.54 + hashUnit(seed, i, 11) * 0.14 : 0.46 + hashUnit(seed, i, 11) * 0.12;
-      const by = brickBaseY - (isBig ? 0.22 : 0.26) - hashUnit(seed, i, 13) * 0.08;
-      const bz = frontZ + (hashUnit(seed, i, 17) - 0.35) * 0.12;
-      const pitch = 0.04 + (hashUnit(seed, i, 18) - 0.5) * 0.16;
-      const yaw = (hashUnit(seed, i, 19) - 0.5) * 1.45;
-      const roll = (hashUnit(seed, i, 23) - 0.5) * 0.22;
+    // Course 0 (Desktop + Portrait): spans Y = -0.050m down to -2.400m right beneath Row 0 terracotta bricks
+    enqueueAbuttedCourse(x0, x1, course0TopY, 3100 + si * 97, false, 0.0, upperMatrices, upperColors);
 
-      upperMatrices.push(composeMatrix(bx, by, bz, pitch, yaw, roll, sx, sy, sz));
-      upperColors.push(stonePalette[Math.floor(hashUnit(seed, i, 29) * stonePalette.length)]);
-    }
-
-    // Deeper portrait-only subterranean stacked rounded river-boulder bedrock (6 staggered courses culled on desktop landscape!)
-    const deepRows = [
-      { dy: -0.78, sy: 0.68, step: 0.84, darken: 0.22 },
-      { dy: -1.36, sy: 0.72, step: 0.92, darken: 0.34 },
-      { dy: -1.96, sy: 0.76, step: 1.00, darken: 0.46 },
-      { dy: -2.58, sy: 0.80, step: 1.08, darken: 0.56 },
-      { dy: -3.22, sy: 0.84, step: 1.14, darken: 0.64 },
-      { dy: -3.88, sy: 0.88, step: 1.20, darken: 0.70 },
-    ];
-    for (let ri = 0; ri < deepRows.length; ri++) {
-      const dr = deepRows[ri];
-      const dCount = Math.max(1, Math.round(w / dr.step));
-      const ddx = w / dCount;
-      const stagger = ri % 2 === 0 ? 0.0 : ddx * 0.22;
-      for (let i = 0; i < dCount; i++) {
-        const seed = 3700 + si * 89 + ri * 41 + i * 17;
-        const bx = clamp(
-          x0 + (i + 0.5) * ddx + stagger + (hashUnit(seed, i, 3) - 0.5) * ddx * 0.14,
-          x0 + ddx * 0.32,
-          x1 - ddx * 0.32
-        );
-        const sx = ddx * (1.32 + hashUnit(seed, i, 5) * 0.22);
-        const sy = dr.sy * 1.12 + hashUnit(seed, i, 7) * 0.12;
-        const sz = 0.52 + hashUnit(seed, i, 11) * 0.12;
-        const by = brickBaseY + dr.dy - hashUnit(seed, i, 13) * 0.06;
-        const bz = frontZ - 0.02 + (hashUnit(seed, i, 17) - 0.45) * 0.10;
-        const yaw = (hashUnit(seed, i, 19) - 0.5) * 1.6;
-        const roll = (hashUnit(seed, i, 23) - 0.5) * 0.20;
-
-        deepMatrices.push(composeMatrix(bx, by, bz, 0.04, yaw, roll, sx, sy, sz));
-        const baseC = stonePalette[Math.floor(hashUnit(seed, i, 29) * stonePalette.length)];
-        deepColors.push(baseC.clone().lerp(deepTint, dr.darken));
-      }
+    // Courses 1..3 (Portrait subterranean bedrock, culled on desktop landscape): Y = -2.37m down to -9.36m
+    const deepDarkens = [0.10, 0.22, 0.34];
+    for (let ri = 0; ri < deepDarkens.length; ri++) {
+      const topY = course0TopY - (ri + 1) * courseStepY;
+      enqueueAbuttedCourse(
+        x0,
+        x1,
+        topY,
+        3700 + si * 89 + ri * 41,
+        ri % 2 === 0,
+        deepDarkens[ri],
+        deepMatrices,
+        deepColors
+      );
     }
   }
 
   if (upperMatrices.length === 0 && deepMatrices.length === 0) return;
 
-  const geo = createRiverBoulderGeometry();
-  const mat = new THREE.MeshStandardMaterial({
-    // Pure organic river-stone mineral grain (zero brick-mortar lines!) + baked crevice AO & mossy shoulders
-    color: new THREE.Color('#9E9284'),
-    vertexColors: true,
-    normalMap: textures.clayNormal || null,
-    normalScale: new THREE.Vector2(0.48, 0.48),
-    roughness: 0.44,
-    metalness: 0.04,
-    envMapIntensity: 0.86,
-  });
-  applyWonderStylizedShading(mat, {
-    wrap: 0.28,
-    shadowTint: '#4C8AB8',
-    shadowTintStrength: 0.18,
-    rimColor: '#EAF6FF',
-    coolRimColor: '#90D4FF',
-    rimStrength: 0.24,
-    rimPower: 2.6,
-    bottomBounceColor: '#485A4A',
-    bottomBounceStrength: 0.06,
-  });
-  disposables.push(geo, mat);
+  // Extract enhanced river_cliff_base.glb geometry & material (or clean rectangular box fallback if missing)
+  let srcGeo: THREE.BufferGeometry | null = null;
+  let srcMat: THREE.Material | null = null;
+  let srcLocalMat: THREE.Matrix4 | null = null;
+  let ownedFallback = false;
+
+  if (riverCliffProto) {
+    riverCliffProto.updateMatrixWorld(true);
+    riverCliffProto.traverse((child: any) => {
+      if (!srcGeo && child.isMesh && child.geometry) {
+        srcGeo = child.geometry;
+        srcMat = Array.isArray(child.material) ? child.material[0] : child.material;
+        srcLocalMat = child.matrixWorld.clone();
+      }
+    });
+  }
+
+  if (!srcGeo || !srcMat) {
+    const fbGeo = new THREE.BoxGeometry(1.0, 1.0, 1.72);
+    fbGeo.translate(0, -0.5, 0);
+    const fbMat = new THREE.MeshStandardMaterial({
+      color: '#8A7F73',
+      map: textures.riverBouldersAlbedo || null,
+      normalMap: textures.riverBouldersNormal || textures.clayNormal || null,
+      roughnessMap: textures.riverBouldersRough || null,
+      roughness: textures.riverBouldersRough ? 0.94 : 0.68,
+      metalness: 0.02,
+    });
+    srcGeo = fbGeo;
+    srcMat = fbMat;
+    ownedFallback = true;
+    disposables.push(fbGeo, fbMat);
+  }
 
   const commitCourse = (
     targetParent: THREE.Object3D,
@@ -3364,14 +3381,19 @@ function buildWetRiverStoneFoundation(
     matrices: THREE.Matrix4[],
     colors: THREE.Color[]
   ) => {
-    if (matrices.length === 0) return;
-    const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+    if (matrices.length === 0 || !srcGeo || !srcMat) return;
+    const inst = new THREE.InstancedMesh(srcGeo, srcMat, matrices.length);
     inst.name = name;
     inst.castShadow = false;
     inst.receiveShadow = true;
     inst.userData = { excludeFromAO: true };
     for (let i = 0; i < matrices.length; i++) {
-      inst.setMatrixAt(i, matrices[i]);
+      if (srcLocalMat) {
+        _tmpMat.multiplyMatrices(matrices[i], srcLocalMat);
+        inst.setMatrixAt(i, _tmpMat);
+      } else {
+        inst.setMatrixAt(i, matrices[i]);
+      }
       inst.setColorAt(i, colors[i]);
     }
     inst.instanceMatrix.needsUpdate = true;
@@ -3383,6 +3405,546 @@ function buildWetRiverStoneFoundation(
 
   commitCourse(mainParent, 'WetRiverStoneFoundation', upperMatrices, upperColors);
   commitCourse(subterraneanParent, 'WetRiverStoneSubterranean', deepMatrices, deepColors);
+  void ownedFallback;
+}
+
+// ---- Nano Banana MeadowFloraCards (+1 draw call) & WaterfallPlungeFoam (+1 draw call) ----
+
+interface FloraCardSpec {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  tiltX: number;
+  sx: number;
+  sy: number;
+  quadrant: 0 | 1 | 2; // 0 = TL clover, 1 = TR white daisies, 2 = BL yellow buttercups+tuft
+  phase: number;
+  flipX: number;
+}
+
+function buildMeadowFloraCards(
+  parent: THREE.Object3D,
+  atlasTex: THREE.Texture | null,
+  level: Partial<LevelData> | null | undefined,
+  floorSpans: SpanInterval[],
+  floorTopY: number,
+  floorExclusions: PropExclusionInterval[],
+  platformExclusions: PropExclusionInterval[][],
+  windUniform: { value: number },
+  playerUniform: { value: THREE.Vector4 },
+  playerVelUniform: { value: THREE.Vector3 },
+  impulseUniform: { value: THREE.Vector4 },
+  scene: THREE.Scene | null,
+  disposables: Disposable[]
+): THREE.ShaderMaterial | null {
+  if (!atlasTex) return null;
+
+  // Build strict clearances for Mango spawn, platforms, spiders, bouncepads, Whimsy buds, secret stashes, checkpoints & landmarks
+  // (floating mid-air coins are intentionally NOT excluded so clover/daisies can bloom naturally beneath coin arcs like vision_act1_sunlit!)
+  const extraFloorEx: PropExclusionInterval[] = [
+    { x0: wx(54) - 0.46, x1: wx(54) + 0.46 }, // Act 1 signpost
+  ];
+  const spawn = effectiveSpawn(level as LevelData);
+  extraFloorEx.push({ x0: wx(spawn.x) - 0.56, x1: wx(spawn.x) + 0.56 });
+  for (const p of level?.platforms || []) {
+    const px0 = wx(Number(p.x ?? 0));
+    const pw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+    extraFloorEx.push({ x0: px0 - 0.22, x1: px0 + pw + 0.22 });
+  }
+  for (const bp of [
+    ...(level?.bouncepads_small || []),
+    ...(level?.bouncepads_medium || []),
+    ...(level?.bouncepads_high || []),
+  ]) {
+    const cx = wx(Number(bp.x ?? 0) + 24);
+    extraFloorEx.push({ x0: cx - 0.46, x1: cx + 0.46 });
+  }
+  for (const bud of level?.wonder_buds || []) {
+    const cx = wx(Number(bud.x ?? 0) + 11);
+    extraFloorEx.push({ x0: cx - 0.36, x1: cx + 0.36 });
+  }
+  for (const cp of level?.checkpoints || []) {
+    if (Number(cp.y ?? FLOOR_Y) >= FLOOR_Y - 12) {
+      const cx = wx(Number(cp.x ?? 0));
+      extraFloorEx.push({ x0: cx - 0.44, x1: cx + 0.44 });
+    }
+  }
+  if (level?.wonder_flower && Number(level.wonder_flower.y ?? 0) >= FLOOR_Y - 56) {
+    const cx = wx(Number(level.wonder_flower.x ?? 0) + 13);
+    extraFloorEx.push({ x0: cx - 0.48, x1: cx + 0.48 });
+  }
+  for (const st of level?.secret_stashes || []) {
+    const cx = wx(Number(st.x ?? 0));
+    extraFloorEx.push({ x0: cx - 0.50, x1: cx + 0.50 });
+  }
+  for (const sp of [...(level?.spiders || []), ...(level?.jumping_spiders || [])]) {
+    const cx = wx(Number(sp.x ?? 0) + 16);
+    extraFloorEx.push({ x0: cx - 0.48, x1: cx + 0.48 });
+  }
+  void floorExclusions;
+
+  const isBlocked = (exList: PropExclusionInterval[], x: number, pad = 0.16): boolean => {
+    for (let i = 0; i < exList.length; i++) {
+      if (x + pad >= exList[i].x0 && x - pad <= exList[i].x1) return true;
+    }
+    return false;
+  };
+
+  const specs: FloraCardSpec[] = [];
+  const pushCard = (
+    x: number,
+    surfTopY: number,
+    z: number,
+    zCenter: number,
+    scaleZ: number,
+    seed: number,
+    idx: number,
+    quadrant: 0 | 1 | 2,
+    sizeMult = 1.0
+  ) => {
+    const y = sampleGrassCapWorldTopY(surfTopY, z, zCenter, scaleZ) - 0.008;
+    // Quadrant sprites occupy ~66% of each atlas cell -> 0.40..0.48m cards yield ~0.26..0.32m storybook wildflowers!
+    const baseW = quadrant === 0 ? 0.40 : quadrant === 1 ? 0.46 : 0.45;
+    const baseH = quadrant === 0 ? 0.38 : quadrant === 1 ? 0.44 : 0.43;
+    const jitter = 0.86 + hashUnit(seed, idx, 71) * 0.28;
+    const yaw = (hashUnit(seed, idx, 73) - 0.5) * 0.36;
+    const tiltX = -0.20 + (hashUnit(seed, idx, 79) - 0.5) * 0.06; // faces elevated camera cleanly
+    const phase = hashUnit(seed, idx, 83) * Math.PI * 2;
+    const flipX = hashUnit(seed, idx, 89) > 0.5 ? 1.0 : -1.0;
+    specs.push({
+      x,
+      y,
+      z,
+      yaw,
+      tiltX,
+      sx: baseW * jitter * sizeMult,
+      sy: baseH * jitter * sizeMult,
+      quadrant,
+      phase,
+      flipX,
+    });
+  };
+
+  // 1. Walkable foreground floor spans (strictly inset 0.34m from every waterfall edge!)
+  for (let si = 0; si < floorSpans.length; si++) {
+    const sp = floorSpans[si];
+    const x0 = clamp(wx(sp.a), -2.8, wx(worldWidthPx(level as LevelData)) + 2.2) + 0.34;
+    const x1 = clamp(wx(sp.b), -2.8, wx(worldWidthPx(level as LevelData)) + 2.2) - 0.34;
+    const usableW = x1 - x0;
+    if (usableW < 0.28) continue;
+
+    const seed = 4100 + si * 73;
+    const slots = Math.max(1, Math.floor(usableW / 0.66));
+    for (let s = 0; s < slots; s++) {
+      if (hashUnit(seed, s, 11) < 0.16) continue;
+      const fx = clamp(
+        x0 + ((s + 0.5) * usableW) / slots + (hashUnit(seed, s, 13) - 0.5) * 0.36,
+        x0,
+        x1
+      );
+      if (isBlocked(extraFloorEx, fx, 0.16)) continue;
+      const hKind = hashUnit(seed, s, 17);
+      const quad: 0 | 1 | 2 = hKind < 0.36 ? 0 : hKind < 0.70 ? 1 : 2;
+      // Scatter tastefully across rear meadow grass (-0.42..-0.04) + delicate front walkable rim (+0.48..+0.68)
+      const isFrontLip = hashUnit(seed, s, 19) > 0.56;
+      const fz = isFrontLip
+        ? FLOOR_Z_CENTER + 0.44 + hashUnit(seed, s, 23) * 0.20
+        : FLOOR_Z_CENTER - 0.10 - hashUnit(seed, s, 23) * 0.34;
+      pushCard(fx, floorTopY, fz, FLOOR_Z_CENTER, FLOOR_SCALE_Z, seed, s, quad, isFrontLip ? 0.88 : 1.0);
+    }
+  }
+
+  // 2. Elevated solid terraces & wide platforms (clear of spiders, checkpoints, bridges, overhangs!)
+  const platforms = level?.platforms || [];
+  for (let pi = 0; pi < platforms.length; pi++) {
+    const p = platforms[pi];
+    if (!p) continue;
+    const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+    const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
+    const px0 = wx(Number(p.x ?? 0)) + 0.26;
+    const px1 = wx(Number(p.x ?? 0) + tw * TILE_SIZE) - 0.26;
+    const usableW = px1 - px0;
+    if (usableW < 0.22) continue;
+
+    const pTopY = wy(platformTopY(th));
+    const pEx: PropExclusionInterval[] = [...(platformExclusions[pi] || [])];
+    // Exclude spider initial X on this terrace so spiders never spawn on top of flowers
+    for (const sp of level?.spiders || []) {
+      const sx = wx(Number(sp.x ?? 0) + 16);
+      if (sx >= px0 - 0.4 && sx <= px1 + 0.4) {
+        pEx.push({ x0: sx - 0.36, x1: sx + 0.36 });
+      }
+    }
+
+    const seed = 4700 + pi * 59;
+    const slots = Math.max(1, Math.floor(usableW / 0.62));
+    for (let s = 0; s < slots; s++) {
+      if (hashUnit(seed, s, 11) < 0.18) continue;
+      const fx = clamp(
+        px0 + ((s + 0.5) * usableW) / slots + (hashUnit(seed, s, 13) - 0.5) * 0.28,
+        px0,
+        px1
+      );
+      if (isBlocked(pEx, fx, 0.14)) continue;
+      const hKind = hashUnit(seed, s, 17);
+      const quad: 0 | 1 | 2 = hKind < 0.34 ? 0 : hKind < 0.68 ? 1 : 2;
+      // Sit along rear grass crest (-0.38..-0.12) or front grass lip (+0.48..+0.62), keeping spider patrol center clean!
+      const isFront = hashUnit(seed, s, 21) > 0.55;
+      const fz = isFront
+        ? PLATFORM_Z_CENTER + 0.46 + hashUnit(seed, s, 23) * 0.14
+        : PLATFORM_Z_CENTER - 0.14 - hashUnit(seed, s, 23) * 0.26;
+      pushCard(fx, pTopY, fz, PLATFORM_Z_CENTER, PLATFORM_SCALE_Z, seed, s, quad, isFront ? 0.84 : 0.96);
+    }
+  }
+
+  if (specs.length === 0) return null;
+
+  const geo = new THREE.PlaneGeometry(1, 1, 1, 1);
+  // Shift quad up +0.44 so bottom stems (which start ~10% up in each atlas cell) root snugly into velvet turf!
+  geo.translate(0, 0.44, 0);
+
+  const floraAttr = new Float32Array(specs.length * 4);
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
+    // Three.js flipY=true: TL (clover) -> u[0..0.5], v[0.5..1.0]; TR (daisies) -> u[0.5..1], v[0.5..1]; BL (buttercups) -> u[0..0.5], v[0..0.5]
+    const offX = s.quadrant === 1 ? 0.5 : 0.0;
+    const offY = s.quadrant === 2 ? 0.0 : 0.5;
+    floraAttr[i * 4] = offX;
+    floraAttr[i * 4 + 1] = offY;
+    floraAttr[i * 4 + 2] = s.phase;
+    floraAttr[i * 4 + 3] = s.flipX;
+  }
+  geo.setAttribute('aFloraSpec', new THREE.InstancedBufferAttribute(floraAttr, 4));
+
+  const initPresetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
+  const initPreset = LIGHTING_PRESETS[initPresetKey] || LIGHTING_PRESETS.sunny;
+  const initWonder =
+    typeof scene?.userData?.getWonderMode === 'function' ? Number(scene.userData.getWonderMode()) || 0 : 0;
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: true,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uAtlas: { value: atlasTex },
+      uWindTime: windUniform,
+      uPlayerPos: playerUniform,
+      uPlayerVel: playerVelUniform,
+      uFoliageImpulse: impulseUniform,
+      uSunColor: { value: new THREE.Color(initPreset.sun.color) },
+      uShadowTint: { value: new THREE.Color(initPreset.hemi.sky) },
+      uWarmRim: { value: new THREE.Color(initPreset.warmRim.color) },
+      uMoodWarmth: {
+        value: initPresetKey === 'golden_hour' || initPresetKey === 'alpenglow_sunset' ? 1.0 : 0.0,
+      },
+      uWonderMode: { value: initWonder },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec4 aFloraSpec;
+      uniform float uWindTime;
+      uniform vec4 uPlayerPos;
+      uniform vec3 uPlayerVel;
+      uniform vec4 uFoliageImpulse;
+
+      varying vec2 vLocalUv;
+      varying vec2 vAtlasUv;
+      varying float vPhase;
+
+      void main() {
+        vLocalUv = uv;
+        vPhase = aFloraSpec.z;
+        float flipU = aFloraSpec.w < 0.0 ? (1.0 - uv.x) : uv.x;
+        // Inset 0.008 inside each 0.5x0.5 atlas quadrant so linear mipmaps never bleed neighbors!
+        const float pad = 0.008;
+        vAtlasUv = aFloraSpec.xy + vec2(pad) + vec2(flipU, uv.y) * (0.5 - 2.0 * pad);
+
+        #ifdef USE_INSTANCING
+          mat4 instModel = modelMatrix * instanceMatrix;
+        #else
+          mat4 instModel = modelMatrix;
+        #endif
+
+        vec3 pos = position;
+        vec4 wp0 = instModel * vec4(pos, 1.0);
+        float bend = uv.y * uv.y;
+
+        // Gentle meadow breeze sway
+        float gust = 0.80 + 0.30 * sin(uWindTime * 0.65 - wp0.x * 0.30);
+        float wave = sin(uWindTime * 2.25 + wp0.x * 1.6 + aFloraSpec.z) * gust;
+        wp0.x += wave * 0.028 * bend;
+        wp0.z += wave * 0.010 * bend;
+
+        // Interactive Mango foot-wake & Ground-Pound radial rustle
+        if (uPlayerPos.x > -500.0) {
+          vec3 toCard = wp0.xyz - uPlayerPos.xyz;
+          float dXZ = length(vec2(toCard.x, toCard.z * 1.15));
+          float vG = 1.0 - smoothstep(0.18, 0.92, abs(toCard.y));
+          float push = (1.0 - smoothstep(0.08, 0.95, dXZ)) * vG;
+          vec2 pDir = normalize(toCard.xz + vec2(0.0001, 0.0001));
+          wp0.x += (pDir.x * 0.14 + clamp(uPlayerVel.x * 0.03, -0.06, 0.06)) * push * bend;
+          wp0.z += pDir.y * 0.10 * push * bend;
+          wp0.y -= 0.035 * push * bend;
+        }
+        if (uFoliageImpulse.w > 0.01) {
+          vec3 toImp = wp0.xyz - uFoliageImpulse.xyz;
+          float impD = length(vec2(toImp.x, toImp.z * 1.1));
+          float impVG = 1.0 - smoothstep(0.25, 1.35, abs(toImp.y));
+          float wf = (1.0 - uFoliageImpulse.w) * 2.8;
+          float ring = exp(-pow((impD - wf) * 1.6, 2.0)) * (1.0 - smoothstep(0.0, 3.2, impD));
+          vec2 impDir = normalize(toImp.xz + vec2(0.0001, 0.0001));
+          wp0.xz += impDir * (ring * impVG * uFoliageImpulse.w * 0.18 * bend);
+        }
+
+        gl_Position = projectionMatrix * viewMatrix * wp0;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uAtlas;
+      uniform vec3 uSunColor;
+      uniform vec3 uShadowTint;
+      uniform vec3 uWarmRim;
+      uniform float uMoodWarmth;
+      uniform float uWonderMode;
+
+      varying vec2 vLocalUv;
+      varying vec2 vAtlasUv;
+      varying float vPhase;
+
+      void main() {
+        vec4 tex = texture2D(uAtlas, vAtlasUv);
+        if (tex.a < 0.28) discard;
+        float alpha = smoothstep(0.28, 0.68, tex.a);
+
+        // Soft base grass contact AO + sunlit top crown lift
+        float vertLight = mix(0.74, 1.08, smoothstep(0.06, 0.66, vLocalUv.y));
+        vec3 envLight = uSunColor * 0.86 + uShadowTint * 0.26;
+        vec3 col = tex.rgb * envLight * vertLight;
+
+        // Act 4 Golden Hour warm amber rim kiss
+        col *= mix(vec3(1.0), vec3(1.16, 1.02, 0.78), uMoodWarmth * (0.25 + 0.55 * vLocalUv.y));
+
+        // Act 3 Whimsy Mode: moonlit cool shadow + soft bioluminescent glow on bright blossoms
+        float luma = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+        float blossomMask = smoothstep(0.32, 0.72, luma) * smoothstep(0.24, 0.78, vLocalUv.y);
+        vec3 whimsyCol = col * vec3(0.54, 0.84, 1.16)
+                       + mix(vec3(0.14, 0.58, 0.64), vec3(0.44, 0.28, 0.78), 0.5 + 0.5 * sin(vPhase)) * blossomMask * 0.36;
+        col = mix(col, whimsyCol, uWonderMode * 0.82);
+
+        // Subtle sunlit top-petal rim highlight
+        col += uWarmRim * (0.045 * smoothstep(0.55, 0.96, vLocalUv.y) * (1.0 - uWonderMode * 0.6));
+
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  mat.customProgramCacheKey = () => 'meadow-flora-cards-v1';
+
+  const inst = new THREE.InstancedMesh(geo, mat, specs.length);
+  inst.name = 'MeadowFloraCards';
+  inst.castShadow = false;
+  inst.receiveShadow = false;
+  inst.frustumCulled = false;
+  inst.renderOrder = 2;
+  inst.userData = { excludeFromAO: true };
+
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
+    composeMatrixInto(_tmpMat, s.x, s.y, s.z, s.tiltX, s.yaw, 0, s.sx, s.sy, 1);
+    inst.setMatrixAt(i, _tmpMat);
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  inst.computeBoundingSphere();
+
+  parent.add(inst);
+  disposables.push(geo, mat, inst);
+  return mat;
+}
+
+function buildWaterfallPlungeFoam(
+  parent: THREE.Object3D,
+  atlasTex: THREE.Texture | null,
+  waterGapAnchors: WaterGapAnchor[],
+  scene: THREE.Scene | null,
+  mistMaterials: THREE.ShaderMaterial[],
+  disposables: Disposable[]
+): THREE.ShaderMaterial | null {
+  if (!atlasTex || waterGapAnchors.length === 0) return null;
+
+  interface FoamPuff {
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    phase: number;
+    speed: number;
+    pulseAmp: number;
+    flipX: number;
+  }
+
+  const puffs: FoamPuff[] = [];
+  for (let gi = 0; gi < waterGapAnchors.length; gi++) {
+    const g = waterGapAnchors[gi];
+    const halfW = g.width * 0.5;
+    // Primary foreground waterfall plunge mist clouds visible at the river-stone base on desktop 16:9 (y ~ -0.44..-0.22m)
+    const primaryOffsets: Array<[number, number, number, number, number]> = [
+      [-0.78, -0.42, 1.00, 0.64, 0.50],
+      [-0.28, -0.32, 1.06, 0.78, 0.60],
+      [0.18, -0.36, 1.08, 0.80, 0.62],
+      [0.72, -0.42, 1.01, 0.64, 0.50],
+      [0.0, -0.22, 0.98, 0.66, 0.50],
+    ];
+    for (let pi = 0; pi < primaryOffsets.length; pi++) {
+      const [ox, py, pz, sx, sy] = primaryOffsets[pi];
+      const seed = 5300 + gi * 37 + pi * 11;
+      puffs.push({
+        x: g.x + ox * halfW,
+        y: py + (hashUnit(seed, pi, 3) - 0.5) * 0.05,
+        z: pz + (hashUnit(seed, pi, 5) - 0.5) * 0.04,
+        sx: sx * (0.94 + hashUnit(seed, pi, 7) * 0.16),
+        sy: sy * (0.94 + hashUnit(seed, pi, 9) * 0.16),
+        phase: hashUnit(seed, pi, 13) * Math.PI * 2,
+        speed: 2.2 + hashUnit(seed, pi, 17) * 1.1,
+        pulseAmp: 0.10 + hashUnit(seed, pi, 19) * 0.06,
+        flipX: pi % 2 === 0 ? 1.0 : -1.0,
+      });
+    }
+    // Secondary deep gorge river-impact plunge foam visible on mobile portrait (y ~ -2.08..-1.92m near valleyRiver)
+    const deepOffsets: Array<[number, number, number, number, number]> = [
+      [-0.48, -2.04, 0.98, 0.72, 0.54],
+      [0.04, -1.96, 1.04, 0.82, 0.60],
+      [0.52, -2.04, 0.99, 0.70, 0.52],
+    ];
+    for (let di = 0; di < deepOffsets.length; di++) {
+      const [ox, py, pz, sx, sy] = deepOffsets[di];
+      const seed = 5900 + gi * 41 + di * 13;
+      puffs.push({
+        x: g.x + ox * halfW,
+        y: py,
+        z: pz,
+        sx,
+        sy,
+        phase: hashUnit(seed, di, 11) * Math.PI * 2,
+        speed: 2.0 + hashUnit(seed, di, 13) * 0.9,
+        pulseAmp: 0.12,
+        flipX: di % 2 === 0 ? 1.0 : -1.0,
+      });
+    }
+  }
+
+  const geo = new THREE.PlaneGeometry(1, 1, 1, 1);
+  const foamAttr = new Float32Array(puffs.length * 4);
+  for (let i = 0; i < puffs.length; i++) {
+    const pf = puffs[i];
+    foamAttr[i * 4] = pf.phase;
+    foamAttr[i * 4 + 1] = pf.speed;
+    foamAttr[i * 4 + 2] = pf.pulseAmp;
+    foamAttr[i * 4 + 3] = pf.flipX;
+  }
+  geo.setAttribute('aFoamSpec', new THREE.InstancedBufferAttribute(foamAttr, 4));
+
+  const initPresetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
+  const initWonder =
+    typeof scene?.userData?.getWonderMode === 'function' ? Number(scene.userData.getWonderMode()) || 0 : 0;
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uAtlas: { value: atlasTex },
+      uTime: { value: 0 },
+      uMoodWarmth: {
+        value: initPresetKey === 'golden_hour' || initPresetKey === 'alpenglow_sunset' ? 1.0 : 0.0,
+      },
+      uWonderMode: { value: initWonder },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec4 aFoamSpec;
+      uniform float uTime;
+
+      varying vec2 vAtlasUv;
+      varying float vPulse;
+
+      void main() {
+        float phase = aFoamSpec.x;
+        float speed = aFoamSpec.y;
+        float pulseAmp = aFoamSpec.z;
+        float flipU = aFoamSpec.w < 0.0 ? (1.0 - uv.x) : uv.x;
+
+        // BR quadrant of meadow_flora_atlas.webp (flipY=true -> u[0.5..1.0], v[0.0..0.5])
+        const float pad = 0.010;
+        vAtlasUv = vec2(0.5 + pad, pad) + vec2(flipU, uv.y) * (0.5 - 2.0 * pad);
+
+        float wave = sin(uTime * speed + phase);
+        float wave2 = cos(uTime * (speed * 0.73) + phase * 1.4);
+        vPulse = 0.5 + 0.5 * wave;
+
+        // Billowing splash breathe + gentle vertical plunge bob
+        vec3 pos = position;
+        pos.x *= 1.0 + wave * pulseAmp;
+        pos.y *= 1.0 + wave2 * (pulseAmp * 1.15);
+        pos.x += wave2 * 0.035;
+        pos.y += wave * 0.042;
+
+        #ifdef USE_INSTANCING
+          vec4 wp = modelMatrix * instanceMatrix * vec4(pos, 1.0);
+        #else
+          vec4 wp = modelMatrix * vec4(pos, 1.0);
+        #endif
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uAtlas;
+      uniform float uMoodWarmth;
+      uniform float uWonderMode;
+
+      varying vec2 vAtlasUv;
+      varying float vPulse;
+
+      void main() {
+        vec4 tex = texture2D(uAtlas, vAtlasUv);
+        float alpha = tex.a * (0.78 + 0.16 * vPulse);
+        if (alpha < 0.02) discard;
+
+        // Crisp frothy aqua-white splash mist (warm golden crest in Act 4; luminous cyan-teal spray in Whimsy Mode)
+        vec3 dayCol = tex.rgb * vec3(1.06, 1.12, 1.16) + vec3(0.06, 0.11, 0.13);
+        vec3 goldenCol = tex.rgb * vec3(1.18, 1.08, 0.94) + vec3(0.10, 0.08, 0.04);
+        vec3 col = mix(dayCol, goldenCol, uMoodWarmth * 0.65);
+
+        vec3 whimsyCol = tex.rgb * vec3(0.68, 1.24, 1.42) + vec3(0.06, 0.24, 0.34);
+        col = mix(col, whimsyCol, uWonderMode * 0.78);
+
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+      }
+    `,
+  });
+  mat.customProgramCacheKey = () => 'waterfall-plunge-foam-v1';
+
+  const inst = new THREE.InstancedMesh(geo, mat, puffs.length);
+  inst.name = 'WaterfallPlungeFoam';
+  inst.castShadow = false;
+  inst.receiveShadow = false;
+  inst.frustumCulled = false;
+  inst.renderOrder = 4;
+  inst.userData = { excludeFromAO: true };
+
+  for (let i = 0; i < puffs.length; i++) {
+    const pf = puffs[i];
+    composeMatrixInto(_tmpMat, pf.x, pf.y, pf.z, -0.10, 0, 0, pf.sx, pf.sy, 1);
+    inst.setMatrixAt(i, _tmpMat);
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  inst.computeBoundingSphere();
+
+  parent.add(inst);
+  mistMaterials.push(mat);
+  disposables.push(geo, mat, inst);
+  return mat;
 }
 
 // ---- Ambient Living Wildlife & Diorama Setpieces ----------------------------
@@ -3396,6 +3958,8 @@ interface SetpieceState {
   petalMat: THREE.MeshBasicMaterial | null;
   grassShellMat: THREE.ShaderMaterial | null;
   contactAoMat: THREE.ShaderMaterial | null;
+  floraCardsMat: THREE.ShaderMaterial | null;
+  plungeFoamMat: THREE.ShaderMaterial | null;
   lastSyncedPreset: string;
   petalSeeds: Array<{
     baseX: number;
@@ -3424,6 +3988,8 @@ function buildWildlifeAndSetpieces(
     petalMat: null,
     grassShellMat: null,
     contactAoMat: null,
+    floraCardsMat: null,
+    plungeFoamMat: null,
     lastSyncedPreset: '',
     petalSeeds: [],
   };
@@ -4128,24 +4694,47 @@ function stepSetpieces(
       wingR.rotation.y = -flap;
     }
   }
-  // Sync Pixar FluffyGrassShells & GroundContactAO with active Lighting Preset & Whimsy Mode (zero allocs!)
+  // Sync Pixar FluffyGrassShells, MeadowFloraCards, WaterfallPlungeFoam & GroundContactAO with active Lighting Preset & Whimsy Mode (zero allocs!)
   const wonderW =
     typeof scene?.userData?.getWonderMode === 'function'
       ? Number(scene.userData.getWonderMode()) || 0
       : 0;
+  const presetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
+  const presetChanged = presetKey !== setpieces.lastSyncedPreset;
+  if (presetChanged) {
+    setpieces.lastSyncedPreset = presetKey;
+  }
+  const activePreset = presetChanged ? LIGHTING_PRESETS[presetKey] || LIGHTING_PRESETS.sunny : null;
+  const moodWarmthVal = presetKey === 'golden_hour' || presetKey === 'alpenglow_sunset' ? 1.0 : 0.0;
+
   if (setpieces.grassShellMat) {
     const gu = setpieces.grassShellMat.uniforms;
     gu.uWonderMode.value = wonderW;
-    const presetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
-    if (presetKey !== setpieces.lastSyncedPreset) {
-      setpieces.lastSyncedPreset = presetKey;
-      const p = LIGHTING_PRESETS[presetKey] || LIGHTING_PRESETS.sunny;
-      gu.uSunDir.value.set(p.sun.offset[0], p.sun.offset[1], p.sun.offset[2]).normalize();
-      gu.uSunColor.value.set(p.sun.color);
-      gu.uShadowTint.value.set(p.hemi.sky);
-      gu.uWarmRim.value.set(p.warmRim.color);
-      gu.uMoodWarmth.value =
-        presetKey === 'golden_hour' || presetKey === 'alpenglow_sunset' ? 1.0 : 0.0;
+    if (activePreset) {
+      gu.uSunDir.value
+        .set(activePreset.sun.offset[0], activePreset.sun.offset[1], activePreset.sun.offset[2])
+        .normalize();
+      gu.uSunColor.value.set(activePreset.sun.color);
+      gu.uShadowTint.value.set(activePreset.hemi.sky);
+      gu.uWarmRim.value.set(activePreset.warmRim.color);
+      gu.uMoodWarmth.value = moodWarmthVal;
+    }
+  }
+  if (setpieces.floraCardsMat) {
+    const fu = setpieces.floraCardsMat.uniforms;
+    fu.uWonderMode.value = wonderW;
+    if (activePreset) {
+      fu.uSunColor.value.set(activePreset.sun.color);
+      fu.uShadowTint.value.set(activePreset.hemi.sky);
+      fu.uWarmRim.value.set(activePreset.warmRim.color);
+      fu.uMoodWarmth.value = moodWarmthVal;
+    }
+  }
+  if (setpieces.plungeFoamMat) {
+    const pu = setpieces.plungeFoamMat.uniforms;
+    pu.uWonderMode.value = wonderW;
+    if (activePreset) {
+      pu.uMoodWarmth.value = moodWarmthVal;
     }
   }
   if (setpieces.contactAoMat) {
@@ -4214,6 +4803,9 @@ export async function buildSandboxWorld(
     gapIntervals.map((g) => (wx(g.a) + wx(g.b)) * 0.5)
   );
 
+  const floorTopY = wy(FLOOR_Y);
+  const floorBrickBaseY = floorTopY - GRASS_CAP_TOP_OFFSET - 0.04 - 1.0;
+
   // Upgrade loaded Blender prototypes with Nano Banana 3 PBR sets, Wonder shading, wet waterfall gloss & wind sway
   for (const capKey of [
     'grass_cap_single',
@@ -4229,6 +4821,7 @@ export async function buildSandboxWorld(
   enhanceTerrainPrototype(models.dirt_deep_block, 'deep', textures, waterGapUniforms);
   enhanceTerrainPrototype(models.dirt_slab_wide, 'slab', textures, waterGapUniforms);
   enhanceTerrainPrototype(models.dirt_stone_inlay, 'inlay', textures, waterGapUniforms);
+  enhanceRiverCliffPrototype(models.river_cliff_base, textures, waterGapUniforms, floorBrickBaseY);
   enhanceCloudPrototype(models.cloud_puff);
   enhanceCloudPrototype(models.cloud_puff_wide);
   enhanceCloudPrototype(models.cloud_puff_tall);
@@ -4349,7 +4942,6 @@ export async function buildSandboxWorld(
   const clouds: THREE.Object3D[] = [];
   const waterMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
   const batcher = new ModelInstanceBatcher();
-  const deepSubterraneanBatcher = new ModelInstanceBatcher();
   const fluffyGrassSpans: FluffyGrassSpan[] = [];
   const contactAoSpecs: ContactAoSpec[] = [];
   const hasZigzagB = Boolean(models.dirt_zigzag_block_b);
@@ -4359,9 +4951,8 @@ export async function buildSandboxWorld(
   const hasMossDrape = Boolean(models.cliff_moss_drape);
   const hasWonderFlora = Boolean(models.flower_cluster && models.meadow_bush);
 
-  // ---- 1. Ground Floor Terrain (6 rows deep for desktop + portrait phones) --
+  // ---- 1. Ground Floor Terrain (Row 0 terracotta brick above real NB river_cliff_base masonry) --
   const floorSpans = computeFloorSpans(gapIntervals, worldWPx);
-  const floorTopY = wy(FLOOR_Y);
 
   // Build strict physics-aligned X exclusion intervals so zero decorative floor flora spawn inside
   // solid terraces, pillars, bouncepads, Whimsy buds, checkpoints, ladders, stars, or the Act 1 signpost!
@@ -4375,7 +4966,7 @@ export async function buildSandboxWorld(
       x0: sx0,
       x1: sx1,
       topY: floorTopY,
-      rows: 6,
+      rows: 1,
       zCenter: FLOOR_Z_CENTER,
       scaleZ: FLOOR_SCALE_Z,
       hasZigzagB,
@@ -4390,7 +4981,7 @@ export async function buildSandboxWorld(
       receiveShadows: true,
       scatterProps: true,
       excludeX: floorPropExclusions,
-      deepBatcher: deepSubterraneanBatcher,
+      deepBatcher: null,
       contactAoSpecs,
     });
     // Fluffy velvet micro-blade grass strictly seated over solid foreground floor spans (zero waterfall overhang!)
@@ -5073,7 +5664,7 @@ export async function buildSandboxWorld(
   worldGroup.add(instancedGroup);
   batcher.build(instancedGroup, models, disposables);
 
-  // Portrait-only subterranean masonry (floor rows r >= 3): hidden on landscape desktop (>= 1.0) to save ~60K-85K tris!
+  // Portrait-only subterranean river-cliff masonry: hidden on landscape desktop (>= 1.0) to save tris!
   const subterraneanGroup = new THREE.Group();
   subterraneanGroup.name = 'PortraitSubterraneanMasonry';
   const initAspect =
@@ -5082,13 +5673,13 @@ export async function buildSandboxWorld(
       : 16 / 9;
   subterraneanGroup.visible = initAspect < 1.0;
   worldGroup.add(subterraneanGroup);
-  deepSubterraneanBatcher.build(subterraneanGroup, models, disposables);
 
-  // ---- 6a. Pixar Diorama Fluffy Shell-Grass, Ground Contact-AO & Wet River-Stone Foundation --
+  // ---- 6a. Nano Banana Velvet Shell-Grass, Ground Contact-AO, River-Cliff Masonry, Meadow Flora & Waterfall Plunge Foam --
   const grassShellMat = buildFluffyGrassShells(
     worldGroup,
     fluffyGrassSpans,
     level,
+    textures.grassTurfAlbedo,
     windUniform,
     playerUniform,
     playerVelUniform,
@@ -5102,9 +5693,32 @@ export async function buildSandboxWorld(
     worldGroup,
     subterraneanGroup,
     floorSpans,
-    worldW3d,
     floorTopY,
+    models.river_cliff_base,
     textures,
+    disposables
+  );
+  const floraCardsMat = buildMeadowFloraCards(
+    worldGroup,
+    textures.meadowFloraAtlas,
+    level,
+    floorSpans,
+    floorTopY,
+    floorPropExclusions,
+    platformExclusions,
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    impulseUniform,
+    scene,
+    disposables
+  );
+  const plungeFoamMat = buildWaterfallPlungeFoam(
+    worldGroup,
+    textures.meadowFloraAtlas,
+    waterGapAnchors,
+    scene,
+    mistMaterials,
     disposables
   );
 
@@ -5163,6 +5777,8 @@ export async function buildSandboxWorld(
   );
   setpieces.grassShellMat = grassShellMat;
   setpieces.contactAoMat = contactAoMat;
+  setpieces.floraCardsMat = floraCardsMat;
+  setpieces.plungeFoamMat = plungeFoamMat;
 
   const foliageHandles: WorldFoliageHandles = {
     windUniform,
