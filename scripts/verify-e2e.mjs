@@ -396,6 +396,7 @@ function assertCheck(failures, cond, msg) {
 const failures = [];
 let buildMs = 0;
 let distInfo = null;
+let swCacheName = null;
 
 // 1. Local pre-flight checks (skipped in --url live production mode)
 if (!LIVE_URL) {
@@ -438,6 +439,23 @@ if (!LIVE_URL) {
     `  dist/ footprint: ${distMBVal.toFixed(2)} MB (${distInfo.totalFiles} files)`
   );
   assertCheck(failures, distMBVal <= 12, `dist/ footprint too large: ${distMBVal} MB (budget <= 12 MB)`);
+
+  const swDistPath = path.join(REPO_ROOT, 'dist', 'sw.js');
+  if (fs.existsSync(swDistPath)) {
+    const swSrc = fs.readFileSync(swDistPath, 'utf8');
+    const hasPlaceholder = /__BUILD_HASH__/.test(swSrc);
+    const cacheMatch = swSrc.match(/const\s+CACHE_NAME\s*=\s*'([^']+)'/);
+    swCacheName = cacheMatch ? cacheMatch[1] : null;
+    assertCheck(failures, !hasPlaceholder, 'dist/sw.js still contains unresolved __BUILD_HASH__ placeholder');
+    assertCheck(
+      failures,
+      Boolean(swCacheName && /^super-mango-whimsy-[a-z0-9-]+$/i.test(swCacheName)),
+      `dist/sw.js CACHE_NAME missing valid build stamp (got ${JSON.stringify(swCacheName)})`,
+    );
+    console.log(`  dist/sw.js stamp: ${swCacheName}`);
+  } else {
+    failures.push('dist/sw.js missing after build');
+  }
 
   if (failures.length > 0) {
     console.error('PRE-FLIGHT FAILURES:\n - ' + failures.join('\n - '));
@@ -516,6 +534,7 @@ const report = {
   targetUrl: BASE_URL,
   liveMode: Boolean(LIVE_URL),
   buildMs,
+  swCacheName,
   distMB: distInfo ? +(distInfo.totalBytes / 1048576).toFixed(2) : null,
   distFiles: distInfo ? distInfo.totalFiles : null,
   distByExtKB: distInfo
@@ -755,6 +774,62 @@ try {
   assertCheck(failures, firstInputPerf.cpuMaxMs < 180, `First-keypress CPU stutter detected: cpuMaxMs=${firstInputPerf.cpuMaxMs}ms (budget < 180ms)`);
   assertCheck(failures, perf720.contextAttrs?.antialias === false, `Backbuffer antialias should be false (got ${perf720.contextAttrs?.antialias})`);
   assertCheck(failures, perf720.contextAttrs?.powerPreference === 'high-performance', `WebGL powerPreference should be high-performance (got ${perf720.contextAttrs?.powerPreference})`);
+
+  // Gate 2b: Real WEBGL_lose_context -> restoreContext recovery verification
+  console.log('[Gate 2b] WebGL context loss & restoration recovery check...');
+  const errCountBeforeCtxLoss = errors.length;
+  const ctxLossCheck = await evalJson(
+    cdp,
+    `(() => {
+      const gl = window.__E2E_PERF__?.stats?.glRef;
+      if (!gl) return { supported: false };
+      const ext = gl.getExtension('WEBGL_lose_context');
+      if (!ext) return { supported: false };
+      window.__E2E_LOSE_EXT__ = ext;
+      ext.loseContext();
+      return { supported: true, isLostImmediate: gl.isContextLost() };
+    })()`
+  );
+  let ctxRecovered = false;
+  let ctxPausedOnLoss = false;
+  let ctxResumedAfterRestore = false;
+  if (ctxLossCheck?.supported) {
+    await sleep(220);
+    ctxPausedOnLoss = Boolean(await evalJson(cdp, 'window.__SANDBOX_API__?.getStats?.()?.paused'));
+    await evalJson(cdp, '(() => { window.__E2E_LOSE_EXT__?.restoreContext(); return true; })()');
+    await sleep(450);
+    const afterRestore = await evalJson(
+      cdp,
+      `(() => {
+        const gl = window.__E2E_PERF__?.stats?.glRef;
+        return { isLost: Boolean(gl?.isContextLost?.()), paused: Boolean(window.__SANDBOX_API__?.getStats?.()?.paused) };
+      })()`
+    );
+    await evalJson(cdp, 'window.__SANDBOX_API__?.closeDrawer?.()');
+    await sleep(220);
+    const afterResume = await evalJson(
+      cdp,
+      `(() => {
+        const gl = window.__E2E_PERF__?.stats?.glRef;
+        return { isLost: Boolean(gl?.isContextLost?.()), paused: Boolean(window.__SANDBOX_API__?.getStats?.()?.paused) };
+      })()`
+    );
+    ctxRecovered = afterRestore?.isLost === false && afterResume?.isLost === false;
+    ctxResumedAfterRestore = afterResume?.paused === false;
+  }
+  const ctxLossErrors = errors.slice(errCountBeforeCtxLoss);
+  report.e2e.contextLossRecovery = {
+    supported: Boolean(ctxLossCheck?.supported),
+    pausedOnLoss: ctxPausedOnLoss,
+    recovered: ctxRecovered,
+    resumedAfterRestore: ctxResumedAfterRestore,
+    errors: ctxLossErrors,
+  };
+  assertCheck(failures, ctxLossCheck?.supported, 'WEBGL_lose_context extension unavailable for recovery test');
+  assertCheck(failures, ctxPausedOnLoss, 'Game did not auto-pause on webglcontextlost');
+  assertCheck(failures, ctxRecovered, 'WebGL context failed to recover after restoreContext()');
+  assertCheck(failures, ctxResumedAfterRestore, 'Game failed to resume cleanly after WebGL context restore');
+  assertCheck(failures, ctxLossErrors.length === 0, `WebGL context loss/restore produced errors: ${ctxLossErrors.join(' | ')}`);
 
   // =========================================================================
   // GATE 3: Extended Multi-Resolution Perf Profiling (--perf)

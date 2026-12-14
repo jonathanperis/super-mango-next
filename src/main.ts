@@ -53,6 +53,15 @@ const VALID_QUALITIES: ReadonlySet<string> = new Set([
   'balanced',
 ]);
 
+type TouchControlMode = 'auto' | 'always' | 'off';
+type ExtendedGameSettings = GameSettings & { touchMode?: TouchControlMode };
+
+const VALID_TOUCH_MODES: ReadonlySet<string> = new Set([
+  'auto',
+  'always',
+  'off',
+]);
+
 const GAMEPLAY_DISMISS_KEYS: ReadonlySet<string> = new Set([
   'ArrowLeft',
   'ArrowRight',
@@ -76,11 +85,21 @@ interface WaterGapAnchor {
 
 interface DioramaFxHandle {
   triggerSparkleRush?: (intensity?: number) => void;
+  setWonderOrigin?: (x: number, y: number) => void;
+  triggerAccentGlow?: (
+    x: number,
+    y: number,
+    z: number,
+    colorHex?: number,
+    radius?: number,
+    duration?: number,
+  ) => void;
 }
 
 interface WorldExtrasHandle {
   waterGapAnchors?: readonly WaterGapAnchor[];
   setViewportAspect?: (aspect: number) => void;
+  triggerFoliageImpulse?: (x3: number, y3: number, z3?: number, strength?: number) => void;
   updateFoliagePlayer?: (
     px: number,
     py: number,
@@ -88,6 +107,27 @@ interface WorldExtrasHandle {
     speedNorm: number,
     vxNorm?: number,
     vyNorm?: number,
+  ) => void;
+}
+
+type HapticKind =
+  | 'tap'
+  | 'jump'
+  | 'land'
+  | 'coin'
+  | 'whimsy'
+  | 'hurt'
+  | 'wall_jump'
+  | 'water_skim'
+  | 'secret';
+
+interface HudTrackCHandle {
+  setCheckpointActive?: (active: boolean) => void;
+  setTouchMode?: (mode: TouchControlMode) => void;
+  triggerHaptic?: (kind: HapticKind) => void;
+  updateProgress?: (
+    normX: number,
+    flags?: { checkpoint?: boolean; whimsy?: boolean; goal?: boolean },
   ) => void;
 }
 
@@ -178,14 +218,15 @@ async function boot(): Promise<void> {
 
   const params = new URLSearchParams(window.location.search);
   const shotMode = (params.get('shot') || '').trim().toLowerCase() || null;
+  const wantWebGpu = (params.get('renderer') || '').trim().toLowerCase() === 'webgpu';
 
   if (shotMode) hideSplash(true);
   else setSplashProgress(14, 'Initializing 3D diorama studio…');
 
   // 1. Restore User Settings & PB Record (strictly bypassed during deterministic ?shot= QA!)
   const savedSettings = shotMode
-    ? ({} as Partial<GameSettings>)
-    : loadJsonStorage<Partial<GameSettings>>(SETTINGS_KEY, {});
+    ? ({} as Partial<ExtendedGameSettings>)
+    : loadJsonStorage<Partial<ExtendedGameSettings>>(SETTINGS_KEY, {});
   const savedPreset: LightingPreset =
     savedSettings.lightingPreset && VALID_PRESETS.has(savedSettings.lightingPreset)
       ? savedSettings.lightingPreset
@@ -196,8 +237,12 @@ async function boot(): Promise<void> {
   const savedQuality: QualityTier = hasValidSavedQuality
     ? (savedSettings.quality as QualityTier)
     : 'high';
+  const savedTouchMode: TouchControlMode =
+    savedSettings.touchMode && VALID_TOUCH_MODES.has(savedSettings.touchMode)
+      ? (savedSettings.touchMode as TouchControlMode)
+      : 'auto';
 
-  const settings: GameSettings = shotMode
+  const settings: ExtendedGameSettings = shotMode
     ? {
         quality: 'ultra',
         lightingPreset: shotMode === 'mood_golden' ? 'golden_hour' : 'sunny',
@@ -206,6 +251,7 @@ async function boot(): Promise<void> {
         bloom: true,
         timer: false,
         reducedShake: false,
+        touchMode: 'auto',
       }
     : {
         quality: savedQuality,
@@ -215,6 +261,7 @@ async function boot(): Promise<void> {
         bloom: savedSettings.bloom !== false,
         timer: Boolean(savedSettings.timer),
         reducedShake: Boolean(savedSettings.reducedShake),
+        touchMode: savedTouchMode,
       };
   let qualityManuallySet = !shotMode && hasValidSavedQuality;
   let pbRecord: StageRecord = shotMode
@@ -297,11 +344,17 @@ async function boot(): Promise<void> {
   let prevVineMantled = false;
   let prevSideFlipping = false;
   let prevBackflipping = false;
+  let prevWallJumping = false;
+  let prevMidAirTwirling = false;
+  let prevWaterSkimmed = false;
+  let webgpuReady = false;
   let accumulator = 0;
 
   let entities!: SandboxEntities;
   let player!: MangoPlayer;
   let hud!: HudUI;
+  let hudTrackC: HudTrackCHandle = {};
+  let worldExtrasRef: WorldExtrasHandle = {};
 
   const inputCtrl = new InputController({
     isPaused: () => state.paused,
@@ -338,7 +391,20 @@ async function boot(): Promise<void> {
     );
   }
 
-  function applySettings<K extends keyof GameSettings>(key: K, value: GameSettings[K]): void {
+  function applySettings<K extends keyof ExtendedGameSettings>(
+    key: K,
+    value: ExtendedGameSettings[K],
+  ): void {
+    if (key === 'touchMode') {
+      const nextMode: TouchControlMode =
+        typeof value === 'string' && VALID_TOUCH_MODES.has(value)
+          ? (value as TouchControlMode)
+          : 'auto';
+      settings.touchMode = nextMode;
+      hudTrackC.setTouchMode?.(nextMode);
+      saveJsonStorage(SETTINGS_KEY, settings);
+      return;
+    }
     settings[key] = value;
     if (key === 'quality') {
       qualityManuallySet = true;
@@ -401,6 +467,9 @@ async function boot(): Promise<void> {
     prevVineMantled = false;
     prevSideFlipping = false;
     prevBackflipping = false;
+    prevWallJumping = false;
+    prevMidAirTwirling = false;
+    prevWaterSkimmed = false;
     if (state.lives <= 0) {
       state.hearts = 0;
       state.phase = 'gameover';
@@ -429,6 +498,11 @@ async function boot(): Promise<void> {
     player.resetToSpawn(cp);
     particles.clearDynamic();
     cameraRig.snapToPlayer(player);
+    hudTrackC.updateProgress?.(clamp(player.getCenterX() / Math.max(1, worldWPx), 0, 1), {
+      checkpoint: Boolean(cp),
+      whimsy: state.wonderActive || state.wonderSeedCollected,
+      goal: false,
+    });
     hud.showToast(
       cp ? `Checkpoint Respawn · ×${state.lives}` : `Lives left: ×${state.lives}`,
       1500,
@@ -455,6 +529,9 @@ async function boot(): Promise<void> {
     prevVineMantled = false;
     prevSideFlipping = false;
     prevBackflipping = false;
+    prevWallJumping = false;
+    prevMidAirTwirling = false;
+    prevWaterSkimmed = false;
     dampedPlayerVx = 0;
     dampedPlayerVy = 0;
     waterfallMistTimer = 0;
@@ -477,7 +554,8 @@ async function boot(): Promise<void> {
   hud = new HudUI(hudRoot, {
     onRestart: () => restartGame(false),
     onTogglePause: (want) => setPaused(want),
-    onSettingsChange: (key, val) => applySettings(key, val),
+    onSettingsChange: (key, val) =>
+      applySettings(key as keyof ExtendedGameSettings, val as ExtendedGameSettings[keyof ExtendedGameSettings]),
     onVolumeChange: (channel, v) => {
       if (channel === 'master') audio.setMasterVolume?.(v);
       else if (channel === 'music') audio.setMusicVolume?.(v);
@@ -488,9 +566,39 @@ async function boot(): Promise<void> {
     suppressWelcome: Boolean(shotMode),
     isShotMode: Boolean(shotMode),
   });
+  hudTrackC = hud as unknown as HudTrackCHandle;
+  hudTrackC.setTouchMode?.(settings.touchMode ?? 'auto');
   hud.setTimerVisible(settings.timer);
   hud.syncSettingsUi(settings, audio.getVolumes?.());
   hud.updatePersonalBest(pbRecord, level.par_time || 28);
+
+  // Non-blocking WebGPU adapter probe (0ms boot stall; informs ?renderer=webgpu toast & telemetry)
+  const navGpu = (navigator as Navigator & {
+    gpu?: { requestAdapter?: () => Promise<{ info?: { vendor?: string; architecture?: string } } | null> };
+  }).gpu;
+  if (navGpu && typeof navGpu.requestAdapter === 'function') {
+    void navGpu
+      .requestAdapter()
+      .then((adapter) => {
+        webgpuReady = Boolean(adapter);
+        if (wantWebGpu && !shotMode) {
+          hud.showToast(
+            webgpuReady
+              ? 'WebGPU adapter detected — running locked-60 WebGL2 pipeline'
+              : 'WebGPU unavailable — running locked-60 WebGL2 pipeline',
+            2800,
+          );
+        }
+      })
+      .catch(() => {
+        webgpuReady = false;
+        if (wantWebGpu && !shotMode) {
+          hud.showToast('WebGPU unavailable — running locked-60 WebGL2 pipeline', 2400);
+        }
+      });
+  } else if (wantWebGpu && !shotMode) {
+    hud.showToast('WebGPU unavailable — running locked-60 WebGL2 pipeline', 2400);
+  }
 
   entities = new SandboxEntities(scene, {
     physics: null,
@@ -510,6 +618,7 @@ async function boot(): Promise<void> {
         }
         syncHud();
         hud.popScore();
+        hudTrackC.triggerHaptic?.('coin');
       },
       onEnemyStomped(combo: number, points: number) {
         state.score += points;
@@ -541,12 +650,14 @@ async function boot(): Promise<void> {
         }
         syncHud();
         hud.popScore();
+        hudTrackC.triggerHaptic?.('land');
       },
       onCheckpointReached() {
         cameraRig.addImpulse({ dipVel: 0.16, fovPunch: 0.24 }, settings.reducedShake);
         dioramaFx.triggerSparkleRush?.(0.65);
         inputCtrl.triggerRumble(90, 0.4, 0.3);
-        (hud as { setCheckpointActive?: (active: boolean) => void }).setCheckpointActive?.(true);
+        hudTrackC.setCheckpointActive?.(true);
+        hudTrackC.triggerHaptic?.('whimsy');
         hud.showToast('Checkpoint Reached!', 1600, 'checkpoint');
       },
       onHealthStarCollected() {
@@ -586,8 +697,11 @@ async function boot(): Promise<void> {
           triggerHitstop(0.032);
           cameraRig.addImpulse({ punchZ: 0.3, dipVel: 0.46, fovPunch: 0.48 }, settings.reducedShake);
         }
+        const budC3 = player.getCenter3D();
+        dioramaFx.triggerAccentGlow?.(budC3.x, budC3.y, ACTOR_Z, 0xffe066, 2.8, 0.55);
         dioramaFx.triggerSparkleRush?.(0.45);
         inputCtrl.triggerRumble(60, 0.3, 0.45);
+        hudTrackC.triggerHaptic?.('whimsy');
         if (state.score >= state.nextLifeScore) {
           state.lives += 1;
           state.nextLifeScore += state.scorePerLife;
@@ -601,10 +715,14 @@ async function boot(): Promise<void> {
         state.wonderActive = true;
         triggerHitstop(0.052);
         cameraRig.addImpulse({ punchZ: 0.32, dipVel: 0.26, fovPunch: 1.15, shake: 0.08 }, settings.reducedShake);
+        const wf3 = player.getCenter3D();
+        dioramaFx.setWonderOrigin?.(wf3.x, wf3.y);
+        dioramaFx.triggerAccentGlow?.(wf3.x, wf3.y, 0, 0x48f0ff, 4.2, 0.9);
         diorama.setWonderMode(true, 1);
         dioramaFx.triggerSparkleRush?.(0.85);
         audio.setWonderTempo(true);
         inputCtrl.triggerRumble(140, 0.45, 0.72);
+        hudTrackC.triggerHaptic?.('whimsy');
         syncHud();
         hud.showToast('✨ WHIMSY BLOOM! Ride the Wave!', 2200, 'whimsy');
       },
@@ -614,10 +732,13 @@ async function boot(): Promise<void> {
         state.score += 1000;
         triggerHitstop(0.046);
         cameraRig.addImpulse({ punchZ: 0.22, dipVel: 0.24, fovPunch: 0.85 }, settings.reducedShake);
+        const ws3 = player.getCenter3D();
+        dioramaFx.triggerAccentGlow?.(ws3.x, ws3.y, 0, 0xffe478, 4.0, 0.85);
         diorama.setWonderMode(false, 0);
         dioramaFx.triggerSparkleRush?.(1.0);
         audio.setWonderTempo(false);
         inputCtrl.triggerRumble(160, 0.45, 0.7);
+        hudTrackC.triggerHaptic?.('whimsy');
         if (state.score >= state.nextLifeScore) {
           state.lives += 1;
           state.nextLifeScore += state.scorePerLife;
@@ -633,7 +754,15 @@ async function boot(): Promise<void> {
         state.phase = 'clear';
         state.clearTime = 0;
         state.hitstopTimer = 0.06;
+        const goal3 = player.getCenter3D();
+        dioramaFx.triggerAccentGlow?.(goal3.x, goal3.y + 0.3, 0, 0xffe26a, 4.6, 1.1);
         dioramaFx.triggerSparkleRush?.(1.0);
+        hudTrackC.updateProgress?.(1, {
+          checkpoint: Boolean(entities.getActiveCheckpointSpawn()),
+          whimsy: state.wonderActive || state.wonderSeedCollected,
+          goal: true,
+        });
+        hudTrackC.triggerHaptic?.('whimsy');
         audio.setSawProximity(0, 0);
         audio.setWaterfallProximity(0, 0);
         audio.setMusicIntensity(0.45);
@@ -691,6 +820,7 @@ async function boot(): Promise<void> {
         player.applyKnockbackAndHurt(srcCx, true);
         cameraRig.setShake(0.24, settings.reducedShake);
         inputCtrl.triggerRumble(130, 0.45, 0.78);
+        hudTrackC.triggerHaptic?.('hurt');
         syncHud();
         hud.pulseHurt();
         if (state.hearts <= 0) {
@@ -717,14 +847,49 @@ async function boot(): Promise<void> {
         triggerHitstop(0.045);
         cameraRig.addImpulse({ dipVel: -1.12, fovPunch: 1.05, shake: 0.16 }, settings.reducedShake);
         inputCtrl.triggerRumble(95, 0.4, 0.75);
-        const cx = typeof impactCx === 'number' ? impactCx : feet?.cx;
-        const cy = typeof impactCy === 'number' ? impactCy : feet?.cy;
-        const radius = typeof shockRadiusPx === 'number' ? shockRadiusPx : feet?.shockRadiusPx;
-        if (typeof radius === 'number' && radius > 0) {
+        hudTrackC.triggerHaptic?.('land');
+        const pFeet = player.getFeet3D();
+        const gx = typeof feet?.x === 'number' ? feet.x : pFeet.x;
+        const gy = typeof feet?.y === 'number' ? feet.y : pFeet.y;
+        const gz = typeof feet?.z === 'number' ? feet.z : pFeet.z;
+        dioramaFx.triggerAccentGlow?.(gx, gy + 0.2, gz, 0xffe066, 3.2, 0.55);
+        worldExtrasRef.triggerFoliageImpulse?.(gx, gy, gz, 1.0);
+
+        const cx = typeof impactCx === 'number' ? impactCx : (feet?.cx ?? player.getCenterX());
+        const cy = typeof impactCy === 'number' ? impactCy : (feet?.cy ?? player.getFeetY());
+        const radius = typeof shockRadiusPx === 'number' ? shockRadiusPx : (feet?.shockRadiusPx ?? 76);
+        if (radius > 0) {
           dioramaFx.triggerSparkleRush?.(0.28);
-          if (typeof cx === 'number' && typeof cy === 'number') {
-            (entities as { onGroundPoundAoE?: (x: number, y: number, r: number) => void })
-              .onGroundPoundAoE?.(cx, cy, radius);
+          const entitiesTrackC = entities as unknown as {
+            handleGroundPoundShockwave?: (x: number, y: number, r?: number) => number;
+            onGroundPoundAoE?: (x: number, y: number, r: number) => void;
+          };
+          const popped = entitiesTrackC.handleGroundPoundShockwave?.(cx, cy, radius) ?? 0;
+          entitiesTrackC.onGroundPoundAoE?.(cx, cy, radius);
+          if (popped > 0) {
+            const bonus = popped * 500;
+            state.score += bonus;
+            if (state.score >= state.nextLifeScore) {
+              state.lives += 1;
+              state.nextLifeScore += state.scorePerLife;
+              audio.playExtraLife?.();
+              hud.popHearts();
+            }
+            const pan = clamp((gx - cameraRig.camTarget.x) / 6.5, -0.75, 0.75);
+            (audio as { playMoveFlourish?: (k: string, p?: number) => void }).playMoveFlourish?.(
+              'secret_stash',
+              pan,
+            );
+            dioramaFx.triggerAccentGlow?.(gx, gy + 0.25, gz, 0xffd23f, 4.0, 0.85);
+            dioramaFx.triggerSparkleRush?.(0.75);
+            hudTrackC.triggerHaptic?.('secret');
+            syncHud();
+            hud.popScore();
+            hud.showToast(
+              popped > 1 ? `✨ ${popped} SECRET STASHES! +${bonus}` : `✨ SECRET STASH! +${bonus}`,
+              2000,
+              'whimsy',
+            );
           }
         }
       },
@@ -777,6 +942,7 @@ async function boot(): Promise<void> {
   player.physicsWorld = physics;
 
   const worldExtras = world as unknown as WorldExtrasHandle;
+  worldExtrasRef = worldExtras;
   const waterfallAnchors = worldExtras.waterGapAnchors ?? null;
   const updateFoliagePlayerFn = worldExtras.updateFoliagePlayer ?? null;
   // Pre-cached 3D X centers of the interior Waterfall Gaps for zero-alloc proximity ambience
@@ -979,6 +1145,9 @@ async function boot(): Promise<void> {
         playerOnGround: Boolean(player.onGround),
         coinsCollected: entities ? entities.getCollectedCoinsCount() : 0,
         audioState,
+        touchMode: settings.touchMode ?? 'auto',
+        rendererMode: 'webgl2',
+        webgpuReady,
         renderInfo: renderer.info?.render || null,
         memoryInfo: renderer.info?.memory || null,
       };
@@ -1056,36 +1225,67 @@ async function boot(): Promise<void> {
           lastVineMantled?: boolean;
           isSideFlipping?: boolean;
           isBackflipping?: boolean;
+          isWallJumping?: boolean;
+          isMidAirTwirling?: boolean;
+          lastWaterSkimmed?: boolean;
         };
+        const movePan = clamp((player.getCenterX() / TILE_SIZE - cameraRig.camTarget.x) / 6.5, -0.75, 0.75);
+        const audioFlourish = audio as unknown as {
+          playMoveFlourish?: (kind: string, pan?: number) => void;
+        };
+
         const curRollJump = Boolean(pExt.isRollJumping);
         if (curRollJump && !prevRollJumping) {
-          audio.playMoveFlourish('roll_jump');
+          audioFlourish.playMoveFlourish?.('roll_jump', movePan);
           cameraRig.addImpulse({ fovPunch: 0.22, punchZ: 0.1 }, settings.reducedShake);
         }
         prevRollJumping = curRollJump;
 
         const curVineMantle = Boolean(pExt.lastVineMantled);
         if (curVineMantle && !prevVineMantled) {
-          audio.playMoveFlourish('vine_mantle');
+          audioFlourish.playMoveFlourish?.('vine_mantle', movePan);
           cameraRig.addImpulse({ dipVel: 0.18 }, settings.reducedShake);
         }
         prevVineMantled = curVineMantle;
 
         const curSideFlip = Boolean(pExt.isSideFlipping);
         if (curSideFlip && !prevSideFlipping) {
-          audio.playMoveFlourish('side_flip');
+          audioFlourish.playMoveFlourish?.('side_flip', movePan);
           cameraRig.addImpulse({ dipVel: 0.22, fovPunch: 0.28 }, settings.reducedShake);
         }
         prevSideFlipping = curSideFlip;
 
         const curBackflip = Boolean(pExt.isBackflipping);
         if (curBackflip && !prevBackflipping) {
-          (audio as { playMoveFlourish?: (kind: string, pan?: number) => void }).playMoveFlourish?.(
-            'backflip',
-          );
+          audioFlourish.playMoveFlourish?.('backflip', movePan);
           cameraRig.addImpulse({ dipVel: 0.26, fovPunch: 0.34, punchZ: 0.12 }, settings.reducedShake);
         }
         prevBackflipping = curBackflip;
+
+        const curWallJump = Boolean(pExt.isWallJumping);
+        if (curWallJump && !prevWallJumping) {
+          audioFlourish.playMoveFlourish?.('wall_jump', movePan);
+          hudTrackC.triggerHaptic?.('wall_jump');
+          cameraRig.addImpulse({ dipVel: 0.16, fovPunch: 0.24 }, settings.reducedShake);
+        }
+        prevWallJumping = curWallJump;
+
+        const curTwirl = Boolean(pExt.isMidAirTwirling);
+        if (curTwirl && !prevMidAirTwirling) {
+          audioFlourish.playMoveFlourish?.('twirl', movePan);
+          cameraRig.addImpulse({ dipVel: 0.12, fovPunch: 0.16 }, settings.reducedShake);
+        }
+        prevMidAirTwirling = curTwirl;
+
+        const curWaterSkim = Boolean(pExt.lastWaterSkimmed);
+        if (curWaterSkim && !prevWaterSkimmed) {
+          audioFlourish.playMoveFlourish?.('water_skim', movePan);
+          hudTrackC.triggerHaptic?.('water_skim');
+          const sf = player.getFeet3D();
+          particles.emitSplash(sf.x, sf.y + 0.08, ACTOR_Z, 8);
+          cameraRig.addImpulse({ dipVel: 0.28, fovPunch: 0.36, punchZ: 0.14 }, settings.reducedShake);
+        }
+        prevWaterSkimmed = curWaterSkim;
 
         // Zero-allocation proximity waterfall ambience modulation across the 4 interior Waterfall Gaps
         const playerX3 = player.getCenterX() / TILE_SIZE;
@@ -1104,6 +1304,11 @@ async function boot(): Promise<void> {
         audio.setWaterfallProximity(wfProx, wfPan);
 
         const progress = clamp(player.getCenterX() / Math.max(1, worldWPx), 0, 1);
+        hudTrackC.updateProgress?.(progress, {
+          checkpoint: Boolean(entities.getActiveCheckpointSpawn()),
+          whimsy: state.wonderActive || state.wonderSeedCollected,
+          goal: false,
+        });
         const speedEnergy = clamp(Math.abs(player.vx) / 250, 0, 1);
         const dangerBoost = state.hearts === 1 ? 0.32 : 0;
         const targetInt = clamp(0.28 + progress * 0.45 + speedEnergy * 0.22 + dangerBoost, 0.25, 1.0);
