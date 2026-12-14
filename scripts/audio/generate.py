@@ -836,70 +836,72 @@ def gen_mango_hurt() -> np.ndarray:
 
 
 def gen_mango_voice_hop() -> np.ndarray:
-    """Adorable Pixar/Nintendo Mango voice hop exclamation ('Hu-ip!')."""
+    """Adorable crisp non-verbal Mango hop chirp ('Hu-ip!', 0.18s, zero spoken words)."""
     rng = np.random.default_rng(2009)
-    dur = 0.21
+    dur = 0.18
     n = n_samples(dur)
     t = time_axis(n)
     u = t / dur
-    # Joyful rising toy pitch contour
-    f0 = 470.0 + 370.0 * (u ** 0.78) - 45.0 * (u ** 3.0)
-    env = np.sin(math.pi * np.clip(u, 0.0, 1.0)) ** 0.72 * np.exp(-2.8 * u)
-    # Formant glide: playful rounded /u/ -> bright cheerful /i/
-    f1 = 410.0 + 180.0 * np.sin(math.pi * u)
-    f2 = 1050.0 + 1320.0 * (u ** 0.85)
-    f3 = np.full(n, 3050.0)
-    y = synth_vocal_formant(f0, env, [(f1, 130.0, 1.0), (f2, 220.0, 0.85), (f3, 340.0, 0.35)], breath=0.04, rng=rng)
-    y = apply_reverb(y, wet=0.15, rt60=0.26)
-    return normalize_peak(fade_edges(y, 2.0, 24.0), target_dbfs=-2.5)
+    # Snappy upward toy mascot chirp contour (E5 -> B5)
+    f0 = 640.0 + 380.0 * (u ** 0.72) - 42.0 * (u ** 3.0)
+    env = (1.0 - np.exp(-t / 0.008)) * np.sin(math.pi * np.clip(u, 0.0, 1.0)) ** 0.68 * np.exp(-3.1 * u)
+    # Rounded /u/ -> bright playful /i/ vowel formant glide
+    f1 = 440.0 + 160.0 * np.sin(math.pi * u)
+    f2 = 1120.0 + 1380.0 * (u ** 0.82)
+    f3 = np.full(n, 3150.0)
+    y = synth_vocal_formant(f0, env, [(f1, 125.0, 1.0), (f2, 210.0, 0.85), (f3, 330.0, 0.32)], breath=0.03, rng=rng)
+    # Subtle sparkling marimba-bubble harmonic kiss so it blends musically with jump SFX
+    kiss = np.sin(phase_integrate(f0 * 2.0)) * env * np.exp(-9.0 * t) * 0.14
+    y = apply_reverb(y + kiss, wet=0.12, rt60=0.22)
+    return normalize_peak(fade_edges(y, 2.5, 22.0), target_dbfs=-3.0)
 
 
 def gen_mango_voice_yay() -> np.ndarray:
-    """Joyful two-syllable celebratory Mango cheer ('Ya-hee!')."""
+    """Joyful two-note non-verbal celebratory Mango chirp ('Yoo-hee!', 0.42s)."""
     rng = np.random.default_rng(2010)
-    dur = 0.48
+    dur = 0.42
     n = n_samples(dur)
     t = time_axis(n)
     u = t / dur
-    # Two playful syllables: 'Ya-' (0..0.36) -> '-hee!' (0.36..1.0)
-    syl1 = np.exp(-((u - 0.17) / 0.14) ** 2)
-    syl2 = np.exp(-((u - 0.64) / 0.24) ** 2) * (1.0 - 0.35 * np.clip((u - 0.75) / 0.25, 0.0, 1.0))
-    env = np.clip(0.82 * syl1 + 1.00 * syl2, 0.0, 1.0)
+    # Two bright musical mascot syllables: 'Yoo-' (0..0.38) -> '-hee!' (0.38..1.0)
+    syl1 = np.exp(-((u - 0.17) / 0.13) ** 2)
+    syl2 = np.exp(-((u - 0.64) / 0.23) ** 2) * (1.0 - 0.35 * np.clip((u - 0.76) / 0.24, 0.0, 1.0))
+    env = np.clip(0.80 * syl1 + 1.00 * syl2, 0.0, 1.0)
 
-    # Celebratory rising pitch with happy vibrato on peak
+    # Joyful rising fifth pitch contour with delicate happy vibrato on peak
     glide = 0.5 * (1.0 + np.tanh((u - 0.36) * 14.0))
-    f0 = (560.0 + 110.0 * np.sin(math.pi * np.clip(u / 0.36, 0.0, 1.0))) * (1.0 - glide) + (
-        870.0 + 75.0 * np.sin(math.pi * np.clip((u - 0.36) / 0.64, 0.0, 1.0))
+    f0 = (620.0 + 105.0 * np.sin(math.pi * np.clip(u / 0.36, 0.0, 1.0))) * (1.0 - glide) + (
+        940.0 + 85.0 * np.sin(math.pi * np.clip((u - 0.36) / 0.64, 0.0, 1.0))
     ) * glide
-    f0 *= 1.0 + 0.018 * glide * np.sin(TWO_PI * 7.2 * t)
+    f0 *= 1.0 + 0.016 * glide * np.sin(TWO_PI * 7.4 * t)
 
     # /a/ -> /i/ formant sweep
-    f1 = 760.0 * (1.0 - glide) + 410.0 * glide
-    f2 = 1480.0 * (1.0 - glide) + 2520.0 * glide
-    f3 = np.full(n, 3250.0)
-    y = synth_vocal_formant(f0, env, [(f1, 140.0, 1.0), (f2, 230.0, 0.90), (f3, 360.0, 0.38)], breath=0.05, rng=rng)
-    y = apply_reverb(y, wet=0.18, rt60=0.34)
-    return normalize_peak(fade_edges(y, 2.5, 32.0), target_dbfs=-2.0)
+    f1 = 740.0 * (1.0 - glide) + 420.0 * glide
+    f2 = 1520.0 * (1.0 - glide) + 2580.0 * glide
+    f3 = np.full(n, 3300.0)
+    y = synth_vocal_formant(f0, env, [(f1, 135.0, 1.0), (f2, 220.0, 0.88), (f3, 350.0, 0.35)], breath=0.04, rng=rng)
+    y = apply_reverb(y, wet=0.16, rt60=0.30)
+    return normalize_peak(fade_edges(y, 2.5, 30.0), target_dbfs=-2.5)
 
 
 def gen_mango_voice_ouch() -> np.ndarray:
-    """Cute startled comic Mango exclamation ('Wah-oh!')."""
+    """Cute startled non-verbal comic Mango chirp ('Woop!', 0.28s)."""
     rng = np.random.default_rng(2011)
-    dur = 0.32
+    dur = 0.28
     n = n_samples(dur)
     t = time_axis(n)
     u = t / dur
     # Startled arch up then comic dip down
-    f0 = 640.0 + 185.0 * np.sin(math.pi * np.clip(u / 0.42, 0.0, 1.0)) - 310.0 * (u ** 1.35)
-    f0 = np.maximum(310.0, f0)
-    env = (1.0 - np.exp(-t / 0.014)) * np.exp(-4.2 * (u ** 1.3))
+    f0 = 660.0 + 175.0 * np.sin(math.pi * np.clip(u / 0.40, 0.0, 1.0)) - 315.0 * (u ** 1.35)
+    f0 = np.maximum(330.0, f0)
+    env = (1.0 - np.exp(-t / 0.012)) * np.exp(-4.4 * (u ** 1.3))
     # /a/ -> /o/ mouth rounding
-    f1 = 740.0 - 280.0 * u
-    f2 = 1520.0 - 620.0 * (u ** 0.9)
-    f3 = np.full(n, 2850.0)
-    y = synth_vocal_formant(f0, env, [(f1, 145.0, 1.0), (f2, 210.0, 0.80), (f3, 340.0, 0.30)], breath=0.045, rng=rng)
-    y = apply_reverb(y, wet=0.16, rt60=0.28)
-    return normalize_peak(fade_edges(y, 2.0, 28.0), target_dbfs=-2.0)
+    f1 = 720.0 - 270.0 * u
+    f2 = 1500.0 - 610.0 * (u ** 0.9)
+    f3 = np.full(n, 2900.0)
+    y = synth_vocal_formant(f0, env, [(f1, 140.0, 1.0), (f2, 205.0, 0.80), (f3, 330.0, 0.30)], breath=0.04, rng=rng)
+    y = apply_reverb(y, wet=0.14, rt60=0.26)
+    return normalize_peak(fade_edges(y, 2.0, 26.0), target_dbfs=-2.5)
 
 
 # ---------------------------------------------------------------------------
@@ -1491,10 +1493,12 @@ def gen_pause_open() -> np.ndarray:
 # Optional Live Gemini Audio & ElevenLabs Hooks (--use-gemini / --use-elevenlabs)
 # ---------------------------------------------------------------------------
 
+# Pure short utterances ONLY (never include stage-direction prose like "Say cheerfully...",
+# which TTS engines can literally speak aloud into the clip!).
 GEMINI_VOICE_PROMPTS: dict[str, str] = {
-    "mango_voice_hop": "Say cheerfully and bouncily in a tiny high playful cartoon mascot voice: Hup!",
-    "mango_voice_yay": "Say joyfully and excitedly in a tiny high playful cartoon mascot voice: Ya-hee!",
-    "mango_voice_ouch": "Say startled in a tiny cute playful cartoon mascot voice: Wah-oh!",
+    "mango_voice_hop": "Hup!",
+    "mango_voice_yay": "Ya-hee!",
+    "mango_voice_ouch": "Woop!",
 }
 
 GEMINI_TTS_MODELS: tuple[str, ...] = (
@@ -1558,10 +1562,10 @@ def _decode_pcm24_or_audio_bytes(raw_bytes: bytes, mime_type: str, ffmpeg_bin: s
         pad_post = int(in_sr * 0.035)
         pcm = pcm[max(0, int(nz[0]) - pad_pre) : min(pcm.size, int(nz[-1]) + pad_post)]
 
-    # Cap voice exclamations cleanly at 0.90s max
-    max_in = int(in_sr * 0.90)
-    if pcm.size > max_in:
-        pcm = pcm[:max_in]
+    # Reject overlong TTS utterances (>0.65s after silence trim) so accidental spoken sentences
+    # automatically fall back to crisp studio-DSP mascot chirps!
+    if pcm.size > int(in_sr * 0.65):
+        return None
 
     if in_sr != SR:
         out_n = max(1, int(round(pcm.size * (SR / float(in_sr)))))
@@ -1841,11 +1845,19 @@ def transcode_ffmpeg(ffmpeg_bin: str, wav_bytes: bytes, out_path: Path, codec_ar
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate compact Pixar/Nintendo diorama audio assets.")
-    parser.add_argument("--use-gemini", action="store_true", help="Use Gemini Audio TTS API for Mango voices when GEMINI_API_KEY is set.")
+    parser = argparse.ArgumentParser(description="Generate compact storybook diorama audio assets.")
+    parser.add_argument("--use-gemini", action="store_true", help="Use Lyria 3 BGM when GEMINI_API_KEY is set (studio DSP for mascot voice chirps).")
+    parser.add_argument("--use-gemini-tts", action="store_true", help="Opt-in Gemini Audio TTS for Mango voices (strictly guarded <=0.65s, utterance-only prompts).")
     parser.add_argument("--use-elevenlabs", action="store_true", help="Use ElevenLabs Sound Generation API for select foley when ELEVENLABS_API_KEY is set.")
+    parser.add_argument("--only", type=str, default="", help="Comma-separated list of stem names to regenerate selectively.")
     parser.add_argument("--keep-wav", action="store_true", help="Also write uncompressed .wav files alongside .ogg/.mp3.")
     args = parser.parse_args(argv)
+
+    only_stems = {s.strip() for s in args.only.split(",") if s.strip()}
+    manifest = [entry for entry in SOUND_MANIFEST if not only_stems or entry[0] in only_stems]
+    if not manifest:
+        print(f"[audio] ERROR: --only matched 0 stems: {args.only}", file=sys.stderr)
+        return 1
 
     ffmpeg_bin = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
     if not Path(ffmpeg_bin).exists():
@@ -1854,16 +1866,17 @@ def main(argv: list[str] | None = None) -> int:
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Clean stale legacy .wav files (and old single-track bgm_alpine_meadow.*) unless --keep-wav
-    if not args.keep_wav:
+    # Clean stale legacy .wav files (and old single-track bgm_alpine_meadow.*) unless --keep-wav or selective --only
+    if not args.keep_wav and not only_stems:
         for stale in OUT_DIR.glob("*.wav"):
             stale.unlink()
-    for stale_bgm in OUT_DIR.glob("bgm_alpine_meadow.*"):
-        stale_bgm.unlink()
+    if not only_stems:
+        for stale_bgm in OUT_DIR.glob("bgm_alpine_meadow.*"):
+            stale_bgm.unlink()
 
     lyria_stems: dict[str, np.ndarray] | None = None
     lyria_model = ""
-    if args.use_gemini:
+    if args.use_gemini and (not only_stems or any(s.startswith("bgm_") for s in only_stems)):
         has_key = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
         print(f"[audio] --use-gemini enabled (API key present: {has_key}; falling back to studio DSP when unavailable)")
         if has_key:
@@ -1880,16 +1893,16 @@ def main(argv: list[str] | None = None) -> int:
     total_ogg = 0
     total_mp3 = 0
     gemini_used: dict[str, str] = {}
-    print(f"[audio] Generating {len(SOUND_MANIFEST)} studio diorama cues (.ogg Opus + .mp3 fallback) -> {OUT_DIR}")
+    print(f"[audio] Generating {len(manifest)} studio diorama cues (.ogg Opus + .mp3 fallback) -> {OUT_DIR}")
 
-    for stem, gen_fn, is_loop in SOUND_MANIFEST:
+    for stem, gen_fn, is_loop in manifest:
         source_tag = "DSP"
         samples = None
         if lyria_stems is not None and stem in lyria_stems:
             samples = lyria_stems[stem]
             source_tag = "LYR"
             gemini_used[stem] = lyria_model
-        elif args.use_gemini and stem in GEMINI_VOICE_PROMPTS:
+        elif args.use_gemini_tts and stem in GEMINI_VOICE_PROMPTS:
             res = try_gemini_voice_pcm(stem, ffmpeg_bin)
             if res is not None:
                 samples, tts_model = res

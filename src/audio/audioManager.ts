@@ -143,6 +143,7 @@ export class AudioManager {
   private _fetchPromises = new Map<string, Promise<ArrayBuffer | null>>();
   private _buffers = new Map<string, AudioBuffer>();
   private _decodePromises = new Map<string, Promise<AudioBuffer | null>>();
+  private _failedDecodeKeys = new Set<string>();
   private _decodeQueue: string[] = [];
   private _decodeTimer: ReturnType<typeof setTimeout> | null = null;
   private _stopMusicTimer: ReturnType<typeof setTimeout> | null = null;
@@ -626,7 +627,14 @@ export class AudioManager {
   }
 
   private _enqueueDecode(key: string, highPriority = false): void {
-    if (this._disposed || this._buffers.has(key) || this._decodePromises.has(key)) return;
+    if (
+      this._disposed ||
+      this._buffers.has(key) ||
+      this._decodePromises.has(key) ||
+      this._failedDecodeKeys.has(key)
+    ) {
+      return;
+    }
     const idx = this._decodeQueue.indexOf(key);
     if (idx !== -1) {
       if (highPriority && idx > 0) {
@@ -702,37 +710,48 @@ export class AudioManager {
   }
 
   private _decodeKey(key: string): void {
-    if (this._buffers.has(key) || this._decodePromises.has(key)) return;
+    if (this._buffers.has(key) || this._decodePromises.has(key) || this._failedDecodeKeys.has(key)) return;
     if (!this._gestureUnlocked || !this._ctx || this._ctx.state === 'closed') return;
     const raw = this._rawCache.get(key);
-    if (!raw) return;
+    if (!raw || raw.byteLength === 0) return;
 
-    const copy = raw.slice(0);
-    const p = this._ctx
-      .decodeAudioData(copy)
-      .then((audioBuf) => {
-        if (this._disposed) return null;
-        this._buffers.set(key, audioBuf);
-        if (LOOP_KEYS.has(key)) {
-          this._onLoopBufferReady(key);
-        }
-        return audioBuf;
-      })
-      .catch(() => {
-        const altUrl = `${this._baseUrl}${key}.${this._fallbackExt}`;
-        if (typeof fetch !== 'function' || this._disposed) return null;
-        return fetch(altUrl)
-          .then((r) => (r.ok ? r.arrayBuffer() : null))
-          .then((ab) => (ab && this._ctx && this._ctx.state !== 'closed' ? this._ctx.decodeAudioData(ab) : null))
-          .then((audioBuf) => {
-            if (audioBuf && !this._disposed) {
-              this._buffers.set(key, audioBuf);
-              if (LOOP_KEYS.has(key)) this._onLoopBufferReady(key);
-            }
-            return audioBuf;
-          })
-          .catch(() => null);
-      });
+    let p: Promise<AudioBuffer | null>;
+    try {
+      const copy = raw.slice(0);
+      p = this._ctx
+        .decodeAudioData(copy)
+        .then((audioBuf) => {
+          if (this._disposed) return null;
+          this._buffers.set(key, audioBuf);
+          if (LOOP_KEYS.has(key)) {
+            this._onLoopBufferReady(key);
+          }
+          return audioBuf;
+        })
+        .catch(() => {
+          const altUrl = `${this._baseUrl}${key}.${this._fallbackExt}`;
+          if (typeof fetch !== 'function' || this._disposed) return null;
+          return fetch(altUrl)
+            .then((r) => (r.ok ? r.arrayBuffer() : null))
+            .then((ab) => (ab && this._ctx && this._ctx.state !== 'closed' ? this._ctx.decodeAudioData(ab) : null))
+            .then((audioBuf) => {
+              if (audioBuf && !this._disposed) {
+                this._buffers.set(key, audioBuf);
+                if (LOOP_KEYS.has(key)) this._onLoopBufferReady(key);
+              } else if (!this._disposed) {
+                this._failedDecodeKeys.add(key);
+              }
+              return audioBuf;
+            })
+            .catch(() => {
+              if (!this._disposed) this._failedDecodeKeys.add(key);
+              return null;
+            });
+        });
+    } catch {
+      this._failedDecodeKeys.add(key);
+      return;
+    }
     this._decodePromises.set(key, p);
   }
 
@@ -820,35 +839,41 @@ export class AudioManager {
     if (!ctx || !this._sfxBus) return false;
     const buf = this._buffers.get(key);
     if (!buf) {
-      if (this._rawCache.has(key)) {
-        this._enqueueDecode(key, true);
-      } else {
-        this._fetchKey(key);
+      if (!this._failedDecodeKeys.has(key)) {
+        if (this._rawCache.has(key)) {
+          this._enqueueDecode(key, true);
+        } else {
+          this._fetchKey(key);
+        }
       }
       return false;
     }
 
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = clamp(rate, 0.4, 2.5);
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = clamp(rate, 0.4, 2.5);
 
-    const g = ctx.createGain();
-    g.gain.value = clamp(gain, 0.0, 2.0);
+      const g = ctx.createGain();
+      g.gain.value = clamp(gain, 0.0, 2.0);
 
-    const targetBus = bus || this._sfxBus;
-    const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;
+      const targetBus = bus || this._sfxBus;
+      const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;
 
-    src.connect(g);
-    if (panner) {
-      g.connect(panner);
-      panner.connect(targetBus);
-    } else {
-      g.connect(targetBus);
+      src.connect(g);
+      if (panner) {
+        g.connect(panner);
+        panner.connect(targetBus);
+      } else {
+        g.connect(targetBus);
+      }
+
+      const when = ctx.currentTime + Math.max(0, delay);
+      src.start(when);
+      return true;
+    } catch {
+      return false;
     }
-
-    const when = ctx.currentTime + Math.max(0, delay);
-    src.start(when);
-    return true;
   }
 
   private _duckMusic(duckLevel = 0.22, holdSec = 1.4, recoverSec = 0.7, attackTau = 0.06): void {
@@ -1048,8 +1073,9 @@ export class AudioManager {
       this._synthJump();
     }
     this._hopVoiceCounter++;
-    if (this._hopVoiceCounter % 2 === 1) {
-      this._playBuffer('mango_voice_hop', { gain: 0.42, rate: jitterRate(0.06), pan, delay: 0.015 });
+    // Subtle, non-repetitive mascot hop chirp every 3rd jump (min 420ms spacing)
+    if (this._hopVoiceCounter % 3 === 1 && this._allowTrigger('hop_voice', 420)) {
+      this._playBuffer('mango_voice_hop', { gain: 0.3, rate: jitterRate(0.05), pan, delay: 0.014 });
     }
   }
 
@@ -1675,6 +1701,7 @@ export class AudioManager {
     this._buffers.clear();
     this._fetchPromises.clear();
     this._decodePromises.clear();
+    this._failedDecodeKeys.clear();
   }
 }
 

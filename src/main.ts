@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CREATORS_PLAYGROUND } from './level/creatorsPlayground';
-import { TILE_SIZE, GAME_W, GAME_H, FLOOR_Y, worldWidthPx } from './level/coordinates';
+import { TILE_SIZE, GAME_W, FLOOR_Y, worldWidthPx } from './level/coordinates';
 import type { GameSettings, LightingPreset, QualityTier, StageRecord } from './level/types';
 import { createSharedGltfLoader } from './core/assetLoader';
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
@@ -17,9 +17,6 @@ import {
   MangoPlayer,
   ACTOR_Z,
   PILLAR_TOP_Z,
-  PLAYER_FRAME_W,
-  PLAYER_FRAME_H,
-  PLAYER_FLOOR_SINK,
 } from './gameplay/player';
 import { SandboxEntities } from './gameplay/entities/index';
 import { HudUI } from './ui/hud';

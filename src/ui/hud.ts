@@ -57,6 +57,7 @@ export class HudUI {
   private _onUiClick: (() => void) | null;
 
   private _welcomeDismissed: boolean;
+  private _hintFadeScheduled = false;
   private _isShotMode: boolean;
   private _toastTimer: ReturnType<typeof setTimeout> | null = null;
   private _hintFadeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -105,6 +106,7 @@ export class HudUI {
   private _modalStats!: HTMLDivElement;
   private _modalBtn!: HTMLButtonElement;
   private _drawerBackdrop!: HTMLDivElement;
+  private _resumeBtn!: HTMLButtonElement;
   private _pbSummaryEl!: HTMLSpanElement;
   private _tabBtns: Record<string, HTMLButtonElement> = {};
   private _tabPanels: Record<string, HTMLDivElement> = {};
@@ -474,6 +476,7 @@ export class HudUI {
       this._clickSfx();
       this._onTogglePause?.(false);
     });
+    this._resumeBtn = resumeBtn;
     const restartBtn = document.createElement('button');
     restartBtn.type = 'button';
     restartBtn.className = 'win-btn secondary';
@@ -679,8 +682,14 @@ export class HudUI {
 
   openDrawer(tabId: 'pause' | 'settings' = 'pause'): void {
     this._drawerOpen = true;
-    this._setDrawerTab(tabId === 'settings' ? 'settings' : 'pause');
+    const nextTab = tabId === 'settings' ? 'settings' : 'pause';
+    this._setDrawerTab(nextTab);
     this._drawerBackdrop.classList.remove('hidden');
+    if (nextTab === 'pause') {
+      this._resumeBtn?.focus?.({ preventScroll: true });
+    } else {
+      this._tabBtns.settings?.focus?.({ preventScroll: true });
+    }
   }
 
   closeDrawer(): void {
@@ -853,17 +862,22 @@ export class HudUI {
     this._hintEl.classList.toggle('hidden', !next);
   }
 
+  markPlayerMoved(): void {
+    if (this._isShotMode || this._hintFadeScheduled) return;
+    this._hintFadeScheduled = true;
+    // Smoothly auto-fade bottom controls hint 1.8s after first movement/jump so the diorama stays uncluttered
+    this._hintFadeTimer = setTimeout(() => {
+      this._controlsHintVisible = false;
+      this._hintEl.classList.add('hidden');
+      this._hintFadeTimer = null;
+    }, 1800);
+  }
+
   dismissWelcome(): void {
+    this.markPlayerMoved();
     if (this._welcomeDismissed) return;
     this._welcomeDismissed = true;
     this._welcomeEl.classList.add('hidden');
-    // Auto-fade bottom desktop keyboard hint bar 3s after first movement so diorama stays 100% pure!
-    if (!this._isShotMode && !this._hintFadeTimer) {
-      this._hintFadeTimer = setTimeout(() => {
-        this._hintEl.classList.add('hidden');
-        this._hintFadeTimer = null;
-      }, 3000);
-    }
   }
 
   private _triggerAnim(el: HTMLElement | null | undefined, cls: string): void {
