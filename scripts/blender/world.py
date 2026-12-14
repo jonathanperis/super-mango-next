@@ -1,12 +1,12 @@
 """
 Super Mango Whimsy — Three.js Modular Diorama World GLB Builder CLI (Blender 5.3)
 ================================================================================
-Exports all 50 Draco-compressed sculpted matte-clay, brushed-metal & animated
+Exports all 51 Draco-compressed sculpted matte-clay, brushed-metal & animated
 Super Mario Bros. Wonder diorama world GLBs into `public/models/world/`.
 
 Modules (`scripts/blender/world/`):
   - common.py  : glTF Y-up coordinate math, lean materials, COLOR_0 Vertex AO, Draco export & verification
-  - terrain.py : 5 pillowy grass caps (incl. mid_b) + 5 sculpted clay/cobble blocks (incl. dirt_stone_inlay)
+  - terrain.py : 5 pillowy grass caps (incl. mid_b) + 6 sculpted clay/boulder blocks (incl. dirt_stone_inlay & river_cliff_base)
   - scenery.py : mountain_alpine{_b}, pine_tree (2m), tree_round_canopy (2m), hill_mound_striped, stone_arch,
                  cloud_puff{,_wide,_tall}, waterwheel (2m, Spin), butterfly (Flutter), lilypad
   - props.py   : grass_tuft, daisy, mushroom_{tan,red}, pebble, cliff_moss_drape, waterfall_rocks, meadow_bush,
@@ -91,13 +91,14 @@ from world.terrain import (
     build_dirt_zigzag_block,
     build_dirt_zigzag_block_b,
     build_grass_cap,
+    build_river_cliff_base,
 )
 
 
 BuilderEntry = Tuple[str, Callable[[], Dict[str, object]]]
 
 BUILDERS: List[BuilderEntry] = [
-    # --- Modular Terrain (10) ---
+    # --- Modular Terrain (11) ---
     ("grass_cap_single.glb",      lambda: build_grass_cap("single")),
     ("grass_cap_left.glb",        lambda: build_grass_cap("left")),
     ("grass_cap_mid.glb",         lambda: build_grass_cap("mid")),
@@ -108,6 +109,7 @@ BUILDERS: List[BuilderEntry] = [
     ("dirt_deep_block.glb",       build_dirt_deep_block),
     ("dirt_slab_wide.glb",        build_dirt_slab_wide),
     ("dirt_stone_inlay.glb",      build_dirt_stone_inlay),
+    ("river_cliff_base.glb",      build_river_cliff_base),
     # --- Alpine Scenery, Multi-Plane Parallax & Living Setpieces (12) ---
     ("mountain_alpine.glb",       build_mountain_alpine),
     ("mountain_alpine_b.glb",     build_mountain_alpine_b),
@@ -164,6 +166,7 @@ MATTE_NO_CLEARCOAT = {
     "dirt_deep_block.glb",
     "dirt_slab_wide.glb",
     "dirt_stone_inlay.glb",
+    "river_cliff_base.glb",
     "mountain_alpine.glb",
     "mountain_alpine_b.glb",
     "pine_tree.glb",
@@ -231,6 +234,15 @@ def verify_asset(info: Dict[str, object]) -> None:
         assert abs(info["min"][0] + half) < 0.005 and abs(info["max"][0] - half) < 0.005, f"{fname} X: {info}"
         assert abs(info["min"][1] + 1.0) < 0.005 and abs(info["max"][1] - 0.0) < 0.005, f"{fname} Y: {info}"
         assert abs(info["min"][2] + 0.71) < 0.005 and abs(info["max"][2] - 0.71) < 0.005, f"{fname} Z: {info}"
+        if fname in ("dirt_zigzag_block.glb", "dirt_deep_block.glb", "dirt_slab_wide.glb"):
+            assert int(info["tris"]) <= 2200, f"{fname} exceeded 2,200 tris cap: {info['tris']}"
+
+    elif fname == "river_cliff_base.glb":
+        assert info["has_vc"] and info["has_tangents"], f"Missing VC/TAN on {fname}"
+        assert abs(info["min"][0] + 0.5) < 0.005 and abs(info["max"][0] - 0.5) < 0.005, f"{fname} X: {info}"
+        assert abs(info["min"][1] + 1.0) < 0.005 and abs(info["max"][1] - 0.0) < 0.005, f"{fname} Y: {info}"
+        assert abs(info["min"][2] + 0.86) < 0.005 and abs(info["max"][2] - 0.86) < 0.005, f"{fname} Z: {info}"
+        assert int(info["tris"]) <= 1400, f"{fname} exceeded 1,400 tris cap: {info['tris']}"
 
     elif fname == "pine_tree.glb":
         assert len(info["materials"]) <= 2, f"pine_tree should use <=2 materials, got {info['materials']}"
@@ -347,7 +359,7 @@ def main() -> None:
         )
 
     if not args.only:
-        assert len(results) == 50, f"Expected 50 world GLBs, exported {len(results)}"
+        assert len(results) == 51, f"Expected 51 world GLBs, exported {len(results)}"
 
     total_bytes = sum(int(r["bytes"]) for r in results)
     total_verts = sum(int(r["verts"]) for r in results)

@@ -7,12 +7,16 @@ crisp visible +Z/±X U-lobe grass drips, double-V chevrons, beveled micro-facets
 from __future__ import annotations
 
 import math
-from typing import Callable, Dict, List, Sequence, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import bmesh
+import bpy
+import numpy as np
 from mathutils import Vector
 
 from .common import (
+    REPO_ROOT,
     b2g,
     bake_vertex_ao,
     export_glb,
@@ -25,6 +29,64 @@ from .common import (
     smoothstep,
     triangulate_for_tangents,
 )
+
+TMP_HEIGHT_DIR = Path("/tmp/nb_heights")
+_HEIGHTMAP_CACHE: Dict[str, np.ndarray] = {}
+
+
+def _load_heightmap(name: str) -> np.ndarray:
+    """
+    Load a grayscale [0..1] heightmap (row 0 = top of image / gy=0, col 0 = left / u=0)
+    from `/tmp/nb_heights/{name}_height.png` (fallback: luminance of `public/textures/{name}_albedo.webp`).
+    Frees temporary Blender image datablocks immediately so zero image data leaks into GLB exports.
+    """
+    cached = _HEIGHTMAP_CACHE.get(name)
+    if cached is not None:
+        return cached
+
+    png_path = TMP_HEIGHT_DIR / f"{name}_height.png"
+    src_path = png_path if png_path.exists() else (REPO_ROOT / "public" / "textures" / f"{name}_albedo.webp")
+    if not src_path.exists():
+        raise FileNotFoundError(
+            f"[terrain.py] Missing heightmap '{png_path}' and fallback '{src_path}'. "
+            "Run `python3 scripts/textures/bake_nb_pbr.py` first."
+        )
+
+    img = bpy.data.images.load(str(src_path), check_existing=False)
+    try:
+        w, h = img.size[0], img.size[1]
+        px = np.empty(w * h * 4, dtype=np.float32)
+        img.pixels.foreach_get(px)
+        rgba = px.reshape((h, w, 4))[::-1, :, :]  # flip vertically so row 0 = image top
+        if png_path.exists():
+            arr = rgba[:, :, 0].copy()
+        else:
+            lum = 0.299 * rgba[:, :, 0] + 0.587 * rgba[:, :, 1] + 0.114 * rgba[:, :, 2]
+            lo, hi = float(np.percentile(lum, 3)), float(np.percentile(lum, 97))
+            arr = np.clip((lum - lo) / max(hi - lo, 1e-5), 0.0, 1.0).astype(np.float32)
+    finally:
+        bpy.data.images.remove(img)
+
+    _HEIGHTMAP_CACHE[name] = arr
+    return arr
+
+
+def _sample_height_bilinear(arr: np.ndarray, u: float, v_td: float) -> float:
+    """Bilinear sample of a periodic 2D heightmap at u in [0..1] (left->right), v_td in [0..1] (top->bottom)."""
+    h, w = arr.shape
+    fx = (u % 1.0) * w
+    fy = (v_td % 1.0) * h
+    x0 = int(math.floor(fx)) % w
+    y0 = int(math.floor(fy)) % h
+    x1 = (x0 + 1) % w
+    y1 = (y0 + 1) % h
+    tx = fx - math.floor(fx)
+    ty = fy - math.floor(fy)
+    c00 = float(arr[y0, x0])
+    c10 = float(arr[y0, x1])
+    c01 = float(arr[y1, x0])
+    c11 = float(arr[y1, x1])
+    return (c00 * (1.0 - tx) + c10 * tx) * (1.0 - ty) + (c01 * (1.0 - tx) + c11 * tx) * ty
 
 
 def _edge_clustered_1d(n: int, edge_focus: float = 0.55) -> List[float]:
@@ -460,13 +522,18 @@ def _build_sculpted_clay_block(
             if az >= ax and az >= ay:
                 u_gl = max(0.0, min(1.0, ((gx + hx) if gnz >= 0 else (hx - gx)) / (2.0 * hx))) * uv_repeat_x
                 v_gl = max(0.0, min(1.0, -gy))
+                # Blender glTF export writes TEXCOORD_0.y = 1 - v_bl.
+                # Setting v_bl = v_gl exports TEXCOORD_0.y = 1 + gy (1 at top gy=0, 0 at bottom gy=-1),
+                # matching Three.js TextureLoader (flipY=true) and world-space XY UVs 1:1!
+                loop[uv_layer].uv = (u_gl, v_gl)
             elif ax >= ay:
                 u_gl = max(0.0, min(1.0, ((hz - gz) / (2.0 * hz)) if gnx >= 0 else ((gz + hz) / (2.0 * hz))))
                 v_gl = max(0.0, min(1.0, -gy))
+                loop[uv_layer].uv = (u_gl, v_gl)
             else:
                 u_gl = max(0.0, min(1.0, (gx + hx) / (2.0 * hx))) * uv_repeat_x
                 v_gl = max(0.0, min(1.0, (gz / (2.0 * hz) + 0.5) if gny >= 0 else (0.5 - gz / (2.0 * hz))))
-            loop[uv_layer].uv = (u_gl, 1.0 - v_gl)
+                loop[uv_layer].uv = (u_gl, 1.0 - v_gl)
 
     col_layer = bm.loops.layers.float_color.new("Color")
     for face in bm.faces:
@@ -484,122 +551,148 @@ def _build_sculpted_clay_block(
     return export_glb(filename, export_tangents=True, has_vertex_color=True)
 
 
+def _clay_brick_height_relief(
+    clay_h: np.ndarray,
+    u: float,
+    v: float,
+    tag: str,
+    u_repeat: float = 1.0,
+    amp: float = 0.022,
+    phase_u: float = 0.0,
+) -> Tuple[float, float]:
+    """
+    Genuine 3D pillowed running-bond brick displacement driven directly by the Nano Banana
+    `terracotta_clay_height.png` heightmap (zero V-gouge, smoothly tapered at tile edges).
+    """
+    edge_taper = (
+        smoothstep(0.03, 0.11, u)
+        * smoothstep(0.03, 0.11, 1.0 - u)
+        * smoothstep(0.03, 0.11, v)
+        * smoothstep(0.03, 0.11, 1.0 - v)
+    )
+    if tag == "+Z":
+        h = _sample_height_bilinear(clay_h, u * u_repeat + phase_u, v)
+        # Mortar channels (~0.10) recess cleanly; brick faces (~0.80) sit gently pillowed & proud!
+        disp = ((h - 0.72) * amp + 0.0020 * math.sin(u * math.pi) * math.sin(v * math.pi)) * edge_taper
+        mortar_ao = 0.26 * (1.0 - smoothstep(0.18, 0.56, h)) * edge_taper
+        return disp, mortar_ao
+    # Side faces carry gentler mortar indentation matching the brick courses horizontally
+    h_side = _sample_height_bilinear(clay_h, u + phase_u, v)
+    disp = ((h_side - 0.72) * (amp * 0.55)) * edge_taper
+    mortar_ao = 0.16 * (1.0 - smoothstep(0.18, 0.56, h_side)) * edge_taper
+    return disp, mortar_ao
+
+
 def build_dirt_zigzag_block() -> Dict[str, object]:
-    """Art Pass 5.2 smooth hand-molded artisan terracotta block A (clean pillowed face for crisp brick PBR + Draco!)."""
-    def artisan_clay_relief_a(u: float, v: float, _tag: str) -> Tuple[float, float]:
-        # Gentle hand-molded clay undulation only (zero harsh V-gouge cutting across terracotta bricks!)
-        edge_taper = smoothstep(0.05, 0.18, u) * smoothstep(0.05, 0.18, 1.0 - u) * smoothstep(0.05, 0.18, v) * smoothstep(0.05, 0.18, 1.0 - v)
-        pillow_wave = (
-            0.0045 * math.sin(u * math.pi) * math.sin(v * math.pi)
-            + 0.0022 * math.sin(u * 6.4 + v * 4.2) * math.cos(v * 5.6)
-        ) * edge_taper
-        subtle_ao = 0.06 * (0.5 - 0.5 * math.cos(v * math.pi * 2.0)) * edge_taper
-        return pillow_wave, subtle_ao
+    """Heightmap-displaced artisan terracotta block A (pillowed running-bond brick relief from Nano Banana heightmap)."""
+    clay_h = _load_heightmap("terracotta_clay")
+
+    def artisan_clay_relief_a(u: float, v: float, tag: str) -> Tuple[float, float]:
+        return _clay_brick_height_relief(clay_h, u, v, tag, u_repeat=1.0, amp=0.022, phase_u=0.0)
 
     return _build_sculpted_clay_block(
         name="DirtZigzagBlock",
         filename="dirt_zigzag_block.glb",
         base_hex="#DF9356",
         roughness=0.72,
-        bevel_r=0.074,
+        bevel_r=0.068,
         relief_fn=artisan_clay_relief_a,
         ao_dark_rgb=(0.50, 0.34, 0.24),
         top_overhang_ao=0.28,
-        nx=18, ny=18, nz=6,
-        seam_strength=0.58,
-        seam_width=0.052,
+        nx=18, ny=20, nz=4,
+        seam_strength=0.52,
+        seam_width=0.048,
         pillow=0.011,
-        pillow_width=0.18,
+        pillow_width=0.16,
         vertical_grad=0.08,
         ripple_seed=0.0,
-        edge_cluster_xy=0.22,
+        edge_cluster_xy=0.10,
+        uv_repeat_x=1.0,
     )
 
 
 def build_dirt_zigzag_block_b() -> Dict[str, object]:
-    """Art Pass 5.2 smooth hand-molded artisan terracotta block B (clean warm clay variance + gentle edge bevel!)."""
-    def artisan_clay_relief_b(u: float, v: float, _tag: str) -> Tuple[float, float]:
-        edge_taper = smoothstep(0.05, 0.18, u) * smoothstep(0.05, 0.18, 1.0 - u) * smoothstep(0.05, 0.18, v) * smoothstep(0.05, 0.18, 1.0 - v)
-        pillow_wave = (
-            0.0048 * math.sin(u * math.pi) * math.sin(v * math.pi)
-            + 0.0024 * math.cos(u * 5.8 - v * 4.6 + 0.9) * math.sin(v * 5.2 + 0.4)
-        ) * edge_taper
-        subtle_ao = 0.07 * (0.5 - 0.5 * math.sin(u * math.pi * 2.0 + 0.6)) * edge_taper
-        return pillow_wave, subtle_ao
+    """Heightmap-displaced artisan terracotta block B (warm clay variance + running-bond brick relief)."""
+    clay_h = _load_heightmap("terracotta_clay")
+
+    def artisan_clay_relief_b(u: float, v: float, tag: str) -> Tuple[float, float]:
+        return _clay_brick_height_relief(clay_h, u, v, tag, u_repeat=1.0, amp=0.022, phase_u=0.0)
 
     return _build_sculpted_clay_block(
         name="DirtZigzagBlockB",
         filename="dirt_zigzag_block_b.glb",
         base_hex="#DC8E52",
         roughness=0.73,
-        bevel_r=0.072,
+        bevel_r=0.068,
         relief_fn=artisan_clay_relief_b,
         ao_dark_rgb=(0.50, 0.34, 0.24),
         top_overhang_ao=0.28,
-        nx=18, ny=18, nz=6,
-        seam_strength=0.58,
-        seam_width=0.052,
+        nx=18, ny=20, nz=4,
+        seam_strength=0.52,
+        seam_width=0.048,
         pillow=0.012,
-        pillow_width=0.18,
+        pillow_width=0.16,
         vertical_grad=0.09,
         ripple_seed=2.4,
-        edge_cluster_xy=0.22,
+        edge_cluster_xy=0.10,
+        uv_repeat_x=1.0,
     )
 
 
 def build_dirt_deep_block() -> Dict[str, object]:
-    """Art Pass 5.2 clean sculpted foundation clay brick (soft warm bevel AO so artisan brick PBR stays crisp!)."""
+    """Heightmap-displaced foundation terracotta clay block (1:1 brick relief matching terracotta_clay_albedo.webp)."""
+    clay_h = _load_heightmap("terracotta_clay")
+
     def deep_clay_relief(u: float, v: float, tag: str) -> Tuple[float, float]:
-        phase = {"+Z": 0.0, "-Z": 2.3, "+X": 1.1, "-X": 3.4}.get(tag, 0.0)
-        undulate = -0.0024 * math.sin(2.4 * u + phase) * math.cos(1.9 * v - 0.6 * phase)
-        return undulate + 0.0035, 0.04
+        return _clay_brick_height_relief(clay_h, u, v, tag, u_repeat=1.0, amp=0.020, phase_u=0.0)
 
     return _build_sculpted_clay_block(
         name="DirtDeepBlock",
         filename="dirt_deep_block.glb",
         base_hex="#D0844E",
         roughness=0.74,
-        bevel_r=0.076,
+        bevel_r=0.070,
         relief_fn=deep_clay_relief,
         ao_dark_rgb=(0.48, 0.32, 0.22),
         top_overhang_ao=0.14,
-        nx=12, ny=12, nz=6,
-        seam_strength=0.60,
-        seam_width=0.068,
+        nx=16, ny=18, nz=4,
+        seam_strength=0.54,
+        seam_width=0.060,
         pillow=0.012,
-        pillow_width=0.20,
+        pillow_width=0.18,
         vertical_grad=0.16,
         ripple_seed=1.1,
-        edge_cluster_xy=0.42,
+        edge_cluster_xy=0.12,
+        uv_repeat_x=1.0,
     )
 
 
 def build_dirt_slab_wide() -> Dict[str, object]:
-    """Art Pass 5.2 clean double-width clay masonry slab (soft warm bevel AO for seamless world-space bricks!)."""
+    """Heightmap-displaced double-width terracotta masonry slab (2m x 1m, 1:1 brick scale per meter)."""
+    clay_h = _load_heightmap("terracotta_clay")
+
     def slab_relief(u: float, v: float, tag: str) -> Tuple[float, float]:
-        phase = {"+Z": 0.7, "-Z": 2.9, "+X": 1.6, "-X": 4.0}.get(tag, 0.0)
-        undulate = -0.0024 * math.sin(3.3 * u + phase) * math.cos(1.7 * v - 0.5 * phase)
-        return undulate + 0.0035, 0.04
+        return _clay_brick_height_relief(clay_h, u, v, tag, u_repeat=2.0, amp=0.020, phase_u=0.0)
 
     return _build_sculpted_clay_block(
         name="DirtSlabWide",
         filename="dirt_slab_wide.glb",
         base_hex="#D28650",
         roughness=0.74,
-        bevel_r=0.076,
+        bevel_r=0.070,
         relief_fn=slab_relief,
         ao_dark_rgb=(0.48, 0.32, 0.22),
         top_overhang_ao=0.14,
-        nx=18, ny=12, nz=6,
-        seam_strength=0.60,
-        seam_width=0.068,
+        nx=22, ny=16, nz=4,
+        seam_strength=0.54,
+        seam_width=0.060,
         pillow=0.012,
-        pillow_width=0.20,
+        pillow_width=0.18,
         half_x=1.0,
         vertical_grad=0.16,
         ripple_seed=3.3,
-        edge_cluster_xy=0.40,
-        uv_repeat_x=4.0,
+        edge_cluster_xy=0.12,
+        uv_repeat_x=2.0,
     )
 
 
@@ -793,3 +886,173 @@ def build_dirt_stone_inlay() -> Dict[str, object]:
     obj = link_mesh("DirtStoneInlay", bm, material=mat, smooth=True)
     triangulate_for_tangents(obj)
     return export_glb("dirt_stone_inlay.glb", export_tangents=True, has_vertex_color=True)
+
+
+# ---------------------------------------------------------------------------
+# 3. Heightmap-Displaced 3D River-Boulder Cliff Slab (river_cliff_base.glb)
+# ---------------------------------------------------------------------------
+
+def build_river_cliff_base() -> Dict[str, object]:
+    """
+    Solid 1.0m x 1.0m x 1.72m (X in [-0.5, 0.5], Y in [-1.0, 0.0], Z in [-0.86, 0.86])
+    3D river-boulder cliff slab whose +Z front face is displaced directly by the Nano Banana
+    `river_boulders_height.png` heightmap, smoothly clamped along X/Y edges so neighboring
+    slabs butt seamlessly with ZERO gaps!
+    Clean planar [0,1] front UVs matching `river_boulders_albedo.webp` 1:1, COLOR_0 crevice AO,
+    Draco level-6 compressed, <= 1,400 tris (22x22 front grid + flush side/back box = 1,232 tris).
+    """
+    boulder_h = _load_heightmap("river_boulders")
+
+    reset_scene()
+    mat = make_material("RiverCliffBase", "#DCD6CE", roughness=0.70, metallic=0.0, coat_weight=0.0)
+
+    hx, hz_back, hz_max = 0.50, -0.86, 0.86
+    z_edge = 0.775  # flush front perimeter plane so adjacent slabs join with 0.000m seam gap
+    nx, ny = 22, 22
+
+    # Pre-evaluate front grid heights & displacements so max peak hits exact +0.860m!
+    raw_disp = [[0.0 for _ in range(nx + 1)] for _ in range(ny + 1)]
+    raw_h = [[0.5 for _ in range(nx + 1)] for _ in range(ny + 1)]
+    max_pos = 0.0
+    for iy in range(ny + 1):
+        v_td = iy / ny  # 0 at top (gy=0.0), 1 at bottom (gy=-1.0)
+        for ix in range(nx + 1):
+            u = ix / nx  # 0 at left (gx=-0.5), 1 at right (gx=+0.5)
+            h_val = _sample_height_bilinear(boulder_h, u, v_td)
+            raw_h[iy][ix] = h_val
+            edge_t = (
+                smoothstep(0.0, 0.11, u)
+                * smoothstep(0.0, 0.11, 1.0 - u)
+                * smoothstep(0.0, 0.11, v_td)
+                * smoothstep(0.0, 0.11, 1.0 - v_td)
+            )
+            # Centered around ~0.38 so crevices recess cleanly and boulder domes protrude strongly
+            d = (h_val - 0.36) * 0.135 * edge_t
+            raw_disp[iy][ix] = d
+            if d > max_pos:
+                max_pos = d
+
+    target_pos = hz_max - z_edge  # +0.085m boulder protrusion above flush perimeter
+    pos_scale = (target_pos / max_pos) if max_pos > 1e-5 else 1.0
+
+    bm = bmesh.new()
+    front_grid: List[List[bmesh.types.BMVert]] = []
+    ao_map: Dict[bmesh.types.BMVert, float] = {}
+
+    for iy in range(ny + 1):
+        v_td = iy / ny
+        gy = -v_td
+        row: List[bmesh.types.BMVert] = []
+        for ix in range(nx + 1):
+            u = ix / nx
+            gx = -hx + 2.0 * hx * u
+            d = raw_disp[iy][ix]
+            if d > 0.0:
+                d *= pos_scale
+            gz = max(z_edge - 0.050, min(hz_max, z_edge + d))
+            v = bm.verts.new(g2b(gx, gy, gz))
+            row.append(v)
+
+            # Crevice & bottom grounding AO in COLOR_0 (keeps wet boulder domes bright!)
+            h_val = raw_h[iy][ix]
+            crevice_ao = 0.58 * (1.0 - smoothstep(0.10, 0.46, h_val))
+            edge_seam = 0.14 * (1.0 - smoothstep(0.0, 0.08, min(u, 1.0 - u, v_td, 1.0 - v_td)))
+            bot_grad = 0.16 * smoothstep(-0.35, -1.0, gy)
+            ao_map[v] = min(0.82, crevice_ao + edge_seam + bot_grad)
+        front_grid.append(row)
+
+    # Front (+Z) subdivided displaced boulder surface (22x22 quads = 968 tris, smooth shaded)
+    front_faces = []
+    for iy in range(ny):
+        for ix in range(nx):
+            # Winding CCW looking from +Z: (top-left, bot-left, bot-right, top-right)
+            f = bm.faces.new((
+                front_grid[iy][ix],
+                front_grid[iy + 1][ix],
+                front_grid[iy + 1][ix + 1],
+                front_grid[iy][ix + 1],
+            ))
+            f.material_index = 0
+            f.smooth = True
+            front_faces.append(f)
+
+    # Build clean perimeter loop (CCW around +Z looking from front) for flush side walls & back cap.
+    # Split side-wall front vertices from the smooth boulder surface so 90-deg side caps stay crisp!
+    perim_coords: List[Tuple[float, float]] = []
+    for ix in range(nx):  # top edge: left -> right
+        perim_coords.append((-hx + 2.0 * hx * (ix / nx), 0.0))
+    for iy in range(ny):  # right edge: top -> bottom
+        perim_coords.append((hx, -(iy / ny)))
+    for ix in range(nx, 0, -1):  # bottom edge: right -> left
+        perim_coords.append((-hx + 2.0 * hx * (ix / nx), -1.0))
+    for iy in range(ny, 0, -1):  # left edge: bottom -> top
+        perim_coords.append((-hx, -(iy / ny)))
+
+    p_front: List[bmesh.types.BMVert] = []
+    p_back: List[bmesh.types.BMVert] = []
+    for gx, gy in perim_coords:
+        vf = bm.verts.new(g2b(gx, gy, z_edge))
+        vb = bm.verts.new(g2b(gx, gy, hz_back))
+        p_front.append(vf)
+        p_back.append(vb)
+        side_ao = 0.24 + 0.18 * smoothstep(-0.30, -1.0, gy)
+        ao_map[vf] = side_ao
+        ao_map[vb] = min(0.65, side_ao + 0.14)
+
+    n_perim = len(perim_coords)
+    for k in range(n_perim):
+        nk = (k + 1) % n_perim
+        # Outward-facing side quad along perimeter (top, right, bottom, left)
+        f = bm.faces.new((p_front[k], p_front[nk], p_back[nk], p_back[k]))
+        f.material_index = 0
+        f.smooth = False
+
+    # Closed back (-Z) cap fan from center vertex (88 tris)
+    back_center = bm.verts.new(g2b(0.0, -0.5, hz_back))
+    ao_map[back_center] = 0.55
+    for k in range(n_perim):
+        nk = (k + 1) % n_perim
+        f = bm.faces.new((back_center, p_back[k], p_back[nk]))
+        f.material_index = 0
+        f.smooth = False
+
+    uv_layer = bm.loops.layers.uv.verify()
+    col_layer = bm.loops.layers.float_color.new("Color")
+    bm.normal_update()
+
+    front_face_set = set(front_faces)
+    ao_dark = (0.36, 0.34, 0.32)
+    for face in bm.faces:
+        gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+        is_front = face in front_face_set
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if is_front or (az >= ax and az >= ay):
+                u_gl = max(0.0, min(1.0, (gx + hx) / (2.0 * hx))) if (is_front or gnz >= 0.0) else max(0.0, min(1.0, (hx - gx) / (2.0 * hx)))
+                v_td = max(0.0, min(1.0, -gy))
+                # Exports TEXCOORD_0.y = 1 - v_td = 1 + gy (1 at top gy=0, 0 at bottom gy=-1) -> 1:1 with Three.js TextureLoader!
+                loop[uv_layer].uv = (u_gl, v_td)
+            elif ax >= ay:
+                u_gl = max(0.0, min(1.0, (z_edge - gz) / (z_edge - hz_back))) if gnx >= 0.0 else max(0.0, min(1.0, (gz - hz_back) / (z_edge - hz_back)))
+                v_td = max(0.0, min(1.0, -gy))
+                loop[uv_layer].uv = (u_gl, v_td)
+            else:
+                u_gl = max(0.0, min(1.0, (gx + hx) / (2.0 * hx)))
+                v_gl = max(0.0, min(1.0, (gz - hz_back) / (z_edge - hz_back)))
+                loop[uv_layer].uv = (u_gl, v_gl)
+
+            ao_t = ao_map.get(loop.vert, 0.0)
+            loop[col_layer] = lerp_rgb((1.0, 1.0, 1.0), ao_dark, ao_t)
+
+    obj = link_mesh("RiverCliffBase", bm, material=mat, smooth=True)
+    # Keep +Z boulder face (Blender -Y) smooth while flat flush side/back caps stay crisp
+    for poly in obj.data.polygons:
+        poly.use_smooth = poly.normal.y < -0.35
+    if "Color" in obj.data.color_attributes:
+        cas = obj.data.color_attributes
+        cas.active_color = cas["Color"]
+        cas.render_color_index = cas.active_color_index
+
+    triangulate_for_tangents(obj)
+    return export_glb("river_cliff_base.glb", export_tangents=True, has_vertex_color=True)
