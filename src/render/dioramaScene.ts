@@ -98,6 +98,8 @@ export interface WonderShadingOptions {
 
 const _wonderSharedUniforms = {
   uWonderSunDir: { value: new THREE.Vector3(-11, 13, 8.5).normalize() },
+  uWonderSunColor: { value: new THREE.Color('#FFF0C6') },
+  uWonderHorizonGlow: { value: new THREE.Color('#FFE6B6') },
   uWonderMoodShadowTint: { value: new THREE.Color('#58B8F2') },
   uWonderMoodWarmRim: { value: new THREE.Color('#FFF3C4') },
   uWonderGroundBounce: { value: new THREE.Color('#74CE52') },
@@ -154,6 +156,8 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
     }
 
     shader.uniforms.uWonderSunDir = _wonderSharedUniforms.uWonderSunDir;
+    shader.uniforms.uWonderSunColor = _wonderSharedUniforms.uWonderSunColor;
+    shader.uniforms.uWonderHorizonGlow = _wonderSharedUniforms.uWonderHorizonGlow;
     shader.uniforms.uWonderMoodShadowTint = _wonderSharedUniforms.uWonderMoodShadowTint;
     shader.uniforms.uWonderMoodWarmRim = _wonderSharedUniforms.uWonderMoodWarmRim;
     shader.uniforms.uWonderGroundBounce = _wonderSharedUniforms.uWonderGroundBounce;
@@ -204,6 +208,8 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
           '#include <common>',
           [
             '#include <common>',
+            'uniform vec3 uWonderSunColor;',
+            'uniform vec3 uWonderHorizonGlow;',
             'uniform vec3 uWonderMoodShadowTint;',
             'uniform vec3 uWonderMoodWarmRim;',
             'uniform vec3 uWonderGroundBounce;',
@@ -234,6 +240,16 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  // vWonderSunDirView & vWonderUpView are view-constant unit vectors from vertex shader (saves 2 normalize() per pixel!)',
             '  float wNdotL = dot( wN, vWonderSunDirView );',
             '  float wNdotUp = dot( wN, vWonderUpView );',
+            '  // Zero-tap cast-shadow visibility estimate from Three.js directDiffuse: attenuates warm rim',
+            '  // & dappled sunlight inside deep shadowed overhangs while preserving cool sky fill!',
+            '  float wBaseLum = max( dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ), 0.05 );',
+            '  float wDirectLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );',
+            '  float wExpectedSun = max( wNdotL, 0.0 ) * wBaseLum * 0.72;',
+            '  float wShadowVis = wExpectedSun > 0.02 ? clamp( wDirectLum / wExpectedSun, 0.0, 1.0 ) : 1.0;',
+            '  float wLitGate = mix( 0.34, 1.0, smoothstep( 0.12, 0.78, wShadowVis ) );',
+            '  // Subtle crevice micro-AO grounding in shadowed recessed overhangs (0 extra taps)',
+            '  float wCreviceAO = 1.0 - ( 1.0 - wShadowVis ) * smoothstep( 0.28, -0.42, wNdotUp ) * 0.09;',
+            '  outgoingLight *= wCreviceAO;',
             '  float wWrap = clamp( ( wNdotL + uWonderWrap ) / ( 1.0 + uWonderWrap ), 0.0, 1.0 );',
             '  float wTerminator = max( 0.0, wWrap - max( wNdotL, 0.0 ) );',
             '  float wShade = smoothstep( 0.25, -0.65, wNdotL );',
@@ -242,22 +258,42 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  float wOneMinusNV = max( 0.0, 1.0 - max( dot( wN, wV ), 0.0 ) );',
             '  float wFresnel = pow( wOneMinusNV, uWonderRimPower );',
             '  float wSunMask = smoothstep( -0.35, 0.55, wNdotL );',
-            '  vec3 wWarmCol = mix( uWonderWarmRim, uWonderMoodWarmRim, 0.42 );',
-            '  vec3 wRimCol = mix( uWonderCoolRim, wWarmCol, wSunMask );',
+            '  vec3 wWarmCol = mix( uWonderWarmRim, uWonderMoodWarmRim, 0.48 );',
+            '  float wRimSunFactor = wSunMask * wLitGate;',
+            '  vec3 wRimCol = mix( uWonderCoolRim, wWarmCol, wRimSunFactor );',
             '  float wUpBias = smoothstep( -0.45, 0.35, wNdotUp );',
-            '  float wRimBoost = 1.0 + 0.14 * wSunMask;',
-            '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * wRimBoost * ( 0.44 + 0.56 * wUpBias );',
+            '  float wRimBoost = 1.0 + 0.14 * wRimSunFactor;',
+            '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * wRimBoost * ( 0.44 + 0.56 * wUpBias ) * mix( 0.72, 1.0, wLitGate );',
+            '  // Mood-reactive backlit cloud silver-lining halo (cloud_puff uses wrap >= 0.40)',
+            '  float wCloudMask = smoothstep( 0.38, 0.41, uWonderWrap );',
+            '  if ( wCloudMask > 0.01 ) {',
+            '    float wBackScatter = pow( max( dot( -wV, vWonderSunDirView ), 0.0 ), 2.0 );',
+            '    vec3 wCloudRimDay = mix( uWonderSunColor, uWonderHorizonGlow, 0.45 );',
+            '    vec3 wCloudRimWhimsy = mix( vec3( 0.92, 0.72, 1.0 ), vec3( 0.46, 0.96, 1.0 ), 0.45 );',
+            '    vec3 wCloudRimCol = mix( wCloudRimDay, wCloudRimWhimsy, uWonderMode );',
+            '    outgoingLight += wCloudRimCol * wCloudMask * wFresnel * ( 0.16 + 0.22 * wSunMask + 0.12 * wBackScatter );',
+            '  }',
+            '  // Mood-reactive warm foliage subsurface translucency (grass blades, bushes, canopies, ferns)',
+            '  float wGreenChroma = clamp( ( diffuseColor.g - max( diffuseColor.r, diffuseColor.b ) * 0.86 ) * 3.8, 0.0, 1.0 );',
+            '  if ( wGreenChroma > 0.02 ) {',
+            '    float wLeafBack = smoothstep( -0.55, 0.65, -dot( wV, vWonderSunDirView ) );',
+            '    float wSssWrap = smoothstep( -0.35, 0.55, wNdotL + 0.25 ) * ( 0.36 + 0.64 * wFresnel );',
+            '    vec3 wSssDay = mix( vec3( 0.82, 1.0, 0.34 ), uWonderSunColor * vec3( 0.96, 1.05, 0.60 ), 0.48 );',
+            '    vec3 wSssWhimsy = vec3( 0.36, 0.98, 0.88 );',
+            '    vec3 wSssCol = mix( wSssDay, wSssWhimsy, uWonderMode * 0.72 );',
+            '    outgoingLight += diffuseColor.rgb * wSssCol * ( wGreenChroma * wSssWrap * ( 0.14 + 0.10 * wLeafBack ) * wLitGate );',
+            '  }',
             '  // Tactile clay-miniature upward-normal soft dew/velvet turf sheen (N.y > 0.7)',
             '  float wVelvetSheen = smoothstep( 0.68, 0.96, wNdotUp ) * wFresnel;',
-            '  vec3 wDewTint = mix( vec3( 0.98, 1.0, 0.86 ), vec3( 0.68, 0.96, 1.0 ), uWonderMode );',
-            '  outgoingLight += wDewTint * wVelvetSheen * ( 0.13 + 0.09 * wSunMask );',
+            '  vec3 wDewTint = mix( mix( vec3( 0.98, 1.0, 0.86 ), uWonderSunColor, 0.28 ), vec3( 0.68, 0.96, 1.0 ), uWonderMode );',
+            '  outgoingLight += wDewTint * wVelvetSheen * ( 0.12 + 0.09 * wRimSunFactor ) * wLitGate;',
             '  // Warm terracotta / lush-meadow bounce fill on undersides & shadowed crevices',
             '  float wDownMask = smoothstep( 0.18, -0.82, wNdotUp );',
             '  float wCreviceBounce = wShade * smoothstep( 0.36, -0.52, wNdotUp );',
             '  vec3 wBounceCol = mix( uWonderBounceColor, uWonderGroundBounce, 0.34 );',
             '  outgoingLight += diffuseColor.rgb * wBounceCol * ( wDownMask * ( uWonderBounceStrength * 1.18 ) + wCreviceBounce * 0.11 );',
             '  // Broad, gentle animated dappled cloud-shadow drift across the clay diorama (0 extra draw calls)',
-            '  float wSkyExposure = smoothstep( 0.18, 0.85, wNdotUp );',
+            '  float wSkyExposure = smoothstep( 0.18, 0.85, wNdotUp ) * wLitGate;',
             '  vec2 wCloudUv = vWonderWorldPos.xz * 0.15 + vec2( uWonderTime * 0.044, -uWonderTime * 0.020 );',
             '  float wC1 = sin( wCloudUv.x * 1.35 + sin( wCloudUv.y * 1.15 + uWonderTime * 0.08 ) * 0.85 );',
             '  float wC2 = cos( wCloudUv.x * 0.75 - wCloudUv.y * 1.45 + uWonderTime * 0.055 );',
@@ -266,17 +302,17 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  // Soft warm-sky zenith fill kiss on sunlit upper surfaces',
             '  outgoingLight += diffuseColor.rgb * wWarmCol * ( wSkyExposure * wSunMask * 0.028 * ( 1.0 - uWonderMode * 0.6 ) );',
             '  if ( uWonderDappleStrength > 0.001 ) {',
-            '    float wTopMask = smoothstep( 0.42, 0.88, wNdotUp );',
+            '    float wTopMask = smoothstep( 0.42, 0.88, wNdotUp ) * wLitGate;',
             '    vec2 wDp = vWonderWorldPos.xz * 0.52 + vec2( uWonderTime * 0.11, -uWonderTime * 0.07 );',
             '    float wD1 = sin( wDp.x * 1.45 + sin( wDp.y * 1.25 + uWonderTime * 0.22 ) * 1.15 );',
             '    float wD2 = cos( wDp.x * 0.85 - wDp.y * 1.65 + uWonderTime * 0.18 );',
             '    float wDapple = smoothstep( 0.24, 0.86, ( wD1 * 0.55 + wD2 * 0.45 ) * 0.5 + 0.5 );',
-            '    vec3 wDappleTint = mix( vec3( 1.14, 1.05, 0.74 ), vec3( 0.58, 0.96, 1.12 ), uWonderMode * 0.72 );',
+            '    vec3 wDappleTint = mix( mix( vec3( 1.14, 1.05, 0.74 ), uWonderSunColor * 1.12, 0.35 ), vec3( 0.58, 0.96, 1.12 ), uWonderMode * 0.72 );',
             '    outgoingLight += diffuseColor.rgb * wDappleTint * ( wDapple * wTopMask * uWonderDappleStrength * ( 1.0 + 0.22 * wCloudDrift ) );',
             '  }',
             '  // Soft pastel sunlit rim-glow on distant alpine mountain snowcaps & horizon hills (Z < -3.5)',
             '  float wFarPeakRim = smoothstep( -3.5, -10.5, vWonderWorldPos.z ) * wFresnel * smoothstep( 0.12, 0.78, wNdotUp );',
-            '  vec3 wPeakGlowCol = mix( wWarmCol, vec3( 0.86, 0.94, 1.0 ), 0.36 );',
+            '  vec3 wPeakGlowCol = mix( wWarmCol, uWonderHorizonGlow, 0.36 );',
             '  outgoingLight += wPeakGlowCol * wFarPeakRim * ( 0.24 + 0.14 * wSunMask );',
             '  if ( uWonderMode > 0.002 || uWonderPulse > 0.002 ) {',
             '    vec3 wAuroraRim = mix( vec3( 0.40, 0.96, 1.0 ), vec3( 1.0, 0.54, 0.92 ), 0.5 + 0.5 * sin( vWonderWorldPos.x * 0.42 + uWonderTime * 1.25 ) );',
@@ -728,14 +764,15 @@ function createSkyDome(
         float bankTop = 1.0 - smoothstep(-0.16 + bankWave, -0.02 + bankWave, h);
         float bankBand = bankTop * smoothstep(-0.32, -0.19, h);
         float bankCrest = smoothstep(-0.19 + bankWave, -0.10 + bankWave, h) * bankTop;
-        // Crisp backlit sunlit silver-gold cloud rim hugging the top edge of the horizon cloud bank
+        // Crisp mood-reactive backlit cloud rim hugging the top edge of the horizon cloud bank
         float rimDist = (h - (-0.095 + bankWave)) * 24.0;
         float cloudRimGlow = exp(-rimDist * rimDist) * (0.55 + 0.45 * sunDotSq);
         vec3 cloudBankCol = mix(uHorizonColor, vec3(0.96, 0.98, 1.0), 0.54);
-        cloudBankCol = mix(cloudBankCol, vec3(1.0, 0.97, 0.88), bankCrest * 0.46);
+        cloudBankCol = mix(cloudBankCol, mix(uSunGlowColor, vec3(1.0, 0.98, 0.92), 0.45), bankCrest * 0.48);
         col = mix(col, cloudBankCol, bankBand * 0.36 * (1.0 - uWonderMix * 0.76));
-        vec3 rimGlowCol = mix(vec3(1.0, 0.96, 0.84), vec3(0.92, 0.78, 1.0), uWonderMix * 0.75);
-        col += rimGlowCol * cloudRimGlow * (0.14 * (1.0 - uWonderMix * 0.45));
+        vec3 dayRimGlow = mix(uSunGlowColor, mix(uHorizonColor, vec3(1.0, 0.98, 0.90), 0.5), 0.35);
+        vec3 rimGlowCol = mix(dayRimGlow, vec3(0.92, 0.78, 1.0), uWonderMix * 0.75);
+        col += rimGlowCol * cloudRimGlow * (0.15 * (1.0 - uWonderMix * 0.42));
 
         // Fast multiply-chain sun halo & core (replaces 2 pow() calls per sky pixel!)
         float sunDot4 = sunDotSq * sunDotSq;
@@ -958,6 +995,8 @@ export function createDioramaScene(
 
   const syncWonderMoodUniforms = (p: LightingPresetConfig): void => {
     _wonderSharedUniforms.uWonderSunDir.value.set(...p.sun.offset).normalize();
+    _wonderSharedUniforms.uWonderSunColor.value.set(p.sun.color);
+    _wonderSharedUniforms.uWonderHorizonGlow.value.set(p.horizonGlow || p.sky.sunGlow);
     _wonderSharedUniforms.uWonderMoodShadowTint.value.set(p.hemi.sky);
     _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color);
     _wonderSharedUniforms.uWonderGroundBounce.value.set(p.hemi.ground);
@@ -1089,6 +1128,10 @@ export function createDioramaScene(
     warmRimLight.color.set(p.warmRim.color).lerp(wonderPalette.warmRim, w);
     warmRimLight.intensity = p.warmRim.intensity + 0.75 * w;
 
+    _wonderSharedUniforms.uWonderSunColor.value.set(p.sun.color).lerp(wonderPalette.sunLight, w);
+    _wonderSharedUniforms.uWonderHorizonGlow.value
+      .set(p.horizonGlow || p.sky.sunGlow)
+      .lerp(wonderPalette.horizon, w);
     _wonderSharedUniforms.uWonderMoodShadowTint.value.set(p.hemi.sky).lerp(wonderPalette.moodShadow, w);
     _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color).lerp(wonderPalette.moodWarmRim, w);
     _wonderSharedUniforms.uWonderGroundBounce.value.set(p.hemi.ground).lerp(wonderPalette.hemiGround, w);

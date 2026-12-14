@@ -46,6 +46,7 @@ export interface DioramaComposerHandle {
   setEffectToggles: (next?: EffectToggles) => Required<EffectToggles>;
   getEffectToggles: () => Required<EffectToggles>;
   invalidateAOCache: () => void;
+  getSceneRenderTarget: () => THREE.WebGLRenderTarget;
   handleContextRestored: () => void;
   setSize: (w?: number, h?: number) => void;
   resize: (w?: number, h?: number) => void;
@@ -416,13 +417,19 @@ const DioramaBokehShader = {
         float tapZ = linearizeDepth(tapRaw);
         float tapCoc = computeCoC(tapRaw, tapZ);
 
-        // Guard background bokeh from bleeding onto sharp playable plane; allow near-plane macro softness!
-        float fgGuard = mix(smoothstep(0.02, 0.22, tapCoc), 1.0, centerIsNear);
+        // Depth-ordered bilateral bokeh guard:
+        // - Background pixels reject taps closer than center (prevents foreground silhouette halo cutouts!)
+        // - Near-foreground pixels blend smoothly without pulling far sky fringes into sharp edges
+        float tapBehindOrSame = smoothstep(centerZ - 1.15, centerZ - 0.15, tapZ);
+        float bgWeight = smoothstep(0.02, 0.22, tapCoc) * tapBehindOrSame;
+        float nearWeight = mix(0.32, 1.0, smoothstep(0.05, 0.35, tapCoc))
+          * (1.0 - smoothstep(uFocusDist + 4.0, uFocusDist + 14.0, tapZ) * 0.58);
+        float fgGuard = mix(bgWeight, nearWeight, centerIsNear);
         if (fgGuard <= 0.001) continue;
 
         vec3 tapCol = texture2D(tDiffuse, tapUv).rgb;
         float luma = dot(tapCol, vec3(0.2126, 0.7152, 0.0722));
-        float w = fgGuard * (1.0 + clamp(luma * 0.28, 0.0, 0.55));
+        float w = fgGuard * (1.0 + clamp(luma * 0.18, 0.0, 0.36));
 
         accum += tapCol * w;
         totalWeight += w;
@@ -917,15 +924,24 @@ class FastQuarterBloomPass extends Pass {
         varying vec2 vUv;
 
         void main() {
-          vec2 d = uTexel * 1.5;
-          vec3 c = (
-            texture2D(tDiffuse, vUv + vec2(-d.x, -d.y)).rgb +
-            texture2D(tDiffuse, vUv + vec2( d.x, -d.y)).rgb +
-            texture2D(tDiffuse, vUv + vec2(-d.x,  d.y)).rgb +
-            texture2D(tDiffuse, vUv + vec2( d.x,  d.y)).rgb
-          ) * 0.25;
+          // 5-tap Karis-averaged tent downsample eliminates single-pixel specular bloom shimmer while scrolling!
+          vec2 d = uTexel * 1.25;
+          vec3 s0 = max(texture2D(tDiffuse, vUv).rgb, vec3(0.0));
+          vec3 s1 = max(texture2D(tDiffuse, vUv + vec2(-d.x, -d.y)).rgb, vec3(0.0));
+          vec3 s2 = max(texture2D(tDiffuse, vUv + vec2( d.x, -d.y)).rgb, vec3(0.0));
+          vec3 s3 = max(texture2D(tDiffuse, vUv + vec2(-d.x,  d.y)).rgb, vec3(0.0));
+          vec3 s4 = max(texture2D(tDiffuse, vUv + vec2( d.x,  d.y)).rgb, vec3(0.0));
+
+          float w0 = 2.0 / (1.0 + dot(s0, vec3(0.2126, 0.7152, 0.0722)));
+          float w1 = 1.0 / (1.0 + dot(s1, vec3(0.2126, 0.7152, 0.0722)));
+          float w2 = 1.0 / (1.0 + dot(s2, vec3(0.2126, 0.7152, 0.0722)));
+          float w3 = 1.0 / (1.0 + dot(s3, vec3(0.2126, 0.7152, 0.0722)));
+          float w4 = 1.0 / (1.0 + dot(s4, vec3(0.2126, 0.7152, 0.0722)));
+          vec3 c = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3 + s4 * w4) / max(w0 + w1 + w2 + w3 + w4, 0.0001);
+
           float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-          float soft = smoothstep(uThreshold - 0.08, uThreshold + 0.18, luma);
+          float soft = smoothstep(uThreshold - 0.10, uThreshold + 0.22, luma);
+          soft = soft * soft * (3.0 - 2.0 * soft);
           // Chromatic soft-knee highlight shoulder: rich pastel cyan/gold glow without harsh white clipping
           vec3 comp = c / (1.0 + luma * 0.44);
           float compLuma = dot(comp, vec3(0.2126, 0.7152, 0.0722));
@@ -1483,6 +1499,7 @@ export function createDioramaComposer(
     setEffectToggles,
     getEffectToggles: () => ({ ...toggles }),
     invalidateAOCache,
+    getSceneRenderTarget: () => renderPass.sceneRT,
     handleContextRestored,
     setSize,
     resize,

@@ -7,7 +7,12 @@ const SPLASH_POOL_SIZE = 48;
 const RIPPLE_POOL_SIZE = 16;
 const WOOD_POOL_SIZE = 32;
 const SHOCKWAVE_POOL_SIZE = 10;
+const RING_POOL_SIZE = RIPPLE_POOL_SIZE + SHOCKWAVE_POOL_SIZE;
 const POPUP_POOL_SIZE = 12;
+const POPUP_SLOT_W = 256;
+const POPUP_SLOT_H = 96;
+const POPUP_ATLAS_COLS = 2;
+const POPUP_ATLAS_ROWS = 6;
 const POLLEN_COUNT = 64;
 
 const _dummyPos = new THREE.Vector3();
@@ -83,11 +88,20 @@ function createSoftPuffTexture() {
   return tex;
 }
 
+let _sharedStarGlintTex: THREE.CanvasTexture | null = null;
+let _sharedStarGlintRefs = 0;
+
 /**
- * Generates a crisp 4-point radial diamond star-glint sprite texture
+ * Generates (and ref-counted shares) a crisp 4-point radial diamond star-glint sprite texture
  * (tight luminous pinpoint core + razor-tapered cross rays, zero blocky corners!).
+ * Shared between `ParticleSystem` and `SandboxEntities` to avoid duplicate GPU textures.
  */
-export function createStarGlintTexture() {
+export function createStarGlintTexture(): THREE.CanvasTexture {
+  if (_sharedStarGlintTex) {
+    _sharedStarGlintRefs++;
+    return _sharedStarGlintTex;
+  }
+
   const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -146,6 +160,16 @@ export function createStarGlintTexture() {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  const rawDispose = tex.dispose.bind(tex);
+  tex.dispose = () => {
+    _sharedStarGlintRefs = Math.max(0, _sharedStarGlintRefs - 1);
+    if (_sharedStarGlintRefs === 0) {
+      if (_sharedStarGlintTex === tex) _sharedStarGlintTex = null;
+      rawDispose();
+    }
+  };
+  _sharedStarGlintTex = tex;
+  _sharedStarGlintRefs = 1;
   return tex;
 }
 
@@ -319,16 +343,32 @@ function createAmbientMoteMaterial() {
   });
 }
 
-function drawPopupCanvas(ctx, canvas, text, fillHex, strokeHex = '#2a1a12') {
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
+function drawPopupAtlasSlot(
+  ctx: CanvasRenderingContext2D,
+  slotIndex: number,
+  text: string,
+  fillHex: string,
+  strokeHex = '#2a1a12'
+) {
+  const col = slotIndex % POPUP_ATLAS_COLS;
+  const row = Math.floor(slotIndex / POPUP_ATLAS_COLS);
+  const sx = col * POPUP_SLOT_W;
+  const sy = row * POPUP_SLOT_H;
+
+  ctx.clearRect(sx, sy, POPUP_SLOT_W, POPUP_SLOT_H);
 
   ctx.save();
+  ctx.beginPath();
+  ctx.rect(sx, sy, POPUP_SLOT_W, POPUP_SLOT_H);
+  ctx.clip();
+
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const fontSize = text.length > 8 ? 34 : text.length > 5 ? 40 : 46;
   ctx.font = `900 ${fontSize}px "Fredoka", "Nunito", system-ui, -apple-system, sans-serif`;
+
+  const cx = sx + POPUP_SLOT_W * 0.5;
+  const cy = sy + POPUP_SLOT_H * 0.52;
 
   // Soft dark toy drop shadow
   ctx.shadowColor = 'rgba(18, 12, 8, 0.55)';
@@ -338,29 +378,112 @@ function drawPopupCanvas(ctx, canvas, text, fillHex, strokeHex = '#2a1a12') {
   ctx.lineJoin = 'round';
   ctx.lineWidth = 10;
   ctx.strokeStyle = strokeHex;
-  ctx.strokeText(text, w * 0.5, h * 0.52);
+  ctx.strokeText(text, cx, cy);
 
   ctx.shadowColor = 'transparent';
-  const grad = ctx.createLinearGradient(0, h * 0.2, 0, h * 0.85);
+  const grad = ctx.createLinearGradient(0, sy + POPUP_SLOT_H * 0.2, 0, sy + POPUP_SLOT_H * 0.85);
   grad.addColorStop(0.0, '#ffffff');
   grad.addColorStop(0.32, fillHex);
   grad.addColorStop(1.0, fillHex);
   ctx.fillStyle = grad;
-  ctx.fillText(text, w * 0.5, h * 0.52);
+  ctx.fillText(text, cx, cy);
   ctx.restore();
+}
+
+/**
+ * Single GPU-instanced ring ShaderMaterial supporting per-instance RGB + smooth alpha
+ * (`aRingColorAlpha`) for both flat turquoise water ripples and 3D bouncepad/ground-pound shockwaves.
+ */
+function createInstancedRingMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: /* glsl */ `
+      attribute vec4 aRingColorAlpha;
+      varying vec4 vColorAlpha;
+
+      void main() {
+        vColorAlpha = aRingColorAlpha;
+        if (aRingColorAlpha.a <= 0.002) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec4 vColorAlpha;
+
+      void main() {
+        if (vColorAlpha.a <= 0.004) discard;
+        gl_FragColor = vColorAlpha;
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * Single GPU-instanced billboard ShaderMaterial sampling a shared 2x6 popup texture atlas
+ * (replaces 12 individual CanvasTextures + 12 SpriteMaterials -> -11 GPU textures & 1 draw call!).
+ */
+function createInstancedPopupAtlasMaterial(map: THREE.Texture): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: map },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec4 aPosScaleX;
+      attribute vec3 aScaleYOpacitySlot;
+      varying vec2 vUv;
+      varying float vOpacity;
+
+      void main() {
+        vOpacity = aScaleYOpacitySlot.y;
+        if (aPosScaleX.w <= 0.0001 || vOpacity <= 0.002) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float slot = aScaleYOpacitySlot.z;
+        float col = mod(slot, 2.0);
+        float row = floor(slot * 0.5 + 0.001);
+        vUv = vec2((col + uv.x) * 0.5, (5.0 - row + uv.y) / 6.0);
+        vec4 mvCenter = modelViewMatrix * vec4(aPosScaleX.xyz, 1.0);
+        mvCenter.xy += vec2(position.x * aPosScaleX.w, position.y * aScaleYOpacitySlot.x);
+        gl_Position = projectionMatrix * mvCenter;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uMap;
+      varying vec2 vUv;
+      varying float vOpacity;
+
+      void main() {
+        vec4 tex = texture2D(uMap, vUv);
+        float alpha = tex.a * vOpacity;
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(tex.rgb, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+  });
 }
 
 /**
  * Pooled, GPU-instanced 3D toy particle & world-space popup system with zero per-frame allocations.
  *
- * Batches ~350+ dynamic particles into minimal GPU draw calls:
- * - Instanced billboard clay dust puffs (1 draw call for 64 puffs)
- * - Instanced additive 4-point diamond star-glints (1 draw call for 48 glints)
- * - Instanced golden sparkles & festive Pixar confetti (1 draw call for 112 gems)
+ * Batches ~350+ dynamic particles into minimal GPU draw calls (all idle pools hidden):
+ * - Instanced billboard clay dust puffs (1 draw call for 72 puffs)
+ * - Instanced additive 4-point diamond star-glints (1 draw call for 64 glints, shared texture)
+ * - Instanced golden sparkles & festive confetti (1 draw call for 120 gems)
  * - Instanced glossy turquoise splash droplets & telegraph bubbles (1 draw call for 48)
  * - Instanced cedar wood chips (1 draw call for 32)
- * - Instanced sunlit floating pollen motes (1 draw call for 36)
- * - Pooled expanding water ripples, bouncepad shockwaves & floating world-space popups!
+ * - Instanced sunlit floating pollen motes & butterflies (1 draw call for 64)
+ * - Instanced unified ring pool for water ripples + shockwaves (1 draw call for 26 rings)
+ * - Instanced shared 2x6 CanvasTexture atlas for floating world-space popups (1 texture, 1 draw call!)
  */
 export class ParticleSystem {
   _scene: THREE.Scene;
@@ -372,9 +495,12 @@ export class ParticleSystem {
   _quadGeo: THREE.PlaneGeometry;
   _sparkleGeo: THREE.OctahedronGeometry;
   _splashGeo: THREE.SphereGeometry;
-  _rippleGeo: THREE.RingGeometry;
   _woodGeo: THREE.BoxGeometry;
-  _shockGeo: THREE.TorusGeometry;
+  _ringGeo: THREE.TorusGeometry;
+  _ringColorAlpha: Float32Array;
+  _ringColorAlphaAttr: THREE.InstancedBufferAttribute;
+  _ringMat: THREE.ShaderMaterial;
+  _ringMesh: THREE.InstancedMesh;
   _pollenGeo: any;
   _dustGeo: any;
   _dustMat: THREE.ShaderMaterial;
@@ -396,6 +522,12 @@ export class ParticleSystem {
   _pollenMat: THREE.ShaderMaterial;
   _pollenMesh: THREE.Mesh;
   _pollen: any[];
+  _popupAtlasCanvas: HTMLCanvasElement;
+  _popupAtlasCtx: CanvasRenderingContext2D;
+  _popupAtlasTex: THREE.CanvasTexture;
+  _popupGeo: any;
+  _popupMat: THREE.ShaderMaterial;
+  _popupMesh: THREE.Mesh;
   _ripplePool: any[];
   _shockPool: any[];
   _popupPool: any[];
@@ -412,6 +544,8 @@ export class ParticleSystem {
   _sparkleHasActive: boolean;
   _splashHasActive: boolean;
   _woodHasActive: boolean;
+  _ringHasActive: boolean;
+  _popupHasActive: boolean;
   _lastPollenWonderMix: number;
 
   constructor(scene: THREE.Scene) {
@@ -430,11 +564,9 @@ export class ParticleSystem {
     this._quadGeo = new THREE.PlaneGeometry(1, 1);
     this._sparkleGeo = new THREE.OctahedronGeometry(1, 0);
     this._splashGeo = new THREE.SphereGeometry(1, 8, 6);
-    this._rippleGeo = new THREE.RingGeometry(0.66, 1.0, 28);
-    this._rippleGeo.rotateX(-Math.PI / 2);
     this._woodGeo = new THREE.BoxGeometry(1, 0.55, 0.55);
-    this._shockGeo = new THREE.TorusGeometry(1, 0.11, 8, 28);
-    this._shockGeo.rotateX(Math.PI / 2);
+    this._ringGeo = new THREE.TorusGeometry(0.84, 0.14, 6, 24);
+    this._ringGeo.rotateX(-Math.PI / 2);
 
     // 1. Instanced Billboard Clay Dust Pool (1 draw call, hidden when idle)
     this._dustGeo = this._makeInstancedBillboardGeo(DUST_POOL_SIZE);
@@ -525,9 +657,40 @@ export class ParticleSystem {
     this.group.add(this._pollenMesh);
     this._pollen = this._createPollenMotes();
 
-    // 7. Small Ring Pools (water ripples + bouncepad/ground-pound shockwaves) & World Popups
+    // 7. Unified Instanced Ring Pool (water ripples + bouncepad/ground-pound shockwaves, 1 draw call, hidden when idle)
+    this._ringColorAlpha = new Float32Array(RING_POOL_SIZE * 4);
+    this._ringColorAlphaAttr = new THREE.InstancedBufferAttribute(this._ringColorAlpha, 4);
+    this._ringColorAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    this._ringGeo.setAttribute('aRingColorAlpha', this._ringColorAlphaAttr);
+    this._ringMat = createInstancedRingMaterial();
+    this._ringMesh = new THREE.InstancedMesh(this._ringGeo, this._ringMat, RING_POOL_SIZE);
+    this._ringMesh.name = 'InstancedRings';
+    this._ringMesh.visible = false;
+    this._ringMesh.frustumCulled = false;
+    this._ringMesh.castShadow = false;
+    this._ringMesh.receiveShadow = false;
+    this._ringMesh.renderOrder = 6;
+    this._ringMesh.userData.excludeFromAO = true;
+    this.group.add(this._ringMesh);
     this._ripplePool = this._createRipplePool();
     this._shockPool = this._createShockwavePool();
+
+    // 8. Shared 2x6 CanvasTexture Atlas + Instanced Billboard World Popups (1 texture, 1 draw call, hidden when idle!)
+    this._popupAtlasCanvas = document.createElement('canvas');
+    this._popupAtlasCanvas.width = POPUP_SLOT_W * POPUP_ATLAS_COLS;
+    this._popupAtlasCanvas.height = POPUP_SLOT_H * POPUP_ATLAS_ROWS;
+    this._popupAtlasCtx = this._popupAtlasCanvas.getContext('2d');
+    this._popupAtlasTex = new THREE.CanvasTexture(this._popupAtlasCanvas);
+    this._popupAtlasTex.colorSpace = THREE.SRGBColorSpace;
+    this._popupGeo = this._makeInstancedPopupGeo(POPUP_POOL_SIZE);
+    this._popupMat = createInstancedPopupAtlasMaterial(this._popupAtlasTex);
+    this._popupMesh = new THREE.Mesh(this._popupGeo.geo, this._popupMat);
+    this._popupMesh.name = 'InstancedPopups';
+    this._popupMesh.visible = false;
+    this._popupMesh.frustumCulled = false;
+    this._popupMesh.renderOrder = 14;
+    this._popupMesh.userData.excludeFromAO = true;
+    this.group.add(this._popupMesh);
     this._popupPool = this._createPopupPool();
 
     this._dustCursor = 0;
@@ -543,9 +706,35 @@ export class ParticleSystem {
     this._sparkleHasActive = false;
     this._splashHasActive = false;
     this._woodHasActive = false;
+    this._ringHasActive = false;
+    this._popupHasActive = false;
     this._lastPollenWonderMix = -1;
 
     this.clearDynamic();
+  }
+
+  _makeInstancedPopupGeo(count) {
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.index = this._quadGeo.index;
+    geo.attributes.position = this._quadGeo.attributes.position;
+    geo.attributes.uv = this._quadGeo.attributes.uv;
+    geo.instanceCount = count;
+
+    const posScaleX = new Float32Array(count * 4);
+    const scaleYOpacitySlot = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      scaleYOpacitySlot[i * 3 + 2] = i;
+    }
+
+    const posScaleXAttr = new THREE.InstancedBufferAttribute(posScaleX, 4);
+    const scaleYOpacitySlotAttr = new THREE.InstancedBufferAttribute(scaleYOpacitySlot, 3);
+    posScaleXAttr.setUsage(THREE.DynamicDrawUsage);
+    scaleYOpacitySlotAttr.setUsage(THREE.DynamicDrawUsage);
+
+    geo.setAttribute('aPosScaleX', posScaleXAttr);
+    geo.setAttribute('aScaleYOpacitySlot', scaleYOpacitySlotAttr);
+
+    return { geo, posScaleX, scaleYOpacitySlot, posScaleXAttr, scaleYOpacitySlotAttr };
   }
 
   _makeInstancedBillboardGeo(count) {
@@ -756,24 +945,15 @@ export class ParticleSystem {
   _createRipplePool() {
     const pool = new Array(RIPPLE_POOL_SIZE);
     for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x9cf4ff,
-        transparent: true,
-        opacity: 0,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(this._rippleGeo, mat);
-      mesh.visible = false;
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      mesh.renderOrder = 5;
-      mesh.userData.excludeFromAO = true;
-      this.group.add(mesh);
+      this._ringMesh.setMatrixAt(i, _zeroMat);
       pool[i] = {
-        mesh,
-        mat,
         active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        r: 0.61,
+        g: 0.96,
+        b: 1.0,
         delay: 0,
         age: 0,
         life: 0.56,
@@ -781,65 +961,41 @@ export class ParticleSystem {
         baseOpacity: 0.78,
       };
     }
+    this._ringMesh.instanceMatrix.needsUpdate = true;
     return pool;
   }
 
   _createShockwavePool() {
     const pool = new Array(SHOCKWAVE_POOL_SIZE);
     for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xfff099,
-        transparent: true,
-        opacity: 0.85,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(this._shockGeo, mat);
-      mesh.visible = false;
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      mesh.userData.excludeFromAO = true;
-      this.group.add(mesh);
+      this._ringMesh.setMatrixAt(RIPPLE_POOL_SIZE + i, _zeroMat);
       pool[i] = {
-        mesh,
-        mat,
         active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        r: 1.0,
+        g: 0.94,
+        b: 0.6,
         age: 0,
         life: 0.36,
         maxRadius: 0.72,
         riseSpeed: 0.35,
       };
     }
+    this._ringMesh.instanceMatrix.needsUpdate = true;
     return pool;
   }
 
   _createPopupPool() {
     const pool = new Array(POPUP_POOL_SIZE);
     for (let i = 0; i < POPUP_POOL_SIZE; i++) {
-      const canvas = document.createElement('canvas');
-      canvas.width = 256;
-      canvas.height = 96;
-      const ctx = canvas.getContext('2d');
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      const mat = new THREE.SpriteMaterial({
-        map: tex,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        depthTest: false,
-      });
-      const sprite = new THREE.Sprite(mat);
-      sprite.visible = false;
-      sprite.renderOrder = 14;
-      sprite.userData.excludeFromAO = true;
-      this.group.add(sprite);
       pool[i] = {
-        sprite,
-        mat,
-        tex,
-        canvas,
-        ctx,
+        slot: i,
         active: false,
+        x: 0,
+        y: 0,
+        z: 0,
         age: 0,
         life: 0.82,
         baseScaleX: 1.05,
@@ -922,6 +1078,8 @@ export class ParticleSystem {
     else if (cursorProp === '_sparkleCursor') this._sparkleHasActive = true;
     else if (cursorProp === '_splashCursor') this._splashHasActive = true;
     else if (cursorProp === '_woodCursor') this._woodHasActive = true;
+    else if (cursorProp === '_rippleCursor' || cursorProp === '_shockCursor') this._ringHasActive = true;
+    else if (cursorProp === '_popupCursor') this._popupHasActive = true;
 
     const cur = this[cursorProp];
     for (let i = 0; i < size; i++) {
@@ -1604,17 +1762,20 @@ export class ParticleSystem {
   emitShockwave(x3, y3, z3, color = 0xfff099, maxRadius = 0.72, riseSpeed = 0.35) {
     const idx = this._shockCursor;
     this._shockCursor = (this._shockCursor + 1) % SHOCKWAVE_POOL_SIZE;
+    this._ringHasActive = true;
     const p = this._shockPool[idx];
     p.active = true;
     p.age = 0;
     p.life = 0.38;
     p.maxRadius = maxRadius;
     p.riseSpeed = riseSpeed;
-    p.mat.color.set(color);
-    p.mat.opacity = 0.90;
-    p.mesh.position.set(x3, y3 + 0.26, z3);
-    p.mesh.scale.set(0.18, 0.22, 0.18);
-    p.mesh.visible = true;
+    p.x = x3;
+    p.y = y3 + 0.26;
+    p.z = z3;
+    _tmpColor.set(color);
+    p.r = _tmpColor.r;
+    p.g = _tmpColor.g;
+    p.b = _tmpColor.b;
     // Celebratory mini star-glint ring accent on bouncepad & heavy impact shockwaves
     if (maxRadius >= 0.65) {
       this.emitStarBurstGlints(x3, y3 + 0.28, z3, 4, color, 0.88);
@@ -1635,11 +1796,13 @@ export class ParticleSystem {
       p.life = 0.54 + i * 0.11;
       p.maxRadius = maxRadius * (0.86 + i * 0.26);
       p.baseOpacity = i === 0 ? 0.90 : 0.68;
-      p.mat.color.setHex(tintHex != null ? tintHex : i === 0 ? 0xecfeff : 0x62edff);
-      p.mat.opacity = 0;
-      p.mesh.position.set(x3, y3 + 0.028, z3);
-      p.mesh.scale.set(0.11, 1.0, 0.11);
-      p.mesh.visible = i === 0;
+      p.x = x3;
+      p.y = y3 + 0.028;
+      p.z = z3;
+      _tmpColor.setHex(tintHex != null ? tintHex : i === 0 ? 0xecfeff : 0x62edff);
+      p.r = _tmpColor.r;
+      p.g = _tmpColor.g;
+      p.b = _tmpColor.b;
     }
   }
 
@@ -1702,18 +1865,17 @@ export class ParticleSystem {
   emitPopup(x3, y3, z3, text, colorHex = '#ffe252', scale = 1.0) {
     const idx = this._acquire(this._popupPool, '_popupCursor', POPUP_POOL_SIZE);
     const p = this._popupPool[idx];
-    drawPopupCanvas(p.ctx, p.canvas, String(text), colorHex);
-    p.tex.needsUpdate = true;
+    drawPopupAtlasSlot(this._popupAtlasCtx, p.slot, String(text), colorHex);
+    this._popupAtlasTex.needsUpdate = true;
     p.active = true;
     p.age = 0;
     p.life = 0.86;
     p.vy = 1.15;
+    p.x = x3;
+    p.y = y3 + 0.32;
+    p.z = z3 + 0.25;
     p.baseScaleX = 1.08 * scale;
     p.baseScaleY = 0.40 * scale;
-    p.mat.opacity = 1.0;
-    p.sprite.position.set(x3, y3 + 0.32, z3 + 0.25);
-    p.sprite.scale.set(p.baseScaleX * 0.45, p.baseScaleY * 0.45, 1);
-    p.sprite.visible = true;
   }
 
   clearDynamic() {
@@ -1753,26 +1915,40 @@ export class ParticleSystem {
 
     for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
       this._ripplePool[i].active = false;
-      this._ripplePool[i].mesh.visible = false;
+      this._ringMesh.setMatrixAt(i, _zeroMat);
+      this._ringColorAlpha[i * 4 + 3] = 0;
     }
     for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
       this._shockPool[i].active = false;
-      this._shockPool[i].mesh.visible = false;
+      const ri = RIPPLE_POOL_SIZE + i;
+      this._ringMesh.setMatrixAt(ri, _zeroMat);
+      this._ringColorAlpha[ri * 4 + 3] = 0;
     }
+    this._ringMesh.instanceMatrix.needsUpdate = true;
+    this._ringColorAlphaAttr.needsUpdate = true;
+
     for (let i = 0; i < POPUP_POOL_SIZE; i++) {
       this._popupPool[i].active = false;
-      this._popupPool[i].sprite.visible = false;
+      this._popupGeo.posScaleX[i * 4 + 3] = 0;
+      this._popupGeo.scaleYOpacitySlot[i * 3 + 1] = 0;
     }
+    this._popupGeo.posScaleXAttr.needsUpdate = true;
+    this._popupGeo.scaleYOpacitySlotAttr.needsUpdate = true;
+
     this._dustHasActive = false;
     this._glintHasActive = false;
     this._sparkleHasActive = false;
     this._splashHasActive = false;
     this._woodHasActive = false;
+    this._ringHasActive = false;
+    this._popupHasActive = false;
     this._dustMesh.visible = false;
     this._glintMesh.visible = false;
     this._sparkleMesh.visible = false;
     this._splashMesh.visible = false;
     this._woodMesh.visible = false;
+    this._ringMesh.visible = false;
+    this._popupMesh.visible = false;
   }
 
   update(dt, camFocusX = 4.0) {
@@ -2030,65 +2206,129 @@ export class ParticleSystem {
       this._woodMesh.visible = false;
     }
 
-    // 6. Expanding Turquoise Water Surface Ripple Rings
-    for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
-      const p = this._ripplePool[i];
-      if (!p.active) continue;
-      if (p.delay > 0) {
-        p.delay -= dt;
-        if (p.delay <= 0) p.mesh.visible = true;
-        continue;
+    // 6 & 7. Unified Instanced Rings: Water Ripples + Bouncepad/Ground-Pound Shockwaves (1 draw call, hidden when idle!)
+    if (this._ringHasActive) {
+      let anyRing = false;
+      const rCol = this._ringColorAlpha;
+      _dummyQuat.identity();
+
+      for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
+        const p = this._ripplePool[i];
+        const o = i * 4;
+        if (!p.active) {
+          rCol[o + 3] = 0;
+          continue;
+        }
+        if (p.delay > 0) {
+          p.delay -= dt;
+          anyRing = true;
+          rCol[o + 3] = 0;
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          rCol[o + 3] = 0;
+          this._ringMesh.setMatrixAt(i, _zeroMat);
+          continue;
+        }
+        anyRing = true;
+        const t = p.age / p.life;
+        const invT = 1 - t;
+        const easeOut = 1 - invT * invT * invT;
+        const r = 0.11 + p.maxRadius * easeOut;
+        _dummyPos.set(p.x, p.y, p.z);
+        _dummyScale.set(r, 0.08, r * 0.76);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        this._ringMesh.setMatrixAt(i, _dummyMat);
+        rCol[o] = p.r;
+        rCol[o + 1] = p.g;
+        rCol[o + 2] = p.b;
+        rCol[o + 3] = p.baseOpacity * invT * invT;
       }
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        p.mesh.visible = false;
-        continue;
+
+      for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
+        const p = this._shockPool[i];
+        const ri = RIPPLE_POOL_SIZE + i;
+        const o = ri * 4;
+        if (!p.active) {
+          rCol[o + 3] = 0;
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          rCol[o + 3] = 0;
+          this._ringMesh.setMatrixAt(ri, _zeroMat);
+          continue;
+        }
+        anyRing = true;
+        const t = p.age / p.life;
+        const invT = 1 - t;
+        const easeOut = 1 - invT * invT;
+        const r = 0.16 + p.maxRadius * easeOut;
+        const thick = Math.max(0.05, 1 - t * 0.88);
+        p.y += p.riseSpeed * dt;
+        _dummyPos.set(p.x, p.y, p.z);
+        _dummyScale.set(r, thick * 0.42, r);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        this._ringMesh.setMatrixAt(ri, _dummyMat);
+        rCol[o] = p.r;
+        rCol[o + 1] = p.g;
+        rCol[o + 2] = p.b;
+        rCol[o + 3] = 0.85 * invT * invT;
       }
-      const t = p.age / p.life;
-      const invT = 1 - t;
-      const easeOut = 1 - invT * invT * invT;
-      const r = 0.11 + p.maxRadius * easeOut;
-      p.mesh.scale.set(r, 1.0, r * 0.76);
-      p.mat.opacity = p.baseOpacity * invT * invT;
+
+      this._ringMesh.instanceMatrix.needsUpdate = true;
+      this._ringColorAlphaAttr.needsUpdate = true;
+      this._ringHasActive = anyRing;
+      this._ringMesh.visible = anyRing;
+    } else if (this._ringMesh.visible) {
+      this._ringMesh.visible = false;
     }
 
-    // 7. Expanding Bouncepad / Ground-Pound Shockwave Rings
-    for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
-      const p = this._shockPool[i];
-      if (!p.active) continue;
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        p.mesh.visible = false;
-        continue;
+    // 8. Instanced World-Space Floating Score / Combo Popups (1 shared atlas texture, 1 draw call, hidden when idle!)
+    if (this._popupHasActive) {
+      let anyPopup = false;
+      const psx = this._popupGeo.posScaleX;
+      const syos = this._popupGeo.scaleYOpacitySlot;
+      for (let i = 0; i < POPUP_POOL_SIZE; i++) {
+        const p = this._popupPool[i];
+        const o4 = i * 4;
+        const o3 = i * 3;
+        if (!p.active) {
+          psx[o4 + 3] = 0;
+          syos[o3 + 1] = 0;
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          psx[o4 + 3] = 0;
+          syos[o3 + 1] = 0;
+          continue;
+        }
+        anyPopup = true;
+        const t = p.age / p.life;
+        p.vy *= Math.max(0, 1 - 2.6 * dt);
+        p.y += p.vy * dt;
+        const popScale =
+          t < 0.16 ? 0.52 + 0.62 * (t / 0.16) : t < 0.30 ? 1.14 - 0.14 * ((t - 0.16) / 0.14) : 1.0;
+        const opacity = t > 0.62 ? Math.max(0, 1 - (t - 0.62) / 0.38) : 1.0;
+        psx[o4] = p.x;
+        psx[o4 + 1] = p.y;
+        psx[o4 + 2] = p.z;
+        psx[o4 + 3] = p.baseScaleX * popScale;
+        syos[o3] = p.baseScaleY * popScale;
+        syos[o3 + 1] = opacity;
+        syos[o3 + 2] = p.slot;
       }
-      const t = p.age / p.life;
-      const easeOut = 1 - (1 - t) * (1 - t);
-      const r = 0.16 + p.maxRadius * easeOut;
-      const thick = Math.max(0.05, 1 - t * 0.88);
-      p.mesh.scale.set(r, thick * 0.35, r);
-      p.mesh.position.y += p.riseSpeed * dt;
-      p.mat.opacity = 0.85 * (1 - t) * (1 - t);
-    }
-
-    // 8. Pooled World-Space Floating Score / Combo Popups
-    for (let i = 0; i < POPUP_POOL_SIZE; i++) {
-      const p = this._popupPool[i];
-      if (!p.active) continue;
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        p.sprite.visible = false;
-        continue;
-      }
-      const t = p.age / p.life;
-      p.vy *= Math.max(0, 1 - 2.6 * dt);
-      p.sprite.position.y += p.vy * dt;
-      const popScale =
-        t < 0.16 ? 0.52 + 0.62 * (t / 0.16) : t < 0.30 ? 1.14 - 0.14 * ((t - 0.16) / 0.14) : 1.0;
-      p.sprite.scale.set(p.baseScaleX * popScale, p.baseScaleY * popScale, 1);
-      p.mat.opacity = t > 0.62 ? Math.max(0, 1 - (t - 0.62) / 0.38) : 1.0;
+      this._popupGeo.posScaleXAttr.needsUpdate = true;
+      this._popupGeo.scaleYOpacitySlotAttr.needsUpdate = true;
+      this._popupHasActive = anyPopup;
+      this._popupMesh.visible = anyPopup;
+    } else if (this._popupMesh.visible) {
+      this._popupMesh.visible = false;
     }
 
     // 9. Instanced Sunlit Golden Sun-Motes, Dandelion Petals & Fluttering Pastel Meadow Butterflies
@@ -2170,10 +2410,7 @@ export class ParticleSystem {
   handleContextRestored(): void {
     this._puffTex.needsUpdate = true;
     this._glintTex.needsUpdate = true;
-    for (let i = 0; i < POPUP_POOL_SIZE; i++) {
-      this._popupPool[i].tex.needsUpdate = true;
-      this._popupPool[i].mat.needsUpdate = true;
-    }
+    this._popupAtlasTex.needsUpdate = true;
 
     this._dustGeo.posScaleAttr.needsUpdate = true;
     this._dustGeo.colAlphaAttr.needsUpdate = true;
@@ -2184,12 +2421,16 @@ export class ParticleSystem {
     this._pollenGeo.posScaleAttr.needsUpdate = true;
     this._pollenGeo.colAlphaAttr.needsUpdate = true;
     this._pollenGeo.rotKindFlapAttr.needsUpdate = true;
+    this._popupGeo.posScaleXAttr.needsUpdate = true;
+    this._popupGeo.scaleYOpacitySlotAttr.needsUpdate = true;
 
     this._sparkleMesh.instanceMatrix.needsUpdate = true;
     if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
     this._splashMesh.instanceMatrix.needsUpdate = true;
     if (this._splashMesh.instanceColor) this._splashMesh.instanceColor.needsUpdate = true;
     this._woodMesh.instanceMatrix.needsUpdate = true;
+    this._ringMesh.instanceMatrix.needsUpdate = true;
+    this._ringColorAlphaAttr.needsUpdate = true;
 
     this._dustMat.needsUpdate = true;
     this._glintMat.needsUpdate = true;
@@ -2197,34 +2438,31 @@ export class ParticleSystem {
     this._sparkleMat.needsUpdate = true;
     this._splashMat.needsUpdate = true;
     this._woodMat.needsUpdate = true;
-    for (let i = 0; i < RIPPLE_POOL_SIZE; i++) this._ripplePool[i].mat.needsUpdate = true;
-    for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) this._shockPool[i].mat.needsUpdate = true;
+    this._ringMat.needsUpdate = true;
+    this._popupMat.needsUpdate = true;
   }
 
   dispose() {
     this._puffTex.dispose();
     this._glintTex.dispose();
+    this._popupAtlasTex.dispose();
     this._quadGeo.dispose();
     this._dustGeo.geo.dispose();
     this._glintGeo.geo.dispose();
     this._pollenGeo.geo.dispose();
+    this._popupGeo.geo.dispose();
     this._dustMat.dispose();
     this._glintMat.dispose();
+    this._popupMat.dispose();
     this._sparkleGeo.dispose();
     this._splashGeo.dispose();
-    this._rippleGeo.dispose();
     this._woodGeo.dispose();
-    this._shockGeo.dispose();
+    this._ringGeo.dispose();
     this._sparkleMat.dispose();
     this._splashMat.dispose();
     this._woodMat.dispose();
+    this._ringMat.dispose();
     this._pollenMat.dispose();
-    for (let i = 0; i < RIPPLE_POOL_SIZE; i++) this._ripplePool[i].mat.dispose();
-    for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) this._shockPool[i].mat.dispose();
-    for (let i = 0; i < POPUP_POOL_SIZE; i++) {
-      this._popupPool[i].tex.dispose();
-      this._popupPool[i].mat.dispose();
-    }
     this.group.parent?.remove(this.group);
   }
 }
