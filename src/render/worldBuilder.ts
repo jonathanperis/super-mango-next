@@ -198,6 +198,18 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function extractLightingPresetKey(raw: unknown): LightingPreset {
+  const key =
+    typeof raw === 'string'
+      ? raw
+      : typeof (raw as { id?: unknown; name?: unknown } | null)?.id === 'string'
+        ? (raw as { id: string }).id
+        : typeof (raw as { name?: unknown } | null)?.name === 'string'
+          ? (raw as { name: string }).name
+          : 'sunny';
+  return key in LIGHTING_PRESETS ? (key as LightingPreset) : 'sunny';
+}
+
 // ---- Lean WebP Texture Loading ----------------------------------------------
 
 async function loadTextureSafe(
@@ -500,6 +512,8 @@ function applyGrassClayVariation(
           'vec2 gTopUv = wGrassPosUv.xz * 0.42;',
           'vec2 gSideUv = vec2(wGrassPosUv.x + wGrassPosUv.z * 0.5, wGrassPosUv.y) * 0.42;',
           'vec2 gWorldUv = mix(gSideUv, gTopUv, smoothstep(0.35, 0.72, abs(wGrassNrmUv.y)));',
+          'vGrassWorld = wGrassPosUv;',
+          'vGrassUp = wGrassNrmUv.y;',
           '#ifdef USE_MAP',
           '  vMapUv = gWorldUv;',
           '#endif',
@@ -509,19 +523,6 @@ function applyGrassClayVariation(
           '#ifdef USE_ROUGHNESSMAP',
           '  vRoughnessMapUv = gWorldUv;',
           '#endif',
-        ].join('\n')
-      )
-      .replace(
-        '#include <begin_vertex>',
-        [
-          '#include <begin_vertex>',
-          '#ifdef USE_INSTANCING',
-          '  mat4 gModel = modelMatrix * instanceMatrix;',
-          '#else',
-          '  mat4 gModel = modelMatrix;',
-          '#endif',
-          'vGrassWorld = (gModel * vec4(transformed, 1.0)).xyz;',
-          'vGrassUp = normalize(mat3(gModel) * objectNormal).y;',
         ].join('\n')
       );
     shader.fragmentShader = shader.fragmentShader
@@ -566,8 +567,7 @@ function applyGrassClayVariation(
         '#include <roughnessmap_fragment>',
         [
           '#include <roughnessmap_fragment>',
-          'float gWetR = computeGrassWetMask(vGrassWorld);',
-          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.26), gWetR * 0.72);',
+          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.26), gWet * 0.72);',
         ].join('\n')
       );
   };
@@ -635,8 +635,7 @@ function applyWetSplashZoneGloss(
         '#include <roughnessmap_fragment>',
         [
           '#include <roughnessmap_fragment>',
-          'float cWetR = computeClayWetMask(vWetClayWorld);',
-          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.22), cWetR * 0.78);',
+          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.22), cWet * 0.78);',
         ].join('\n')
       );
   };
@@ -845,8 +844,7 @@ function applyRiverCliffContactAndWetness(
         '#include <roughnessmap_fragment>',
         [
           '#include <roughnessmap_fragment>',
-          'float rWetR = computeRiverWetMask(vRiverWorld);',
-          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.28), rWetR * 0.72);',
+          'roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.28), rWet * 0.72);',
         ].join('\n')
       );
   };
@@ -883,6 +881,7 @@ function enhanceRiverCliffPrototype(
       metalness: 0.02,
       vertexColors: hasColor,
       envMapIntensity: 0.72,
+      side: THREE.FrontSide,
     });
     applyRiverCliffContactAndWetness(mat, waterGapUniforms, brickBaseY);
     applyWonderStylizedShading(mat, {
@@ -931,6 +930,7 @@ function enhanceTerrainPrototype(
         metalness: 0.0,
         vertexColors: hasColor,
         envMapIntensity: 0.34,
+        side: THREE.FrontSide,
       });
       applyGrassClayVariation(mat, waterGapUniforms);
       applyWonderStylizedShading(mat, {
@@ -966,6 +966,7 @@ function enhanceTerrainPrototype(
         roughness: textures.terracottaRough || textures.clayRoughMap ? 0.96 : 0.62,
         metalness: 0.0,
         envMapIntensity: 0.56,
+        side: THREE.FrontSide,
       });
       // Keep baked 1:1 front UVs on heightmap-displaced dirt_slab_wide so 3D pillowed clay bricks match PBR normals 1:1!
       applyWetSplashZoneGloss(mat, waterGapUniforms);
@@ -987,9 +988,59 @@ function enhanceTerrainPrototype(
   return proto;
 }
 
+function applyCloudDriftShader(
+  mat: THREE.MeshStandardMaterial,
+  cloudTimeUniform: { value: number }
+): void {
+  const key = 'cloud-drift-v1';
+  const prevCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
+    shader.uniforms.uCloudTime = cloudTimeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        [
+          '#include <common>',
+          'attribute vec4 aCloudAnim;',
+          'uniform float uCloudTime;',
+        ].join('\n')
+      )
+      .replace(
+        '#include <begin_vertex>',
+        [
+          '#include <begin_vertex>',
+          'float cPhase = aCloudAnim.y;',
+          'float cPuff = 1.0 + sin(uCloudTime * 0.72 + cPhase * 1.4) * 0.028;',
+          'transformed.x *= (2.0 - cPuff);',
+          'transformed.y *= cPuff;',
+        ].join('\n')
+      )
+      .replace(
+        '#include <project_vertex>',
+        [
+          '#include <project_vertex>',
+          '{',
+          '  float cDriftX = (sin(uCloudTime * (0.14 + aCloudAnim.x * 0.35) + aCloudAnim.y) - sin(aCloudAnim.y)) * aCloudAnim.z;',
+          '  float cBobY = sin(uCloudTime * 0.55 + aCloudAnim.y) * 0.085;',
+          '  mvPosition += viewMatrix * vec4(cDriftX, cBobY, 0.0, 0.0);',
+          '  gl_Position = projectionMatrix * mvPosition;',
+          '}',
+        ].join('\n')
+      );
+  };
+  mat.customProgramCacheKey = () => {
+    const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
+    return base ? `${base}|${key}` : key;
+  };
+  mat.needsUpdate = true;
+}
+
 function enhanceCloudPrototype(
   proto: THREE.Group | null | undefined,
-  textures: ClayTextures
+  textures: ClayTextures,
+  cloudTimeUniform?: { value: number } | null
 ): THREE.Group | null {
   if (!proto) return null;
   // Soft bumpy hand-felted wool clouds: warm cream-white crown -> soft warm cream-putty underside (Act 1 North Star!)
@@ -1023,7 +1074,11 @@ function enhanceCloudPrototype(
       emissive: new THREE.Color('#94C8FA'),
       emissiveIntensity: 0.055,
       envMapIntensity: 0.22,
+      side: THREE.FrontSide,
     });
+    if (cloudTimeUniform) {
+      applyCloudDriftShader(cloudMat, cloudTimeUniform);
+    }
     applyWonderStylizedShading(cloudMat, {
       wrap: 0.44,
       shadowTint: '#9EC2FA',
@@ -1065,6 +1120,7 @@ function enhanceMountainPrototype(
       cloned.normalScale = new THREE.Vector2(1.05, 1.05);
       cloned.metalness = 0.0;
       cloned.envMapIntensity = 0.36;
+      cloned.side = THREE.FrontSide;
       applyWonderStylizedShading(cloned, {
         wrap: 0.26,
         shadowTint: '#7AB8F2',
@@ -1129,6 +1185,7 @@ function enhancePropPrototype(
     pbrKind = 'clay',
     usePbrAlbedo = false,
     atlasDisableVertexColors = false,
+    allowDoubleSide = false,
   }: {
     windUniform?: { value: number } | null;
     playerUniform?: { value: THREE.Vector4 } | null;
@@ -1138,6 +1195,7 @@ function enhancePropPrototype(
     pbrKind?: 'clay' | 'wood' | 'stone' | 'foliage' | 'hero_atlas';
     usePbrAlbedo?: boolean;
     atlasDisableVertexColors?: boolean;
+    allowDoubleSide?: boolean;
   } = {}
 ): THREE.Group | null {
   if (!proto) return null;
@@ -1150,6 +1208,12 @@ function enhancePropPrototype(
       const cloned: any = m ? m.clone() : new THREE.MeshStandardMaterial({ color: '#66C94F' });
       if (hasColor) cloned.vertexColors = true;
       const matTag = `${child.name || ''} ${cloned.name || ''}`.toLowerCase();
+      const isThinLeafOrPetal =
+        allowDoubleSide ||
+        /leaf|frond|drape|petal|blade|fern|flower|clover/.test(matTag);
+      if (!isThinLeafOrPetal) {
+        cloned.side = THREE.FrontSide;
+      }
       const isGlossyOrMetal =
         (cloned.metalness ?? 0) > 0.25 ||
         (cloned.clearcoat ?? 0) > 0.3 ||
@@ -1327,8 +1391,9 @@ interface InstanceBucket {
 }
 
 const SPATIAL_CHUNK_WIDTH = 14.8;
-// Spatially chunk the heaviest bulk terrain/grass/foliage/tree models so off-screen Acts 3-5 are cleanly
-// frustum-culled (<480K tris/frame!), while keeping sparse props unchunked (<110 draw calls!)
+const SPATIAL_CHUNK_ORIGIN_X = -3.6;
+// Spatially chunk the heaviest bulk terrain/grass/foliage/tree/arch models so off-screen Acts 2-4
+// are cleanly frustum-culled while NEVER splitting tiny count <= 4 batches!
 const CHUNKED_MODEL_KEYS = new Set<string>([
   'grass_cap_single',
   'grass_cap_left',
@@ -1344,7 +1409,30 @@ const CHUNKED_MODEL_KEYS = new Set<string>([
   'meadow_bush',
   'flower_cluster',
   'hill_mound_striped',
+  'stone_arch',
 ]);
+
+// High-triangle foreground/midground landmarks vs deep background layers (wider frustum at Z=-10)
+const TIGHT_CHUNK_MODEL_KEYS = new Set<string>(['stone_arch']);
+const TIGHT_CHUNK_WIDTH = 11.0;
+const BACKDROP_CHUNK_MODEL_KEYS = new Set<string>([
+  'hill_mound_striped',
+  'pine_tree',
+  'tree_round_canopy',
+]);
+const BACKDROP_CHUNK_WIDTH = 20.0;
+const BACKDROP_CHUNK_ORIGIN_X = -5.5;
+
+function countGroupTriangles(group: THREE.Object3D): number {
+  let tris = 0;
+  group.traverse((c: any) => {
+    if (!c.isMesh || !c.geometry) return;
+    const g = c.geometry as THREE.BufferGeometry;
+    if (g.index) tris += Math.floor(g.index.count / 3);
+    else if (g.attributes?.position) tris += Math.floor(g.attributes.position.count / 3);
+  });
+  return tris;
+}
 
 class ModelInstanceBatcher {
   private buckets = new Map<string, InstanceBucket>();
@@ -1369,12 +1457,9 @@ class ModelInstanceBatcher {
       receiveShadow?: boolean;
     } = {}
   ): void {
-    const useChunk = this.spatialChunking && CHUNKED_MODEL_KEYS.has(modelKey);
-    // Align chunk seam at X = -3.6 (past the -3.33m left apron) so ALL of Screen 1 ([-3.33..+11.2)) lives in ONE chunk!
-    const chunkTag = useChunk
-      ? `|c${Math.floor((matrix.elements[12] + 3.6) / SPATIAL_CHUNK_WIDTH)}`
-      : '';
-    const bKey = `${modelKey}${chunkTag}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}`;
+    // Collect per (modelKey, castShadow, receiveShadow) first; build() decides smart spatial chunking
+    // so tiny count <= 4 batches are NEVER split into wasteful 1-2 instance draw calls!
+    const bKey = `${modelKey}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}`;
     let bucket = this.buckets.get(bKey);
     if (!bucket) {
       bucket = { modelKey, castShadow, receiveShadow, items: [], hasColor: false };
@@ -1401,6 +1486,73 @@ class ModelInstanceBatcher {
       }
       proto.updateMatrixWorld(true);
 
+      const protoTris = countGroupTriangles(proto);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      for (let i = 0; i < items.length; i++) {
+        const x = items[i].matrix.elements[12];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+      const xSpan = maxX - minX;
+
+      const isTight = TIGHT_CHUNK_MODEL_KEYS.has(modelKey);
+      const isBackdrop = BACKDROP_CHUNK_MODEL_KEYS.has(modelKey);
+      const chunkWidth = isTight
+        ? TIGHT_CHUNK_WIDTH
+        : isBackdrop
+          ? BACKDROP_CHUNK_WIDTH
+          : SPATIAL_CHUNK_WIDTH;
+      const chunkOriginX = isTight
+        ? -1.0
+        : isBackdrop
+          ? BACKDROP_CHUNK_ORIGIN_X
+          : SPATIAL_CHUNK_ORIGIN_X;
+
+      // Smart chunking: NEVER split tiny count <= 4 batches; spatially chunk heavy world-spanning
+      // batches so offscreen Acts 2-4 frustum-cull cleanly without wasting draw calls!
+      const totalBucketTris = protoTris * items.length;
+      const shouldChunk =
+        this.spatialChunking &&
+        items.length > 4 &&
+        xSpan > chunkWidth * 1.15 &&
+        (CHUNKED_MODEL_KEYS.has(modelKey) || totalBucketTris >= 14000);
+
+      let chunkLists: Array<typeof items>;
+      if (shouldChunk) {
+        const byBin = new Map<number, typeof items>();
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          const bin = Math.floor((it.matrix.elements[12] - chunkOriginX) / chunkWidth);
+          let list = byBin.get(bin);
+          if (!list) {
+            list = [];
+            byBin.set(bin, list);
+          }
+          list.push(it);
+        }
+        const sortedBins = [...byBin.entries()].sort((a, b) => a[0] - b[0]);
+        // Only merge tiny orphan edge chunks (< 3K tris) so high-tri arches never collapse across Acts!
+        const merged: Array<{ bin: number; list: typeof items }> = [];
+        for (let bi = 0; bi < sortedBins.length; bi++) {
+          const [bin, list] = sortedBins[bi];
+          const isTiny =
+            !TIGHT_CHUNK_MODEL_KEYS.has(modelKey) &&
+            list.length <= 2 &&
+            list.length * protoTris < 3000;
+          if (isTiny && merged.length > 0 && Math.abs(bin - merged[merged.length - 1].bin) <= 1) {
+            merged[merged.length - 1].list.push(...list);
+          } else if (isTiny && bi + 1 < sortedBins.length && Math.abs(sortedBins[bi + 1][0] - bin) <= 1) {
+            sortedBins[bi + 1][1].unshift(...list);
+          } else {
+            merged.push({ bin, list });
+          }
+        }
+        chunkLists = merged.map((m) => m.list);
+      } else {
+        chunkLists = [items];
+      }
+
       proto.traverse((child: any) => {
         if (!child.isMesh || !child.geometry) return;
         const localMat = child.matrixWorld.clone();
@@ -1415,27 +1567,35 @@ class ModelInstanceBatcher {
             !matName.includes('center') &&
             !matName.includes('stem'));
 
-        const inst = new THREE.InstancedMesh(child.geometry, child.material, items.length);
-        inst.name = `Inst_${modelKey}_${child.name || 'mesh'}`;
-        inst.castShadow = castShadow;
-        inst.receiveShadow = receiveShadow;
+        for (let ci = 0; ci < chunkLists.length; ci++) {
+          const chunkItems = chunkLists[ci];
+          if (chunkItems.length === 0) continue;
 
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          _tmpMat.multiplyMatrices(it.matrix, localMat);
-          inst.setMatrixAt(i, _tmpMat);
-          if (hasColor) {
-            const useTint = it.color && (!it.petalOnly || isPetalMesh);
-            inst.setColorAt(i, useTint && it.color ? it.color : _whiteColor);
+          const inst = new THREE.InstancedMesh(child.geometry, child.material, chunkItems.length);
+          inst.name =
+            chunkLists.length > 1
+              ? `Inst_${modelKey}_${child.name || 'mesh'}_c${ci}`
+              : `Inst_${modelKey}_${child.name || 'mesh'}`;
+          inst.castShadow = castShadow;
+          inst.receiveShadow = receiveShadow;
+
+          for (let i = 0; i < chunkItems.length; i++) {
+            const it = chunkItems[i];
+            _tmpMat.multiplyMatrices(it.matrix, localMat);
+            inst.setMatrixAt(i, _tmpMat);
+            if (hasColor) {
+              const useTint = it.color && (!it.petalOnly || isPetalMesh);
+              inst.setColorAt(i, useTint && it.color ? it.color : _whiteColor);
+            }
           }
-        }
-        inst.instanceMatrix.needsUpdate = true;
-        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-        inst.computeBoundingSphere();
+          inst.instanceMatrix.needsUpdate = true;
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          inst.computeBoundingSphere();
 
-        parent.add(inst);
-        created.push(inst);
-        disposables.push(inst);
+          parent.add(inst);
+          created.push(inst);
+          disposables.push(inst);
+        }
       });
     }
     return created;
@@ -1586,7 +1746,7 @@ function enqueueTerrainSpan(
       else capName = 'grass_cap_mid';
     }
     // Elevated platforms cast crisp grass-overhang shadows onto the floor below;
-    // floor-level caps sit at ground bottom and share the castShadow=0 bucket (-5 draw calls, -70K shadow tris!)
+    // floor-level caps sit at ground bottom and share the castShadow=0 bucket (-70K shadow tris!)
     batcher.add(capName, composeMatrix(cx, capY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
       color: capColor,
       castShadow: castShadows && !isFloor,
@@ -2739,6 +2899,7 @@ function createVolumetricSunShafts(
     depthTest: true,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     uniforms: {
       uTime: { value: 0 },
       uColor: { value: new THREE.Color('#FFF4CE') },
@@ -2953,7 +3114,7 @@ function buildFluffyGrassShells(
     clearArr[clearCount++].set(wx(Number(st.x ?? 0)), wy(Number(st.y ?? FLOOR_Y)), FRONT_LANE_Z, 0.34);
   }
 
-  const initPresetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
+  const initPresetKey = extractLightingPresetKey(scene?.userData?.lightingPreset);
   const initPreset = LIGHTING_PRESETS[initPresetKey] || LIGHTING_PRESETS.sunny;
   const initWonder =
     typeof scene?.userData?.getWonderMode === 'function' ? Number(scene.userData.getWonderMode()) || 0 : 0;
@@ -3475,25 +3636,51 @@ function buildWetRiverStoneFoundation(
     colors: THREE.Color[]
   ) => {
     if (matrices.length === 0 || !srcGeo || !srcMat) return;
-    const inst = new THREE.InstancedMesh(srcGeo, srcMat, matrices.length);
-    inst.name = name;
-    inst.castShadow = false;
-    inst.receiveShadow = true;
-    inst.userData = { excludeFromAO: true };
+    // Spatially chunk high-tri world-spanning river_cliff_base at ~10.8m width so off-screen boulders frustum-cull!
+    const byBin = new Map<number, Array<{ m: THREE.Matrix4; c: THREE.Color }>>();
     for (let i = 0; i < matrices.length; i++) {
-      if (srcLocalMat) {
-        _tmpMat.multiplyMatrices(matrices[i], srcLocalMat);
-        inst.setMatrixAt(i, _tmpMat);
-      } else {
-        inst.setMatrixAt(i, matrices[i]);
+      const bin = Math.floor((matrices[i].elements[12] - SPATIAL_CHUNK_ORIGIN_X) / SPATIAL_CHUNK_WIDTH);
+      let list = byBin.get(bin);
+      if (!list) {
+        list = [];
+        byBin.set(bin, list);
       }
-      inst.setColorAt(i, colors[i]);
+      list.push({ m: matrices[i], c: colors[i] });
     }
-    inst.instanceMatrix.needsUpdate = true;
-    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    inst.computeBoundingSphere();
-    targetParent.add(inst);
-    disposables.push(inst);
+    const sortedBins = [...byBin.entries()].sort((a, b) => a[0] - b[0]);
+    const chunks: Array<Array<{ m: THREE.Matrix4; c: THREE.Color }>> = [];
+    for (let bi = 0; bi < sortedBins.length; bi++) {
+      const list = sortedBins[bi][1];
+      if (list.length <= 1 && chunks.length > 0) {
+        chunks[chunks.length - 1].push(...list);
+      } else if (list.length <= 1 && bi + 1 < sortedBins.length) {
+        sortedBins[bi + 1][1].unshift(...list);
+      } else {
+        chunks.push(list);
+      }
+    }
+    for (let ci = 0; ci < chunks.length; ci++) {
+      const chunk = chunks[ci];
+      const inst = new THREE.InstancedMesh(srcGeo, srcMat, chunk.length);
+      inst.name = chunks.length > 1 ? `${name}_c${ci}` : name;
+      inst.castShadow = false;
+      inst.receiveShadow = true;
+      inst.userData = { excludeFromAO: true };
+      for (let i = 0; i < chunk.length; i++) {
+        if (srcLocalMat) {
+          _tmpMat.multiplyMatrices(chunk[i].m, srcLocalMat);
+          inst.setMatrixAt(i, _tmpMat);
+        } else {
+          inst.setMatrixAt(i, chunk[i].m);
+        }
+        inst.setColorAt(i, chunk[i].c);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.computeBoundingSphere();
+      targetParent.add(inst);
+      disposables.push(inst);
+    }
   };
 
   commitCourse(mainParent, 'WetRiverStoneFoundation', upperMatrices, upperColors);
@@ -3715,7 +3902,7 @@ function buildMeadowFloraCards(
   }
   geo.setAttribute('aFloraSpec', new THREE.InstancedBufferAttribute(floraAttr, 4));
 
-  const initPresetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
+  const initPresetKey = extractLightingPresetKey(scene?.userData?.lightingPreset);
   const initPreset = LIGHTING_PRESETS[initPresetKey] || LIGHTING_PRESETS.sunny;
   const initWonder =
     typeof scene?.userData?.getWonderMode === 'function' ? Number(scene.userData.getWonderMode()) || 0 : 0;
@@ -3725,6 +3912,7 @@ function buildMeadowFloraCards(
     depthWrite: true,
     depthTest: true,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     uniforms: {
       uAtlas: { value: atlasTex },
       uWindTime: windUniform,
@@ -3943,7 +4131,7 @@ function buildWaterfallPlungeFoam(
   }
   geo.setAttribute('aFoamSpec', new THREE.InstancedBufferAttribute(foamAttr, 4));
 
-  const initPresetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
+  const initPresetKey = extractLightingPresetKey(scene?.userData?.lightingPreset);
   const initWonder =
     typeof scene?.userData?.getWonderMode === 'function' ? Number(scene.userData.getWonderMode()) || 0 : 0;
 
@@ -3952,6 +4140,7 @@ function buildWaterfallPlungeFoam(
     depthWrite: false,
     depthTest: true,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     uniforms: {
       uAtlas: { value: atlasTex },
       uTime: { value: 0 },
@@ -4054,19 +4243,14 @@ interface SetpieceState {
   butterflyMixers: THREE.AnimationMixer[];
   petalMesh: THREE.InstancedMesh | null;
   petalMat: THREE.MeshBasicMaterial | null;
+  petalTimeUniform: { value: number };
+  petalWonderUniform: { value: number };
+  lastPetalWonder: number;
   grassShellMat: THREE.ShaderMaterial | null;
   contactAoMat: THREE.ShaderMaterial | null;
   floraCardsMat: THREE.ShaderMaterial | null;
   plungeFoamMat: THREE.ShaderMaterial | null;
   lastSyncedPreset: string;
-  petalSeeds: Array<{
-    baseX: number;
-    baseY: number;
-    baseZ: number;
-    speed: number;
-    phase: number;
-    scale: number;
-  }>;
 }
 
 function buildWildlifeAndSetpieces(
@@ -4077,6 +4261,8 @@ function buildWildlifeAndSetpieces(
   animations: Record<string, THREE.AnimationClip[]>,
   disposables: Disposable[]
 ): SetpieceState {
+  const petalTimeUniform = { value: 0 };
+  const petalWonderUniform = { value: 0 };
   const setpieces: SetpieceState = {
     waterwheels: [],
     lilypads: [],
@@ -4084,29 +4270,75 @@ function buildWildlifeAndSetpieces(
     butterflyMixers: [],
     petalMesh: null,
     petalMat: null,
+    petalTimeUniform,
+    petalWonderUniform,
+    lastPetalWonder: -1,
     grassShellMat: null,
     contactAoMat: null,
     floraCardsMat: null,
     plungeFoamMat: null,
     lastSyncedPreset: '',
-    petalSeeds: [],
   };
 
-  // 1. Drifting Spring Petals (scales cleanly for 5-screen courses, glows luminously in Wonder Mode!)
+  // 1. Drifting Spring Petals (GPU vertex-shader drift/tumble + forceSinglePass: true -> 0 gl.bufferSubData/frame!)
   const petalCount = Math.max(28, Math.min(52, Math.round(worldW3d * 0.95)));
   const petalGeo = new THREE.CircleGeometry(0.044, 6);
+  const petalSeedArr = new Float32Array(petalCount * 4);
+  const petalMetaArr = new Float32Array(petalCount * 2);
+
   const petalMat = new THREE.MeshBasicMaterial({
     color: '#FFF3F8',
     transparent: true,
     opacity: 0.72,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
   });
+  petalMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPetalTime = petalTimeUniform;
+    shader.uniforms.uPetalWonder = petalWonderUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        [
+          '#include <common>',
+          'attribute vec4 aPetalSeed;',
+          'attribute vec2 aPetalMeta;',
+          'uniform float uPetalTime;',
+          'uniform float uPetalWonder;',
+        ].join('\n')
+      )
+      .replace(
+        '#include <begin_vertex>',
+        [
+          '#include <begin_vertex>',
+          'float pPhase = aPetalSeed.w;',
+          'float pSpeed = aPetalMeta.x;',
+          'float pScale = aPetalMeta.y * (1.0 + uPetalWonder * (0.35 + 0.18 * sin(uPetalTime * 5.0 + pPhase)));',
+          'float pDir = uPetalWonder > 0.25 ? -0.52 : 0.35;',
+          'float rx = uPetalTime * 1.2 + pPhase;',
+          'float ry = uPetalTime * 0.9 + pPhase;',
+          'float rz = uPetalTime * 0.7;',
+          'float cx = cos(rx), sx = sin(rx);',
+          'float cy = cos(ry), sy = sin(ry);',
+          'float cz = cos(rz), sz = sin(rz);',
+          'vec3 pLocal = transformed * pScale;',
+          '// XYZ Euler rotation matching composeMatrixInto',
+          'float y1 = pLocal.y * cx - pLocal.z * sx;',
+          'float z1 = pLocal.y * sx + pLocal.z * cx;',
+          'float x2 = pLocal.x * cy + z1 * sy;',
+          'float z2 = -pLocal.x * sy + z1 * cy;',
+          'float x3 = x2 * cz - y1 * sz;',
+          'float y3 = x2 * sz + y1 * cz;',
+          'float px = aPetalSeed.x + sin(uPetalTime * (0.75 + uPetalWonder * 0.5) + pPhase) * (0.65 + uPetalWonder * 0.3);',
+          'float py = 1.2 + mod(aPetalSeed.y - uPetalTime * pSpeed * pDir, 3.6);',
+          'float pz = aPetalSeed.z + cos(uPetalTime * 0.6 + pPhase) * 0.32;',
+          'transformed = vec3(x3 + px, y3 + py, z2 + pz);',
+        ].join('\n')
+      );
+  };
+  petalMat.customProgramCacheKey = () => 'drifting-petals-v1';
   setpieces.petalMat = petalMat;
-  const petalInst = new THREE.InstancedMesh(petalGeo, petalMat, petalCount);
-  petalInst.name = 'DriftingSpringPetals';
-  petalInst.userData.excludeFromAO = true;
-  petalInst.renderOrder = 4;
 
   const petalPalette = [
     new THREE.Color('#FFE878'),
@@ -4114,21 +4346,32 @@ function buildWildlifeAndSetpieces(
     new THREE.Color('#FFF6BF'),
     new THREE.Color('#FFFFFF'),
   ];
+  const identityMat = new THREE.Matrix4();
   for (let i = 0; i < petalCount; i++) {
-    const seed = {
-      baseX: hashUnit(811, i, 3) * (worldW3d + 4) - 2,
-      baseY: 1.4 + hashUnit(811, i, 5) * 3.1,
-      baseZ: -1.8 + hashUnit(811, i, 7) * 2.8,
-      speed: 0.25 + hashUnit(811, i, 11) * 0.42,
-      phase: hashUnit(811, i, 13) * Math.PI * 2,
-      scale: 0.75 + hashUnit(811, i, 17) * 0.55,
-    };
-    setpieces.petalSeeds.push(seed);
+    const baseX = hashUnit(811, i, 3) * (worldW3d + 4) - 2;
+    const baseY = 1.4 + hashUnit(811, i, 5) * 3.1;
+    const baseZ = -1.8 + hashUnit(811, i, 7) * 2.8;
+    const speed = 0.25 + hashUnit(811, i, 11) * 0.42;
+    const phase = hashUnit(811, i, 13) * Math.PI * 2;
+    const scale = 0.75 + hashUnit(811, i, 17) * 0.55;
+    petalSeedArr[i * 4] = baseX;
+    petalSeedArr[i * 4 + 1] = baseY;
+    petalSeedArr[i * 4 + 2] = baseZ;
+    petalSeedArr[i * 4 + 3] = phase;
+    petalMetaArr[i * 2] = speed;
+    petalMetaArr[i * 2 + 1] = scale;
+  }
+  petalGeo.setAttribute('aPetalSeed', new THREE.InstancedBufferAttribute(petalSeedArr, 4));
+  petalGeo.setAttribute('aPetalMeta', new THREE.InstancedBufferAttribute(petalMetaArr, 2));
+
+  const petalInst = new THREE.InstancedMesh(petalGeo, petalMat, petalCount);
+  petalInst.name = 'DriftingSpringPetals';
+  petalInst.userData.excludeFromAO = true;
+  petalInst.frustumCulled = false;
+  petalInst.renderOrder = 4;
+  for (let i = 0; i < petalCount; i++) {
     petalInst.setColorAt(i, petalPalette[i % petalPalette.length]);
-    petalInst.setMatrixAt(
-      i,
-      composeMatrix(seed.baseX, seed.baseY, seed.baseZ, 0, 0, 0, seed.scale, seed.scale, seed.scale)
-    );
+    petalInst.setMatrixAt(i, identityMat);
   }
   petalInst.instanceMatrix.needsUpdate = true;
   if (petalInst.instanceColor) petalInst.instanceColor.needsUpdate = true;
@@ -4248,7 +4491,8 @@ function enqueuePanoramicBackdrop(
   clouds: THREE.Object3D[],
   mistMaterials: THREE.ShaderMaterial[],
   disposables: Disposable[],
-  gapCentersX: number[] = []
+  gapCentersX: number[] = [],
+  cloudTimeUniform: { value: number } = { value: 0 }
 ): void {
   const minX = -10.0;
   const maxX = worldW3d + 10.0;
@@ -4492,38 +4736,33 @@ function enqueuePanoramicBackdrop(
     idxI++;
   }
 
-  // 4. Single Instanced Drifting Cumulus Cloud Mesh with 3 sculpted aspect profiles (-2 calls & 1 matrix upload/frame!)
+  // 4. Spatially-Chunked GPU-Animated Cumulus Clouds (~10.8m chunks -> frustum-culled + 0 gl.bufferSubData/frame!)
   const cloudGroup = new THREE.Group();
   cloudGroup.name = 'DioramaClouds';
   parent.add(cloudGroup);
-  const wrapMinX = minX - 4.0;
-  const wrapMaxX = maxX + 4.0;
-  const cloudVariantKeys = ['cloud_puff'];
   const cloudAspectProfiles: Array<[number, number]> = [
     [1.0, 0.94],
     [1.26, 0.80],
     [0.88, 1.12],
   ];
 
-  const cloudSpecsByVariant: Array<
-    Array<{
-      x: number;
-      y: number;
-      z: number;
-      sx: number;
-      sy: number;
-      sz: number;
-      driftSpeed: number;
-      phase: number;
-    }>
-  > = [[]];
+  const cloudSpecs: Array<{
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    driftSpeed: number;
+    phase: number;
+  }> = [];
 
   let xC = minX - 1.8;
   let idxC = 0;
   while (xC <= maxX + 2.0) {
     const [ax, ay] = cloudAspectProfiles[idxC % cloudAspectProfiles.length];
     const baseS = 0.72 + hashUnit(727, idxC, 11) * 0.46;
-    cloudSpecsByVariant[0].push({
+    cloudSpecs.push({
       x: xC,
       y: 3.85 + hashUnit(727, idxC, 7) * 1.38,
       z: -9.2 - hashUnit(727, idxC, 3) * 6.4,
@@ -4537,106 +4776,101 @@ function enqueuePanoramicBackdrop(
     idxC++;
   }
 
-  for (let vi = 0; vi < cloudVariantKeys.length; vi++) {
-    const specs = cloudSpecsByVariant[vi];
-    if (specs.length === 0) continue;
-    const protoKey = cloudVariantKeys[vi];
-    const cloudProto = models[protoKey] || createFallbackModel('cloud_puff');
+  if (cloudSpecs.length > 0) {
+    const cloudProto = models.cloud_puff || createFallbackModel('cloud_puff');
     cloudProto.updateMatrixWorld(true);
 
     let cloudSrcMesh: THREE.Mesh | null = null;
     cloudProto.traverse((c: any) => {
       if (!cloudSrcMesh && c.isMesh && c.geometry) cloudSrcMesh = c;
     });
-    if (!cloudSrcMesh) continue;
+    if (cloudSrcMesh) {
+      const src = cloudSrcMesh as THREE.Mesh;
+      const localMat = src.matrixWorld.clone();
 
-    const src = cloudSrcMesh as THREE.Mesh;
-    const cloudInst = new THREE.InstancedMesh(src.geometry, src.material, specs.length);
-    cloudInst.name = `Inst_DioramaClouds_${vi}`;
-    cloudInst.castShadow = false;
-    cloudInst.receiveShadow = false;
-    cloudInst.frustumCulled = false;
-    const localMat = src.matrixWorld.clone();
+      // Bin clouds into spatial chunks aligned to the Z=-12 backdrop frustum so off-screen clouds frustum-cull cleanly
+      const byBin = new Map<number, typeof cloudSpecs>();
+      for (let i = 0; i < cloudSpecs.length; i++) {
+        const sp = cloudSpecs[i];
+        const bin = Math.floor((sp.x - BACKDROP_CHUNK_ORIGIN_X) / BACKDROP_CHUNK_WIDTH);
+        let list = byBin.get(bin);
+        if (!list) {
+          list = [];
+          byBin.set(bin, list);
+        }
+        list.push(sp);
+      }
+      const sortedBins = [...byBin.entries()].sort((a, b) => a[0] - b[0]);
+      const chunks: Array<typeof cloudSpecs> = [];
+      for (let bi = 0; bi < sortedBins.length; bi++) {
+        const list = sortedBins[bi][1];
+        if (list.length <= 1 && chunks.length > 0) {
+          chunks[chunks.length - 1].push(...list);
+        } else if (list.length <= 1 && bi + 1 < sortedBins.length) {
+          sortedBins[bi + 1][1].unshift(...list);
+        } else {
+          chunks.push(list);
+        }
+      }
 
-    for (let i = 0; i < specs.length; i++) {
-      const sp = specs[i];
-      const proxy = new THREE.Object3D();
-      proxy.position.set(sp.x, sp.y, sp.z);
-      proxy.scale.set(sp.sx, sp.sy, sp.sz);
-      proxy.userData = {
-        driftSpeed: sp.driftSpeed,
-        baseY: sp.y,
-        phase: sp.phase,
-        minX: wrapMinX,
-        maxX: wrapMaxX,
-        cloudInst,
-        cloudIndex: i,
-        cloudLocalMat: localMat,
-      };
-      composeMatrixInto(_tmpMat, sp.x, sp.y, sp.z, 0, 0, 0, sp.sx, sp.sy, sp.sz);
-      _tmpMat.multiply(localMat);
-      cloudInst.setMatrixAt(i, _tmpMat);
-      clouds.push(proxy);
+      const driftAmp = 1.55;
+      for (let ci = 0; ci < chunks.length; ci++) {
+        const chunk = chunks[ci];
+        const chunkGeo = src.geometry.clone();
+        const animArr = new Float32Array(chunk.length * 4);
+        for (let i = 0; i < chunk.length; i++) {
+          animArr[i * 4] = chunk[i].driftSpeed;
+          animArr[i * 4 + 1] = chunk[i].phase;
+          animArr[i * 4 + 2] = driftAmp;
+          animArr[i * 4 + 3] = 0;
+        }
+        chunkGeo.setAttribute('aCloudAnim', new THREE.InstancedBufferAttribute(animArr, 4));
+
+        const cloudInst = new THREE.InstancedMesh(chunkGeo, src.material, chunk.length);
+        cloudInst.name = `Inst_DioramaClouds_${ci}`;
+        cloudInst.castShadow = false;
+        cloudInst.receiveShadow = false;
+        cloudInst.frustumCulled = true;
+
+        for (let i = 0; i < chunk.length; i++) {
+          const sp = chunk[i];
+          composeMatrixInto(_tmpMat, sp.x, sp.y, sp.z, 0, 0, 0, sp.sx, sp.sy, sp.sz);
+          _tmpMat.multiply(localMat);
+          cloudInst.setMatrixAt(i, _tmpMat);
+        }
+        cloudInst.instanceMatrix.needsUpdate = true;
+        cloudInst.computeBoundingSphere();
+        if (cloudInst.boundingSphere) {
+          cloudInst.boundingSphere.radius += driftAmp + 0.35;
+        }
+        cloudGroup.add(cloudInst);
+        disposables.push(chunkGeo, cloudInst);
+      }
+
+      // Single lightweight uniform handle in `clouds` so `updateWorldClouds` updates 1 float with 0 CPU/GPU uploads!
+      const cloudController = new THREE.Object3D();
+      cloudController.name = 'CloudShaderTimeHandle';
+      cloudController.userData = { cloudTimeUniform };
+      clouds.push(cloudController);
     }
-    cloudInst.instanceMatrix.needsUpdate = true;
-    cloudGroup.add(cloudInst);
-    disposables.push(cloudInst);
   }
 }
 
 // ---- Per-Frame Living World Updaters ----------------------------------------
 
-const _dirtyCloudInsts: THREE.InstancedMesh[] = [];
-
 export function updateWorldClouds(
   clouds: THREE.Object3D[] | null | undefined,
-  dt: number,
+  _dt: number,
   elapsed = 0
 ): void {
   if (!Array.isArray(clouds) || clouds.length === 0) return;
-  const safeDt = Number.isFinite(dt) ? dt : 0;
   const t = Number.isFinite(elapsed) ? elapsed : 0;
-  _dirtyCloudInsts.length = 0;
   for (let i = 0; i < clouds.length; i++) {
     const cld = clouds[i];
-    if (!cld || !cld.userData) continue;
-    const {
-      driftSpeed = 0.14,
-      baseY = cld.position.y,
-      phase = 0,
-      minX = -14,
-      maxX = 48,
-      cloudInst,
-      cloudIndex,
-      cloudLocalMat,
-    } = cld.userData;
-    cld.position.x += driftSpeed * safeDt;
-    if (cld.position.x > maxX) cld.position.x = minX;
-    const bob = Math.sin(t * 0.55 + phase);
-    const puff = 1 + Math.sin(t * 0.72 + phase * 1.4) * 0.028;
-    cld.position.y = baseY + bob * 0.085;
-    if (cloudInst && typeof cloudIndex === 'number') {
-      composeMatrixInto(
-        _tmpMat,
-        cld.position.x,
-        cld.position.y,
-        cld.position.z,
-        0,
-        0,
-        0,
-        cld.scale.x * (2 - puff),
-        cld.scale.y * puff,
-        cld.scale.z
-      );
-      if (cloudLocalMat) _tmpMat.multiply(cloudLocalMat);
-      cloudInst.setMatrixAt(cloudIndex, _tmpMat);
-      if (_dirtyCloudInsts.indexOf(cloudInst) === -1) {
-        _dirtyCloudInsts.push(cloudInst);
-      }
+    const uTime = cld?.userData?.cloudTimeUniform as { value: number } | undefined;
+    if (uTime) {
+      uTime.value = t;
     }
-  }
-  for (let i = 0; i < _dirtyCloudInsts.length; i++) {
-    _dirtyCloudInsts[i].instanceMatrix.needsUpdate = true;
   }
 }
 
@@ -4797,7 +5031,7 @@ function stepSetpieces(
     typeof scene?.userData?.getWonderMode === 'function'
       ? Number(scene.userData.getWonderMode()) || 0
       : 0;
-  const presetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
+  const presetKey = extractLightingPresetKey(scene?.userData?.lightingPreset);
   const presetChanged = presetKey !== setpieces.lastSyncedPreset;
   if (presetChanged) {
     setpieces.lastSyncedPreset = presetKey;
@@ -4839,9 +5073,12 @@ function stepSetpieces(
     setpieces.contactAoMat.uniforms.uWonderMode.value = wonderW;
   }
 
-  // Drifting golden sunlit pollen + sakura blossoms (transforming into cyan-gold star sparks in Wonder Mode!)
+  // Drifting golden sunlit pollen + sakura blossoms (GPU vertex-shader animated -> 0 gl.bufferSubData/frame!)
   if (setpieces.petalMesh) {
-    if (setpieces.petalMat) {
+    setpieces.petalTimeUniform.value = time;
+    setpieces.petalWonderUniform.value = wonderW;
+    if (setpieces.petalMat && Math.abs(wonderW - setpieces.lastPetalWonder) > 0.0005) {
+      setpieces.lastPetalWonder = wonderW;
       setpieces.petalMat.opacity = 0.76 + wonderW * 0.22;
       setpieces.petalMat.color.setRGB(
         1.0 + wonderW * 0.32,
@@ -4849,20 +5086,6 @@ function stepSetpieces(
         0.94 + wonderW * 0.96
       );
     }
-    const seeds = setpieces.petalSeeds;
-    const speedDir = wonderW > 0.25 ? -0.52 : 0.35; // float gracefully upward like magic petals during Wonder Mode!
-    for (let i = 0; i < seeds.length; i++) {
-      const s = seeds[i];
-      const px = s.baseX + Math.sin(time * (0.75 + wonderW * 0.5) + s.phase) * (0.65 + wonderW * 0.3);
-      const py = 1.2 + (((s.baseY - time * s.speed * speedDir) % 3.6) + 3.6) % 3.6;
-      const pz = s.baseZ + Math.cos(time * 0.6 + s.phase) * 0.32;
-      const sc = s.scale * (1.0 + wonderW * (0.35 + 0.18 * Math.sin(time * 5.0 + s.phase)));
-      setpieces.petalMesh.setMatrixAt(
-        i,
-        composeMatrixInto(_tmpMat, px, py, pz, time * 1.2 + s.phase, time * 0.9 + s.phase, time * 0.7, sc, sc, sc)
-      );
-    }
-    setpieces.petalMesh.instanceMatrix.needsUpdate = true;
   }
 }
 
@@ -4889,6 +5112,7 @@ export async function buildSandboxWorld(
   }
 
   const windUniform = { value: 0 };
+  const cloudTimeUniform = { value: 0 };
   const playerUniform = { value: new THREE.Vector4(-999, -999, 0, 0) };
   const playerVelUniform = { value: new THREE.Vector3(0, 0, 0) };
   const impulseUniform = { value: new THREE.Vector4(-999, -999, 0, 0) };
@@ -4920,9 +5144,9 @@ export async function buildSandboxWorld(
   enhanceTerrainPrototype(models.dirt_slab_wide, 'slab', textures, waterGapUniforms);
   enhanceTerrainPrototype(models.dirt_stone_inlay, 'inlay', textures, waterGapUniforms);
   enhanceRiverCliffPrototype(models.river_cliff_base, textures, waterGapUniforms, floorBrickBaseY);
-  enhanceCloudPrototype(models.cloud_puff, textures);
-  enhanceCloudPrototype(models.cloud_puff_wide, textures);
-  enhanceCloudPrototype(models.cloud_puff_tall, textures);
+  enhanceCloudPrototype(models.cloud_puff, textures, cloudTimeUniform);
+  enhanceCloudPrototype(models.cloud_puff_wide, textures, cloudTimeUniform);
+  enhanceCloudPrototype(models.cloud_puff_tall, textures, cloudTimeUniform);
   enhanceMountainPrototype(models.mountain_alpine, textures);
   enhanceMountainPrototype(models.mountain_alpine_b, textures);
   enhancePropPrototype(models.grass_tuft, textures, {
@@ -4931,6 +5155,7 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 0.25, amp: 0.028, freq: 2.35, reactive: true },
+    allowDoubleSide: true,
   });
   enhancePropPrototype(models.daisy, textures, {
     windUniform,
@@ -4938,6 +5163,7 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 0.20, amp: 0.022, freq: 2.05, reactive: true },
+    allowDoubleSide: true,
   });
   enhancePropPrototype(models.flower_cluster, textures, {
     windUniform,
@@ -4945,6 +5171,7 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 0.28, amp: 0.022, freq: 2.15, reactive: true },
+    allowDoubleSide: true,
   });
   enhancePropPrototype(models.meadow_bush, textures, {
     windUniform,
@@ -4960,6 +5187,7 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 0.12, amp: 0.012, freq: 2.40, reactive: true },
+    allowDoubleSide: true,
   });
   enhancePropPrototype(models.fg_fern_frond, textures, {
     windUniform,
@@ -4967,6 +5195,7 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 0.88, amp: 0.036, freq: 1.55, reactive: false },
+    allowDoubleSide: true,
   });
   enhancePropPrototype(models.pine_tree, textures, {
     windUniform,
@@ -4997,7 +5226,7 @@ export async function buildSandboxWorld(
     impulseUniform,
     windOpts: { height: 0.24, amp: 0.008, freq: 1.95, reactive: true },
   });
-  enhancePropPrototype(models.cliff_moss_drape, textures);
+  enhancePropPrototype(models.cliff_moss_drape, textures, { allowDoubleSide: true });
   if (models.hill_mound_striped) {
     models.hill_mound_striped.traverse((c: any) => {
       if (!c.isMesh) return;
@@ -5013,6 +5242,7 @@ export async function buildSandboxWorld(
       mat.metalness = 0.0;
       mat.roughness = 0.94;
       mat.envMapIntensity = 0.16;
+      mat.side = THREE.FrontSide;
       applyFeltWoolHillShading(mat);
       applyWonderStylizedShading(mat, {
         wrap: 0.42,
@@ -5039,7 +5269,7 @@ export async function buildSandboxWorld(
   enhancePropPrototype(models.bridge_anchor_bracket, textures, { pbrKind: 'wood', usePbrAlbedo: false });
   enhancePropPrototype(models.rope_segment, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: false });
   for (const optKey of ['lilypad', 'vine_segment']) {
-    enhancePropPrototype(models[optKey], textures);
+    enhancePropPrototype(models[optKey], textures, { allowDoubleSide: true });
   }
 
   const worldGroup = new THREE.Group();
@@ -5780,7 +6010,8 @@ export async function buildSandboxWorld(
     clouds,
     mistMaterials,
     disposables,
-    gapCentersX
+    gapCentersX,
+    cloudTimeUniform
   );
 
   // Commit ALL static terrain, flora, pines, mountains, and props into compact InstancedMeshes!
@@ -5904,6 +6135,27 @@ export async function buildSandboxWorld(
   setpieces.contactAoMat = contactAoMat;
   setpieces.floraCardsMat = floraCardsMat;
   setpieces.plungeFoamMat = plungeFoamMat;
+
+  // Freeze static world matrices once at build time to eliminate per-frame matrixAutoUpdate traversal cost
+  const dynamicNodes = new Set<THREE.Object3D>([worldGroup]);
+  const markDynamicSubtree = (root: THREE.Object3D) => {
+    root.traverse((o) => dynamicNodes.add(o));
+    let cur = root.parent;
+    while (cur && cur !== worldGroup) {
+      dynamicNodes.add(cur);
+      cur = cur.parent;
+    }
+  };
+  for (let i = 0; i < swayingVines.length; i++) markDynamicSubtree(swayingVines[i]);
+  for (let i = 0; i < setpieces.waterwheels.length; i++) markDynamicSubtree(setpieces.waterwheels[i].node);
+  for (let i = 0; i < setpieces.lilypads.length; i++) markDynamicSubtree(setpieces.lilypads[i].node);
+  for (let i = 0; i < setpieces.butterflies.length; i++) markDynamicSubtree(setpieces.butterflies[i]);
+  worldGroup.updateMatrixWorld(true);
+  worldGroup.traverse((obj) => {
+    if (!dynamicNodes.has(obj)) {
+      obj.matrixAutoUpdate = false;
+    }
+  });
 
   const foliageHandles: WorldFoliageHandles = {
     windUniform,
