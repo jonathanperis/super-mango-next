@@ -253,6 +253,11 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
         overlaps.push(`bouncepad[${i}] at x=${bp.x} overlaps platform [${p.x}..${p.x + p.w}] overhang`);
       }
     }
+    for (const br of bridgeRects) {
+      if (bpCx >= br.x0 - 4 && bpCx <= br.x1 + 4) {
+        overlaps.push(`bouncepad[${i}] at x=${bp.x} launches into solid bridge [${br.x0}..${br.x1}] underside`);
+      }
+    }
   });
   (resolved.wonder_buds || []).forEach((bud, i) => {
     const budCx = bud.x + 11;
@@ -386,12 +391,16 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
     );
   });
 
-  // 6f. Enclosed Floor Pit Anti-Soft-Lock Sweep: every valley between two tall pillars (h > MANGO_MAX_JUMP_PX)
-  // MUST provide an in-pit escape (bouncepad launching above wall, floor-reaching climbable, or low step-out)!
-  const sortedPillars = [...pillars].sort((a, b) => a.x - b.x);
-  for (let i = 0; i < sortedPillars.length - 1; i++) {
-    const leftP = sortedPillars[i];
-    const rightP = sortedPillars[i + 1];
+  // 6f. Enclosed Floor Pit Anti-Soft-Lock Sweep: every valley between two tall front-lane terraces
+  // (`surface: 'terrace'`, h > MANGO_MAX_JUMP_PX) MUST provide an in-pit escape (bouncepad launching above wall,
+  // floor-reaching climbable, or low step-out)! Recessed 2.5D pillars (`surface: 'pillar'`) sit behind FRONT_LANE_Z
+  // and never block lower-meadow passage.
+  const sortedFrontWalls = pillars
+    .filter((p) => p.surface === 'terrace')
+    .sort((a, b) => a.x - b.x);
+  for (let i = 0; i < sortedFrontWalls.length - 1; i++) {
+    const leftP = sortedFrontWalls[i];
+    const rightP = sortedFrontWalls[i + 1];
     const pitX0 = leftP.x + leftP.w;
     const pitX1 = rightP.x;
     if (pitX1 - pitX0 < 24) continue; // abutting terraces, not a playable floor pit

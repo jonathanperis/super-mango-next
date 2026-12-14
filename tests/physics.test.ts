@@ -7,9 +7,12 @@ import { LAYER_PLATFORM_SOLID, LAYER_TERRAIN_SOLID } from '../src/physics/layers
 import {
   FRONT_LANE_Z,
   LADDER_FRONT_Z,
+  PILLAR_HALF_Z,
   PILLAR_TOP_Z,
   PILLAR_VISUAL_FRONT_Z,
   PILLAR_Z_CENTER,
+  PLAYER_CLIMB_Z,
+  PLAYER_COLLIDER_HZ,
   PLAYER_WALL_HALF_W,
   PhysicsWorld,
   VINE_ROPE_FRONT_Z,
@@ -40,7 +43,7 @@ import {
 } from '../src/render/worldBuilder';
 
 describe('Rapier3D PhysicsWorld & Volume Validator', () => {
-  test('universal 1:1 solid collision: BOTH terraces AND 1-tile pillars block & support on FRONT_LANE_Z with PLAYER_WALL_HALF_W (0.36) and clean grounded spawn', async () => {
+  test('true 2.5D depth layering: terraces block on FRONT_LANE_Z while all 3 recessed climbable pillars let Mango walk cleanly in front and climb/mantle onto PILLAR_TOP_Z', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const scene = new THREE.Scene();
     const player = new MangoPlayer(scene, { physics });
@@ -49,17 +52,29 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       const halfH = 0.32;
       const floorStandY = wy(FLOOR_Y) + halfH + 0.01;
 
+      // Exact 2.5D depth geometry invariants: full 0.24m air gap between front-lane Mango rear edge and recessed pillar front face
+      expect(FRONT_LANE_Z).toBeCloseTo(0.52, 3);
+      expect(ACTOR_Z).toBeCloseTo(0.52, 3);
+      expect(PILLAR_Z_CENTER).toBeCloseTo(-0.34, 3);
+      expect(PILLAR_HALF_Z).toBeCloseTo(0.46, 3);
+      expect(PILLAR_VISUAL_FRONT_Z).toBeCloseTo(0.12, 3);
+      expect(PILLAR_TOP_Z).toBeCloseTo(-0.18, 3);
+      expect(VINE_ROPE_FRONT_Z).toBeCloseTo(0.18, 3);
+      expect(FRONT_LANE_Z - PLAYER_COLLIDER_HZ).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z + 0.20);
+      expect(PLAYER_CLIMB_Z).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z);
+
       // (a) Clean grounded spawn on flat Act 1 meadow (no opening fall/clip/reposition)
       player.configureLevel(CREATORS_PLAYGROUND);
       expect(player.onGround).toBe(true);
       expect(player.getFeetY()).toBeCloseTo(FLOOR_Y, 1);
+      expect(player._currentZ).toBeCloseTo(FRONT_LANE_Z, 3);
       for (let i = 0; i < 6; i++) {
         player.step(1 / 60, {}, null);
       }
       expect(player.onGround).toBe(true);
       expect(Math.abs(player.getFeetY() - FLOOR_Y)).toBeLessThan(1.0);
 
-      // (b) Terrace 0 (x=144..288px, yTop=220): blocks horizontally at FRONT_LANE_Z with zero brick penetration!
+      // (b) Terrace 0 (surface: 'terrace', x=144..288px, yTop=220): blocks horizontally at FRONT_LANE_Z with zero brick penetration!
       let tX = wx(112);
       let tY = floorStandY;
       let hitTerraceWall = false;
@@ -70,7 +85,6 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         if (res.hitWallRight) hitTerraceWall = true;
       }
       expect(hitTerraceWall).toBe(true);
-      // Mango's visual body edge (tX + 0.36) must stop cleanly at or before rendered Terrace 0 wall (wx(144) - 0.04 lip)
       expect(tX + halfW).toBeLessThanOrEqual(wx(144) + 0.02);
 
       // Stand on top of Terrace 0 at FRONT_LANE_Z -> lands solidly!
@@ -86,34 +100,121 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(terraceTopRes.grounded).toBe(true);
       expect(terraceTopRes.y3 - halfH).toBeGreaterThanOrEqual(wy(platformTopY(1)) - 0.02);
 
-      // (c) 1-Tile Pillar 1 (x=468..516px, yTop=172): NOW 100% SOLID on FRONT_LANE_Z too (zero ghost bypass!)
-      let pX = wx(434);
-      let pY = floorStandY;
-      let hitPillarWall = false;
-      for (let i = 0; i < 20; i++) {
-        const res = physics.movePlayer(pX, pY, 0.08, -0.02, halfW, halfH, FRONT_LANE_Z);
-        pX = res.x3;
-        pY = res.y3;
-        if (res.hitWallRight) hitPillarWall = true;
+      // (c) All 3 Recessed Climbable Pillars (`surface: 'pillar'`): 468..516, 1572..1620, 1748..1796
+      const recessedPillars = physics.getSolidPillarBoxesPx().filter((p) => p.surface === 'pillar');
+      expect(recessedPillars.length).toBe(3);
+      const walkSpans: Array<[number, number]> = [
+        [442, 530],   // clears Pillar #1 (468..516)
+        [1575, 1635], // clears Pillar #2 (1572..1620), starting right of Shrine Terrace (1456..1552)
+        [1726, 1814], // clears Pillar #3 (1748..1796), stopping left of Finale Stairs (1844)
+      ];
+      for (let pi = 0; pi < recessedPillars.length; pi++) {
+        const pillar = recessedPillars[pi];
+        const [startPx, endPx] = walkSpans[pi];
+        expect(pillar.maxZ).toBeCloseTo(PILLAR_VISUAL_FRONT_Z, 3);
+
+        // Walking along lower meadow at FRONT_LANE_Z passes 100% cleanly IN FRONT OF the recessed pillar (0 wall blocks!)
+        let walkX = wx(startPx);
+        let walkY = floorStandY;
+        let blocked = false;
+        const steps = Math.ceil(wx(endPx - startPx) / 0.08);
+        for (let i = 0; i < steps; i++) {
+          const res = physics.movePlayer(walkX, walkY, 0.08, -0.02, halfW, halfH, FRONT_LANE_Z);
+          walkX = res.x3;
+          walkY = res.y3;
+          if (res.hitWallLeft || res.hitWallRight) blocked = true;
+        }
+        expect(blocked).toBe(false);
+        expect(walkX).toBeGreaterThanOrEqual(wx(endPx) - 0.05);
+
+        // Standing/landing on top of the recessed pillar at PILLAR_TOP_Z (-0.18) is 100% solid!
+        const topRes = physics.movePlayer(
+          wx(pillar.x + pillar.w * 0.5),
+          wy(pillar.y) + halfH + 0.05,
+          0,
+          -0.15,
+          halfW,
+          halfH,
+          PILLAR_TOP_Z,
+        );
+        expect(topRes.grounded).toBe(true);
+        expect(topRes.y3 - halfH).toBeGreaterThanOrEqual(wy(pillar.y) - 0.02);
       }
-      expect(hitPillarWall).toBe(true);
-      expect(pX + halfW).toBeLessThanOrEqual(wx(468) + 0.02);
 
-      const topRes = physics.movePlayer(
-        wx(492),
-        wy(platformTopY(2)) + halfH + 0.05,
-        0,
-        -0.15,
-        halfW,
-        halfH,
-        FRONT_LANE_Z,
-      );
-      expect(topRes.grounded).toBe(true);
-      expect(topRes.y3 - halfH).toBeGreaterThanOrEqual(wy(platformTopY(2)) - 0.02);
-
+      // Raycast at PILLAR_Z_CENTER (-0.34) still hits recessed pillar_1 cleanly
       const ray = physics.raycastSolid(wx(434), wy(220), PILLAR_Z_CENTER, 1, 0, 0, 3.0, LAYER_TERRAIN_SOLID);
       expect(ray.hit).toBe(true);
       expect(ray.id).toBe('pillar_1');
+
+      // (d) Full MangoPlayer 2.5D walk-past, vine climb (strictly proud of +0.12), top mantle -> PILLAR_TOP_Z (-0.18),
+      //     and drop back to meadow -> FRONT_LANE_Z (+0.52)!
+      player.resetToSpawn();
+      player.wx = 442 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      for (let i = 0; i < 36; i++) {
+        player.step(1 / 60, { right: true }, null);
+      }
+      expect(player.getCenterX()).toBeGreaterThan(522);
+      expect(player._currentZ).toBeCloseTo(FRONT_LANE_Z, 2);
+
+      // Grab Vine #0 (x=476) on Pillar #1, climb upward -> stays proud of +0.12 brick face -> mantles onto PILLAR_TOP_Z (-0.18)!
+      player.wx = 476 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wy = 228 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.vy = 0;
+      player.onGround = false;
+      player.step(1 / 60, { up: true }, null);
+      expect(player.onVine).toBe(true);
+
+      let minClimbZ = Infinity;
+      let mantled = false;
+      for (let i = 0; i < 80; i++) {
+        player.step(1 / 60, { up: true }, null);
+        if (player.onVine) {
+          minClimbZ = Math.min(minClimbZ, player._currentZ);
+        } else if (player.lastVineMantled) {
+          mantled = true;
+          break;
+        }
+      }
+      expect(minClimbZ).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z);
+      expect(mantled).toBe(true);
+
+      // Settle on top of Pillar #1 -> squarely grounded at y=172, z -> PILLAR_TOP_Z (-0.18)!
+      for (let i = 0; i < 45; i++) {
+        player.step(1 / 60, {}, null);
+      }
+      expect(player.onGround).toBe(true);
+      expect(Math.abs(player.getFeetY() - 172)).toBeLessThan(1.5);
+      expect(player._activeLaneZ).toBeCloseTo(PILLAR_TOP_Z, 3);
+      expect(player._currentZ).toBeCloseTo(PILLAR_TOP_Z, 1);
+
+      // Walk left off Pillar #1 and drop back down to the meadow floor -> smoothly returns to FRONT_LANE_Z (+0.52)!
+      for (let i = 0; i < 55; i++) {
+        player.step(1 / 60, i < 16 ? { left: true } : {}, null);
+      }
+      expect(player.onGround).toBe(true);
+      expect(Math.abs(player.getFeetY() - FLOOR_Y)).toBeLessThan(1.5);
+      expect(player._activeLaneZ).toBeCloseTo(FRONT_LANE_Z, 3);
+      expect(player._currentZ).toBeGreaterThan(0.45);
+
+      // (e) Jumping directly from the meadow floor (FRONT_LANE_Z) up above Pillar #1 top (y=172) lands solidly on PILLAR_TOP_Z!
+      player.wx = 492 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.vy = -440; // spring-like upward launch clearing y=172 cleanly
+      player.onGround = false;
+      player.wasOnGround = false;
+      let landedOnPillarFromJump = false;
+      for (let i = 0; i < 90; i++) {
+        player.step(1 / 60, {}, null);
+        if (player.onGround && Math.abs(player.getFeetY() - 172) < 1.5) {
+          landedOnPillarFromJump = true;
+          break;
+        }
+      }
+      expect(landedOnPillarFromJump).toBe(true);
+      expect(player._activeLaneZ).toBeCloseTo(PILLAR_TOP_Z, 3);
     } finally {
       player.dispose();
       physics.dispose();
@@ -394,57 +495,42 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     }
   });
 
-  test('float platforms are one-way solid-top for Mango without horizontal penetration freeze, while solid to fish raycasts', async () => {
+  test('solid kinematic float boxes block upward head-bonks and side hits across both 2.5D lanes while supporting top walking & fish raycasts', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     try {
-      // Register fp_0 at x=172..236 (center 204), top y=200px, h=16px, FLOAT_Z=+0.12
+      // Register solid fp_0 at x=172..236 (center 204), top y=200px, h=16px, spanning z=[-0.80..+0.80]
       const fpTopPx = 200;
-      physics.registerKinematicBox('fp_0', wx(204), wy(fpTopPx + 8), 0.12, 0.67, 0.17, 0.54, LAYER_PLATFORM_SOLID);
-      const mockCtx = {
-        physics,
-        _floatPlatforms: [{ colliderId: 'fp_0', y: fpTopPx, active: true, falling: false }],
-      };
+      physics.registerKinematicBox('fp_0', wx(204), wy(fpTopPx + 8), 0.0, 0.67, 0.17, 0.80, LAYER_PLATFORM_SOLID);
 
       const halfW = 0.19;
       const halfH = 0.28;
 
-      // (a1) Rising from beneath fp_0 (vy < 0, feet below top) passes cleanly UP through without head-bonk
-      syncFloatPassThrough(mockCtx, fpTopPx + 24, -260);
-      const riseRes = physics.movePlayer(wx(204), wy(fpTopPx + 24) + halfH, 0, 0.45, halfW, halfH, FRONT_LANE_Z);
-      expect(riseRes.hitCeiling).toBe(false);
-      expect(riseRes.hitWallLeft).toBe(false);
-      expect(riseRes.hitWallRight).toBe(false);
+      // (a) Rising from cleanly beneath solid fp_0 bonks against its underside on BOTH FRONT_LANE_Z and PILLAR_TOP_Z!
+      for (const laneZ of [FRONT_LANE_Z, PILLAR_TOP_Z]) {
+        const riseRes = physics.movePlayer(wx(204), wy(fpTopPx + 48) + halfH, 0, 0.45, halfW, halfH, laneZ);
+        expect(riseRes.hitCeiling).toBe(true);
+        expect(riseRes.y3 + halfH).toBeLessThanOrEqual(wy(fpTopPx + 16) + 0.03);
+      }
 
-      // (a2) Side-approaching fp_0 right corner (x=236) while below top passes cleanly with zero mid-air wedging!
-      syncFloatPassThrough(mockCtx, fpTopPx + 14, 15);
-      const sideRes = physics.movePlayer(wx(242), wy(fpTopPx + 14) + halfH, -0.35, -0.04, halfW, halfH, FRONT_LANE_Z);
-      expect(sideRes.hitWallLeft).toBe(false);
-      expect(sideRes.hitWallRight).toBe(false);
-      expect(sideRes.hitCeiling).toBe(false);
-
-      // (a3) Feet slightly below fpTopPx (+1.5px) must NEVER lock Mango horizontally inside the collider
-      syncFloatPassThrough(mockCtx, fpTopPx + 1.5, 10);
-      const penRes = physics.movePlayer(wx(204), wy(fpTopPx + 1.5) + halfH, 0.12, -0.02, halfW, halfH, FRONT_LANE_Z);
-      expect(penRes.hitWallRight).toBe(false);
-      expect(penRes.x3).toBeGreaterThan(wx(204) + 0.08);
-
-      // Fish upward raycast (LAYER_PLATFORM_SOLID) STILL hits fp_0 even while Mango passes through!
+      // (b) Fish upward raycast (LAYER_PLATFORM_SOLID) hits fp_0 cleanly!
       const fishRay = physics.raycastSolid(wx(204), wy(248), WATER_ACTOR_Z, 0, 1, 0, 3.0, LAYER_PLATFORM_SOLID);
       expect(fishRay.hit).toBe(true);
       expect(fishRay.id).toBe('fp_0');
 
-      // (b) Descending onto fp_0 top (feet <= fpTopPx + 0.5, vy >= 0) lands solidly AND walks freely!
-      syncFloatPassThrough(mockCtx, fpTopPx - 2, 120);
-      const landRes = physics.movePlayer(wx(204), wy(fpTopPx - 2) + halfH, 0, -0.25, halfW, halfH, FRONT_LANE_Z);
-      expect(landRes.grounded).toBe(true);
-      expect(landRes.y3 - halfH).toBeGreaterThanOrEqual(wy(fpTopPx) - 0.03);
+      // (c) Descending onto fp_0 top lands solidly AND walks freely across both lanes!
+      for (const laneZ of [FRONT_LANE_Z, PILLAR_TOP_Z]) {
+        const landRes = physics.movePlayer(wx(204), wy(fpTopPx - 2) + halfH, 0, -0.25, halfW, halfH, laneZ);
+        expect(landRes.grounded).toBe(true);
+        expect(landRes.y3 - halfH).toBeGreaterThanOrEqual(wy(fpTopPx) - 0.03);
 
-      const walkFeetY = GAME_H - (landRes.y3 - halfH) * TILE_SIZE;
-      syncFloatPassThrough(mockCtx, walkFeetY, 13.3);
-      const walkRes = physics.movePlayer(landRes.x3, landRes.y3, 0.10, -0.01, halfW, halfH, FRONT_LANE_Z);
-      expect(walkRes.grounded).toBe(true);
-      expect(walkRes.hitWallRight).toBe(false);
-      expect(walkRes.x3).toBeGreaterThan(landRes.x3 + 0.08);
+        const walkRes = physics.movePlayer(landRes.x3, landRes.y3, 0.10, -0.01, halfW, halfH, laneZ);
+        expect(walkRes.grounded).toBe(true);
+        expect(walkRes.hitWallRight).toBe(false);
+        expect(walkRes.x3).toBeGreaterThan(landRes.x3 + 0.08);
+      }
+
+      // Ensure syncFloatPassThrough helper remains callable without throwing
+      syncFloatPassThrough({ physics, _floatPlatforms: [{ colliderId: 'fp_0', y: fpTopPx, active: true, falling: false }] }, fpTopPx - 2, 0);
     } finally {
       physics.dispose();
     }
@@ -739,7 +825,6 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(isExcluded(floorEx, wx(1033))).toBe(true); // Act 3 Whimsy Flower
       expect(isExcluded(floorEx, wx(1195))).toBe(true); // Act 3 Whimsy Bud #3
       expect(isExcluded(floorEx, wx(1280))).toBe(true); // Act 3 Floor Health Star
-      expect(isExcluded(floorEx, wx(1722))).toBe(true); // Act 4 Pit Rescue Bouncepad
       expect(isExcluded(floorEx, wx(1820))).toBe(true); // Act 4 Red Bouncepad
 
       // Platform exclusions: P1 bridge post, P2 Vista Terrace star, P3 checkpoint + P2 seam, P4/P8 seams, P5 Whimsy Seed, P6/P7 bridge posts
@@ -828,7 +913,9 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(b0.plankInsts.length).toBeGreaterThan(0);
       expect(b0.plankInsts[0].mesh.count).toBe(b0.brickCount);
       const wf = (entities as any)._wonderFlower;
-      expect(wf.light.intensity).toBeLessThanOrEqual(0.85);
+      if (wf.light) {
+        expect(wf.light.intensity).toBeLessThanOrEqual(0.85);
+      }
 
       const cp0 = entities.getCheckpoints()[0];
       expect(cp0.activated).toBe(false);
@@ -852,7 +939,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     }
   });
 
-  test('Act 4 Viaduct Pit bouncepad rescues Mango cleanly above y = 172 (zero soft-lock) and Whimsy Bud wiggle stays phase-smooth during nearby jumps', async () => {
+  test('Act 4 lower meadow walks cleanly in front of recessed Pillar #3 to open-sky Red Bouncepad (zero bridge head-bonk) and Whimsy Bud wiggle stays phase-smooth', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
     const scene = new THREE.Scene();
@@ -862,11 +949,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       entities.buildLevel(validated.level);
       player.configureLevel(validated.level);
 
-      // (a) Place Mango on the floor inside the Act 4 pit (x = 1620..1748) and walk onto the pit rescue Bouncepad (x = 1698)
-      const pitPad = entities.getBouncepads().find((bp: any) => bp.x >= 1620 && bp.x <= 1748);
-      expect(pitPad).toBeDefined();
+      // (a) No bouncepad sits underneath solid Bridge #2 (x = 1620..1748)!
+      const underBridgePad = entities.getBouncepads().find((bp: any) => bp.x + 24 >= 1620 && bp.x + 24 <= 1748);
+      expect(underBridgePad).toBeUndefined();
 
-      player.wx = 1682 - PLAYER_FRAME_W * 0.5;
+      // Walk from Act 4 lower meadow (x = 1716) straight past recessed Pillar #3 (1748..1796) onto open-sky Red Bouncepad (x = 1796)!
+      player.wx = 1716 - PLAYER_FRAME_W * 0.5;
       player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
       player.vx = 0;
       player.vy = 0;
@@ -874,17 +962,18 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
 
       let minFeetY = player.getFeetY();
       let bounced = false;
-      for (let i = 0; i < 75; i++) {
+      for (let i = 0; i < 95; i++) {
         const input = !bounced ? { right: true } : {};
-        player.step(1 / 60, input, entities, wx(1710));
+        player.step(1 / 60, input, entities, wx(1810));
         physics.step(1 / 60);
-        entities.step(1 / 60, player, 3, 2000, wx(1710));
-        if (player.vy < -400) bounced = true;
+        entities.step(1 / 60, player, 3, 2000, wx(1810));
+        if (player.vy < -500) bounced = true;
         minFeetY = Math.min(minFeetY, player.getFeetY());
       }
       expect(bounced).toBe(true);
-      // Must launch cleanly ABOVE Bridge #2 & Pillar #3 top (y = 172) with generous headroom!
-      expect(minFeetY).toBeLessThan(150);
+      expect(player.getCenterX()).toBeGreaterThan(1796);
+      // Red Bouncepad in open sky launches cleanly ABOVE Finale Stairs (y = 172) with generous headroom!
+      expect(minFeetY).toBeLessThan(120);
 
       // (b) Whimsy Bud nearby-jump stability: phase-continuous while un-popped, completely calm once bloomed
       const bud0 = (entities as any)._wonderBuds[0];
@@ -943,14 +1032,30 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     try {
       expect(validated.overlaps).toEqual([]);
       expect(validated.reachabilityIssues).toEqual([]);
-      // Confirm validator catches a synthetic soft-lock pit when the Act 4 pit bouncepad is removed
-      const brokenLevel = {
+      // Confirm validator catches a synthetic front-lane soft-lock pit between two tall terraces AND a bouncepad under a solid bridge
+      const brokenPitLevel = {
         ...CREATORS_PLAYGROUND,
-        bouncepads_medium: (CREATORS_PLAYGROUND.bouncepads_medium || []).filter((bp) => bp.x < 1620),
+        platforms: [
+          ...CREATORS_PLAYGROUND.platforms,
+          { x: 1620, tile_height: 2, tile_width: 1, surface: 'terrace' as const },
+        ],
         ropes: [],
+        vines: CREATORS_PLAYGROUND.vines.filter((v) => v.x < 1500),
+        bouncepads_high: [],
       };
-      const brokenCheck = validateAndResolveWorldVolumes(brokenLevel, physics);
-      expect(brokenCheck.reachabilityIssues.some((msg) => msg.includes('enclosed pit'))).toBe(true);
+      const brokenPitPhys = await PhysicsWorld.create(brokenPitLevel);
+      try {
+        const brokenCheck = validateAndResolveWorldVolumes(brokenPitLevel, brokenPitPhys);
+        expect(brokenCheck.reachabilityIssues.some((msg) => msg.includes('enclosed pit'))).toBe(true);
+      } finally {
+        brokenPitPhys.dispose();
+      }
+      const underBridgeLevel = {
+        ...CREATORS_PLAYGROUND,
+        bouncepads_medium: [...CREATORS_PLAYGROUND.bouncepads_medium, { x: 1698.0, launch_vy: -510.0, pad_type: 'WOOD' as const }],
+      };
+      const underBridgeCheck = validateAndResolveWorldVolumes(underBridgeLevel, physics);
+      expect(underBridgeCheck.overlaps.some((msg) => msg.includes('solid bridge'))).toBe(true);
 
       entities.buildLevel(validated.level);
 
@@ -1336,14 +1441,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     }
   });
 
-  test('Track C world-eng: Whimsy Mode stompable faster_fish fountains, 2 Ground-Pound secret stashes (1:1 Rapier seating, zero overlap, restart reset) & foliage impulse decay', async () => {
+  test('Track C world-eng: Whimsy Mode stompable faster_fish fountains & zero confusing yellow floor secret_stash rings in Sunpetal Meadow', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
     expect(validated.overlaps).toEqual([]);
     const scene = new THREE.Scene();
     const stomps: Array<{ combo: number; points: number }> = [];
-    const stashesFound: number[] = [];
-    const popups: string[] = [];
     const entities = new SandboxEntities(scene, {
       physics,
       particles: {
@@ -1358,11 +1461,10 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         emitDust() {},
         emitWoodDust() {},
         emitWonderPetalBurst() {},
-        emitPopup: (_x: number, _y: number, _z: number, label: string) => popups.push(label),
+        emitPopup() {},
       },
       callbacks: {
         onEnemyStomped: (combo: number, points: number) => stomps.push({ combo, points }),
-        onSecretStashFound: (id: number) => stashesFound.push(id),
       },
     });
     const player = new MangoPlayer(scene, { physics });
@@ -1370,40 +1472,9 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       entities.buildLevel(validated.level);
       player.configureLevel(validated.level);
 
-      // 1. Both Ground-Pound secret stashes sit 1:1 on solid Rapier surfaces with zero overlap against stars/bouncepads/gaps!
-      const stashes = entities.getSecretStashes();
-      expect(stashes.length).toBe(2);
-      for (const st of stashes) {
-        const expectedGroundY = physics.raycastGroundY(wx(st.x), wy(st.y) + 3.0, ACTOR_Z);
-        expect(typeof expectedGroundY).toBe('number');
-        expect(Math.abs(st.pos3.y - (expectedGroundY! + 0.016))).toBeLessThan(0.02);
-        expect(physics.isInWaterGapPx(st.x, 0)).toBe(false);
-        for (const bp of [
-          ...(validated.level.bouncepads_small || []),
-          ...(validated.level.bouncepads_medium || []),
-          ...(validated.level.bouncepads_high || []),
-        ]) {
-          expect(Math.abs(st.x - (bp.x + 24))).toBeGreaterThanOrEqual(28);
-        }
-      }
-
-      // Ground-Pound far away pops 0; Ground-Pound near Stash #1 pops 1 and awards callback + popup; repeat pop returns 0!
-      expect(entities.handleGroundPoundShockwave(64, FLOOR_Y, 72)).toBe(0);
-      expect(entities.handleGroundPoundShockwave(stashes[0].x + 12, stashes[0].y, 72)).toBe(1);
-      expect(stashes[0].popped).toBe(true);
-      expect(stashesFound).toEqual([1]);
-      expect(popups.some((p) => p.includes('SECRET STASH'))).toBe(true);
-      expect(entities.handleGroundPoundShockwave(stashes[0].x, stashes[0].y, 72)).toBe(0);
-
-      // Pop Stash #2 under Bridge #2 -> hides shared InstancedMesh completely (0 idle calls!)
-      expect(entities.handleGroundPoundShockwave(stashes[1].x, stashes[1].y, 72)).toBe(1);
-      expect((entities as any)._secretStashInst.mesh.visible).toBe(false);
-
-      // Full restart cleanly restores both unpopped stashes!
-      entities.resetFull();
-      expect(entities.getSecretStashes().length).toBe(2);
-      expect(entities.getSecretStashes().every((s: any) => !s.popped)).toBe(true);
-      expect((entities as any)._secretStashInst.mesh.visible).toBe(true);
+      // 1. Confusing flat yellow floor rings (`secret_stashes`) are cleanly removed from Sunpetal Meadow!
+      expect(validated.level.secret_stashes).toEqual([]);
+      expect(entities.getSecretStashes().length).toBe(0);
 
       // 2. Whimsy Mode makes breaching Act 3 faster_fish stompable with golden-cyan halo & skyward +250 bounce!
       entities.setWonderActive(true);

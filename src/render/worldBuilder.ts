@@ -15,6 +15,15 @@ import {
 import type { LevelData, LightingPreset, RailData } from '../level/types';
 import { applyWonderStylizedShading, LIGHTING_PRESETS } from './dioramaScene';
 import { createWaterMesh, createValleyRiverMesh } from './waterShader';
+import {
+  FRONT_LANE_Z,
+  isTerracePlatform,
+  LADDER_FRONT_Z,
+  PILLAR_TOP_Z,
+  PILLAR_VISUAL_FRONT_Z,
+  PILLAR_Z_CENTER,
+  VINE_ROPE_FRONT_Z,
+} from '../physics/physicsWorld';
 
 /**
  * Full InstancedMesh Pixar / Nintendo Alpine miniature clay diorama world builder:
@@ -32,10 +41,14 @@ const FLOOR_Z_CENTER = 0.08;
 const FLOOR_SCALE_Z = 1.18;
 const PLATFORM_Z_CENTER = FLOOR_Z_CENTER - 0.014;
 const PLATFORM_SCALE_Z = FLOOR_SCALE_Z - 0.02;
+// Recessed climbable pillars (`surface: 'pillar'`): centered at PILLAR_Z_CENTER (-0.34), scaleZ=0.56 so
+// grass_cap_single (±0.819 * 0.56 = ±0.459) spans z=[-0.799..+0.119], 1:1 flush with Rapier [+0.12] front face!
+const PILLAR_RENDER_Z_CENTER = PILLAR_Z_CENTER;
+const PILLAR_RENDER_SCALE_Z = 0.56;
 const GRASS_CAP_TOP_OFFSET = 0.045;
 const RAIL_Z = -0.22;
-const LADDER_Z = 0.54;
-const VINE_ROPE_Z = 1.00;
+const LADDER_Z = LADDER_FRONT_Z;
+const VINE_ROPE_Z = VINE_ROPE_FRONT_Z;
 const WATER_SURFACE_Y = 0.72;
 const WATER_BODY_H = 5.8;
 
@@ -2072,7 +2085,7 @@ function enqueueCuratedHeroProps(
   if (Array.isArray(level?.platforms)) {
     for (let i = 0; i < level.platforms.length; i++) {
       const p = level.platforms[i];
-      if (!p || i % 2 !== 0) continue;
+      if (!p || i % 2 !== 0 || !isTerracePlatform(p)) continue;
       const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
       if (tw < 2) continue;
       const th = Math.max(1, Math.round(Number(p.tile_height ?? 1)));
@@ -2149,13 +2162,13 @@ function enqueueCuratedHeroProps(
       const bx1Raw = wx(Number(b.x ?? 0) + Math.max(1, Number(b.brick_count ?? 5)) * 16);
       const by = wy(bY) - 0.04;
       if (hasSolidAnchorAt(bx0Raw, bY)) {
-        batcher.add('bridge_anchor_bracket', composeMatrix(bx0Raw - 0.04, by, 0.44, 0, 0, 0, 0.95, 0.95, 0.95), {
+        batcher.add('bridge_anchor_bracket', composeMatrix(bx0Raw - 0.04, by, PILLAR_TOP_Z, 0, 0, 0, 0.95, 0.95, 0.95), {
           castShadow: false,
           receiveShadow: true,
         });
       }
       if (hasSolidAnchorAt(bx1Raw, bY)) {
-        batcher.add('bridge_anchor_bracket', composeMatrix(bx1Raw + 0.04, by, 0.44, 0, Math.PI, 0, 0.95, 0.95, 0.95), {
+        batcher.add('bridge_anchor_bracket', composeMatrix(bx1Raw + 0.04, by, PILLAR_TOP_Z, 0, Math.PI, 0, 0.95, 0.95, 0.95), {
           castShadow: false,
           receiveShadow: true,
         });
@@ -2937,7 +2950,7 @@ function buildFluffyGrassShells(
   let clearCount = 0;
   for (const st of level?.secret_stashes || []) {
     if (clearCount >= 4) break;
-    clearArr[clearCount++].set(wx(Number(st.x ?? 0)), wy(Number(st.y ?? FLOOR_Y)), 0.44, 0.34);
+    clearArr[clearCount++].set(wx(Number(st.x ?? 0)), wy(Number(st.y ?? FLOOR_Y)), FRONT_LANE_Z, 0.34);
   }
 
   const initPresetKey = ((scene?.userData?.lightingPreset as LightingPreset) || 'sunny') as LightingPreset;
@@ -3669,12 +3682,17 @@ function buildMeadowFloraCards(
       if (isBlocked(pEx, fx, 0.10)) continue;
       const hKind = hashUnit(seed, s, 17);
       const quad: 0 | 1 | 2 = hKind < 0.32 ? 0 : hKind < 0.68 ? 1 : 2;
-      // Sit along rear grass crest (-0.38..-0.12) or front grass lip (+0.48..+0.62), keeping spider patrol center clean!
+      // Sit along rear grass crest or front grass lip, matching terrace vs recessed pillar Z extents!
+      const isTerrace = isTerracePlatform(p);
+      const pZCenter = isTerrace ? PLATFORM_Z_CENTER : PILLAR_RENDER_Z_CENTER;
+      const pScaleZ = isTerrace ? PLATFORM_SCALE_Z : PILLAR_RENDER_SCALE_Z;
       const isFront = hashUnit(seed, s, 21) > 0.50;
-      const fz = isFront
-        ? PLATFORM_Z_CENTER + 0.46 + hashUnit(seed, s, 23) * 0.14
-        : PLATFORM_Z_CENTER - 0.14 - hashUnit(seed, s, 23) * 0.26;
-      pushCard(fx, pTopY, fz, PLATFORM_Z_CENTER, PLATFORM_SCALE_Z, seed, s, quad, isFront ? 0.88 : 0.98);
+      const fz = isTerrace
+        ? isFront
+          ? pZCenter + 0.46 + hashUnit(seed, s, 23) * 0.14
+          : pZCenter - 0.14 - hashUnit(seed, s, 23) * 0.26
+        : pZCenter + (isFront ? 0.14 : -0.18) + (hashUnit(seed, s, 23) - 0.5) * 0.12;
+      pushCard(fx, pTopY, fz, pZCenter, pScaleZ, seed, s, quad, isFront ? 0.88 : 0.98);
     }
   }
 
@@ -4663,7 +4681,7 @@ export function triggerFoliageImpulse(
   worldHandles: SandboxWorldHandle | WorldFoliageHandles | null | undefined,
   x3: number,
   y3: number,
-  z3 = 0.44,
+  z3 = FRONT_LANE_Z,
   strength = 1.0
 ): void {
   const handles = (worldHandles as SandboxWorldHandle)?.foliageHandles || (worldHandles as WorldFoliageHandles);
@@ -4672,7 +4690,7 @@ export function triggerFoliageImpulse(
   handles.impulseUniform.value.set(
     Number.isFinite(x3) ? x3 : 0,
     Number.isFinite(y3) ? y3 : 1,
-    Number.isFinite(z3) ? z3 : 0.44,
+    Number.isFinite(z3) ? z3 : FRONT_LANE_Z,
     s
   );
 }
@@ -5591,9 +5609,10 @@ export async function buildSandboxWorld(
   waterMeshes.push(valleyRiver);
   disposables.push(valleyRiver.geometry, valleyRiver.material);
 
-  // ---- 3. Unified Front-Lane 1:1 Solid Platforms (Terraces & Pillars alike!) --
-  // Every rendered platform sits flush on the front playable collision plane (Z = FLOOR_Z_CENTER - 0.014)
-  // matching Rapier3D's unified solid collider 1:1 — zero ghost recessed pillars!
+  // ---- 3. True 2.5D Layered Platforms (Front Terraces + Recessed Climbable Pillars) --
+  // Terraces (`surface: 'terrace'`) sit on the main front playable plane (PLATFORM_Z_CENTER), while
+  // climbable pillars (`surface: 'pillar'`) recess cleanly to PILLAR_RENDER_Z_CENTER (-0.34, front lip +0.12)
+  // matching Rapier3D 1:1 so Mango walks smoothly in front of them along FRONT_LANE_Z (+0.52)!
   const platformExclusions: PropExclusionInterval[][] = [];
   if (Array.isArray(level?.platforms)) {
     for (let i = 0; i < level.platforms.length; i++) {
@@ -5605,9 +5624,12 @@ export async function buildSandboxWorld(
       const px = Number(p.x ?? 0);
       const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
       const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      const isTerrace = isTerracePlatform(p);
+      const platZCenter = isTerrace ? PLATFORM_Z_CENTER : PILLAR_RENDER_Z_CENTER;
+      const platScaleZ = isTerrace ? PLATFORM_SCALE_Z : PILLAR_RENDER_SCALE_Z;
       const pEx = computePlatformPropExclusions(level, i);
       // Reserve space for curated twin-mushroom landmarks on wide even-indexed terraces so random flora never stack
-      if (i % 2 === 0 && tw >= 2) {
+      if (isTerrace && i % 2 === 0 && tw >= 2) {
         const x0 = wx(px);
         const x1 = x0 + tw;
         const mPx = clamp(x0 + tw * 0.72, x0 + 0.34, x1 - 0.44);
@@ -5625,8 +5647,8 @@ export async function buildSandboxWorld(
         x1: platX1,
         topY: platTopY,
         rows: th + 1,
-        zCenter: PLATFORM_Z_CENTER,
-        scaleZ: PLATFORM_SCALE_Z,
+        zCenter: platZCenter,
+        scaleZ: platScaleZ,
         hasZigzagB,
         hasWideSlab,
         hasGrassMidB,
@@ -5642,26 +5664,39 @@ export async function buildSandboxWorld(
         contactAoSpecs,
       });
 
-      // Fluffy velvet micro-blade grass seated cleanly atop every solid elevated terrace & pillar
+      // Fluffy velvet micro-blade grass seated cleanly atop every solid elevated terrace & recessed pillar
       fluffyGrassSpans.push({
         x0: platX0 - 0.02,
         x1: platX1 + 0.02,
         topY: platTopY,
-        zCenter: PLATFORM_Z_CENTER,
-        scaleZ: PLATFORM_SCALE_Z,
+        zCenter: platZCenter,
+        scaleZ: platScaleZ,
         valleyBlend: 0,
       });
 
       // Grounding brick base seam Contact-AO decal where every solid terrace/pillar meets the meadow floor!
       contactAoSpecs.push({
         x: (platX0 + platX1) * 0.5,
-        y: sampleGrassCapWorldTopY(floorTopY, PLATFORM_Z_CENTER, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
-        z: PLATFORM_Z_CENTER,
+        y: sampleGrassCapWorldTopY(floorTopY, platZCenter, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
+        z: platZCenter,
         rx: tw * 0.5 + 0.18,
-        rz: 0.88 * PLATFORM_SCALE_Z,
+        rz: 0.88 * platScaleZ,
         strength: 0.44,
         isPill: true,
       });
+      // Subtle foreground meadow contact-AO shadow strip in front of each recessed pillar so the 2.5D depth step reads crisply!
+      if (!isTerrace) {
+        const frontStripZ = PILLAR_VISUAL_FRONT_Z + 0.12;
+        contactAoSpecs.push({
+          x: (platX0 + platX1) * 0.5,
+          y: sampleGrassCapWorldTopY(floorTopY, frontStripZ, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
+          z: frontStripZ,
+          rx: tw * 0.5 + 0.16,
+          rz: 0.24,
+          strength: 0.28,
+          isPill: true,
+        });
+      }
     }
   }
 
@@ -5674,8 +5709,8 @@ export async function buildSandboxWorld(
     const cx = wx(Number(bp.x ?? 0) + 24);
     contactAoSpecs.push({
       x: cx,
-      y: sampleGrassCapWorldTopY(floorTopY, 0.44, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
-      z: 0.44,
+      y: sampleGrassCapWorldTopY(floorTopY, FRONT_LANE_Z, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
+      z: FRONT_LANE_Z,
       rx: 0.44,
       rz: 0.36,
       strength: 0.44,
@@ -5686,8 +5721,8 @@ export async function buildSandboxWorld(
     const cx = wx(Number(bud.x ?? 0) + 11);
     contactAoSpecs.push({
       x: cx,
-      y: sampleGrassCapWorldTopY(floorTopY, 0.44, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
-      z: 0.44,
+      y: sampleGrassCapWorldTopY(floorTopY, FRONT_LANE_Z, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
+      z: FRONT_LANE_Z,
       rx: 0.30,
       rz: 0.25,
       strength: 0.38,
@@ -5896,7 +5931,7 @@ export async function buildSandboxWorld(
     updateFoliagePlayer(x: number, y: number, z: number, speed = 0, vx?: number, vy?: number) {
       updateFoliagePlayer(foliageHandles, x, y, z, speed, vx, vy);
     },
-    triggerFoliageImpulse(x3: number, y3: number, z3 = 0.44, strength = 1.0) {
+    triggerFoliageImpulse(x3: number, y3: number, z3 = FRONT_LANE_Z, strength = 1.0) {
       triggerFoliageImpulse(foliageHandles, x3, y3, z3, strength);
     },
     updateSetpieces(t: number) {

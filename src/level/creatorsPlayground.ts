@@ -110,12 +110,7 @@ export const CREATORS_PLAYGROUND: LevelData = {
   ],
   wonder_flower: { x: 1020.0, y: 216.0 },
   wonder_seed: { x: 1504.0, y: 124.0 },
-  secret_stashes: [
-    // Act 2 Elevated Vista Terrace: discoverable golden ring clear of Health Star #1 (792) & Checkpoint (940)
-    { id: 1, x: 822.0, y: 172.0, reward_score: 500 },
-    // Act 4 Viaduct Pit under Bridge #2: reward for Ground-Pounding through Bridge #2 (clear of Pillar #2 & Wood Bouncepad 1698!)
-    { id: 2, x: 1664.0, y: 252.0, reward_score: 500 },
-  ],
+  secret_stashes: [],
   last_star: {
     x: 1900.0,
     y: 92.0,
@@ -123,7 +118,7 @@ export const CREATORS_PLAYGROUND: LevelData = {
   spiders: [
     // Act 1: gentle patrol spider right on top of Terrace #1
     { x: 188.0, vx: 42.0, patrol_x0: 148.0, patrol_x1: 282.0, frame_index: 0 },
-    // Act 4: meadow patrol spider cleanly between solid Pillar #2 (1620) & Act 4 Pit Bouncepad (1698)
+    // Act 4: meadow patrol spider cleanly along the lower meadow beneath solid Bridge #2 (clear of Vine #1 & Rope #0)
     { x: 1628.0, vx: -44.0, patrol_x0: 1612.0, patrol_x1: 1716.0, frame_index: 1 },
   ],
   jumping_spiders: [
@@ -171,11 +166,7 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 1620.0, y: 172.0, brick_count: 8 },
   ],
   bouncepads_small: [{ x: 334.0, launch_vy: -410.0, pad_type: 'GREEN' }],
-  bouncepads_medium: [
-    { x: 702.0, launch_vy: -510.0, pad_type: 'WOOD' },
-    // Act 4 Viaduct Pit rescue spring under Bridge #2 (launches cleanly back up onto Bridge #2 / Pillar #3!)
-    { x: 1698.0, launch_vy: -510.0, pad_type: 'WOOD' },
-  ],
+  bouncepads_medium: [{ x: 702.0, launch_vy: -510.0, pad_type: 'WOOD' }],
   bouncepads_high: [{ x: 1796.0, launch_vy: -620.0, pad_type: 'RED' }],
   vines: [
     { x: 476.0, y: 172.0, tile_count: 3 },

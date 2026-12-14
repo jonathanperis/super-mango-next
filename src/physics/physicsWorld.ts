@@ -122,16 +122,18 @@ interface InternalDebris {
   disposed: boolean;
 }
 
-export const FRONT_LANE_Z = 0.44;
-export const PILLAR_TOP_Z = 0.44;
-export const PILLAR_Z_CENTER = 0.08;
-export const PILLAR_HALF_Z = 0.82;
-export const PILLAR_VISUAL_FRONT_Z = 0.91;
-export const VINE_ROPE_FRONT_Z = 1.00;
+export const FRONT_LANE_Z = 0.52;
+export const PILLAR_TOP_Z = -0.18;
+export const PILLAR_Z_CENTER = -0.34;
+export const PILLAR_HALF_Z = 0.46;
+export const PILLAR_VISUAL_FRONT_Z = PILLAR_Z_CENTER + PILLAR_HALF_Z; // +0.12
+export const VINE_ROPE_FRONT_Z = 0.18;
+export const PLAYER_CLIMB_Z = 0.28;
 export const LADDER_FRONT_Z = 0.54;
 
 export const PLAYER_WALL_HALF_W = 0.36;
 export const PLAYER_FOOT_HALF_W = 0.20;
+export const PLAYER_COLLIDER_HZ = 0.16;
 export const CORNER_SLIP_MAX_PX = 8;
 export const PLATFORM_LIP_PAD_X = 0.10;
 
@@ -141,7 +143,6 @@ const BVH_SYNC_DRIFT_M = 0.032;
 const FLOOR_Z_CENTER = 0.08;
 const FLOOR_HALF_Z = 0.84;
 const PLATFORM_HALF_Z = 0.82;
-const PLAYER_COLLIDER_HZ = 0.16;
 const WATER_GAP_CLAMP_FEET_Y3 = wy(FLOOR_Y + 2);
 const WATER_GAP_WALL_HALF_W = Math.min(PLAYER_FOOT_HALF_W, (FLOOR_GAP_W * 0.5 - 2.5) / TILE_SIZE);
 
@@ -304,8 +305,12 @@ export class PhysicsWorld {
       addFloorSpan(cursor, worldW);
     }
 
-    // 3. Register ALL solid platforms (BOTH stepped terraces AND 1-tile pillars!) 100% SOLID
-    // on the unified front playable plane (Z = FLOOR_Z_CENTER) matching rendered geometry + ±0.04m lip!
+    // 3. Register solid platforms with true 2.5D depth layering:
+    //    - Terraces (`surface: 'terrace'`): main front playable plane (Z = FLOOR_Z_CENTER, halfZ = 0.82 -> [-0.74..+0.90]),
+    //      solid at BOTH FRONT_LANE_Z (+0.52) and PILLAR_TOP_Z (-0.18).
+    //    - Climbable pillars (`surface: 'pillar'`): recessed deeper Z layer (Z = PILLAR_Z_CENTER = -0.34,
+    //      halfZ = PILLAR_HALF_Z = 0.46 -> [-0.80..+0.12]), leaving a 0.24m clear air gap behind Mango's
+    //      front-lane rear edge (+0.52 - 0.16 = +0.36) while remaining 100% solid at PILLAR_TOP_Z (-0.18)!
     const platforms = level.platforms || [];
     platforms.forEach((p, idx) => {
       const px0 = Number(p.x);
@@ -313,13 +318,15 @@ export class PhysicsWorld {
       const pyTop = platformTopY(Math.max(1, Number(p.tile_height || 1)));
       const ph = Math.max(4, FLOOR_Y - pyTop);
       const isTerrace = isTerracePlatform(p);
+      const platZCenter = isTerrace ? FLOOR_Z_CENTER : PILLAR_Z_CENTER;
+      const platHalfZ = isTerrace ? PLATFORM_HALF_Z : PILLAR_HALF_Z;
 
       this._solidPillarsPx.push({
         x: px0,
         y: pyTop,
         w: pw,
         h: ph,
-        maxZ: FLOOR_Z_CENTER + FLOOR_HALF_Z,
+        maxZ: platZCenter + platHalfZ,
         surface: isTerrace ? 'terrace' : 'pillar',
       });
 
@@ -334,10 +341,10 @@ export class PhysicsWorld {
       const hy = 0.5 * (yTop - yBot);
 
       const body = this._world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, FLOOR_Z_CENTER),
+        RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, platZCenter),
       );
       const col = this._world.createCollider(
-        RAPIER.ColliderDesc.cuboid(hx, hy, PLATFORM_HALF_Z)
+        RAPIER.ColliderDesc.cuboid(hx, hy, platHalfZ)
           .setFriction(0.72)
           .setRestitution(0.12)
           .setCollisionGroups(makeCollisionGroups(LAYER_TERRAIN_SOLID, LAYER_ALL)),
@@ -1124,7 +1131,7 @@ export class PhysicsWorld {
     for (let i = 0; i < this._solidPillarsPx.length; i++) {
       const p = this._solidPillarsPx[i];
       if (xPx >= p.x - 12 && xPx <= p.x + p.w + 12 && yPx >= p.y - 6 && yPx <= p.y + p.h + 6) {
-        return Math.max(VINE_ROPE_FRONT_Z, p.maxZ + 0.04);
+        return Math.max(VINE_ROPE_FRONT_Z, p.maxZ + 0.06);
       }
     }
     return fallbackZ;
