@@ -3,35 +3,96 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#1c88eb" />
+    <title>Super Mango Whimsy — Sunpetal Meadow</title>
+
+    <!-- Primary SEO & App Metadata -->
     <meta
       name="description"
-      content="Super Mango Whimsy — Playable Pixar/storybook-inspired 3D clay miniature diorama platformer built with Blender 5.3, Three.js WebGL2, Rapier3D, TypeScript, and Bun."
+      content="Super Mango Whimsy — Playable Pixar/storybook-inspired 3D clay miniature diorama platformer built with Blender, Three.js WebGL2, pure-TypeScript 2.5D physics, and adaptive Web Audio."
     />
+    <meta
+      name="keywords"
+      content="Super Mango Whimsy, Sunpetal Meadow, 3D platformer, clay diorama game, WebGL2 game, Three.js platformer, browser platformer, indie web game, TypeScript game, Blender 3D diorama"
+    />
+    <meta name="author" content="Jonathan Peris" />
+    <meta name="robots" content="index, follow" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#1c88eb" />
+    <meta name="application-name" content="Super Mango Whimsy" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Super Mango Whimsy" />
+    <link rel="canonical" href="https://jonathanperis.dev/super-mango-whimsy/" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Super Mango Whimsy" />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:title" content="Super Mango Whimsy — Sunpetal Meadow" />
     <meta
       property="og:description"
-      content="Leap across Sunpetal Meadow in a sunlit miniature clay diorama with stepped terraces, Pop-Up Whimsy Buds, twilight Whimsy Bloom surges, and adaptive studio audio."
+      content="Leap across Sunpetal Meadow in a sunlit 3D miniature clay diorama with stepped terraces, Pop-Up Whimsy Buds, twilight Whimsy Bloom surges, and adaptive studio audio."
     />
-    <meta property="og:type" content="website" />
     <meta property="og:url" content="https://jonathanperis.dev/super-mango-whimsy/" />
-    <meta property="og:image" content="https://jonathanperis.dev/super-mango-whimsy/ui/super_mango_whimsy_logo.webp" />
+    <meta property="og:image" content="https://jonathanperis.dev/super-mango-whimsy/ui/og_card.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Super Mango Whimsy — Sunpetal Meadow 3D clay miniature diorama with Mango, golden coins, rainbow waterfalls, and sunlit meadow terraces"
+    />
+
+    <!-- Twitter / X Card -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Super Mango Whimsy — Sunpetal Meadow" />
     <meta
       name="twitter:description"
-      content="Leap across Sunpetal Meadow in a sunlit miniature clay diorama with stepped terraces, Pop-Up Whimsy Buds, twilight Whimsy Bloom surges, and adaptive studio audio."
+      content="Leap across Sunpetal Meadow in a sunlit 3D miniature clay diorama with stepped terraces, Pop-Up Whimsy Buds, twilight Whimsy Bloom surges, and adaptive studio audio."
     />
-    <meta name="twitter:image" content="https://jonathanperis.dev/super-mango-whimsy/ui/super_mango_whimsy_logo.webp" />
-    <title>Super Mango Whimsy — Sunpetal Meadow</title>
-    <link rel="canonical" href="https://jonathanperis.dev/super-mango-whimsy/" />
-    <link rel="apple-touch-icon" href="./ui/icon_mango.webp" />
+    <meta name="twitter:image" content="https://jonathanperis.dev/super-mango-whimsy/ui/og_card.jpg" />
+    <meta
+      name="twitter:image:alt"
+      content="Super Mango Whimsy — Sunpetal Meadow 3D clay miniature diorama with Mango, golden coins, rainbow waterfalls, and sunlit meadow terraces"
+    />
+
+    <!-- Icons & PWA Manifest -->
+    <link rel="icon" type="image/png" sizes="192x192" href="./ui/icon_192.png" />
+    <link rel="icon" type="image/svg+xml" href="./ui/icon_mango.svg" />
+    <link rel="apple-touch-icon" sizes="192x192" href="./ui/icon_192.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='36' r='22' fill='%23EA3D48'/%3E%3Cellipse cx='35' cy='42' rx='12' ry='11' fill='%23F58B80'/%3E%3Cpath d='M32 16 C32 9 38 6 42 7' stroke='%237C4328' stroke-width='5' stroke-linecap='round' fill='none'/%3E%3Cellipse cx='27' cy='31' rx='3.2' ry='4.5' fill='%23fff'/%3E%3Cellipse cx='38' cy='31' rx='3.2' ry='4.5' fill='%23fff'/%3E%3Cellipse cx='28' cy='31.5' rx='1.6' ry='2.5' fill='%23111'/%3E%3Cellipse cx='39' cy='31.5' rx='1.6' ry='2.5' fill='%23111'/%3E%3C/svg%3E"
-    />
+
+    <!-- Structured Data (VideoGame JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        "name": "Super Mango Whimsy — Sunpetal Meadow",
+        "alternateName": "Super Mango Whimsy",
+        "description": "Playable Pixar/storybook-inspired 3D clay miniature diorama platformer featuring Mango leaping across sunlit stepped terraces, Pop-Up Whimsy Buds, twilight Whimsy Bloom surges, pure-TypeScript 2.5D physics, and adaptive studio audio.",
+        "url": "https://jonathanperis.dev/super-mango-whimsy/",
+        "image": "https://jonathanperis.dev/super-mango-whimsy/ui/og_card.jpg",
+        "genre": ["Platformer", "Action", "Adventure"],
+        "gamePlatform": ["Web Browser", "Desktop", "Mobile"],
+        "playMode": "SinglePlayer",
+        "operatingSystem": "Any",
+        "applicationCategory": "Game",
+        "inLanguage": "en",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/InStock"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Jonathan Peris",
+          "url": "https://jonathanperis.dev/"
+        }
+      }
+    </script>
+
     <link rel="stylesheet" href="/src/ui/style.css" />
   </head>
   <body>

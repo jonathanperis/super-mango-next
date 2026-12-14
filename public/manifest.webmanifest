@@ -1,7 +1,9 @@
 {
+  "id": "./",
+  "lang": "en",
   "name": "Super Mango Whimsy — 3D Clay Diorama",
   "short_name": "Super Mango",
-  "description": "Playable Pixar/storybook-inspired 3D miniature clay diorama platformer with Blender skeletal animation, Rapier3D physics, and adaptive Web Audio.",
+  "description": "Playable Pixar/storybook-inspired 3D miniature clay diorama platformer with Blender skeletal animation, pure-TypeScript 2.5D physics, and adaptive Web Audio.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -11,16 +13,43 @@
   "categories": ["games", "entertainment"],
   "icons": [
     {
-      "src": "./ui/icon_mango.webp",
-      "sizes": "256x256",
-      "type": "image/webp",
+      "src": "./ui/icon_192.png",
+      "sizes": "192x192",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./ui/icon_mango.webp",
-      "sizes": "256x256",
-      "type": "image/webp",
+      "src": "./ui/icon_192.png",
+      "sizes": "192x192",
+      "type": "image/png",
       "purpose": "maskable"
+    },
+    {
+      "src": "./ui/icon_512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./ui/icon_512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./ui/icon_mango.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "./ui/og_card.jpg",
+      "sizes": "1200x630",
+      "type": "image/jpeg",
+      "form_factor": "wide",
+      "label": "Super Mango Whimsy — Sunpetal Meadow sunlit 3D clay miniature diorama"
     }
   ]
 }
