@@ -63,6 +63,7 @@ export interface LightingPresetConfig {
   rim: { color: string; intensity: number; offset: [number, number, number] };
   warmRim: { color: string; intensity: number; offset: [number, number, number] };
   hazeColor: string;
+  horizonGlow?: string;
   mistNear: string;
   mistFar: string;
   sunShaftColor: string;
@@ -99,15 +100,17 @@ const _wonderSharedUniforms = {
   uWonderSunDir: { value: new THREE.Vector3(-11, 13, 8.5).normalize() },
   uWonderMoodShadowTint: { value: new THREE.Color('#58B8F2') },
   uWonderMoodWarmRim: { value: new THREE.Color('#FFF3C4') },
+  uWonderGroundBounce: { value: new THREE.Color('#74CE52') },
+  uWonderMode: { value: 0 },
   uWonderTime: { value: 0 },
 };
 
 /**
- * Shared Super Mario Bros. Wonder stylized shading patch (`onBeforeCompile`):
+ * Shared storybook clay-diorama stylized shading patch (`onBeforeCompile`):
  * - Soft wrap-diffuse (`0.28–0.38`) + luminous pastel sky/turquoise shadow bounce
  * - Crisp sunlit warm-gold / shadow-side pastel-sky Fresnel rim highlights
- * - Subtle upward warm-turf / terracotta floor bounce on undersides
- * - Optional gently drifting sunlit dappled-canopy meadow light pools (`dappledLight`)
+ * - Enriched upward lush-meadow / warm-terracotta floor bounce on undersides
+ * - Subtle zero-draw-call animated dappled cloud-shadow drift & sunlit meadow light pools
  * - Safely chains with any existing `onBeforeCompile` (grass variation, foliage wind sway)
  * - Compatible with `InstancedMesh`, `SkinnedMesh`, morph targets, `COLOR_0`, PBR maps & Metal/ANGLE GLSL
  */
@@ -135,7 +138,7 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
 
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
-  const wonderKey = `wonder-style-v2-${wrap.toFixed(2)}-${shadowTintStrength.toFixed(2)}-${rimStrength.toFixed(2)}-${rimPower.toFixed(1)}-${dappledLight.toFixed(2)}`;
+  const wonderKey = `wonder-style-v3-${wrap.toFixed(2)}-${shadowTintStrength.toFixed(2)}-${rimStrength.toFixed(2)}-${rimPower.toFixed(1)}-${dappledLight.toFixed(2)}`;
 
   const shadowTintCol = new THREE.Color(shadowTint);
   const warmRimCol = new THREE.Color(rimColor);
@@ -150,6 +153,8 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
     shader.uniforms.uWonderSunDir = _wonderSharedUniforms.uWonderSunDir;
     shader.uniforms.uWonderMoodShadowTint = _wonderSharedUniforms.uWonderMoodShadowTint;
     shader.uniforms.uWonderMoodWarmRim = _wonderSharedUniforms.uWonderMoodWarmRim;
+    shader.uniforms.uWonderGroundBounce = _wonderSharedUniforms.uWonderGroundBounce;
+    shader.uniforms.uWonderMode = _wonderSharedUniforms.uWonderMode;
     shader.uniforms.uWonderTime = _wonderSharedUniforms.uWonderTime;
     shader.uniforms.uWonderWrap = { value: wrap };
     shader.uniforms.uWonderShadowTint = { value: shadowTintCol };
@@ -197,6 +202,8 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '#include <common>',
             'uniform vec3 uWonderMoodShadowTint;',
             'uniform vec3 uWonderMoodWarmRim;',
+            'uniform vec3 uWonderGroundBounce;',
+            'uniform float uWonderMode;',
             'uniform float uWonderTime;',
             'uniform float uWonderWrap;',
             'uniform vec3 uWonderShadowTint;',
@@ -222,26 +229,42 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  vec3 wL = normalize( vWonderSunDirView );',
             '  vec3 wUp = normalize( vWonderUpView );',
             '  float wNdotL = dot( wN, wL );',
+            '  float wNdotUp = dot( wN, wUp );',
             '  float wWrap = clamp( ( wNdotL + uWonderWrap ) / ( 1.0 + uWonderWrap ), 0.0, 1.0 );',
             '  float wTerminator = max( 0.0, wWrap - max( wNdotL, 0.0 ) );',
             '  float wShade = smoothstep( 0.25, -0.65, wNdotL );',
-            '  vec3 wShadowCol = mix( uWonderShadowTint, uWonderMoodShadowTint, 0.45 );',
-            '  outgoingLight += diffuseColor.rgb * wShadowCol * ( wTerminator * 0.42 + wShade * uWonderShadowStrength );',
+            '  vec3 wShadowCol = mix( uWonderShadowTint, uWonderMoodShadowTint, 0.48 );',
+            '  outgoingLight += diffuseColor.rgb * wShadowCol * ( wTerminator * 0.44 + wShade * uWonderShadowStrength );',
             '  float wFresnel = pow( clamp( 1.0 - max( dot( wN, wV ), 0.0 ), 0.0, 1.0 ), uWonderRimPower );',
             '  float wSunMask = smoothstep( -0.35, 0.55, wNdotL );',
-            '  vec3 wWarmCol = mix( uWonderWarmRim, uWonderMoodWarmRim, 0.40 );',
+            '  vec3 wWarmCol = mix( uWonderWarmRim, uWonderMoodWarmRim, 0.42 );',
             '  vec3 wRimCol = mix( uWonderCoolRim, wWarmCol, wSunMask );',
-            '  float wUpBias = smoothstep( -0.45, 0.35, dot( wN, wUp ) );',
-            '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * ( 0.42 + 0.58 * wUpBias );',
-            '  float wDownMask = smoothstep( 0.15, -0.85, dot( wN, wUp ) );',
-            '  outgoingLight += diffuseColor.rgb * uWonderBounceColor * wDownMask * uWonderBounceStrength;',
+            '  float wUpBias = smoothstep( -0.45, 0.35, wNdotUp );',
+            '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * ( 0.44 + 0.56 * wUpBias );',
+            '  float wDownMask = smoothstep( 0.18, -0.82, wNdotUp );',
+            '  vec3 wBounceCol = mix( uWonderBounceColor, uWonderGroundBounce, 0.32 );',
+            '  outgoingLight += diffuseColor.rgb * wBounceCol * wDownMask * ( uWonderBounceStrength * 1.18 );',
+            '  // Broad, gentle animated dappled cloud-shadow drift across the clay diorama (0 extra draw calls)',
+            '  float wSkyExposure = smoothstep( 0.18, 0.85, wNdotUp );',
+            '  vec2 wCloudUv = vWonderWorldPos.xz * 0.15 + vec2( uWonderTime * 0.044, -uWonderTime * 0.020 );',
+            '  float wC1 = sin( wCloudUv.x * 1.35 + sin( wCloudUv.y * 1.15 + uWonderTime * 0.08 ) * 0.85 );',
+            '  float wC2 = cos( wCloudUv.x * 0.75 - wCloudUv.y * 1.45 + uWonderTime * 0.055 );',
+            '  float wCloudDrift = smoothstep( -0.42, 0.68, wC1 * 0.58 + wC2 * 0.42 );',
+            '  outgoingLight *= mix( 1.0, mix( 0.955, 1.048, wCloudDrift ), wSkyExposure * ( 1.0 - uWonderMode * 0.75 ) );',
+            '  // Soft warm-sky zenith fill kiss on sunlit upper surfaces',
+            '  outgoingLight += diffuseColor.rgb * wWarmCol * ( wSkyExposure * wSunMask * 0.028 * ( 1.0 - uWonderMode * 0.6 ) );',
             '  if ( uWonderDappleStrength > 0.001 ) {',
-            '    float wTopMask = smoothstep( 0.42, 0.88, dot( wN, wUp ) );',
-            '    vec2 wDp = vWonderWorldPos.xz * 0.54 + vec2( uWonderTime * 0.11, -uWonderTime * 0.07 );',
+            '    float wTopMask = smoothstep( 0.42, 0.88, wNdotUp );',
+            '    vec2 wDp = vWonderWorldPos.xz * 0.52 + vec2( uWonderTime * 0.11, -uWonderTime * 0.07 );',
             '    float wD1 = sin( wDp.x * 1.45 + sin( wDp.y * 1.25 + uWonderTime * 0.22 ) * 1.15 );',
             '    float wD2 = cos( wDp.x * 0.85 - wDp.y * 1.65 + uWonderTime * 0.18 );',
-            '    float wDapple = smoothstep( 0.26, 0.86, ( wD1 * 0.55 + wD2 * 0.45 ) * 0.5 + 0.5 );',
-            '    outgoingLight += diffuseColor.rgb * vec3( 1.12, 1.04, 0.74 ) * ( wDapple * wTopMask * uWonderDappleStrength );',
+            '    float wDapple = smoothstep( 0.24, 0.86, ( wD1 * 0.55 + wD2 * 0.45 ) * 0.5 + 0.5 );',
+            '    vec3 wDappleTint = mix( vec3( 1.14, 1.05, 0.74 ), vec3( 0.58, 0.96, 1.12 ), uWonderMode * 0.72 );',
+            '    outgoingLight += diffuseColor.rgb * wDappleTint * ( wDapple * wTopMask * uWonderDappleStrength * ( 1.0 + 0.22 * wCloudDrift ) );',
+            '  }',
+            '  if ( uWonderMode > 0.002 ) {',
+            '    vec3 wAuroraRim = mix( vec3( 0.40, 0.96, 1.0 ), vec3( 1.0, 0.54, 0.92 ), 0.5 + 0.5 * sin( vWonderWorldPos.x * 0.42 + uWonderTime * 1.25 ) );',
+            '    outgoingLight += wAuroraRim * wFresnel * ( uWonderMode * 0.13 * ( 0.45 + 0.55 * wUpBias ) );',
             '  }',
             '}',
             '#include <opaque_fragment>',
@@ -285,7 +308,7 @@ export interface DioramaSceneHandle {
 
 export const QUALITY_PROFILES: Record<QualityTier, QualityProfile> = {
   ultra: { shadowSize: 2048, shadowRadius: 2.4, dprCap: 1.5, hiResDprCap: 1.5, shotDprCap: 2.0 },
-  high: { shadowSize: 1536, shadowRadius: 2.5, dprCap: 1.25, hiResDprCap: 1.0, shotDprCap: 1.5 },
+  high: { shadowSize: 1024, shadowRadius: 2.4, dprCap: 1.25, hiResDprCap: 1.0, shotDprCap: 1.5 },
   balanced: { shadowSize: 1024, shadowRadius: 2.6, dprCap: 1.0, hiResDprCap: 1.0, shotDprCap: 1.0 },
 };
 
@@ -301,27 +324,28 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
       mid: '#1A86EE',
       horizon: '#7AC8FF',
       valley: '#B4E4FF',
-      sunGlow: '#FFF8E6',
-      sunGlowStrength: 0.032,
+      sunGlow: '#FFF3CC',
+      sunGlowStrength: 0.068,
       sunDir: [-0.52, 0.14, -0.84],
     },
     pmrem: {
       topSky: '#258FF2',
-      horizonSky: '#8ED4FF',
-      rightFill: '#9FD8FF',
-      groundBounce: '#B86636',
-      groundDeep: '#94512A',
-      keyColor: '#FFF4DC',
-      keyIntensity: 12.0,
+      horizonSky: '#98D9FF',
+      rightFill: '#A4DCFF',
+      groundBounce: '#AE7D44',
+      groundDeep: '#84592E',
+      keyColor: '#FFF3D6',
+      keyIntensity: 12.2,
       rimColor: '#E4F3FF',
-      rimIntensity: 6.4,
+      rimIntensity: 6.5,
     },
-    sun: { color: '#FFF1CC', intensity: 3.25, offset: [-11, 13, 8.5] },
-    hemi: { sky: '#9DD4FF', ground: '#C47746', intensity: 0.50 },
-    rim: { color: '#D4ECFF', intensity: 0.36, offset: [6, 7, -8] },
-    warmRim: { color: '#FFE7B0', intensity: 0.65, offset: [-7, 9, -9] },
+    sun: { color: '#FFF0C6', intensity: 3.28, offset: [-11, 13, 8.5] },
+    hemi: { sky: '#A4D8FF', ground: '#BA8048', intensity: 0.54 },
+    rim: { color: '#D6EEFF', intensity: 0.38, offset: [6, 7, -8] },
+    warmRim: { color: '#FFE5A8', intensity: 0.68, offset: [-7, 9, -9] },
     hazeColor: '#9ED8FF',
-    mistNear: '#C2EBFF',
+    horizonGlow: '#FFE8BD',
+    mistNear: '#C8ECFF',
     mistFar: '#B2E2FF',
     sunShaftColor: '#FFF4CE',
     sunShaftOpacity: 0.105,
@@ -358,6 +382,7 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
     rim: { color: '#B8D4FF', intensity: 0.32, offset: [6, 7, -8] },
     warmRim: { color: '#FFC46B', intensity: 0.96, offset: [-8, 8.5, -8.5] },
     hazeColor: '#FFD4A6',
+    horizonGlow: '#FFCA84',
     mistNear: '#FFE1B8',
     mistFar: '#FFC794',
     sunShaftColor: '#FFD88E',
@@ -395,6 +420,7 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
     rim: { color: '#C0B6FF', intensity: 0.36, offset: [6, 7, -8] },
     warmRim: { color: '#FF8A9A', intensity: 0.88, offset: [-7.5, 8.5, -8.5] },
     hazeColor: '#F5AEAD',
+    horizonGlow: '#FFB0A4',
     mistNear: '#FFC4B4',
     mistFar: '#F09EA6',
     sunShaftColor: '#FFB89A',
@@ -432,6 +458,7 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
     rim: { color: '#D8F0FF', intensity: 0.42, offset: [6, 7, -8] },
     warmRim: { color: '#FFEED4', intensity: 0.58, offset: [-7, 9, -9] },
     hazeColor: '#C8EAFF',
+    horizonGlow: '#FFF0D6',
     mistNear: '#DEF4FF',
     mistFar: '#CBEBFF',
     sunShaftColor: '#FFF8E8',
@@ -634,18 +661,21 @@ function createSkyDome(
         return fract(p.x * p.y);
       }
 
-      float skyStarLayer(vec2 uv, float scale, float t) {
+      float skyStarLayer(vec2 uv, float scale, float t, float threshold) {
         vec2 gv = fract(uv * scale) - 0.5;
         vec2 id = floor(uv * scale);
         float rnd = skyHash21(id);
-        if (rnd < 0.80) return 0.0;
+        if (rnd < threshold) return 0.0;
         vec2 offs = vec2(skyHash21(id + 17.3) - 0.5, skyHash21(id + 31.7) - 0.5) * 0.56;
         vec2 d = gv - offs;
-        // Crisp 4-point storybook star diamond
+        // Crisp 4-point storybook star diamond + cross-flare pinpoint
         float core = smoothstep(0.11, 0.0, length(d));
-        float diamond = smoothstep(0.16, 0.0, abs(d.x) * 1.45 + abs(d.y) * 1.45);
-        float twinkle = 0.52 + 0.48 * sin(t * (2.6 + rnd * 4.2) + rnd * 37.0);
-        return max(core, diamond * 0.72) * twinkle * smoothstep(0.80, 0.98, rnd);
+        float crossH = smoothstep(0.22, 0.0, abs(d.x)) * smoothstep(0.055, 0.0, abs(d.y));
+        float crossV = smoothstep(0.22, 0.0, abs(d.y)) * smoothstep(0.055, 0.0, abs(d.x));
+        float diamond = smoothstep(0.16, 0.0, abs(d.x) * 1.4 + abs(d.y) * 1.4);
+        float twinkle = 0.55 + 0.45 * sin(t * (2.8 + rnd * 4.6) + rnd * 37.0);
+        float starShape = max(core, max(diamond * 0.78, max(crossH, crossV) * 0.68));
+        return starShape * twinkle * smoothstep(threshold, 0.99, rnd);
       }
 
       void main() {
@@ -660,41 +690,61 @@ function createSkyDome(
         col = mix(col, uMidColor, tMid);
         col = mix(col, uZenithColor, tTop);
 
-        // Soft painterly sunlit horizon cloud-bank mist band in daylight
-        float bankWave = sin(d.x * 11.0 + uTime * 0.05) * 0.018 + cos(d.x * 23.0 - uTime * 0.03) * 0.010;
-        float bankBand = (1.0 - smoothstep(-0.17 + bankWave, -0.02 + bankWave, h))
-                       * smoothstep(-0.32, -0.19, h);
-        vec3 cloudBankCol = mix(uHorizonColor, vec3(0.92, 0.97, 1.0), 0.52);
-        col = mix(col, cloudBankCol, bankBand * 0.34 * (1.0 - uWonderMix * 0.72));
-
         float sunDot = max(dot(d, uSunDir), 0.0);
-        float sunHalo = pow(sunDot, 5.0) * uSunGlowStrength;
-        col += uSunGlowColor * sunHalo;
 
-        // Wonder Mode: Sweeping translucent iridescent aurora ribbon + twinkling storybook stars!
+        // Warm golden storybook atmospheric horizon glow hugging the sunlit alpine valley
+        float horizonGlowBand = exp(-pow((h + 0.16) * 9.2, 2.0));
+        float sunAzBias = 0.48 + 0.52 * pow(sunDot, 1.8);
+        vec3 warmHorizonCol = mix(uSunGlowColor, vec3(1.0, 0.92, 0.72), 0.45);
+        col = mix(col, warmHorizonCol, horizonGlowBand * sunAzBias * 0.24 * (1.0 - uWonderMix * 0.85));
+
+        // Soft painterly sunlit horizon cloud-bank mist band with warm cream ridge top
+        float bankWave = sin(d.x * 11.0 + uTime * 0.05) * 0.018 + cos(d.x * 23.0 - uTime * 0.03) * 0.010;
+        float bankTop = 1.0 - smoothstep(-0.16 + bankWave, -0.02 + bankWave, h);
+        float bankBand = bankTop * smoothstep(-0.32, -0.19, h);
+        float bankCrest = smoothstep(-0.19 + bankWave, -0.10 + bankWave, h) * bankTop;
+        vec3 cloudBankCol = mix(uHorizonColor, vec3(0.96, 0.98, 1.0), 0.54);
+        cloudBankCol = mix(cloudBankCol, vec3(1.0, 0.97, 0.88), bankCrest * 0.42);
+        col = mix(col, cloudBankCol, bankBand * 0.36 * (1.0 - uWonderMix * 0.76));
+
+        float sunHalo = pow(sunDot, 4.5) * uSunGlowStrength;
+        float sunCore = pow(sunDot, 22.0) * uSunGlowStrength * 0.85;
+        col += uSunGlowColor * (sunHalo + sunCore);
+
+        // Whimsy Mode: Velvety twilight indigo-magenta sky, sweeping aurora ribbons & twinkling storybook stars!
         if (uWonderMix > 0.002) {
           float az = atan(d.x, -d.z);
           float el = asin(clamp(d.y, -1.0, 1.0));
           vec2 skyUv = vec2(az * 1.35, el * 2.2);
 
-          // 1. Sweeping pastel cyan-magenta-gold aurora ribbon across the upper sky
-          float waveA = -0.01 + 0.055 * sin(az * 3.2 + uTime * 0.45) + 0.028 * cos(az * 5.8 - uTime * 0.32);
+          // 1. Three-layer shimmering iridescent aurora curtains across the velvety twilight dome
+          float waveA = -0.015 + 0.058 * sin(az * 3.1 + uTime * 0.46) + 0.028 * cos(az * 5.7 - uTime * 0.34);
           float distA = abs(h - waveA);
-          float ribbonA = exp(-distA * 18.0) * (0.68 + 0.32 * sin(az * 16.0 + uTime * 1.35 + h * 12.0));
-          float waveB = 0.065 + 0.045 * cos(az * 2.6 - uTime * 0.38);
+          float pleatA = 0.62 + 0.38 * sin(az * 18.0 + uTime * 1.45 + h * 14.0);
+          float ribbonA = exp(-distA * 15.5) * pleatA;
+
+          float waveB = 0.068 + 0.048 * cos(az * 2.5 - uTime * 0.38) + 0.020 * sin(az * 6.4 + uTime * 0.28);
           float distB = abs(h - waveB);
-          float ribbonB = exp(-distB * 22.0) * (0.64 + 0.36 * cos(az * 21.0 - uTime * 1.15));
+          float pleatB = 0.60 + 0.40 * cos(az * 22.0 - uTime * 1.22 + h * 10.0);
+          float ribbonB = exp(-distB * 19.0) * pleatB;
 
-          vec3 auroraColA = mix(vec3(0.32, 0.96, 1.0), vec3(1.0, 0.46, 0.88), 0.5 + 0.5 * sin(az * 2.4 + uTime * 0.5));
-          vec3 auroraColB = mix(vec3(1.0, 0.90, 0.42), vec3(0.42, 1.0, 0.78), 0.5 + 0.5 * cos(az * 3.1 - uTime * 0.4));
-          float upperMask = smoothstep(-0.14, 0.02, h);
-          col += (auroraColA * ribbonA * 0.42 + auroraColB * ribbonB * 0.30) * upperMask * uWonderMix;
+          // Subtle vertical aurora shimmer veil rising above ribbonA
+          float veilMask = smoothstep(waveA - 0.02, waveA + 0.03, h) * exp(-max(0.0, h - waveA) * 7.8);
+          float veilCurtain = veilMask * (0.52 + 0.48 * sin(az * 28.0 + uTime * 1.65 + sin(az * 7.0) * 1.6));
 
-          // 2. Twinkling crisp storybook stars across twilight dome
-          float starMask = smoothstep(-0.10, 0.12, h);
-          float stars = skyStarLayer(skyUv, 11.0, uTime) * 1.15 + skyStarLayer(skyUv + 0.37, 21.0, uTime * 1.2) * 0.75;
-          vec3 starTint = mix(vec3(0.86, 0.96, 1.0), vec3(1.0, 0.95, 0.74), 0.5 + 0.5 * sin(az * 9.0));
-          col += starTint * stars * starMask * uWonderMix;
+          vec3 auroraColA = mix(vec3(0.22, 0.98, 1.0), vec3(1.0, 0.36, 0.86), 0.5 + 0.5 * sin(az * 2.3 + uTime * 0.52));
+          vec3 auroraColB = mix(vec3(1.0, 0.86, 0.38), vec3(0.32, 1.0, 0.82), 0.5 + 0.5 * cos(az * 3.0 - uTime * 0.42));
+          vec3 auroraVeil = mix(vec3(0.46, 0.34, 1.0), vec3(0.24, 0.94, 1.0), 0.5 + 0.5 * sin(az * 3.8 - uTime * 0.48));
+          float upperMask = smoothstep(-0.15, 0.01, h);
+          col += (auroraColA * ribbonA * 0.62 + auroraColB * ribbonB * 0.44 + auroraVeil * veilCurtain * 0.28) * upperMask * uWonderMix;
+
+          // 2. Brighter multi-tier twinkling storybook stars across the twilight dome
+          float starMask = smoothstep(-0.12, 0.08, h);
+          float heroStars = skyStarLayer(skyUv, 9.5, uTime, 0.80) * 1.65;
+          float midStars = skyStarLayer(skyUv + 0.37, 18.5, uTime * 1.25, 0.76) * 1.08;
+          float dustStars = skyStarLayer(skyUv + 0.71, 31.0, uTime * 1.55, 0.84) * 0.58;
+          vec3 starTint = mix(vec3(0.84, 0.97, 1.0), vec3(1.0, 0.94, 0.68), 0.5 + 0.5 * sin(az * 9.0 + el * 6.0));
+          col += starTint * (heroStars + midStars + dustStars) * starMask * uWonderMix;
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -853,10 +903,11 @@ export function createDioramaScene(
     _wonderSharedUniforms.uWonderSunDir.value.set(...p.sun.offset).normalize();
     _wonderSharedUniforms.uWonderMoodShadowTint.value.set(p.hemi.sky);
     _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color);
+    _wonderSharedUniforms.uWonderGroundBounce.value.set(p.hemi.ground);
   };
   syncWonderMoodUniforms(initPreset);
 
-  // ---- Wonder Mode Smooth Visual Transformation (~0.8s spring transition) ----
+  // ---- Whimsy Mode Smooth Visual Transformation (~0.8s spring transition) ----
   const wonderState = {
     active: false,
     target: 0,
@@ -867,23 +918,23 @@ export function createDioramaScene(
     durationMs: 800,
   };
   const wonderPalette = {
-    bg: new THREE.Color('#422082'),
-    zenith: new THREE.Color('#1B1666'),
-    mid: new THREE.Color('#7A2EA8'),
-    horizon: new THREE.Color('#FF78BE'),
-    valley: new THREE.Color('#FFD68A'),
-    sunGlow: new THREE.Color('#FFE878'),
-    sunLight: new THREE.Color('#FFE69A'),
-    hemiSky: new THREE.Color('#86EAFF'),
-    hemiGround: new THREE.Color('#C868B8'),
-    rim: new THREE.Color('#58F4FF'),
-    warmRim: new THREE.Color('#FFD854'),
-    haze: new THREE.Color('#C894FF'),
-    mistNear: new THREE.Color('#E8B8FF'),
-    mistFar: new THREE.Color('#CE9CFF'),
-    sunShaft: new THREE.Color('#FFE682'),
-    moodShadow: new THREE.Color('#70DCFF'),
-    moodWarmRim: new THREE.Color('#FFE066'),
+    bg: new THREE.Color('#24105E'),
+    zenith: new THREE.Color('#0B083B'),
+    mid: new THREE.Color('#4C1788'),
+    horizon: new THREE.Color('#EE5EB4'),
+    valley: new THREE.Color('#FFC886'),
+    sunGlow: new THREE.Color('#FFE478'),
+    sunLight: new THREE.Color('#FFE2A8'),
+    hemiSky: new THREE.Color('#78E2FF'),
+    hemiGround: new THREE.Color('#A84EA8'),
+    rim: new THREE.Color('#4CF2FF'),
+    warmRim: new THREE.Color('#FFD452'),
+    haze: new THREE.Color('#A876F0'),
+    mistNear: new THREE.Color('#DDA8F8'),
+    mistFar: new THREE.Color('#B480F2'),
+    sunShaft: new THREE.Color('#FFE27E'),
+    moodShadow: new THREE.Color('#64D6FF'),
+    moodWarmRim: new THREE.Color('#FFDC62'),
   };
   const _wBaseColor = new THREE.Color();
   const _wBaseColor2 = new THREE.Color();
@@ -892,6 +943,7 @@ export function createDioramaScene(
     mistFar: THREE.ShaderMaterial[];
     sunShafts: THREE.ShaderMaterial[];
     valleyFloors: THREE.ShaderMaterial[];
+    waterMeshes: THREE.ShaderMaterial[];
     fgFraming: THREE.Object3D[];
     childCount: number;
   } | null = null;
@@ -905,6 +957,7 @@ export function createDioramaScene(
       mistFar: [] as THREE.ShaderMaterial[],
       sunShafts: [] as THREE.ShaderMaterial[],
       valleyFloors: [] as THREE.ShaderMaterial[],
+      waterMeshes: [] as THREE.ShaderMaterial[],
       fgFraming: [] as THREE.Object3D[],
       childCount: scene.children.length,
     };
@@ -917,6 +970,9 @@ export function createDioramaScene(
         refs.sunShafts.push(obj.material);
       } else if (obj.userData?.isValleyFloor && obj.material?.uniforms?.uHazeColor) {
         refs.valleyFloors.push(obj.material);
+      }
+      if (obj.userData?.isWaterMesh && obj.material?.uniforms?.uWonderMix) {
+        refs.waterMeshes.push(obj.material);
       }
       if (obj.userData?.isForegroundFraming) {
         refs.fgFraming.push(obj);
@@ -953,11 +1009,11 @@ export function createDioramaScene(
     su.uWonderMix.value = w;
 
     sunLight.color.set(p.sun.color).lerp(wonderPalette.sunLight, w);
-    sunLight.intensity = p.sun.intensity + 0.35 * w;
+    sunLight.intensity = p.sun.intensity - 0.18 * w;
 
     hemiLight.color.set(p.hemi.sky).lerp(wonderPalette.hemiSky, w);
     hemiLight.groundColor.set(p.hemi.ground).lerp(wonderPalette.hemiGround, w);
-    hemiLight.intensity = p.hemi.intensity + 0.16 * w;
+    hemiLight.intensity = p.hemi.intensity + 0.08 * w;
 
     rimLight.color.set(p.rim.color).lerp(wonderPalette.rim, w);
     rimLight.intensity = p.rim.intensity + 0.85 * w;
@@ -967,6 +1023,8 @@ export function createDioramaScene(
 
     _wonderSharedUniforms.uWonderMoodShadowTint.value.set(p.hemi.sky).lerp(wonderPalette.moodShadow, w);
     _wonderSharedUniforms.uWonderMoodWarmRim.value.set(p.warmRim.color).lerp(wonderPalette.moodWarmRim, w);
+    _wonderSharedUniforms.uWonderGroundBounce.value.set(p.hemi.ground).lerp(wonderPalette.hemiGround, w);
+    _wonderSharedUniforms.uWonderMode.value = w;
 
     const refs = refreshSceneFxRefs();
     _wBaseColor.set(p.mistNear).lerp(wonderPalette.mistNear, w);
@@ -986,6 +1044,9 @@ export function createDioramaScene(
       if (refs.valleyFloors[i].uniforms.uSkyColor) {
         refs.valleyFloors[i].uniforms.uSkyColor.value.copy(_wBaseColor2);
       }
+    }
+    for (let i = 0; i < refs.waterMeshes.length; i++) {
+      refs.waterMeshes[i].uniforms.uWonderMix.value = w;
     }
   };
 

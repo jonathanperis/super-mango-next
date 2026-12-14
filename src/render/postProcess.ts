@@ -76,9 +76,9 @@ const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
     gtaoScale: 0.5,
     gtaoSamples: 8,
     pdSamples: 6,
-    bokehTaps: 8,
-    maxBlurPx: 3.8,
-    bloomScale: 0.5,
+    bokehTaps: 6,
+    maxBlurPx: 3.6,
+    bloomScale: 0.35,
     allowBloom: true,
   },
   balanced: {
@@ -102,6 +102,7 @@ class DioramaScenePass extends Pass {
   camera: THREE.Camera;
   sceneRT: THREE.WebGLRenderTarget;
   depthTexture: THREE.DepthTexture;
+  skipCopy = false;
   private _copyMat: THREE.ShaderMaterial;
   private _fsQuad: FullScreenQuad;
 
@@ -157,16 +158,18 @@ class DioramaScenePass extends Pass {
     const prevAutoClear = renderer.autoClear;
     renderer.autoClear = true;
 
-    // 1. Sync oblique Photo Mode foreground framing visibility & render scene ONCE into dedicated offscreen RT
+    // 1. Sync oblique foreground framing visibility & render scene ONCE into dedicated offscreen RT
     this.scene?.userData?.syncForegroundFraming?.();
     renderer.setRenderTarget(this.sceneRT);
     renderer.clear(true, true, false);
     renderer.render(this.scene, this.camera);
 
-    // 2. Blit HDR color into EffectComposer's writeBuffer (0.05ms full-screen quad)
-    this._copyMat.uniforms.tDiffuse.value = this.sceneRT.texture;
-    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
-    this._fsQuad.render(renderer);
+    // 2. When GTAO is disabled, DioramaBokehPass reads sceneRT.texture directly (saves 1 full-res HalfFloat pass!)
+    if (!this.skipCopy) {
+      this._copyMat.uniforms.tDiffuse.value = this.sceneRT.texture;
+      renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+      this._fsQuad.render(renderer);
+    }
 
     renderer.autoClear = prevAutoClear;
     renderer.setRenderTarget(prevTarget);
@@ -200,6 +203,7 @@ const DioramaBokehShader = {
     uDofEnabled: { value: 1.0 },
     uMicroAO: { value: 1.0 },
     uHazeColor: { value: new THREE.Color('#9ED8FF') },
+    uHorizonGlowColor: { value: new THREE.Color('#FFE8BD') },
     uHazeStart: { value: 2.8 },
     uHazeRange: { value: 28.0 },
     uHazeStrength: { value: 0.38 },
@@ -229,6 +233,7 @@ const DioramaBokehShader = {
     uniform float uDofEnabled;
     uniform float uMicroAO;
     uniform vec3 uHazeColor;
+    uniform vec3 uHorizonGlowColor;
     uniform float uHazeStart;
     uniform float uHazeRange;
     uniform float uHazeStrength;
@@ -260,6 +265,8 @@ const DioramaBokehShader = {
       return 0.0;
     }
 
+    // Two-layer storybook aerial perspective: warm golden sunlit valley mist hugging the lower
+    // horizon + crisp cool pastel-azure distance fade on far alpine peaks (0 foreground muddiness!).
     vec3 applyValleyAerialHaze(vec3 col, float rawDepth, float zEye, vec2 uv) {
       if (rawDepth >= 0.9999) {
         return col;
@@ -270,9 +277,12 @@ const DioramaBokehShader = {
       }
       float t = clamp((behind - uHazeStart) / max(0.001, uHazeRange), 0.0, 1.0);
       float distCurve = pow(t, 0.72);
-      float valleyBoost = mix(1.32, 0.14, smoothstep(0.08, 0.76, uv.y));
+      float valleyBoost = mix(1.30, 0.16, smoothstep(0.08, 0.76, uv.y));
       float hazeAmt = clamp(distCurve * valleyBoost * uHazeStrength, 0.0, 0.56);
-      return mix(col, uHazeColor, hazeAmt);
+      float horizonWarmBand = smoothstep(0.06, 0.34, uv.y) * (1.0 - smoothstep(0.36, 0.68, uv.y));
+      float warmMix = horizonWarmBand * (0.48 - 0.18 * t);
+      vec3 layeredHaze = mix(uHazeColor, uHorizonGlowColor, clamp(warmMix, 0.0, 0.48));
+      return mix(col, layeredHaze, hazeAmt);
     }
 
     // Ultra-fast 4-tap depth-edge crevice micro-AO (~0.15ms) when full GTAO is off
@@ -301,18 +311,24 @@ const DioramaBokehShader = {
     void main() {
       vec4 centerSample = texture2D(tDiffuse, vUv);
       float centerRaw = texture2D(tDepth, vUv).r;
-      float centerZ = linearizeDepth(centerRaw);
-      float centerCoc = computeCoC(centerRaw, centerZ) * uDofEnabled;
 
-      vec3 centerColor = applyValleyAerialHaze(centerSample.rgb, centerRaw, centerZ, vUv);
-      centerColor *= computeMicroAO(vUv, centerRaw, centerZ);
-
-      if (centerCoc <= 0.002) {
-        gl_FragColor = vec4(centerColor, centerSample.a);
+      // Sky dome is analytic (and hosts crisp twinkling twilight stars) — skip bokeh taps!
+      if (centerRaw >= 0.9999) {
+        gl_FragColor = centerSample;
         return;
       }
 
-      // 16-tap concentric golden-angle Vogel spiral disc (supports 4/8/16 taps dynamically)
+      float centerZ = linearizeDepth(centerRaw);
+      float centerCoc = computeCoC(centerRaw, centerZ) * uDofEnabled;
+
+      vec3 centerColor = centerSample.rgb * computeMicroAO(vUv, centerRaw, centerZ);
+
+      if (centerCoc <= 0.002) {
+        gl_FragColor = vec4(applyValleyAerialHaze(centerColor, centerRaw, centerZ, vUv), centerSample.a);
+        return;
+      }
+
+      // 16-tap concentric golden-angle Vogel spiral disc (supports 4/6/8/12/16 taps dynamically)
       vec2 disc[16];
       disc[0]  = vec2( 0.420000,  0.120000);
       disc[1]  = vec2(-0.360000,  0.410000);
@@ -349,8 +365,6 @@ const DioramaBokehShader = {
         if (fgGuard <= 0.001) continue;
 
         vec3 tapCol = texture2D(tDiffuse, tapUv).rgb;
-        tapCol = applyValleyAerialHaze(tapCol, tapRaw, tapZ, tapUv);
-
         float luma = dot(tapCol, vec3(0.2126, 0.7152, 0.0722));
         float w = fgGuard * (1.0 + clamp(luma * 0.28, 0.0, 0.55));
 
@@ -359,6 +373,7 @@ const DioramaBokehShader = {
       }
 
       vec3 finalColor = accum / max(totalWeight, 0.0001);
+      finalColor = applyValleyAerialHaze(finalColor, centerRaw, centerZ, vUv);
       gl_FragColor = vec4(finalColor, centerSample.a);
     }
   `,
@@ -382,6 +397,8 @@ const FusedOutputGradeShader = {
     uSparkleRush: { value: 0.0 },
     uWonderMode: { value: 0.0 },
     uTime: { value: 0.0 },
+    tBloom: { value: null as THREE.Texture | null },
+    uBloomStrength: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -401,6 +418,8 @@ const FusedOutputGradeShader = {
     uniform float uSparkleRush;
     uniform float uWonderMode;
     uniform float uTime;
+    uniform sampler2D tBloom;
+    uniform float uBloomStrength;
     varying vec2 vUv;
 
     // Exact Three.js ACESFilmicToneMapping (Stephen Hill RRT + ODT fit)
@@ -438,7 +457,11 @@ const FusedOutputGradeShader = {
       vec4 texel = texture2D(tDiffuse, vUv);
       float rush = clamp(uSparkleRush, 0.0, 1.6);
       float wonder = clamp(uWonderMode, 0.0, 1.0);
-      vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(max(texel.rgb, vec3(0.0)), uExposure + rush * 0.085 + wonder * 0.04));
+      vec3 hdr = max(texel.rgb, vec3(0.0));
+      if (uBloomStrength > 0.001) {
+        hdr += texture2D(tBloom, vUv).rgb * uBloomStrength;
+      }
+      vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(hdr, uExposure + rush * 0.085 + wonder * 0.01));
 
       // Gentle filmic S-curve micro-contrast
       vec3 sCurve = col * col * (3.0 - 2.0 * col);
@@ -453,13 +476,13 @@ const FusedOutputGradeShader = {
       vec3 wHigh = mix(uHighlightTint, vec3(1.08, 1.02, 0.94), wonder * 0.55);
       col *= mix(wShadow, wHigh, smoothstep(0.18, 0.82, luma));
 
-      // Joyful iridescent Wonder Bloom shimmer wave + Sparkle Rush golden highlight kiss
+      // Joyful iridescent Whimsy aurora edge shimmer + Sparkle Rush golden highlight kiss
       if (wonder > 0.001) {
-        float waveA = 0.5 + 0.5 * sin(vUv.x * 8.0 + uTime * 2.2 + sin(vUv.y * 5.0 - uTime * 1.5));
-        float edgeGlow = smoothstep(0.32, 0.92, length((vUv - 0.5) * vec2(1.15, 1.05)));
-        vec3 irid = mix(vec3(0.38, 0.92, 1.0), vec3(1.0, 0.58, 0.88), waveA);
-        col += irid * (wonder * edgeGlow * 0.055);
-        col += vec3(1.0, 0.92, 0.72) * (wonder * smoothstep(0.55, 0.98, luma) * 0.045);
+        float waveA = 0.5 + 0.5 * sin(vUv.x * 7.5 + uTime * 2.1 + sin(vUv.y * 4.8 - uTime * 1.4));
+        float edgeGlow = smoothstep(0.34, 0.94, length((vUv - 0.5) * vec2(1.15, 1.05)));
+        vec3 irid = mix(vec3(0.34, 0.94, 1.0), vec3(1.0, 0.52, 0.90), waveA);
+        col += irid * (wonder * edgeGlow * 0.062);
+        col += vec3(1.0, 0.93, 0.74) * (wonder * smoothstep(0.54, 0.98, luma) * 0.052);
       }
       if (rush > 0.001) {
         float hiMask = smoothstep(0.32, 0.94, luma);
@@ -572,7 +595,8 @@ class DioramaGTAOPass extends GTAOPass {
   }
 }
 
-const _wonderHazeCol = new THREE.Color('#C894FF');
+const _wonderHazeCol = new THREE.Color('#A876F0');
+const _wonderHorizonGlowCol = new THREE.Color('#DC8CE8');
 
 class DioramaBokehPass extends ShaderPass {
   private _camera: THREE.PerspectiveCamera;
@@ -606,21 +630,195 @@ class DioramaBokehPass extends ShaderPass {
     if (preset?.hazeColor) {
       this.uniforms.uHazeColor.value.set(preset.hazeColor);
       if (wonderW > 0.001) {
-        _wonderHazeCol.set('#C894FF');
+        _wonderHazeCol.set('#A876F0');
         this.uniforms.uHazeColor.value.lerp(_wonderHazeCol, wonderW);
       }
     }
+    const baseGlow = preset?.horizonGlow || preset?.hazeColor || '#FFE8BD';
+    this.uniforms.uHorizonGlowColor.value.set(baseGlow);
+    if (wonderW > 0.001) {
+      _wonderHorizonGlowCol.set('#DC8CE8');
+      this.uniforms.uHorizonGlowColor.value.lerp(_wonderHorizonGlowCol, wonderW);
+    }
 
-    super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+    // Zero-copy fast path: read scenePass.sceneRT directly when GTAO is skipped!
+    const sourceBuffer = this._scenePass.skipCopy ? this._scenePass.sceneRT : readBuffer;
+    super.render(renderer, writeBuffer, sourceBuffer, deltaTime, maskActive);
+  }
+}
+
+/**
+ * Ultra-fast 3-pass quarter-resolution separable Gaussian bloom for locked-60-FPS 1080p/Retina:
+ * - Pass 1: 4-tap box downsample + soft-knee luminosity threshold into 0.25x HalfFloat RT_A
+ * - Pass 2: 9-tap separable horizontal Gaussian blur into 0.25x HalfFloat RT_B
+ * - Pass 3: 9-tap separable vertical Gaussian blur into 0.25x HalfFloat RT_A
+ * - Composite is FUSED directly into FusedOutputGradePass (eliminates 10 FBO switches + 10 draw calls
+ *   + the full-resolution 1080p additive blend pass compared to 5-mip UnrealBloomPass!).
+ */
+class FastQuarterBloomPass extends Pass {
+  rtA: THREE.WebGLRenderTarget;
+  rtB: THREE.WebGLRenderTarget;
+  threshold = 0.86;
+  strength = 0.24;
+  private _threshMat: THREE.ShaderMaterial;
+  private _blurMat: THREE.ShaderMaterial;
+  private _fsQuad: FullScreenQuad;
+
+  constructor(width: number, height: number) {
+    super();
+    this.needsSwap = false;
+    const qw = Math.max(1, Math.floor(width * 0.25));
+    const qh = Math.max(1, Math.floor(height * 0.25));
+    const rtOpts = {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    };
+    this.rtA = new THREE.WebGLRenderTarget(qw, qh, rtOpts);
+    this.rtB = new THREE.WebGLRenderTarget(qw, qh, rtOpts);
+
+    this._threshMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null as THREE.Texture | null },
+        uTexel: { value: new THREE.Vector2(1 / Math.max(1, width), 1 / Math.max(1, height)) },
+        uThreshold: { value: 0.86 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uTexel;
+        uniform float uThreshold;
+        varying vec2 vUv;
+
+        void main() {
+          vec2 d = uTexel * 1.5;
+          vec3 c = (
+            texture2D(tDiffuse, vUv + vec2(-d.x, -d.y)).rgb +
+            texture2D(tDiffuse, vUv + vec2( d.x, -d.y)).rgb +
+            texture2D(tDiffuse, vUv + vec2(-d.x,  d.y)).rgb +
+            texture2D(tDiffuse, vUv + vec2( d.x,  d.y)).rgb
+          ) * 0.25;
+          float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          float soft = smoothstep(uThreshold - 0.08, uThreshold + 0.14, luma);
+          gl_FragColor = vec4(c * soft, 1.0);
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+    });
+
+    this._blurMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null as THREE.Texture | null },
+        uDir: { value: new THREE.Vector2(1 / qw, 0) },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uDir;
+        varying vec2 vUv;
+
+        void main() {
+          // 9-tap hardware-bilinear separable Gaussian (5 texture fetches!)
+          vec3 sum = texture2D(tDiffuse, vUv).rgb * 0.22702703;
+          vec2 o1 = uDir * 1.38461538;
+          vec2 o2 = uDir * 3.23076923;
+          sum += (texture2D(tDiffuse, vUv + o1).rgb + texture2D(tDiffuse, vUv - o1).rgb) * 0.31621622;
+          sum += (texture2D(tDiffuse, vUv + o2).rgb + texture2D(tDiffuse, vUv - o2).rgb) * 0.07027027;
+          gl_FragColor = vec4(sum, 1.0);
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+    });
+
+    this._fsQuad = new FullScreenQuad(this._threshMat);
+  }
+
+  get outputTexture(): THREE.Texture {
+    return this.rtA.texture;
+  }
+
+  override setSize(width: number, height: number): void {
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    const qw = Math.max(1, Math.floor(w * 0.25));
+    const qh = Math.max(1, Math.floor(h * 0.25));
+    this.rtA.setSize(qw, qh);
+    this.rtB.setSize(qw, qh);
+    this._threshMat.uniforms.uTexel.value.set(1 / w, 1 / h);
+  }
+
+  override render(
+    renderer: THREE.WebGLRenderer,
+    _writeBuffer: THREE.WebGLRenderTarget,
+    readBuffer: THREE.WebGLRenderTarget
+  ): void {
+    const prevTarget = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
+
+    const invW = 1 / Math.max(1, this.rtA.width);
+    const invH = 1 / Math.max(1, this.rtA.height);
+
+    // 1. Quarter-res soft-knee threshold + box downsample -> rtA
+    this._threshMat.uniforms.tDiffuse.value = readBuffer.texture;
+    this._threshMat.uniforms.uThreshold.value = this.threshold;
+    this._fsQuad.material = this._threshMat;
+    renderer.setRenderTarget(this.rtA);
+    this._fsQuad.render(renderer);
+
+    // 2. Separable horizontal 9-tap Gaussian (5 bilinear taps) -> rtB
+    this._blurMat.uniforms.tDiffuse.value = this.rtA.texture;
+    this._blurMat.uniforms.uDir.value.set(invW * 1.45, 0);
+    this._fsQuad.material = this._blurMat;
+    renderer.setRenderTarget(this.rtB);
+    this._fsQuad.render(renderer);
+
+    // 3. Separable vertical 9-tap Gaussian (5 bilinear taps) -> rtA
+    this._blurMat.uniforms.tDiffuse.value = this.rtB.texture;
+    this._blurMat.uniforms.uDir.value.set(0, invH * 1.45);
+    renderer.setRenderTarget(this.rtA);
+    this._fsQuad.render(renderer);
+
+    renderer.autoClear = prevAutoClear;
+    renderer.setRenderTarget(prevTarget);
+  }
+
+  override dispose(): void {
+    this.rtA.dispose();
+    this.rtB.dispose();
+    this._threshMat.dispose();
+    this._blurMat.dispose();
+    this._fsQuad.dispose();
   }
 }
 
 class FusedOutputGradePass extends ShaderPass {
   private _scene: THREE.Scene;
+  private _fastBloom: FastQuarterBloomPass | null;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, fastBloom: FastQuarterBloomPass | null = null) {
     super(FusedOutputGradeShader);
     this._scene = scene;
+    this._fastBloom = fastBloom;
     this.needsSwap = true;
   }
 
@@ -641,6 +839,12 @@ class FusedOutputGradePass extends ShaderPass {
     this.uniforms.uSparkleRush.value = rushVal;
     this.uniforms.uWonderMode.value = wonderVal;
     this.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    if (this._fastBloom && this._fastBloom.enabled) {
+      this.uniforms.tBloom.value = this._fastBloom.outputTexture;
+      this.uniforms.uBloomStrength.value = this._fastBloom.strength * 1.15;
+    } else {
+      this.uniforms.uBloomStrength.value = 0.0;
+    }
     const grade = this._scene?.userData?.lightingPreset?.grade;
     if (grade) {
       this.uniforms.uShadowTint.value.set(...grade.shadowTint);
@@ -732,7 +936,7 @@ export function createDioramaComposer(
   bokehPass.uniforms.uMaxBlurPx.value = qCfg.maxBlurPx;
   composer.addPass(bokehPass);
 
-  // Pass 4: Selective warm sunlit highlight bloom (half-res on High, off on Balanced)
+  // Pass 4a: Selective warm sunlit highlight bloom (full 5-mip UnrealBloom on Ultra, 3-pass quarter-res fused bloom on High, off on Balanced)
   const BASE_BLOOM_STRENGTH = 0.24;
   const BASE_BLOOM_THRESHOLD = 0.86;
   const bloomPass = new UnrealBloomPass(
@@ -746,18 +950,30 @@ export function createDioramaComposer(
   );
   composer.addPass(bloomPass);
 
-  // Pass 5: Fused ACES Filmic Tonemap + sRGB + Cinema Split-Tone Grade + Vignette
-  const outputGradePass = new FusedOutputGradePass(scene);
+  // Pass 4b: Ultra-fast 3-pass quarter-res fused bloom (replaces 13-pass UnrealBloom on High for locked 60 FPS @ 1080p!)
+  const fastBloomPass = new FastQuarterBloomPass(
+    Math.max(1, Math.floor(lastW * dpr)),
+    Math.max(1, Math.floor(lastH * dpr))
+  );
+  composer.addPass(fastBloomPass);
+
+  // Pass 5: Fused ACES Filmic Tonemap + Bloom Composite + sRGB + Cinema Split-Tone Grade + Vignette
+  const outputGradePass = new FusedOutputGradePass(scene, fastBloomPass);
   composer.addPass(outputGradePass);
 
   function syncPassFlags(): void {
     const cfg = COMPOSER_QUALITY[activeQuality];
     gtaoPass.enabled = toggles.gtao;
+    // Skip redundant full-res HalfFloat copy in DioramaScenePass whenever GTAO is disabled!
+    renderPass.skipCopy = !toggles.gtao;
+    renderPass.needsSwap = toggles.gtao;
     // Keep bokehPass active for aerial haze + cheap depth micro-AO even when bokeh blur is off
     bokehPass.enabled = true;
     bokehPass.uniforms.uDofEnabled.value = toggles.dof ? 1.0 : 0.0;
     bokehPass.uniforms.uMicroAO.value = toggles.gtao ? 0.0 : 1.0;
-    bloomPass.enabled = toggles.bloom && cfg.allowBloom;
+    const allowBloom = toggles.bloom && cfg.allowBloom;
+    bloomPass.enabled = allowBloom && activeQuality === 'ultra';
+    fastBloomPass.enabled = allowBloom && activeQuality !== 'ultra';
   }
 
   function syncSizes(w?: number, h?: number): void {
@@ -836,8 +1052,12 @@ export function createDioramaComposer(
     const wonderVal = typeof scene?.userData?.getWonderMode === 'function'
       ? Number(scene.userData.getWonderMode()) || 0
       : 0;
-    bloomPass.strength = BASE_BLOOM_STRENGTH + wonderVal * 0.14 + rushVal * 0.16;
-    bloomPass.threshold = BASE_BLOOM_THRESHOLD - wonderVal * 0.06;
+    const bloomStr = BASE_BLOOM_STRENGTH + wonderVal * 0.14 + rushVal * 0.16;
+    const bloomThresh = BASE_BLOOM_THRESHOLD - wonderVal * 0.06;
+    bloomPass.strength = bloomStr;
+    bloomPass.threshold = bloomThresh;
+    fastBloomPass.strength = bloomStr;
+    fastBloomPass.threshold = bloomThresh;
     composer.render();
   }
 
@@ -846,6 +1066,7 @@ export function createDioramaComposer(
     gtaoPass.dispose();
     bokehPass.dispose();
     bloomPass.dispose();
+    fastBloomPass.dispose();
     outputGradePass.dispose();
     composer.dispose();
   }

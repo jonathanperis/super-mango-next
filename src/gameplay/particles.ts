@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 
-const DUST_POOL_SIZE = 64;
-const SPARKLE_POOL_SIZE = 112;
-const GLINT_POOL_SIZE = 48;
+const DUST_POOL_SIZE = 72;
+const SPARKLE_POOL_SIZE = 120;
+const GLINT_POOL_SIZE = 64;
 const SPLASH_POOL_SIZE = 48;
 const RIPPLE_POOL_SIZE = 16;
 const WOOD_POOL_SIZE = 32;
 const SHOCKWAVE_POOL_SIZE = 10;
 const POPUP_POOL_SIZE = 12;
-const POLLEN_COUNT = 36;
+const POLLEN_COUNT = 56;
 
 const _dummyPos = new THREE.Vector3();
 const _dummyQuat = new THREE.Quaternion();
@@ -17,9 +17,11 @@ const _dummyScale = new THREE.Vector3();
 const _dummyMat = new THREE.Matrix4();
 const _zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
 const _tmpColor = new THREE.Color();
+const _tmpColor2 = new THREE.Color();
+const _whiteColor = new THREE.Color(0xffffff);
 
 /**
- * Generates a Super Mario Bros. Wonder crisp-edged puffy toon cloud texture
+ * Generates a crisp-edged storybook puffy toon cloud texture
  * (warm sunlit cream highlight, soft cel-shaded lower crescent, crisp warm rim outline).
  */
 function createSoftPuffTexture() {
@@ -185,6 +187,90 @@ function createInstancedBillboardMaterial(map, { additive = false } = {}) {
   });
 }
 
+/**
+ * Procedural instanced billboard shader for ambient floating golden sun-motes &
+ * tumbling dandelion petals in daylight that morph smoothly into glowing starlight
+ * fireflies during Whimsy Mode — 1 GPU draw call, zero textures, zero allocations!
+ */
+function createAmbientMoteMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uWonderMix: { value: 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec4 aPosScale;
+      attribute vec4 aColAlpha;
+      attribute vec2 aRotKind;
+      varying vec2 vUv;
+      varying vec4 vColAlpha;
+      varying float vKind;
+
+      void main() {
+        vUv = uv;
+        vColAlpha = aColAlpha;
+        vKind = aRotKind.y;
+        float sc = aPosScale.w;
+        if (sc <= 0.0001 || aColAlpha.a <= 0.001) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        vec4 mvCenter = modelViewMatrix * vec4(aPosScale.xyz, 1.0);
+        float c = cos(aRotKind.x);
+        float s = sin(aRotKind.x);
+        vec2 quad = vec2(
+          position.x * c - position.y * s,
+          position.x * s + position.y * c
+        ) * sc;
+        mvCenter.xy += quad;
+        gl_Position = projectionMatrix * mvCenter;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uWonderMix;
+      varying vec2 vUv;
+      varying vec4 vColAlpha;
+      varying float vKind;
+
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+
+        // 1. Daylight golden sun-mote soft glowing bokeh orb
+        float moteOrb = smoothstep(1.0, 0.08, r);
+        float moteCore = smoothstep(0.45, 0.0, r);
+        float sunMoteAlpha = moteOrb * 0.65 + moteCore * 0.45;
+
+        // 2. Daylight tumbling dandelion petal / meadow fluff wisp
+        vec2 dp = vec2(p.x * 1.65, p.y * 0.92 + sin(p.x * 3.0) * 0.14);
+        float petalDist = length(dp);
+        float petalShape = smoothstep(0.76, 0.28, petalDist);
+        float petalHighlight = smoothstep(0.42, 0.0, length(dp - vec2(-0.12, 0.16)));
+
+        // 3. Whimsy Mode glowing starlight firefly (bright pinpoint core + diamond glint + soft halo)
+        float ffHalo = pow(max(0.0, 1.0 - r), 2.1);
+        float ffCore = smoothstep(0.36, 0.0, r);
+        float ffCross = smoothstep(0.82, 0.0, abs(p.x) * 1.15 + abs(p.y) * 3.4)
+                      + smoothstep(0.82, 0.0, abs(p.y) * 1.15 + abs(p.x) * 3.4);
+        float fireflyAlpha = clamp(ffHalo * 0.72 + ffCore * 0.95 + ffCross * 0.35, 0.0, 1.0);
+
+        float dayAlpha = mix(sunMoteAlpha, petalShape, step(0.5, vKind));
+        float shapeAlpha = mix(dayAlpha, fireflyAlpha, uWonderMix);
+        float alpha = shapeAlpha * vColAlpha.a;
+        if (alpha < 0.005) discard;
+
+        vec3 dayCol = mix(vColAlpha.rgb, mix(vColAlpha.rgb, vec3(1.0, 0.99, 0.94), petalHighlight * 0.55), step(0.5, vKind));
+        vec3 fireflyCol = mix(vColAlpha.rgb, vec3(1.0, 1.0, 0.96), clamp(ffCore * 0.85, 0.0, 1.0));
+        vec3 finalCol = mix(dayCol, fireflyCol, uWonderMix);
+        gl_FragColor = vec4(finalCol, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+  });
+}
+
 function drawPopupCanvas(ctx, canvas, text, fillHex, strokeHex = '#2a1a12') {
   const w = canvas.width;
   const h = canvas.height;
@@ -229,6 +315,7 @@ function drawPopupCanvas(ctx, canvas, text, fillHex, strokeHex = '#2a1a12') {
  * - Pooled expanding water ripples, bouncepad shockwaves & floating world-space popups!
  */
 export class ParticleSystem {
+  _scene: THREE.Scene;
   group: THREE.Group;
   _time: number;
   _rngState: number;
@@ -240,7 +327,7 @@ export class ParticleSystem {
   _rippleGeo: THREE.RingGeometry;
   _woodGeo: THREE.BoxGeometry;
   _shockGeo: THREE.TorusGeometry;
-  _pollenGeo: THREE.OctahedronGeometry;
+  _pollenGeo: any;
   _dustGeo: any;
   _dustMat: THREE.ShaderMaterial;
   _dustMesh: THREE.Mesh;
@@ -258,8 +345,8 @@ export class ParticleSystem {
   _woodMat: THREE.MeshStandardMaterial;
   _woodMesh: THREE.InstancedMesh;
   _woodPool: any[];
-  _pollenMat: THREE.MeshBasicMaterial;
-  _pollenMesh: THREE.InstancedMesh;
+  _pollenMat: THREE.ShaderMaterial;
+  _pollenMesh: THREE.Mesh;
   _pollen: any[];
   _ripplePool: any[];
   _shockPool: any[];
@@ -274,6 +361,7 @@ export class ParticleSystem {
   _popupCursor: number;
 
   constructor(scene: THREE.Scene) {
+    this._scene = scene;
     this.group = new THREE.Group();
     this.group.name = 'ParticlesGroup';
     this.group.userData.excludeFromAO = true;
@@ -293,7 +381,6 @@ export class ParticleSystem {
     this._woodGeo = new THREE.BoxGeometry(1, 0.55, 0.55);
     this._shockGeo = new THREE.TorusGeometry(1, 0.11, 8, 28);
     this._shockGeo.rotateX(Math.PI / 2);
-    this._pollenGeo = new THREE.OctahedronGeometry(1, 0);
 
     // 1. Instanced Billboard Clay Dust Pool (1 draw call)
     this._dustGeo = this._makeInstancedBillboardGeo(DUST_POOL_SIZE);
@@ -366,18 +453,15 @@ export class ParticleSystem {
     this.group.add(this._woodMesh);
     this._woodPool = this._createWoodPool();
 
-    // 6. Instanced Sunlit Pollen Motes (1 draw call)
-    this._pollenMat = new THREE.MeshBasicMaterial({
-      color: 0xffd36e,
-      transparent: true,
-      opacity: 0.38,
-      depthWrite: false,
-    });
-    this._pollenMesh = new THREE.InstancedMesh(this._pollenGeo, this._pollenMat, POLLEN_COUNT);
-    this._pollenMesh.name = 'InstancedPollen';
+    // 6. Instanced Sunlit Golden Sun-Motes & Floating Dandelion Petals -> Starlight Fireflies in Whimsy Mode (1 draw call)
+    this._pollenGeo = this._makeInstancedAmbientMoteGeo(POLLEN_COUNT);
+    this._pollenMat = createAmbientMoteMaterial();
+    this._pollenMesh = new THREE.Mesh(this._pollenGeo.geo, this._pollenMat);
+    this._pollenMesh.name = 'InstancedAmbientMotes';
     this._pollenMesh.frustumCulled = false;
     this._pollenMesh.castShadow = false;
     this._pollenMesh.receiveShadow = false;
+    this._pollenMesh.renderOrder = 8;
     this._pollenMesh.userData.excludeFromAO = true;
     this.group.add(this._pollenMesh);
     this._pollen = this._createPollenMotes();
@@ -422,6 +506,31 @@ export class ParticleSystem {
     geo.setAttribute('aRot', rotAttr);
 
     return { geo, posScale, colAlpha, rot, posScaleAttr, colAlphaAttr, rotAttr };
+  }
+
+  _makeInstancedAmbientMoteGeo(count) {
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.index = this._quadGeo.index;
+    geo.attributes.position = this._quadGeo.attributes.position;
+    geo.attributes.uv = this._quadGeo.attributes.uv;
+    geo.instanceCount = count;
+
+    const posScale = new Float32Array(count * 4);
+    const colAlpha = new Float32Array(count * 4);
+    const rotKind = new Float32Array(count * 2);
+
+    const posScaleAttr = new THREE.InstancedBufferAttribute(posScale, 4);
+    const colAlphaAttr = new THREE.InstancedBufferAttribute(colAlpha, 4);
+    const rotKindAttr = new THREE.InstancedBufferAttribute(rotKind, 2);
+    posScaleAttr.setUsage(THREE.DynamicDrawUsage);
+    colAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    rotKindAttr.setUsage(THREE.DynamicDrawUsage);
+
+    geo.setAttribute('aPosScale', posScaleAttr);
+    geo.setAttribute('aColAlpha', colAlphaAttr);
+    geo.setAttribute('aRotKind', rotKindAttr);
+
+    return { geo, posScale, colAlpha, rotKind, posScaleAttr, colAlphaAttr, rotKindAttr };
   }
 
   _rand() {
@@ -678,16 +787,42 @@ export class ParticleSystem {
 
   _createPollenMotes() {
     const motes = new Array(POLLEN_COUNT);
+    const daySunPalette = [0xffe484, 0xffd268, 0xfff4bd];
+    const dayPetalPalette = [0xfffbf0, 0xfff2c2, 0xffe4b8];
+    const fireflyPalette = [0x68f6ff, 0xffe66b, 0xf696ff, 0x7effcf];
     for (let i = 0; i < POLLEN_COUNT; i++) {
+      const isPetal = i % 5 === 0 || i % 5 === 3;
+      const dayHex = isPetal
+        ? dayPetalPalette[i % dayPetalPalette.length]
+        : daySunPalette[i % daySunPalette.length];
+      const ffHex = fireflyPalette[i % fireflyPalette.length];
+      _tmpColor.setHex(dayHex);
+      const dr = _tmpColor.r;
+      const dg = _tmpColor.g;
+      const db = _tmpColor.b;
+      _tmpColor.setHex(ffHex);
+      const fr = _tmpColor.r;
+      const fg = _tmpColor.g;
+      const fb = _tmpColor.b;
+
       motes[i] = {
-        offsetX: this._randRange(-7.5, 7.5),
-        baseY: this._randRange(1.15, 3.55),
-        baseZ: this._randRange(-0.6, 1.2),
-        speedX: this._randRange(0.08, 0.22),
-        bobFreq: this._randRange(0.7, 1.6),
-        bobAmp: this._randRange(0.06, 0.16),
+        offsetX: this._randRange(-8.5, 8.5),
+        baseY: this._randRange(0.95, 4.15),
+        baseZ: this._randRange(-0.9, 1.32),
+        speedX: isPetal ? this._randRange(0.14, 0.30) : this._randRange(0.06, 0.18),
+        bobFreq: this._randRange(0.75, 1.75),
+        bobAmp: isPetal ? this._randRange(0.10, 0.22) : this._randRange(0.06, 0.15),
         phase: this._randRange(0, Math.PI * 2),
-        baseScale: this._randRange(0.012, 0.022),
+        spinSpeed: isPetal ? this._randRange(-1.8, 1.8) : this._randRange(-0.4, 0.4),
+        baseScale: isPetal ? this._randRange(0.075, 0.125) : this._randRange(0.065, 0.115),
+        dayOpacity: isPetal ? this._randRange(0.54, 0.76) : this._randRange(0.42, 0.66),
+        isPetal: isPetal ? 1.0 : 0.0,
+        dr,
+        dg,
+        db,
+        fr,
+        fg,
+        fb,
       };
     }
     return motes;
@@ -707,69 +842,93 @@ export class ParticleSystem {
   }
 
   /**
-   * Soft warm-cream translucent clay puff clouds popping out from Mango's feet.
+   * Soft warm-cream translucent clay puff clouds & tactile landing dust ring popping out from Mango's feet.
    */
   emitDust(x3, y3, z3, count = 5, intensity = 1.0) {
     const n = Math.max(1, count | 0);
     const clamped = Math.min(1.35, Math.max(0.55, intensity));
+    const puffPalette = [0xfff7e6, 0xf7e6ca, 0xfff0d0];
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
       const p = this._dustPool[idx];
-      const angle = (i / n) * Math.PI * 2 + this._randRange(-0.35, 0.35);
-      const speed = this._randRange(0.38, 0.88) * clamped;
+      const angle = (i / n) * Math.PI * 2 + this._randRange(-0.28, 0.28);
+      const speed = this._randRange(0.42, 0.94) * clamped;
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.36, 0.56);
-      p.size = this._randRange(0.19, 0.31) * clamped;
-      p.maxOpacity = this._randRange(0.50, 0.68);
+      p.life = this._randRange(0.36, 0.58);
+      p.size = this._randRange(0.20, 0.33) * clamped;
+      p.maxOpacity = this._randRange(0.54, 0.72);
       p.rot = this._randRange(0, Math.PI * 2);
-      p.spin = this._randRange(-2.6, 2.6);
-      p.drag = 2.9;
-      p.buoyancy = 0.24;
-      p.x = x3 + Math.cos(angle) * 0.08;
+      p.spin = this._randRange(-2.8, 2.8);
+      p.drag = 2.85;
+      p.buoyancy = 0.26;
+      p.x = x3 + Math.cos(angle) * (0.09 + 0.03 * clamped);
       p.y = y3 + 0.055;
-      p.z = z3 + Math.sin(angle) * 0.04 + 0.02;
+      p.z = z3 + Math.sin(angle) * 0.045 + 0.02;
       p.vx = Math.cos(angle) * speed;
-      p.vy = this._randRange(0.12, 0.40) * clamped;
+      p.vy = this._randRange(0.14, 0.44) * clamped;
       p.vz = Math.sin(angle) * speed * 0.26 - 0.02;
-      _tmpColor.setHex(i % 2 === 0 ? 0xfff5e2 : 0xf4e3c6);
+      _tmpColor.setHex(puffPalette[i % puffPalette.length]);
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
       p.isMist = false;
     }
+    // Tactile tiny golden landing/jump-pop sparkle flecks on energetic footfalls
+    if (clamped >= 0.85 && n >= 5) {
+      this.emitGlint(x3 - 0.14, y3 + 0.09, z3 + 0.06, 0xfff0b0, 0.16 * clamped);
+      this.emitGlint(x3 + 0.14, y3 + 0.09, z3 + 0.06, 0xffe490, 0.15 * clamped);
+    }
   }
 
   /**
    * Dreamy soft rising white-aqua toon mist clouds billowing gently off waterfall spillover lips
-   * (reuses existing preallocated `InstancedClayDust` pool -> 0 extra draw calls!).
+   * & plunge crests (reuses existing preallocated `InstancedClayDust` + `InstancedStarGlints` pools -> 0 extra draw calls!).
    */
   emitWaterfallMist(x3, y3, z3, width = 1.0, count = 2) {
     const n = Math.max(1, count | 0);
     const halfW = Math.max(0.14, width * 0.44);
+    const wonderW = typeof this._scene?.userData?.getWonderMode === 'function'
+      ? Number(this._scene.userData.getWonderMode()) || 0
+      : 0;
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
       const p = this._dustPool[idx];
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.88, 1.38);
-      p.size = this._randRange(0.38, 0.62);
-      p.maxOpacity = this._randRange(0.28, 0.42);
+      p.life = this._randRange(0.92, 1.44);
+      p.size = this._randRange(0.40, 0.66);
+      p.maxOpacity = this._randRange(0.30, 0.45);
       p.rot = this._randRange(0, Math.PI * 2);
       p.spin = this._randRange(-0.75, 0.75);
-      p.drag = 1.25;
-      p.buoyancy = 0.28;
+      p.drag = 1.22;
+      p.buoyancy = 0.30;
       p.x = x3 + this._randRange(-halfW, halfW);
-      p.y = y3 + this._randRange(-0.08, 0.06);
-      p.z = z3 + this._randRange(0.58, 0.86);
-      p.vx = this._randRange(-0.22, 0.22);
-      p.vy = this._randRange(0.16, 0.36);
-      p.vz = this._randRange(0.08, 0.22);
-      _tmpColor.setHex(i % 2 === 0 ? 0xf4feff : 0xd8f8ff);
+      p.y = y3 + this._randRange(-0.08, 0.08);
+      p.z = z3 + this._randRange(0.56, 0.86);
+      p.vx = this._randRange(-0.24, 0.24);
+      p.vy = this._randRange(0.18, 0.38);
+      p.vz = this._randRange(0.08, 0.24);
+      if (wonderW > 0.35) {
+        _tmpColor.setHex(i % 2 === 0 ? 0xe0f8ff : 0xe4c8ff);
+      } else {
+        _tmpColor.setHex(i % 2 === 0 ? 0xf6feff : 0xd4f7ff);
+      }
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
       p.isMist = true;
+    }
+    // Subtle sunlit (or Whimsy cyan-violet) spray sparkle catching the waterfall mist
+    if (this._rand() < 0.42) {
+      const spCol = wonderW > 0.35 ? (this._rand() < 0.5 ? 0x7ef8ff : 0xf49eff) : 0xe8fdff;
+      this.emitGlint(
+        x3 + this._randRange(-halfW * 0.85, halfW * 0.85),
+        y3 + this._randRange(0.02, 0.22),
+        z3 + this._randRange(0.58, 0.82),
+        spCol,
+        this._randRange(0.14, 0.21)
+      );
     }
   }
 
@@ -807,30 +966,31 @@ export class ParticleSystem {
    */
   emitSkidDust(x3, y3, z3, slideDir = 1) {
     const sign = slideDir >= 0 ? 1 : -1;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const idx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
       const p = this._dustPool[idx];
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.32, 0.48);
-      p.size = this._randRange(0.18, 0.28);
-      p.maxOpacity = 0.62;
+      p.life = this._randRange(0.32, 0.50);
+      p.size = this._randRange(0.19, 0.30);
+      p.maxOpacity = 0.66;
       p.rot = this._randRange(0, Math.PI * 2);
-      p.spin = sign * this._randRange(1.8, 3.4);
-      p.drag = 3.2;
-      p.buoyancy = 0.32;
-      p.x = x3 + sign * (0.10 + i * 0.05);
+      p.spin = sign * this._randRange(1.8, 3.6);
+      p.drag = 3.1;
+      p.buoyancy = 0.34;
+      p.x = x3 + sign * (0.09 + i * 0.05);
       p.y = y3 + 0.055;
       p.z = z3 + 0.02;
-      p.vx = sign * this._randRange(0.50, 0.96);
-      p.vy = this._randRange(0.18, 0.42);
+      p.vx = sign * this._randRange(0.52, 1.02);
+      p.vy = this._randRange(0.20, 0.46);
       p.vz = this._randRange(-0.12, 0.12);
-      _tmpColor.setHex(0xf8ebd4);
+      _tmpColor.setHex(i % 2 === 0 ? 0xfff4e0 : 0xf6e3c2);
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
       p.isMist = false;
     }
+    this.emitGlint(x3 + sign * 0.16, y3 + 0.08, z3 + 0.06, 0xffe896, 0.17);
   }
 
   /**
@@ -844,18 +1004,18 @@ export class ParticleSystem {
       const p = this._sparklePool[idx];
       const theta = (i / n) * Math.PI * 2 + this._randRange(-0.22, 0.22);
       const phi = this._randRange(-0.45, 0.8);
-      const speed = this._randRange(0.9, 2.05);
+      const speed = this._randRange(0.95, 2.15);
       p.active = true;
       p.age = 0;
-      p.life = this._randRange(0.34, 0.58);
-      p.size = this._randRange(0.052, 0.092);
+      p.life = this._randRange(0.36, 0.60);
+      p.size = this._randRange(0.054, 0.094);
       p.gravity = 1.65;
       p.drag = 0.35;
       p.x = x3;
       p.y = y3;
       p.z = z3;
       p.vx = Math.cos(theta) * Math.cos(phi) * speed;
-      p.vy = Math.sin(phi) * speed + 0.62;
+      p.vy = Math.sin(phi) * speed + 0.65;
       p.vz = Math.sin(theta) * 0.45;
       p.rotX = this._randRange(0, 3);
       p.rotY = this._randRange(0, 3);
@@ -865,9 +1025,19 @@ export class ParticleSystem {
       p.curlAmp = 0;
       p.phase = 0;
       p.isConfetti = false;
-      this._sparkleMesh.setColorAt(idx, _tmpColor);
+      if (i % 4 === 0) {
+        _tmpColor2.copy(_tmpColor).lerp(_whiteColor, 0.38);
+        this._sparkleMesh.setColorAt(idx, _tmpColor2);
+      } else {
+        this._sparkleMesh.setColorAt(idx, _tmpColor);
+      }
     }
     if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
+    // Crisp 4-point coin/pickup sparkle glint accents on medium+ sparkle bursts
+    if (n >= 6) {
+      this.emitGlint(x3, y3 + 0.08, z3 + 0.08, color, 0.28);
+      this.emitGlint(x3 + this._randRange(-0.18, 0.18), y3 + this._randRange(-0.06, 0.18), z3 + 0.08, 0xffffff, 0.21);
+    }
   }
 
   /**
@@ -1280,14 +1450,18 @@ export class ParticleSystem {
     const p = this._shockPool[idx];
     p.active = true;
     p.age = 0;
-    p.life = 0.36;
+    p.life = 0.38;
     p.maxRadius = maxRadius;
     p.riseSpeed = riseSpeed;
     p.mat.color.set(color);
-    p.mat.opacity = 0.85;
+    p.mat.opacity = 0.90;
     p.mesh.position.set(x3, y3 + 0.26, z3);
     p.mesh.scale.set(0.18, 0.22, 0.18);
     p.mesh.visible = true;
+    // Celebratory mini star-glint ring accent on bouncepad & heavy impact shockwaves
+    if (maxRadius >= 0.65) {
+      this.emitStarBurstGlints(x3, y3 + 0.28, z3, 4, color, 0.88);
+    }
   }
 
   /**
@@ -1338,6 +1512,31 @@ export class ParticleSystem {
       this._splashMesh.setColorAt(idx, _tmpColor.setHex(colHex));
     }
     if (this._splashMesh.instanceColor) this._splashMesh.instanceColor.needsUpdate = true;
+    // Soft aqua spray puff at waterfall/fish splash impact (reuses dust pool -> 0 extra draw calls)
+    if (n >= 6) {
+      const idx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
+      const p = this._dustPool[idx];
+      p.active = true;
+      p.age = 0;
+      p.life = 0.52;
+      p.size = 0.36;
+      p.maxOpacity = 0.44;
+      p.rot = this._randRange(0, Math.PI * 2);
+      p.spin = this._randRange(-1.2, 1.2);
+      p.drag = 2.0;
+      p.buoyancy = 0.42;
+      p.x = x3;
+      p.y = y3 + 0.08;
+      p.z = z3 + 0.06;
+      p.vx = this._randRange(-0.14, 0.14);
+      p.vy = 0.36;
+      p.vz = 0.08;
+      _tmpColor.setHex(0xe8fdff);
+      p.r = _tmpColor.r;
+      p.g = _tmpColor.g;
+      p.b = _tmpColor.b;
+      p.isMist = true;
+    }
   }
 
   /**
@@ -1685,25 +1884,53 @@ export class ParticleSystem {
       p.mat.opacity = t > 0.62 ? Math.max(0, 1 - (t - 0.62) / 0.38) : 1.0;
     }
 
-    // 9. Instanced Sunlit Floating Golden Pollen Motes
-    const wrapHalf = 8.0;
+    // 9. Instanced Sunlit Floating Golden Sun-Motes & Dandelion Petals -> Glowing Starlight Fireflies in Whimsy Mode
+    const wonderW = typeof this._scene?.userData?.getWonderMode === 'function'
+      ? Math.max(0, Math.min(1, Number(this._scene.userData.getWonderMode()) || 0))
+      : 0;
+    this._pollenMat.uniforms.uWonderMix.value = wonderW;
+    const pPos = this._pollenGeo.posScale;
+    const pCol = this._pollenGeo.colAlpha;
+    const pRK = this._pollenGeo.rotKind;
+    const wrapHalf = 8.6;
     for (let i = 0; i < POLLEN_COUNT; i++) {
       const m = this._pollen[i];
-      m.offsetX += m.speedX * dt;
+      const o = i * 4;
+      const rko = i * 2;
+      const speedScale = 1.0 - 0.35 * wonderW;
+      m.offsetX += m.speedX * speedScale * dt;
       if (m.offsetX > wrapHalf) m.offsetX -= wrapHalf * 2;
-      const x = camFocusX + m.offsetX;
-      const y = m.baseY + Math.sin(this._time * m.bobFreq + m.phase) * m.bobAmp;
-      const z = m.baseZ + Math.cos(this._time * m.bobFreq * 0.7 + m.phase) * 0.14;
-      const pulse = 0.72 + 0.38 * Math.sin(this._time * 2.1 + m.phase);
-      const s = m.baseScale * pulse;
-      _dummyPos.set(x, y, z);
-      _dummyEuler.set(0, this._time * 1.1 + m.phase, 0);
-      _dummyQuat.setFromEuler(_dummyEuler);
-      _dummyScale.set(s, s, s);
-      _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-      this._pollenMesh.setMatrixAt(i, _dummyMat);
+      else if (m.offsetX < -wrapHalf) m.offsetX += wrapHalf * 2;
+
+      const spiral = wonderW * Math.sin(this._time * (m.bobFreq * 1.45) + m.phase * 1.7) * 0.22;
+      const x = camFocusX + m.offsetX + spiral;
+      const y = m.baseY + Math.sin(this._time * (m.bobFreq * (1.0 + 0.35 * wonderW)) + m.phase) * (m.bobAmp * (1.0 + 0.55 * wonderW));
+      const z = m.baseZ + Math.cos(this._time * m.bobFreq * 0.72 + m.phase) * 0.16;
+
+      // Gentle sun-shimmer pulse in daylight; vibrant rhythmic firefly glow pulse in Whimsy Mode
+      const dayPulse = 0.78 + 0.28 * Math.sin(this._time * 2.0 + m.phase);
+      const fireflyTwinkle = 0.55 + 0.75 * (0.5 + 0.5 * Math.sin(this._time * (3.6 + m.bobFreq) + m.phase * 2.3));
+      const pulse = dayPulse * (1.0 - wonderW) + fireflyTwinkle * wonderW;
+      const s = m.baseScale * (1.0 + 0.42 * wonderW) * pulse;
+
+      // Edge-fade near horizontal wrap boundary so motes never pop in/out abruptly
+      const edgeFade = Math.min(1.0, (wrapHalf - Math.abs(m.offsetX)) * 0.75);
+      const baseAlpha = m.dayOpacity * (1.0 - wonderW) + (0.68 + 0.30 * fireflyTwinkle) * wonderW;
+
+      pPos[o] = x;
+      pPos[o + 1] = y;
+      pPos[o + 2] = z;
+      pPos[o + 3] = s;
+      pCol[o] = m.dr + (m.fr - m.dr) * wonderW;
+      pCol[o + 1] = m.dg + (m.fg - m.dg) * wonderW;
+      pCol[o + 2] = m.db + (m.fb - m.db) * wonderW;
+      pCol[o + 3] = Math.max(0, Math.min(1, baseAlpha * edgeFade));
+      pRK[rko] = this._time * m.spinSpeed + m.phase;
+      pRK[rko + 1] = m.isPetal;
     }
-    this._pollenMesh.instanceMatrix.needsUpdate = true;
+    this._pollenGeo.posScaleAttr.needsUpdate = true;
+    this._pollenGeo.colAlphaAttr.needsUpdate = true;
+    this._pollenGeo.rotKindAttr.needsUpdate = true;
   }
 
   dispose() {
@@ -1712,6 +1939,7 @@ export class ParticleSystem {
     this._quadGeo.dispose();
     this._dustGeo.geo.dispose();
     this._glintGeo.geo.dispose();
+    this._pollenGeo.geo.dispose();
     this._dustMat.dispose();
     this._glintMat.dispose();
     this._sparkleGeo.dispose();
@@ -1719,7 +1947,6 @@ export class ParticleSystem {
     this._rippleGeo.dispose();
     this._woodGeo.dispose();
     this._shockGeo.dispose();
-    this._pollenGeo.dispose();
     this._sparkleMat.dispose();
     this._splashMat.dispose();
     this._woodMat.dispose();
