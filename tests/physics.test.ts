@@ -934,4 +934,129 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       physics.dispose();
     }
   });
+
+  test('full 4-Act 3D AABB overlap & pit-escape invariant sweep + CRUMBLE shimmer respawn & WONDER_WAVE crest glow', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    try {
+      expect(validated.overlaps).toEqual([]);
+      expect(validated.reachabilityIssues).toEqual([]);
+      // Confirm validator catches a synthetic soft-lock pit when the Act 4 pit bouncepad is removed
+      const brokenLevel = {
+        ...CREATORS_PLAYGROUND,
+        bouncepads_medium: (CREATORS_PLAYGROUND.bouncepads_medium || []).filter((bp) => bp.x < 1620),
+        ropes: [],
+      };
+      const brokenCheck = validateAndResolveWorldVolumes(brokenLevel, physics);
+      expect(brokenCheck.reachabilityIssues.some((msg) => msg.includes('enclosed pit'))).toBe(true);
+
+      entities.buildLevel(validated.level);
+
+      // Build explicit 3D AABBs (x0, x1, y0, y1 in meters) for ALL solid platforms (incl. ±0.106m grass-cap overhang)
+      const solidPlatforms = physics.getSolidPillarBoxesPx().map((p) => ({
+        label: `platform[${p.x}..${p.x + p.w}]`,
+        x0: wx(p.x) - 0.106,
+        x1: wx(p.x + p.w) + 0.106,
+        y0: wy(p.y + p.h),
+        y1: wy(p.y),
+      }));
+
+      // Build 3D AABBs for ALL foreground grounded & hovering gameplay entities
+      type EntityBox = { label: string; kind: string; x0: number; x1: number; y0: number; y1: number };
+      const boxes: EntityBox[] = [];
+      for (const [i, bp] of ((entities as any)._bouncepads as any[]).entries()) {
+        const p = bp.node.position;
+        boxes.push({ label: `bouncepad[${i}]`, kind: 'ground', x0: p.x - 0.31, x1: p.x + 0.31, y0: p.y, y1: p.y + 0.31 });
+      }
+      for (const [i, bud] of ((entities as any)._wonderBuds as any[]).entries()) {
+        const p = bud.node.position;
+        boxes.push({ label: `bud[${i}]`, kind: 'ground', x0: p.x - 0.16, x1: p.x + 0.16, y0: p.y, y1: p.y + 0.52 });
+      }
+      for (const [i, cp] of ((entities as any)._checkpoints as any[]).entries()) {
+        const p = cp.node.position;
+        boxes.push({ label: `checkpoint[${i}]`, kind: 'ground', x0: p.x - 0.18, x1: p.x + 0.18, y0: p.y, y1: p.y + 0.92 });
+      }
+      for (const [i, c] of ((entities as any)._coins as any[]).entries()) {
+        const p = c.basePos;
+        boxes.push({ label: `coin[${i}]`, kind: 'collectible', x0: p.x - 0.21, x1: p.x + 0.21, y0: p.y - 0.21, y1: p.y + 0.21 });
+      }
+      for (const [i, wc] of ((entities as any)._wonderCoins as any[]).entries()) {
+        const p = wc.basePos;
+        boxes.push({ label: `wcoin[${i}]`, kind: 'collectible', x0: p.x - 0.33, x1: p.x + 0.33, y0: p.y - 0.33, y1: p.y + 0.33 });
+      }
+      for (const [i, st] of ((entities as any)._healthStars as any[]).entries()) {
+        const p = st.basePos;
+        boxes.push({ label: `star[${i}]`, kind: 'collectible', x0: p.x - 0.22, x1: p.x + 0.22, y0: p.y - 0.22, y1: p.y + 0.22 });
+      }
+
+      const aabbOverlap = (a: { x0: number; x1: number; y0: number; y1: number }, b: { x0: number; x1: number; y0: number; y1: number }) =>
+        a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+
+      // 1. ZERO entity-vs-entity 3D AABB overlaps across the entire 4-Act course
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          expect(aabbOverlap(boxes[i], boxes[j])).toBe(false);
+        }
+      }
+
+      // 2. ZERO ground/collectible entities clipping inside any solid platform (including ±0.106m overhangs!)
+      for (const b of boxes) {
+        for (const p of solidPlatforms) {
+          // Ground checkpoints sitting ON TOP of a platform have b.y0 === p.y1 (touching, not penetrating!)
+          const clipped = b.x0 < p.x1 && b.x1 > p.x0 && b.y0 < p.y1 - 0.02 && b.y1 > p.y0;
+          expect(clipped).toBe(false);
+        }
+      }
+
+      // 3. CRUMBLE float platform: anticipation shake -> drop -> automatic shimmer respawn
+      const crumbleIdx = entities.getFloatPlatforms().findIndex((fp: any) => fp.mode === 'CRUMBLE');
+      expect(crumbleIdx).toBeGreaterThanOrEqual(0);
+      const crumbleFp = entities.getFloatPlatforms()[crumbleIdx];
+      const mockRider = { landedFpIdx: crumbleIdx, carryBy() {} };
+      let maxShakeRot = 0;
+      for (let i = 0; i < 45; i++) {
+        (entities as any)._time += 1 / 60;
+        updateFloatPlatforms(entities, 1 / 60, mockRider);
+        if (!crumbleFp.falling) {
+          maxShakeRot = Math.max(maxShakeRot, Math.abs(crumbleFp.node.rotation.z));
+        }
+      }
+      expect(maxShakeRot).toBeGreaterThan(0.01);
+      expect(crumbleFp.falling).toBe(true);
+
+      // Step through debris fall + 3.8s respawn delay + shimmer scale-in back to active solid state
+      for (let i = 0; i < 360; i++) {
+        (entities as any)._time += 1 / 60;
+        physics.step(1 / 60);
+        updateFloatPlatforms(entities, 1 / 60, null);
+      }
+      expect(crumbleFp.active).toBe(true);
+      expect(crumbleFp.falling).toBe(false);
+      expect(crumbleFp.node.visible).toBe(true);
+      expect(crumbleFp.node.scale.x).toBeCloseTo(1.0, 1);
+
+      // 4. WONDER_WAVE crystal rune glow peaks at wave crest (highest point / min screen Y)
+      entities.setWonderActive(true);
+      const waveFp = entities.getFloatPlatforms().find((fp: any) => fp.mode === 'WONDER_WAVE');
+      expect(waveFp).toBeDefined();
+      const testMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x000000, emissiveIntensity: 0 });
+      waveFp.wonderMats = [{ mat: testMat, isRune: true, baseEmissive: new THREE.Color(0), baseIntensity: 0, effBaseIntensity: 0 }];
+      waveFp.wonderGlow = 1.0;
+      // Crest: sin(wavePhase) = -1 -> highest Y
+      waveFp.wavePhase = -Math.PI * 0.5;
+      updateFloatPlatforms(entities, 0.001, null);
+      const crestIntensity = testMat.emissiveIntensity;
+      // Trough: sin(wavePhase) = +1 -> lowest Y
+      waveFp.wavePhase = Math.PI * 0.5;
+      updateFloatPlatforms(entities, 0.001, null);
+      const troughIntensity = testMat.emissiveIntensity;
+      expect(crestIntensity).toBeGreaterThan(troughIntensity + 0.8);
+      testMat.dispose();
+    } finally {
+      entities.dispose();
+      physics.dispose();
+    }
+  });
 });

@@ -791,6 +791,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     roughness: 0.52,
     metalness: 0.05,
   });
+  let usedSandMat = false;
 
   for (const fpItem of fpsRaw) {
     const mode = String(fpItem.mode || 'STATIC').toUpperCase();
@@ -814,9 +815,10 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     const w3 = wPx / TILE_SIZE;
     const h3 = hPx / TILE_SIZE;
 
-    const { node: slab, isFallback } = ctx._instantiateAsset('float_platform', () =>
-      makeFallbackFloatPlatform(w3, h3, sandMat)
-    );
+    const { node: slab, isFallback } = ctx._instantiateAsset('float_platform', () => {
+      usedSandMat = true;
+      return makeFallbackFloatPlatform(w3, h3, sandMat);
+    });
     if (!isFallback) {
       slab.scale.set(w3, 1.0, 1.0);
       slab.traverse((obj) => {
@@ -874,11 +876,18 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     }
     fpGroup.add(slab);
 
+    const fpDisposables: Array<{ dispose?: () => void }> = [];
+    let crumbleTrimMatInst: THREE.MeshStandardMaterial | null = null;
     if (mode === 'CRUMBLE') {
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(w3 * 0.86, 0.036, 1.12), crumbleTrimMat);
+      const trimGeo = new THREE.BoxGeometry(w3 * 0.86, 0.036, 1.12);
+      crumbleTrimMatInst = crumbleTrimMat.clone();
+      crumbleTrimMatInst.emissive = new THREE.Color(0xff9c38);
+      crumbleTrimMatInst.emissiveIntensity = 0.0;
+      const trim = new THREE.Mesh(trimGeo, crumbleTrimMatInst);
       trim.position.set(0, -h3 * 0.5, 0);
-      trim.castShadow = true;
+      trim.castShadow = false;
       fpGroup.add(trim);
+      fpDisposables.push(trimGeo, crumbleTrimMatInst);
     }
 
     const initPos3 = to3D(xPx + wPx * 0.5, yPx, FLOAT_Z);
@@ -917,6 +926,11 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       standLimit: mode === 'CRUMBLE' ? CRUMBLE_STAND_LIMIT : 0,
       falling: false,
       fallVy: 0,
+      respawnDelay: 0,
+      respawnFade: 0,
+      crumbleTrimMat: crumbleTrimMatInst,
+      crumbleDustTimer: 0,
+      disposables: fpDisposables,
       railIndex,
       t: tOffset,
       speed,
@@ -925,6 +939,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       waveAmp: 5,
       wonderGlow: 0,
       wonderSparkleTimer: 0.08 + (fpIdx % 3) * 0.06,
+      prevWaveSin: Math.sin(tOffset),
       wonderMats,
       debrisLife: 0,
       prevPos3: initPos3.clone(),
@@ -932,6 +947,8 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
       node: fpGroup,
     });
   }
+  if (!usedSandMat) sandMat.dispose();
+  crumbleTrimMat.dispose();
 }
 
 export function resetFloatPlatformsInPlace(ctx) {
@@ -953,6 +970,10 @@ export function resetFloatPlatformsInPlace(ctx) {
     fp.standTimer = 0;
     fp.falling = false;
     fp.fallVy = 0;
+    fp.respawnDelay = 0;
+    fp.respawnFade = 0;
+    fp.crumbleDustTimer = 0;
+    if (fp.crumbleTrimMat) fp.crumbleTrimMat.emissiveIntensity = 0;
     fp.node.visible = true;
     const pos3 = to3D(fp.x + fp.w * 0.5, fp.y, FLOAT_Z);
     fp.node.position.copy(pos3);
@@ -967,27 +988,94 @@ export function updateFloatPlatforms(ctx, dt, player) {
   const landedIdx = player ? player.landedFpIdx : -1;
   for (let i = 0; i < ctx._floatPlatforms.length; i++) {
     const fp = ctx._floatPlatforms[i];
-    if (!fp.active) continue;
+    if (!fp.active) {
+      // Gentle Nintendo-grade crumble respawn with shimmer fade-in so fallen stones cleanly regenerate!
+      if (fp.mode === 'CRUMBLE' && fp.respawnDelay > 0) {
+        fp.respawnDelay = Math.max(0, fp.respawnDelay - dt);
+        if (fp.respawnDelay === 0) {
+          fp.active = true;
+          fp.falling = false;
+          fp.fallVy = 0;
+          fp.standTimer = 0;
+          fp.crumbleDustTimer = 0;
+          fp.x = fp.initX;
+          fp.y = fp.initY;
+          fp.prevX = fp.initX;
+          fp.prevY = fp.initY;
+          fp.respawnFade = 0.001;
+          fp.node.visible = true;
+          fp.node.rotation.set(0, 0, 0);
+          fp.node.scale.setScalar(0.2);
+          const pos3 = to3DInto(fp.x + fp.w * 0.5, fp.y, FLOAT_Z, _tmpPos3);
+          fp.node.position.copy(pos3);
+          fp.prevPos3?.copy(pos3);
+          fp.currPos3?.copy(pos3);
+          ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
+          ctx.physics?.setColliderEnabled(fp.colliderId, true);
+          ctx.physics?.setKinematicPlayerSolid?.(fp.colliderId, true);
+          if (ctx._isNearCamera(pos3.x, 10.5)) {
+            ctx.particles?.emitSparkle?.(pos3.x, pos3.y, FLOAT_Z, 8, 0xffe48a);
+            ctx.particles?.emitGlint?.(pos3.x, pos3.y + 0.08, FLOAT_Z + 0.06, 0xfff2b0, 0.28);
+          }
+        }
+      }
+      continue;
+    }
 
     fp.prevX = fp.x;
     fp.prevY = fp.y;
     if (fp.prevPos3 && fp.currPos3) fp.prevPos3.copy(fp.currPos3);
     let shakeX = 0;
     let shakeY = 0;
+    let shakeRotZ = 0;
 
     if (fp.mode === 'CRUMBLE') {
+      // Smooth elastic shimmer pop-in when regenerating
+      if (fp.respawnFade > 0) {
+        fp.respawnFade = Math.min(1, fp.respawnFade + dt * 2.8);
+        const p = fp.respawnFade;
+        const sc = p < 0.72
+          ? 0.2 + 0.88 * Math.sin((p / 0.72) * Math.PI * 0.5)
+          : 1.0 + Math.cos(((p - 0.72) / 0.28) * Math.PI * 1.5) * 0.08 * (1 - p);
+        fp.node.scale.setScalar(sc);
+        if (fp.crumbleTrimMat) fp.crumbleTrimMat.emissiveIntensity = (1 - p) * 0.95;
+        if (p >= 1) {
+          fp.respawnFade = 0;
+          fp.node.scale.set(1, 1, 1);
+          if (fp.crumbleTrimMat) fp.crumbleTrimMat.emissiveIntensity = 0;
+        }
+      }
       if (!fp.falling) {
         if (landedIdx === i) {
           const fpx3 = (fp.x + fp.w * 0.5) / TILE_SIZE;
           if (fp.standTimer === 0) ctx.audio?.playBridgeCreak(ctx._audioPan(fpx3));
           fp.standTimer += dt;
-          const intensity = Math.max(0.25, Math.min(1, fp.standTimer / CRUMBLE_STAND_LIMIT));
-          shakeX = Math.sin(ctx._time * 60) * 0.03 * intensity;
-          shakeY = Math.cos(ctx._time * 47) * 0.015 * intensity;
+          const prog = Math.max(0, Math.min(1, fp.standTimer / CRUMBLE_STAND_LIMIT));
+          // Clear 2-stage anticipation: warm warning tremble -> urgent high-freq rattle + amber pulse + dust crumbles
+          const amp = prog < 0.55 ? 0.35 + prog * 0.7 : 0.74 + (prog - 0.55) * 1.65;
+          const freq = prog < 0.55 ? 46 : 74;
+          shakeX = Math.sin(ctx._time * freq) * 0.032 * amp;
+          shakeY = Math.cos(ctx._time * (freq * 0.83)) * 0.018 * amp - prog * 0.035;
+          shakeRotZ = Math.sin(ctx._time * (freq * 0.7)) * 0.048 * prog * prog;
+          if (fp.crumbleTrimMat) {
+            fp.crumbleTrimMat.emissiveIntensity = (0.28 + 0.72 * prog) * (0.65 + 0.35 * Math.sin(ctx._time * 28));
+          }
+          fp.crumbleDustTimer = (fp.crumbleDustTimer ?? 0.08) - dt;
+          if (fp.crumbleDustTimer <= 0) {
+            fp.crumbleDustTimer = prog > 0.55 ? 0.08 : 0.16;
+            ctx.particles?.emitWoodDust?.(
+              fpx3 + (ctx._rand() - 0.5) * 0.7,
+              (GAME_H - (fp.y + fp.h)) / TILE_SIZE,
+              FLOAT_Z,
+              2
+            );
+          }
           if (fp.standTimer >= fp.standLimit) {
             fp.falling = true;
             fp.fallVy = CRUMBLE_FALL_INITIAL_VY;
             fp.splashedInWater = false;
+            fp.respawnFade = 0;
+            if (fp.crumbleTrimMat) fp.crumbleTrimMat.emissiveIntensity = 0;
             ctx.physics?.setColliderEnabled(fp.colliderId, false);
             if (ctx.physics) {
               const fy3 = (GAME_H - fp.y) / TILE_SIZE;
@@ -1008,7 +1096,10 @@ export function updateFloatPlatforms(ctx, dt, player) {
             ctx.particles?.emitWoodDust(fpx3, (GAME_H - fp.y) / TILE_SIZE, FLOAT_Z, 6);
           }
         } else {
-          fp.standTimer = 0;
+          fp.standTimer = Math.max(0, fp.standTimer - dt * 2.4);
+          if (fp.crumbleTrimMat && fp.respawnFade === 0) {
+            fp.crumbleTrimMat.emissiveIntensity = fp.standTimer > 0 ? 0.2 * (fp.standTimer / CRUMBLE_STAND_LIMIT) : 0;
+          }
         }
       } else if (fp.debrisBody) {
         fp.debrisLife = (fp.debrisLife ?? 0) + dt;
@@ -1026,6 +1117,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
         }
         if (fp.debrisLife >= 1.2 || _tmpPos3.y < -2.0) {
           fp.active = false;
+          fp.respawnDelay = 3.8;
           fp.node.visible = false;
           fp.node.scale.set(1, 1, 1);
           fp.debrisBody.dispose();
@@ -1037,6 +1129,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
         fp.y += fp.fallVy * dt;
         if (fp.y > GAME_H + 64) {
           fp.active = false;
+          fp.respawnDelay = 3.8;
           fp.node.visible = false;
           continue;
         }
@@ -1072,12 +1165,14 @@ export function updateFloatPlatforms(ctx, dt, player) {
       const maxSafeTopY = FLOOR_Y - FLOAT_PLATFORM_H - 22; // >= 22px (0.46m) crisp clearance above floor turf
       fp.y = Math.min(maxSafeTopY, fp.initY + Math.sin(fp.wavePhase) * fp.waveAmp);
 
-      // Animate musical Wonder emissive pulse (cyan -> magenta -> warm gold) on rune & trim materials!
+      // Animate musical Whimsy crystal rune glow synchronized directly to wave CREST (min screen Y -> sin = -1)!
+      const waveSin = Math.sin(fp.wavePhase);
+      const crest = 0.5 - 0.5 * waveSin; // 1.0 at peak height, 0.0 at trough
+      const crestGlow = crest * crest;
       const targetGlow = activeWonder ? 1.0 : 0.0;
       fp.wonderGlow = (fp.wonderGlow ?? 0) + (targetGlow - (fp.wonderGlow ?? 0)) * Math.min(1, dt * 4.2);
       if (fp.wonderMats && fp.wonderMats.length > 0 && (fp.wonderGlow > 0.005 || targetGlow === 0)) {
         const g = fp.wonderGlow;
-        const beat = 0.5 + 0.5 * Math.sin(fp.wavePhase);
         const hueCycle = (ctx._time * 0.65 + fp.initT * 0.35) % 3;
         if (hueCycle < 1) {
           _tmpWaveColor.lerpColors(_WONDER_CYAN, _WONDER_MAGENTA, hueCycle);
@@ -1095,12 +1190,23 @@ export function updateFloatPlatforms(ctx, dt, player) {
           } else {
             entry.mat.emissive.lerpColors(entry.baseEmissive, _tmpWaveColor, g);
             const boost = entry.isRune
-              ? 1.2 + 0.7 * beat
+              ? 0.85 + 1.15 * crestGlow
               : hasDedicatedRune
-                ? 0.05 + 0.04 * beat
-                : 0.16 + 0.12 * beat;
+                ? 0.04 + 0.05 * crestGlow
+                : 0.14 + 0.16 * crestGlow;
             entry.mat.emissiveIntensity = entry.effBaseIntensity * (1 - g) + boost * g;
           }
+        }
+      }
+
+      // Emit crest glint pop when crossing peak height + subtle rising sparkles!
+      const prevSin = fp.prevWaveSin ?? waveSin;
+      fp.prevWaveSin = waveSin;
+      if (activeWonder && prevSin > -0.94 && waveSin <= -0.94 && fp.node.visible) {
+        const cx3 = (fp.x + fp.w * 0.5) / TILE_SIZE;
+        const cy3 = (GAME_H - fp.y) / TILE_SIZE;
+        if (ctx._isNearCamera(cx3, 10.5)) {
+          ctx.particles?.emitGlint?.(cx3, cy3 + 0.08, FLOAT_Z + 0.08, 0x78f5ff, 0.24);
         }
       }
 
@@ -1130,6 +1236,9 @@ export function updateFloatPlatforms(ctx, dt, player) {
     const pos3 = to3DInto(fp.x + fp.w * 0.5, fp.y, FLOAT_Z, _tmpPos3);
     if (fp.currPos3) fp.currPos3.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
     fp.node.position.set(pos3.x + shakeX, pos3.y + shakeY, pos3.z);
+    if (fp.mode === 'CRUMBLE' && !fp.falling) {
+      fp.node.rotation.z = shakeRotZ;
+    }
     if ((fp.mode === 'RAIL' || fp.mode === 'WONDER_WAVE') && ctx.physics) {
       ctx.physics.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
     }

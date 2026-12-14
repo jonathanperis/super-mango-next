@@ -929,6 +929,10 @@ const CHUNKED_MODEL_KEYS = new Set<string>([
   'dirt_slab_wide',
   'grass_tuft',
   'pine_tree',
+  'tree_round_canopy',
+  'meadow_bush',
+  'flower_cluster',
+  'hill_mound_striped',
 ]);
 
 class ModelInstanceBatcher {
@@ -955,8 +959,9 @@ class ModelInstanceBatcher {
     } = {}
   ): void {
     const useChunk = this.spatialChunking && CHUNKED_MODEL_KEYS.has(modelKey);
+    // Align chunk seam at X = -2.2 so Act 1 Screen 1 ([-0.9..+9.6]) lives inside ONE chunk (zero seam doubling!)
     const chunkTag = useChunk
-      ? `|c${Math.floor((matrix.elements[12] + 12) / SPATIAL_CHUNK_WIDTH)}`
+      ? `|c${Math.floor((matrix.elements[12] + 2.2) / SPATIAL_CHUNK_WIDTH)}`
       : '';
     const bKey = `${modelKey}${chunkTag}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}`;
     let bucket = this.buckets.get(bKey);
@@ -1153,6 +1158,7 @@ function enqueueTerrainSpan(
   // Offset grass cap downward by its +0.045m domed peak so the highest rendered turf pixel matches Rapier3D's topY 1:1!
   const capY = topY - GRASS_CAP_TOP_OFFSET;
   const blockTopY = capY - 0.04;
+  const floorGroundY = wy(FLOOR_Y);
   const capColor =
     valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
 
@@ -1170,15 +1176,16 @@ function enqueueTerrainSpan(
       receiveShadow: receiveShadows,
     });
 
+    // Keep full A/B brick variation on floor spans; unify platform Row 0 to dirt_zigzag_block (saves 2 shadow+scene calls/chunk)
     const zigKey =
-      hasZigzagB && valleyBlend === 0 && hashUnit(seed, ci, 577) > 0.48
+      isFloor && hasZigzagB && valleyBlend === 0 && hashUnit(seed, ci, 577) > 0.48
         ? 'dirt_zigzag_block_b'
         : 'dirt_zigzag_block';
     const zJit = (hashUnit(seed, ci, 602) - 0.5) * 0.028;
     const tilt = (hashUnit(seed, ci, 603) - 0.5) * 0.014;
     batcher.add(zigKey, composeMatrix(cx, blockTopY, zCenter + zJit, 0, 0, tilt, colW, 1, scaleZ), {
       color: computeBrickColor(seed, ci, 601, 1.0, valleyBlend),
-      castShadow: castShadows && !isFloor,
+      castShadow: castShadows && !isFloor && blockTopY > floorGroundY + 0.05,
       receiveShadow: receiveShadows,
     });
 
@@ -1233,8 +1240,8 @@ function enqueueTerrainSpan(
     const rowDarken = Math.max(0.76, 1.0 - r * 0.055);
     const isSlabRow = r % 2 === 1 && nCols >= 2;
     const isStaggeredRow = r % 2 === 0 && nCols >= 2;
-    // Subterranean floor bedrock (rows 2..6) and deep platform roots never cast visible shadows
-    const rowCastShadow = castShadows && !isFloor && r <= 2;
+    // Subterranean floor bedrock AND underground platform roots (rowY <= floorGroundY) never cast visible shadows!
+    const rowCastShadow = castShadows && !isFloor && r <= 2 && rowY > floorGroundY + 0.05;
 
     if (isFloor && r >= 3) {
       // Deep portrait-only subterranean masonry (rows 4..6): span 6 columns per slab to save ~220K+ tris
@@ -2652,7 +2659,7 @@ function enqueuePanoramicBackdrop(
           batcher.add(
             'meadow_bush',
             composeMatrix(tx + (idxH % 2 === 0 ? 0.52 : -0.52), crownY - 0.08, hz + 0.24, 0, idxH * 1.3, 0, bs, bs * 0.92, bs),
-            { color: hCol, castShadow: false, receiveShadow: false }
+            { color: hCol, castShadow: false, receiveShadow: true }
           );
         }
       }
@@ -2702,21 +2709,19 @@ function enqueuePanoramicBackdrop(
     const vCol =
       valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
 
-    enqueueTerrainSpan(batcher, {
-      x0,
-      x1,
-      topY,
-      rows,
-      zCenter: cz,
-      scaleZ: 0.92,
-      hasZigzagB,
-      hasWideSlab,
-      seed,
-      isFloor: false,
-      castShadows: false,
-      receiveShadows: true,
-      scatterProps: false,
-      valleyBlend,
+    // Lean single-bucket valley island ledge (shares rear Tier A/B grass_cap_mid + dirt_slab_wide -> saves 3 draw calls!)
+    const islandCapY = topY - GRASS_CAP_TOP_OFFSET;
+    batcher.add('grass_cap_mid', composeMatrix(xI, islandCapY, cz, 0, 0, 0, widthU, 1, 0.92), {
+      color: vCol,
+      castShadow: false,
+      receiveShadow: true,
+    });
+    const islandBrickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
+    const islandBrickSx = hasWideSlab ? widthU * 0.5 : widthU;
+    batcher.add(islandBrickKey, composeMatrix(xI, islandCapY - 0.04, cz, 0, idxI % 2 === 0 ? 0 : Math.PI, 0, islandBrickSx, 1, 0.92), {
+      color: computeBrickColor(seed, idxI, 601, 0.94, valleyBlend),
+      castShadow: false,
+      receiveShadow: true,
     });
 
     const treeCount = widthU > 2.25 ? 2 : 1;
@@ -3274,13 +3279,8 @@ export async function buildSandboxWorld(
       valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
     for (let ci = 0; ci < nCols; ci++) {
       const cx = tx0 + (ci + 0.5) * colW;
-      let capName = 'grass_cap_single';
-      if (nCols > 1) {
-        if (ci === 0) capName = 'grass_cap_left';
-        else if (ci === nCols - 1) capName = 'grass_cap_right';
-        else capName = 'grass_cap_mid';
-      }
-      batcher.add(capName, composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET, zCenter, 0, 0, 0, colW, 1, scaleZ), {
+      // Unify rear hillside ledges onto grass_cap_mid (eliminates 3 extra castShadow=0 cap buckets!)
+      batcher.add('grass_cap_mid', composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET, zCenter, 0, 0, 0, colW, 1, scaleZ), {
         color: capColor,
         castShadow: false,
         receiveShadow: true,
@@ -3310,7 +3310,22 @@ export async function buildSandboxWorld(
     tierAExclusions.some((ex) => x3 + pad >= ex.x0 && x3 - pad <= ex.x1);
 
   if (worldW3d >= 38) {
-    // Act 1 — Cozy Sunpetal Meadow Entrance: welcoming bouquet & storybook broadleaf tree framing Terrace #1
+    // Act 1 — Cozy Sunpetal Meadow Entrance: welcome mushrooms/daisy behind signpost, bouquet & storybook broadleaf framing
+    if (models.mushroom_red && isOnSolidTierASpan(wx(46), 0.35)) {
+      batcher.add('mushroom_red', composeMatrix(wx(46), tierATopY + 0.004, -1.56, 0, 0.7, 0, 1.08, 1.08, 1.08), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+      if (models.daisy) {
+        batcher.add('daisy', composeMatrix(wx(56), tierATopY + 0.004, -1.62, 0, 1.3, 0, 1.12, 1.12, 1.12), {
+          color: DAISY_YELLOW,
+          petalOnly: true,
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      tierAExclusions.push({ x0: wx(46) - 0.42, x1: wx(56) + 0.42 });
+    }
     if (models.flower_cluster && isOnSolidTierASpan(wx(92), 0.35)) {
       batcher.add('flower_cluster', composeMatrix(wx(92), tierATopY + 0.004, -1.58, 0, 0.4, 0, 1.05, 1.05, 1.05), {
         castShadow: false,
@@ -3326,13 +3341,26 @@ export async function buildSandboxWorld(
       tierAExclusions.push({ x0: wx(262) - 0.72, x1: wx(262) + 0.72 });
     }
 
-    // Act 2 — Sightline Craft: stepped blossoms & canopy tree guiding Wood Bouncepad -> Vista Terrace -> Checkpoint
+    // Act 2 — Sightline Craft: stepped blossoms, Vista Terrace framing & Checkpoint welcome grove
     if (models.flower_cluster && isOnSolidTierASpan(wx(726), 0.35)) {
       batcher.add('flower_cluster', composeMatrix(wx(726), tierATopY + 0.004, -1.56, 0, 1.1, 0, 1.02, 1.02, 1.02), {
         castShadow: false,
         receiveShadow: true,
       });
       tierAExclusions.push({ x0: wx(726) - 0.45, x1: wx(726) + 0.45 });
+    }
+    if (models.flower_cluster && isOnSolidTierASpan(wx(804), 0.40)) {
+      batcher.add('flower_cluster', composeMatrix(wx(804), tierATopY + 0.004, -1.58, 0, 2.0, 0, 1.06, 1.06, 1.06), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+      if (models.wooden_fence) {
+        batcher.add('wooden_fence', composeMatrix(wx(804), tierATopY + 0.002, -1.86, 0, -0.02, 0, 1.0, 1.0, 1.0), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      tierAExclusions.push({ x0: wx(804) - 0.60, x1: wx(804) + 0.60 });
     }
     if (models.tree_round_canopy && isOnSolidTierASpan(wx(836), 0.65)) {
       batcher.add('tree_round_canopy', composeMatrix(wx(836), tierATopY + 0.004, -1.92, 0, -0.45, 0, 1.04, 1.08, 1.04), {
@@ -3341,8 +3369,23 @@ export async function buildSandboxWorld(
       });
       tierAExclusions.push({ x0: wx(836) - 0.72, x1: wx(836) + 0.72 });
     }
+    if (models.daisy && isOnSolidTierASpan(wx(940), 0.40)) {
+      batcher.add('daisy', composeMatrix(wx(940) - 0.28, tierATopY + 0.004, -1.56, 0, 0.5, 0, 1.15, 1.15, 1.15), {
+        color: DAISY_CORAL,
+        petalOnly: true,
+        castShadow: false,
+        receiveShadow: true,
+      });
+      batcher.add('daisy', composeMatrix(wx(940) + 0.28, tierATopY + 0.004, -1.56, 0, 2.1, 0, 1.12, 1.12, 1.12), {
+        color: DAISY_YELLOW,
+        petalOnly: true,
+        castShadow: false,
+        receiveShadow: true,
+      });
+      tierAExclusions.push({ x0: wx(940) - 0.55, x1: wx(940) + 0.55 });
+    }
 
-    // Act 3 — Whimsy Shrine Framing: botanical blossom crescent behind Whimsy Flower + mossy stone arch behind Whimsy Seed
+    // Act 3 — Whimsy Shrine Framing: botanical sanctuary behind Whimsy Flower + mossy stone arch behind Whimsy Seed
     if (level?.wonder_flower && isOnSolidTierASpan(wx(level.wonder_flower.x + 13), 0.65)) {
       const wfX = wx(level.wonder_flower.x + 13);
       if (models.flower_cluster) {
@@ -3355,6 +3398,20 @@ export async function buildSandboxWorld(
           receiveShadow: true,
         });
       }
+      if (models.meadow_bush) {
+        if (isOnSolidTierASpan(wfX - 0.94, 0.35)) {
+          batcher.add('meadow_bush', composeMatrix(wfX - 0.94, tierATopY - 0.02, -1.78, 0, 0.8, 0, 0.86, 0.82, 0.86), {
+            castShadow: false,
+            receiveShadow: true,
+          });
+        }
+        if (isOnSolidTierASpan(wfX + 0.94, 0.35)) {
+          batcher.add('meadow_bush', composeMatrix(wfX + 0.94, tierATopY - 0.02, -1.78, 0, 2.4, 0, 0.84, 0.80, 0.84), {
+            castShadow: false,
+            receiveShadow: true,
+          });
+        }
+      }
       if (models.daisy) {
         batcher.add('daisy', composeMatrix(wfX, tierATopY + 0.004, -1.68, 0, 0.8, 0, 1.18, 1.18, 1.18), {
           color: DAISY_YELLOW,
@@ -3363,7 +3420,7 @@ export async function buildSandboxWorld(
           receiveShadow: true,
         });
       }
-      tierAExclusions.push({ x0: wfX - 0.85, x1: wfX + 0.85 });
+      tierAExclusions.push({ x0: wfX - 1.25, x1: wfX + 1.25 });
     }
     if (level?.wonder_seed && models.stone_arch && isOnSolidTierASpan(wx(level.wonder_seed.x + 12), 1.3)) {
       const wsX = wx(level.wonder_seed.x + 12);
@@ -3379,6 +3436,20 @@ export async function buildSandboxWorld(
           receiveShadow: true,
         });
         batcher.add('flower_cluster', composeMatrix(wsX + 1.18, tierATopY + 0.004, -1.60, 0, 2.5, 0, 1.08, 1.08, 1.08), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      if (models.daisy) {
+        batcher.add('daisy', composeMatrix(wsX - 0.80, tierATopY + 0.004, -1.54, 0, 1.2, 0, 1.14, 1.14, 1.14), {
+          color: DAISY_YELLOW,
+          petalOnly: true,
+          castShadow: false,
+          receiveShadow: true,
+        });
+        batcher.add('daisy', composeMatrix(wsX + 0.80, tierATopY + 0.004, -1.54, 0, 2.7, 0, 1.14, 1.14, 1.14), {
+          color: DAISY_CORAL,
+          petalOnly: true,
           castShadow: false,
           receiveShadow: true,
         });
@@ -3417,6 +3488,20 @@ export async function buildSandboxWorld(
           receiveShadow: true,
         });
         batcher.add('flower_cluster', composeMatrix(goalX + 1.35, tierATopY + 0.004, -1.58, 0, 2.6, 0, 1.12, 1.12, 1.12), {
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      if (models.daisy) {
+        batcher.add('daisy', composeMatrix(goalX - 0.88, tierATopY + 0.004, -1.54, 0, 0.4, 0, 1.18, 1.18, 1.18), {
+          color: DAISY_YELLOW,
+          petalOnly: true,
+          castShadow: false,
+          receiveShadow: true,
+        });
+        batcher.add('daisy', composeMatrix(goalX + 0.88, tierATopY + 0.004, -1.54, 0, 2.2, 0, 1.18, 1.18, 1.18), {
+          color: DAISY_CORAL,
+          petalOnly: true,
           castShadow: false,
           receiveShadow: true,
         });

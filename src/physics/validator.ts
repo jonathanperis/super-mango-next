@@ -267,7 +267,25 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
     }
   });
 
-  // 5d. Ground-level spiders & jumping spiders must not spawn overlapping Whimsy Buds or Bouncepads
+  // 5d. Ground-level bouncepad-vs-bouncepad, bouncepad-vs-bud, checkpoint-vs-water & spider patrol clearance audit
+  for (let i = 0; i < allBouncepads.length; i++) {
+    for (let j = i + 1; j < allBouncepads.length; j++) {
+      if (Math.abs((allBouncepads[i].x + 24) - (allBouncepads[j].x + 24)) < 34) {
+        overlaps.push(`bouncepad[${i}] overlaps bouncepad[${j}]`);
+      }
+    }
+    for (let bi = 0; bi < (resolved.wonder_buds || []).length; bi++) {
+      if (Math.abs((allBouncepads[i].x + 24) - (resolved.wonder_buds![bi].x + 11)) < 26) {
+        overlaps.push(`bouncepad[${i}] overlaps wonder_buds[${bi}]`);
+      }
+    }
+  }
+  (resolved.checkpoints || []).forEach((cp, ci) => {
+    if (cp.y >= FLOOR_Y - 12 && physics.isInWaterGapPx(cp.x, -8)) {
+      overlaps.push(`checkpoints[${ci}] at x=${cp.x} overlaps water gap`);
+    }
+  });
+
   const allGroundSpiders = [
     ...(resolved.spiders || []).map((s, i) => ({ s, label: `spiders[${i}]` })),
     ...(resolved.jumping_spiders || []).map((s, i) => ({ s, label: `jumping_spiders[${i}]` })),
@@ -276,16 +294,19 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
     const scx = s.x + 32;
     const onElevatedTerrace = pillars.some((p) => p.surface === 'terrace' && scx >= p.x && scx <= p.x + p.w);
     if (onElevatedTerrace) continue;
+    // Spider sprite is 64px wide (artCenter = x + 32); patrol runs x in [patrol_x0 .. patrol_x1 - 64]
+    const pMin = Math.min(scx, (s.patrol_x0 ?? s.x) + 32);
+    const pMax = Math.max(scx, (s.patrol_x1 ?? s.x + 64) - 32);
     for (let bi = 0; bi < (resolved.wonder_buds || []).length; bi++) {
       const budCx = resolved.wonder_buds![bi].x + 11;
-      if (Math.abs(scx - budCx) < 26) {
-        overlaps.push(`${label} at x=${s.x} overlaps wonder_buds[${bi}]`);
+      if (budCx >= pMin - 20 && budCx <= pMax + 20) {
+        overlaps.push(`${label} patrol [${pMin}..${pMax}] overlaps wonder_buds[${bi}] at ${budCx}`);
       }
     }
     for (let bpi = 0; bpi < allBouncepads.length; bpi++) {
       const bpCx = allBouncepads[bpi].x + 24;
-      if (Math.abs(scx - bpCx) < 32) {
-        overlaps.push(`${label} at x=${s.x} overlaps bouncepad[${bpi}]`);
+      if (bpCx >= pMin - 24 && bpCx <= pMax + 24) {
+        overlaps.push(`${label} patrol [${pMin}..${pMax}] overlaps bouncepad[${bpi}] at ${bpCx}`);
       }
     }
   }
@@ -364,6 +385,44 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
       `pillar[${idx}] at x=${p.x}..${p.x + p.w} (h=${p.h}px) has no valid jump/climb/bridge/bouncepad path from the left`,
     );
   });
+
+  // 6f. Enclosed Floor Pit Anti-Soft-Lock Sweep: every valley between two tall pillars (h > MANGO_MAX_JUMP_PX)
+  // MUST provide an in-pit escape (bouncepad launching above wall, floor-reaching climbable, or low step-out)!
+  const sortedPillars = [...pillars].sort((a, b) => a.x - b.x);
+  for (let i = 0; i < sortedPillars.length - 1; i++) {
+    const leftP = sortedPillars[i];
+    const rightP = sortedPillars[i + 1];
+    const pitX0 = leftP.x + leftP.w;
+    const pitX1 = rightP.x;
+    if (pitX1 - pitX0 < 24) continue; // abutting terraces, not a playable floor pit
+    const leftTall = leftP.h > MANGO_MAX_JUMP_PX;
+    const rightTall = rightP.h > MANGO_MAX_JUMP_PX;
+    if (!leftTall || !rightTall) continue;
+    // Skip if there is an interior low terrace inside this pit (handled by adjacent pairs)
+    const minWallH = Math.min(leftP.h, rightP.h);
+    const hasPitBounce = bouncepads.some(
+      (bp) => bp.x + 24 >= pitX0 && bp.x + 24 <= pitX1 && bounceHeightPx(bp.launch_vy) >= minWallH - 8,
+    );
+    const hasPitClimb = climbables.some(
+      (cl) =>
+        cl.x >= pitX0 - 16 &&
+        cl.x <= pitX1 + 16 &&
+        FLOOR_Y - cl.bottom <= MANGO_MAX_JUMP_PX + 12 &&
+        (cl.top <= leftP.y + 12 || cl.top <= rightP.y + 12),
+    );
+    const hasPitFloat = floatRects.some(
+      (fr) =>
+        fr.x1 >= pitX0 &&
+        fr.x0 <= pitX1 &&
+        FLOOR_Y - fr.yTop <= MANGO_MAX_JUMP_PX &&
+        (fr.yTop - leftP.y <= MANGO_MAX_JUMP_PX || fr.yTop - rightP.y <= MANGO_MAX_JUMP_PX),
+    );
+    if (!hasPitBounce && !hasPitClimb && !hasPitFloat) {
+      reachabilityIssues.push(
+        `enclosed pit [${pitX0}..${pitX1}] between tall pillars (h=${leftP.h}/${rightP.h}px) has no bouncepad/climbable/float escape`,
+      );
+    }
+  }
 
   return { level: resolved, adjustments, overlaps, reachabilityIssues };
 }
