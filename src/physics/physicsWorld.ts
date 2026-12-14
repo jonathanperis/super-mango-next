@@ -158,9 +158,13 @@ export class PhysicsWorld {
   private _world: RAPIER.World;
   private _kcc: RAPIER.KinematicCharacterController;
   private _playerBody: RAPIER.RigidBody;
-  private _playerCollider: RAPIER.Collider;
-  private _playerHalfW = PLAYER_WALL_HALF_W;
-  private _playerHalfH = 0.32;
+  private _playerWallCollider: RAPIER.Collider;
+  private _playerFootCollider: RAPIER.Collider;
+  private _playerWallHalfW = PLAYER_WALL_HALF_W;
+  private _playerWallHalfH = 0.32;
+  private _playerFootHalfW = PLAYER_FOOT_HALF_W;
+  private _playerFootHalfH = 0.32;
+  private _setHalfExtentsCount = 0;
 
   private _kinematics = new Map<string, KinematicEntry>();
   private _colliderIds = new Map<number, string>();
@@ -195,13 +199,25 @@ export class PhysicsWorld {
 
     this._scratchRay = new RAPIER.Ray(this._scratchRayOrigin, this._scratchRayDir);
 
-    // Kinematic player body & cuboid collider (repositioned before each KCC solve)
+    // Kinematic player body with dedicated wall (0.36m) & foot (0.20m) cuboids so normal
+    // horizontal+vertical sweeps make ZERO redundant WASM setHalfExtents() ping-pong calls!
     const pBodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, 4, FRONT_LANE_Z);
     this._playerBody = this._world.createRigidBody(pBodyDesc);
-    const pColDesc = RAPIER.ColliderDesc.cuboid(this._playerHalfW, this._playerHalfH, PLAYER_COLLIDER_HZ)
-      .setCollisionGroups(makeCollisionGroups(LAYER_PLAYER, LAYER_ALL_SOLID));
-    this._playerCollider = this._world.createCollider(pColDesc, this._playerBody);
-    this._colliderIds.set(this._playerCollider.handle, '__player__');
+    const pWallColDesc = RAPIER.ColliderDesc.cuboid(
+      this._playerWallHalfW,
+      this._playerWallHalfH,
+      PLAYER_COLLIDER_HZ,
+    ).setCollisionGroups(makeCollisionGroups(LAYER_PLAYER, LAYER_ALL_SOLID));
+    this._playerWallCollider = this._world.createCollider(pWallColDesc, this._playerBody);
+    this._colliderIds.set(this._playerWallCollider.handle, '__player_wall__');
+
+    const pFootColDesc = RAPIER.ColliderDesc.cuboid(
+      this._playerFootHalfW,
+      this._playerFootHalfH,
+      PLAYER_COLLIDER_HZ,
+    ).setCollisionGroups(makeCollisionGroups(LAYER_PLAYER, LAYER_ALL_SOLID));
+    this._playerFootCollider = this._world.createCollider(pFootColDesc, this._playerBody);
+    this._colliderIds.set(this._playerFootCollider.handle, '__player_foot__');
 
     this._buildStaticWorld(level);
   }
@@ -363,6 +379,38 @@ export class PhysicsWorld {
     return this._stepCount;
   }
 
+  getSetHalfExtentsCount(): number {
+    return this._setHalfExtentsCount;
+  }
+
+  private _syncWallColliderExtents(halfW: number, halfH: number): void {
+    if (Math.abs(halfW - this._playerWallHalfW) <= 1e-4 && Math.abs(halfH - this._playerWallHalfH) <= 1e-4) {
+      return;
+    }
+    this._playerWallHalfW = halfW;
+    this._playerWallHalfH = halfH;
+    this._playerWallCollider.setHalfExtents({
+      x: this._playerWallHalfW,
+      y: this._playerWallHalfH,
+      z: PLAYER_COLLIDER_HZ,
+    });
+    this._setHalfExtentsCount++;
+  }
+
+  private _syncFootColliderExtents(halfW: number, halfH: number): void {
+    if (Math.abs(halfW - this._playerFootHalfW) <= 1e-4 && Math.abs(halfH - this._playerFootHalfH) <= 1e-4) {
+      return;
+    }
+    this._playerFootHalfW = halfW;
+    this._playerFootHalfH = halfH;
+    this._playerFootCollider.setHalfExtents({
+      x: this._playerFootHalfW,
+      y: this._playerFootHalfH,
+      z: PLAYER_COLLIDER_HZ,
+    });
+    this._setHalfExtentsCount++;
+  }
+
   private _flushQueries(): void {
     if (this._disposed) return;
     if (this._queryDirty) {
@@ -445,20 +493,12 @@ export class PhysicsWorld {
 
     // Pass 1: Horizontal sweep using visual body+arms half-width (0.36m, clamped inside water gaps) on curZ3
     if (Math.abs(safeDx3) > 1e-6) {
-      if (Math.abs(wallHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
-        this._playerHalfW = wallHalfW;
-        this._playerHalfH = safeHalfH;
-        this._playerCollider.setHalfExtents({
-          x: this._playerHalfW,
-          y: this._playerHalfH,
-          z: PLAYER_COLLIDER_HZ,
-        });
-      }
+      this._syncWallColliderExtents(wallHalfW, safeHalfH);
       this._scratchDelta.x = safeDx3;
       this._scratchDelta.y = 0;
       this._scratchDelta.z = 0;
       this._kcc.computeColliderMovement(
-        this._playerCollider,
+        this._playerWallCollider,
         this._scratchDelta,
         undefined,
         filterGroups,
@@ -489,20 +529,12 @@ export class PhysicsWorld {
 
     // Pass 2: Vertical sweep using exact shoe-stance half-width (0.20m) so Mango stands crisply on corners
     // without hovering in mid-air AND drops naturally into 32px water gaps!
-    if (Math.abs(footHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
-      this._playerHalfW = footHalfW;
-      this._playerHalfH = safeHalfH;
-      this._playerCollider.setHalfExtents({
-        x: this._playerHalfW,
-        y: this._playerHalfH,
-        z: PLAYER_COLLIDER_HZ,
-      });
-    }
+    this._syncFootColliderExtents(footHalfW, safeHalfH);
     this._scratchDelta.x = 0;
     this._scratchDelta.y = safeDy3;
     this._scratchDelta.z = 0;
     this._kcc.computeColliderMovement(
-      this._playerCollider,
+      this._playerFootCollider,
       this._scratchDelta,
       undefined,
       filterGroups,
@@ -584,15 +616,7 @@ export class PhysicsWorld {
     const steps = 8;
 
     const testUpClear = (testX3: number): number | null => {
-      if (Math.abs(footHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
-        this._playerHalfW = footHalfW;
-        this._playerHalfH = safeHalfH;
-        this._playerCollider.setHalfExtents({
-          x: this._playerHalfW,
-          y: this._playerHalfH,
-          z: PLAYER_COLLIDER_HZ,
-        });
-      }
+      this._syncFootColliderExtents(footHalfW, safeHalfH);
       this._scratchPos.x = testX3;
       this._scratchPos.y = curY3;
       this._scratchPos.z = curZ3;
@@ -603,7 +627,7 @@ export class PhysicsWorld {
       this._scratchDelta.y = dy3;
       this._scratchDelta.z = 0;
       this._kcc.computeColliderMovement(
-        this._playerCollider,
+        this._playerFootCollider,
         this._scratchDelta,
         undefined,
         filterGroups,
@@ -621,15 +645,7 @@ export class PhysicsWorld {
     };
 
     const testHorizReach = (dir: number, shift3: number): number => {
-      if (Math.abs(wallHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
-        this._playerHalfW = wallHalfW;
-        this._playerHalfH = safeHalfH;
-        this._playerCollider.setHalfExtents({
-          x: this._playerHalfW,
-          y: this._playerHalfH,
-          z: PLAYER_COLLIDER_HZ,
-        });
-      }
+      this._syncWallColliderExtents(wallHalfW, safeHalfH);
       this._scratchPos.x = curX3;
       this._scratchPos.y = curY3;
       this._scratchPos.z = curZ3;
@@ -640,7 +656,7 @@ export class PhysicsWorld {
       this._scratchDelta.y = 0;
       this._scratchDelta.z = 0;
       this._kcc.computeColliderMovement(
-        this._playerCollider,
+        this._playerWallCollider,
         this._scratchDelta,
         undefined,
         filterGroups,
@@ -769,15 +785,7 @@ export class PhysicsWorld {
 
     this._flushQueries();
 
-    if (Math.abs(footHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
-      this._playerHalfW = footHalfW;
-      this._playerHalfH = safeHalfH;
-      this._playerCollider.setHalfExtents({
-        x: this._playerHalfW,
-        y: this._playerHalfH,
-        z: PLAYER_COLLIDER_HZ,
-      });
-    }
+    this._syncFootColliderExtents(footHalfW, safeHalfH);
 
     // Place collider slightly above the target ledge top and sweep upward by 0.04m to ensure no overhead block
     const probeY3 = feetY3 + safeHalfH + 0.012;
@@ -791,7 +799,7 @@ export class PhysicsWorld {
     this._scratchDelta.y = 0.04;
     this._scratchDelta.z = 0;
     this._kcc.computeColliderMovement(
-      this._playerCollider,
+      this._playerFootCollider,
       this._scratchDelta,
       undefined,
       filterGroups,

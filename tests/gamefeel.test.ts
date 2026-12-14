@@ -16,9 +16,12 @@ import { validateAndResolveWorldVolumes } from '../src/physics/validator';
 import {
   APEX_GRAVITY_MULT,
   APEX_VY_THRESHOLD,
+  BACKFLIP_VY_MULT,
   COYOTE_TIME,
+  DROP_THROUGH_GRACE_TIME,
   FAST_FALL_INIT_VY,
   GRAVITY,
+  GROUND_POUND_SHOCK_RADIUS_PX,
   JUMP_BUFFER_TIME,
   JUMP_VY,
   MangoPlayer,
@@ -1863,6 +1866,432 @@ describe('Track A Physics, Character Controller & Input P0 Regression Guards', (
       expect(res.level.star_yellows[0].y).toBeLessThan(168 - 20);
       expect(res.overlaps.filter((o) => o.includes('clips float platform')).length).toBe(0);
     } finally {
+      physics.dispose();
+    }
+  });
+});
+
+describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', () => {
+  test('Ground-Pound shockwave AoE passes (impact, cx, cy, 68px) and pops nearby spiders & Whimsy Buds without hitting distant ones', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    let stompedCount = 0;
+    let budsTriggered = 0;
+    const gpCalls: Array<{ impact: any; cx?: number; cy?: number; r?: number }> = [];
+    const entities = new SandboxEntities(scene, {
+      physics,
+      callbacks: {
+        onEnemyStomped: () => stompedCount++,
+        onWonderBudTriggered: () => budsTriggered++,
+      },
+    });
+    const player = new MangoPlayer(scene, {
+      physics,
+      callbacks: {
+        onGroundPound: (impact, cx, cy, r) => gpCalls.push({ impact, cx, cy, r }),
+      },
+    });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      // Position Act 2 Jumping Spider (index 0) and Act 2 Whimsy Bud #2 (x=616) within 68px of slam at x=580!
+      const js0 = (entities as any)._jumpingSpiders[0];
+      const bud1 = (entities as any)._wonderBuds[1];
+      const farSpider = (entities as any)._spiders[0]; // Act 1 Terrace spider at x~188 (> 350px away)
+      js0.x = 550 - 32; // center at 550 (30px left of 580)
+      js0.y = 0;
+      js0.alive = true;
+      bud1.bloomed = false; // center at 616 + 11 = 627 (47px right of 580)
+
+      player.wx = 580 - PLAYER_FRAME_W * 0.5;
+      player.wy = 180 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 10;
+
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true }, entities);
+      expect(player.isGroundPounding).toBe(true);
+      for (let i = 0; i < 40; i++) {
+        player.step(DT, EMPTY_INPUT, entities);
+        if (gpCalls.length > 0) break;
+      }
+
+      expect(gpCalls.length).toBe(1);
+      const call = gpCalls[0];
+      expect(call.r).toBe(GROUND_POUND_SHOCK_RADIUS_PX);
+      expect(call.impact.shockRadiusPx).toBe(GROUND_POUND_SHOCK_RADIUS_PX);
+      expect(call.cx).toBeCloseTo(580, 0);
+      expect(call.cy).toBeCloseTo(FLOOR_Y, 0);
+      expect(call.impact.enemiesHit).toBe(1);
+      expect(call.impact.budsPopped).toBe(1);
+      expect(js0.alive).toBe(false);
+      expect(bud1.bloomed).toBe(true);
+      expect(stompedCount).toBe(1);
+      expect(budsTriggered).toBe(1);
+      // Distant spider outside 68px radius stays completely unaffected!
+      expect(farSpider.alive).toBe(true);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Stationary Crouch, One-Way Float Platform Drop-Through & High Crouch-Backflip work seamlessly with zero jitter', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    let sparkleCount = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      particles: {
+        emitDust: () => {},
+        emitSparkle: () => sparkleCount++,
+        emitJumpTrail: () => {},
+      },
+    });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      // (a) Stationary Crouch: holding Down while grounded & slow ducks cleanly with zero horizontal drift
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.onGround = true;
+      const startWx = player.wx;
+      for (let i = 0; i < 12; i++) {
+        player.step(DT, { ...EMPTY_INPUT, down: true }, entities);
+        expect(player.isCrouching).toBe(true);
+        expect(player.isRolling).toBe(false);
+        expect(player.onGround).toBe(true);
+        expect(Math.abs(player.wx - startWx)).toBeLessThan(0.001);
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+      }
+      expect(player.visualPivot.scale.y).toBeLessThan(0.85);
+
+      // (b) Crouch-Backflip on solid ground: ~10% higher reach, backward hop arc, reverse spin & sparkle puff!
+      sparkleCount = 0;
+      player.facingLeft = false;
+      player.step(DT, { ...EMPTY_INPUT, down: true, jump: true }, entities);
+      expect(player.isBackflipping).toBe(true);
+      expect(player.isCrouching).toBe(false);
+      expect(player.onGround).toBe(false);
+      expect(player.vy).toBeCloseTo(JUMP_VY * BACKFLIP_VY_MULT + GRAVITY * DT, 1);
+      expect(player.vx).toBeLessThan(-40); // arcs gracefully backward from right-facing stance
+      expect(sparkleCount).toBeGreaterThan(0);
+
+      let backflipMinFeetY = FLOOR_Y;
+      let sawReverseSpin = false;
+      for (let i = 0; i < 70; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, entities);
+        backflipMinFeetY = Math.min(backflipMinFeetY, player.getFeetY());
+        if (player.visualPivot.rotation.z > 0.5) sawReverseSpin = true;
+        if (i > 5 && player.onGround) break;
+      }
+      expect(sawReverseSpin).toBe(true);
+      expect(player.onGround).toBe(true);
+      expect(player.isBackflipping).toBe(false);
+      // Compare against standard held jump apex -> backflip reaches noticeably higher!
+      player.resetToSpawn();
+      let normalMinFeetY = FLOOR_Y;
+      for (let i = 0; i < 65; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, entities);
+        normalMinFeetY = Math.min(normalMinFeetY, player.getFeetY());
+        if (i > 5 && player.onGround) break;
+      }
+      expect(FLOOR_Y - backflipMinFeetY).toBeGreaterThan((FLOOR_Y - normalMinFeetY) * 1.12);
+
+      // (c) One-Way Drop-Through on Act 1 float platform #0 (x=372..436, y=168)
+      const fp0 = entities.getFloatPlatforms()[0];
+      player.resetToSpawn();
+      player.wx = fp0.x + fp0.w * 0.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = fp0.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.vy = 0;
+      player.onGround = true;
+      player.landedFpIdx = 0;
+      player.prevFpLandedIdx = 0;
+
+      // Hold Down to crouch on float platform, then press Jump to drop through!
+      player.step(DT, { ...EMPTY_INPUT, down: true }, entities);
+      expect(player.isCrouching).toBe(true);
+      expect(player.landedFpIdx).toBe(0);
+
+      player.step(DT, { ...EMPTY_INPUT, down: true, jump: true }, entities);
+      expect(player.isDroppingThrough).toBe(true);
+      expect(player.isBackflipping).toBe(false);
+      expect(player.landedFpIdx).toBe(-1);
+      expect(player.vy).toBeGreaterThan(0);
+
+      // Step through 180ms grace window -> Mango cleanly falls well below fp0.y (168)
+      const graceTicks = Math.ceil(DROP_THROUGH_GRACE_TIME / DT) + 2;
+      for (let i = 0; i < graceTicks; i++) {
+        player.step(DT, EMPTY_INPUT, entities);
+        physics.step(DT);
+      }
+      expect(player.getFeetY()).toBeGreaterThan(fp0.y + 18);
+      expect(player.isDroppingThrough).toBe(false);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Sprint-jump eliminates air-control tax, jumping inherits moving platform momentum, and dual KCC colliders make 0 redundant setHalfExtents calls', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(CREATORS_PLAYGROUND);
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Sprint-Jump Air-Control: holding Run on takeoff NEVER halves air acceleration vs walking jump!
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.airIsRunning = false;
+      player.vx = 0;
+      player.vy = -180;
+      player.wy = 160;
+      player.step(DT, { ...EMPTY_INPUT, right: true, jump: true }, null);
+      const walkAirVx = player.vx;
+
+      player.resetToSpawn();
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.airIsRunning = true;
+      player.vx = 0;
+      player.vy = -180;
+      player.wy = 160;
+      player.step(DT, { ...EMPTY_INPUT, right: true, run: true, jump: true }, null);
+      const sprintAirVx = player.vx;
+      expect(sprintAirVx).toBeGreaterThanOrEqual(walkAirVx - 0.1);
+
+      // (b) Platform Momentum Inheritance: rising + horizontal carry boosts jump; descending NEVER drags jump down!
+      const fp0 = entities.getFloatPlatforms()[0];
+      player.resetToSpawn();
+      player.wx = fp0.x + fp0.w * 0.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = fp0.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = true;
+      player.landedFpIdx = 0;
+      player.prevFpLandedIdx = 0;
+      player.carryBy(2.0, -1.6); // platform moving +120px/s right, -96px/s upward
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, entities);
+      expect(player.vx).toBeGreaterThan(80);
+      expect(player.vy).toBeLessThan(JUMP_VY - 25);
+
+      player.resetToSpawn();
+      player.wx = fp0.x + fp0.w * 0.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = fp0.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = true;
+      player.landedFpIdx = 0;
+      player.prevFpLandedIdx = 0;
+      player.carryBy(0, 1.8); // platform descending -> jump MUST NOT lose vertical launch height!
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, entities);
+      expect(player.vy).toBeLessThanOrEqual(JUMP_VY + GRAVITY * DT + 2);
+
+      // (c) Zero redundant KCC setHalfExtents calls during steady-state running & jumping!
+      player.resetToSpawn();
+      player.step(DT, { ...EMPTY_INPUT, right: true }, entities);
+      const extentsBefore = physics.getSetHalfExtentsCount();
+      for (let i = 0; i < 60; i++) {
+        player.step(DT, { ...EMPTY_INPUT, right: true, run: true, jump: i % 20 < 4 }, entities);
+        physics.step(DT);
+      }
+      expect(physics.getSetHalfExtentsCount() - extentsBefore).toBe(0);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Unbroken full-course Sunpetal Meadow playthrough simulation: Spawn -> Act 1-4 -> Checkpoint -> Whimsy Flower/Seed -> Act 4 Pit Escape -> Goal Star Victory', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    let checkpointReached = false;
+    let wonderFlowerCollected = false;
+    let wonderSeedCollected = false;
+    let goalStarCollected = false;
+    let fellInGapCount = 0;
+    let reachedAct1Terrace = false;
+    let visitedAct4Pit = false;
+    let escapedAct4Pit = false;
+
+    const entities = new SandboxEntities(scene, {
+      physics,
+      callbacks: {
+        onCheckpointReached: () => {
+          checkpointReached = true;
+        },
+        onWonderFlowerCollected: () => {
+          wonderFlowerCollected = true;
+        },
+        onWonderSeedCollected: () => {
+          wonderSeedCollected = true;
+        },
+        onLastStarCollected: () => {
+          goalStarCollected = true;
+        },
+      },
+    });
+    const player = new MangoPlayer(scene, {
+      physics,
+      callbacks: {
+        onFellInGap: () => fellInGapCount++,
+      },
+    });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      // Unbroken scripted controller using ONLY real PlayerInput (zero teleports!) across all 2000px!
+      const gaps = validated.level.floor_gaps;
+      let jumpHoldTicks = 0;
+      let prevJumpPressed = false;
+      let startedBridgeShatter = false;
+      const triggerJump = (holdTicks = 20) => {
+        if (!prevJumpPressed) {
+          jumpHoldTicks = holdTicks;
+        }
+      };
+
+      const MAX_TICKS = 1600; // <= 26.7s simulated full course run
+      for (let tick = 0; tick < MAX_TICKS && !goalStarCollected; tick++) {
+        const cx = player.getCenterX();
+        const feetY = player.getFeetY();
+
+        if (cx >= 150 && cx <= 286 && feetY <= 222 && player.onGround) {
+          reachedAct1Terrace = true;
+        }
+        if (cx >= 1630 && cx <= 1742 && feetY >= 240) {
+          visitedAct4Pit = true;
+        }
+        if (visitedAct4Pit && cx >= 1748 && feetY <= 178) {
+          escapedAct4Pit = true;
+        }
+
+        // Default: crisp run right across Sunpetal Meadow
+        let inp: Partial<typeof EMPTY_INPUT> = { right: true, run: true };
+
+        // General floor gap-leap safety before every waterfall gap
+        if (player.onGround && feetY > 235) {
+          for (let gi = 0; gi < gaps.length; gi++) {
+            const gx = gaps[gi];
+            if (gx > 0 && cx >= gx - 34 && cx < gx - 2) {
+              triggerJump(22);
+              break;
+            }
+          }
+        }
+
+        // Act 1: Jump onto Terrace #0 (x=144, y=220), then walk onto Green Bouncepad (x=334) over Gap 1 (384..416)
+        if (player.onGround && cx >= 104 && cx < 138 && feetY > 230) {
+          triggerJump(20);
+        }
+        if (cx >= 260 && cx < 355) {
+          inp.run = false;
+        }
+
+        // Act 2: Grab Vine #0 on Pillar #1 (x=476) & climb to Top Mantle (y=172) -> Bridge #1 -> Vista -> Checkpoint (940)
+        if (cx >= 436 && cx <= 496 && feetY > 176) {
+          inp = { right: cx < 476, up: true, run: false };
+          if (player.onGround && cx >= 445 && cx <= 476) triggerJump(10);
+        }
+        if (player.onVine) {
+          inp = { up: true };
+        }
+        if (cx >= 635 && cx < 735 && feetY > 180) {
+          inp.run = false;
+        }
+        if (cx >= 714 && cx <= 748 && !player.onGround && player.vy < -250) {
+          jumpHoldTicks = Math.max(jumpHoldTicks, 14);
+        }
+        if (player.onGround && cx >= 730 && cx < 752 && feetY > 235) {
+          inp = { left: true, run: false };
+        }
+
+        // Act 3: Touch Whimsy Flower (1020) -> Wave Canyon -> Shrine (1408..1552) -> Whimsy Seed (1504, 124)
+        if (player.onGround && cx >= 1372 && cx < 1404 && feetY > 235) {
+          triggerJump(20);
+        }
+        if (player.onGround && cx >= 1412 && cx < 1452 && feetY <= 224 && feetY > 180) {
+          triggerJump(22);
+        }
+        if (!wonderSeedCollected && player.onGround && cx >= 1480 && cx <= 1525 && feetY <= 176) {
+          inp = { right: cx < 1506, left: cx > 1516, run: false };
+          triggerJump(20);
+        }
+
+        // Act 4: Hop & Ground-Pound through Bridge #2 (x=1620..1748) into the Viaduct Pit,
+        // then hit the Act 4 Pit Wood Bouncepad (x=1698, center=1722) to escape cleanly above y=172!
+        if (!visitedAct4Pit && cx >= 1640 && cx <= 1685 && feetY <= 180) {
+          if (player.onGround && !startedBridgeShatter) {
+            startedBridgeShatter = true;
+            inp = { right: false, run: false };
+            triggerJump(8);
+          } else if (!player.onGround && !player.isGroundPounding && player.vy > -180) {
+            inp = { down: true, run: true };
+          } else {
+            inp = { right: false, run: false };
+          }
+        }
+        if (cx >= 1620 && cx < 1742 && feetY > 210) {
+          inp = { right: true, run: false };
+          if (player.onGround && cx >= 1728) inp = { left: true, run: false };
+        }
+        if (cx >= 1710 && cx <= 1752 && !player.onGround && player.vy < -250) {
+          jumpHoldTicks = Math.max(jumpHoldTicks, 16);
+        }
+
+        // Finale: Red Bouncepad (x=1796) / Finale Stairs (1844 -> 1892) -> Goal Star Victory (1900, 92)!
+        if (cx >= 1790 && cx < 1844 && feetY > 210) {
+          inp = { right: true, run: false };
+        }
+        if (cx >= 1808 && cx <= 1848 && !player.onGround && player.vy < -300) {
+          jumpHoldTicks = Math.max(jumpHoldTicks, 18);
+        }
+        if (player.onGround && cx >= 1844 && cx < 1888 && feetY <= 224 && feetY > 180) {
+          triggerJump(22);
+        }
+        if (player.onGround && cx >= 1884 && cx <= 1945 && feetY <= 176) {
+          inp = { right: cx < 1906, left: cx > 1916, run: false };
+          triggerJump(24);
+        }
+        if (cx > 1935) {
+          inp = { left: true, run: false };
+        }
+
+        if (jumpHoldTicks > 0) {
+          inp.jump = true;
+          jumpHoldTicks--;
+        }
+        prevJumpPressed = Boolean(inp.jump);
+
+        const fullInp = { ...EMPTY_INPUT, ...inp };
+        player.step(DT, fullInp, entities, cx / TILE_SIZE);
+        physics.step(DT);
+        entities.step(DT, player, 3, cx + 420, cx / TILE_SIZE);
+        expect(Number.isFinite(player.wx)).toBe(true);
+        expect(Number.isFinite(player.wy)).toBe(true);
+      }
+
+      expect(fellInGapCount).toBe(0);
+      expect(reachedAct1Terrace).toBe(true);
+      expect(checkpointReached).toBe(true);
+      expect(wonderFlowerCollected).toBe(true);
+      expect(wonderSeedCollected).toBe(true);
+      expect(visitedAct4Pit).toBe(true);
+      expect(escapedAct4Pit).toBe(true);
+      expect(goalStarCollected).toBe(true);
+    } finally {
+      entities.dispose();
+      player.dispose();
       physics.dispose();
     }
   });

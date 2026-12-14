@@ -56,10 +56,26 @@ interface PlayerMorphMesh {
 
 export type PlayerInputLike = Partial<PlayerInput> | null | undefined;
 
+export interface GroundPoundImpact {
+  x: number;
+  y: number;
+  z: number;
+  cx: number;
+  cy: number;
+  shockRadiusPx: number;
+  enemiesHit: number;
+  budsPopped: number;
+}
+
 export interface PlayerCallbacks {
   onJump?: () => void;
   onLand?: (strength: number, surface: string) => void;
-  onGroundPound?: (feet: { x: number; y: number; z: number }) => void;
+  onGroundPound?: (
+    impact: GroundPoundImpact,
+    cx?: number,
+    cy?: number,
+    shockRadiusPx?: number,
+  ) => void;
   onBounce?: (padIndex: number, tier: string) => void;
   onRoll?: (dir: number) => void;
   onSplashStart?: () => void;
@@ -74,6 +90,15 @@ interface PlayerEntitiesView {
   syncBridgePassThrough?(playerFeetY: number, playerVy: number): void;
   syncFloatPassThrough?(playerFeetY: number, playerVy: number): void;
   shatterBridgeAt?(bridgeIdx: number, wxCenter: number): boolean;
+  applyGroundPoundShockwave?(cx: number, cy: number, radiusPx: number): { enemiesHit: number; budsPopped: number };
+  _spiders?: any[];
+  _jumpingSpiders?: any[];
+  _wonderBuds?: any[];
+  _stompCombo?: number;
+  _audioPan?: (x3: number) => number;
+  particles?: any;
+  audio?: any;
+  callbacks?: any;
 }
 
 const EMPTY_LIST: readonly any[] = Object.freeze([]);
@@ -121,6 +146,12 @@ export const SIDE_FLIP_VY_MULT = 1.06;
 export const SIDE_FLIP_SPIN_DUR = 0.32;
 export const SIDE_FLIP_GRACE_WINDOW = 0.08;
 export const TEETER_EDGE_PROBE_PX = 11;
+export const GROUND_POUND_SHOCK_RADIUS_PX = 68;
+export const CROUCH_MAX_SPEED = 45;
+export const DROP_THROUGH_GRACE_TIME = 0.18;
+export const BACKFLIP_VY_MULT = 1.10;
+export const BACKFLIP_SPIN_DUR = 0.42;
+export const BACKFLIP_HORIZ_SPEED = 82;
 
 export const HURT_TIME = 1.5;
 export const KNOCKBACK_GRAB_LOCK = 0.25;
@@ -148,6 +179,8 @@ const SKID_BRACE_VEC = new THREE.Vector3(1.08, 0.91, 1.08);
 const ROLL_CURL_VEC = new THREE.Vector3(1.16, 0.78, 1.12);
 const ROLL_JUMP_TUCK_VEC = new THREE.Vector3(1.08, 0.86, 1.08);
 const SIDE_FLIP_TUCK_VEC = new THREE.Vector3(0.94, 1.08, 0.94);
+const CROUCH_SQUASH_VEC = new THREE.Vector3(1.18, 0.72, 1.18);
+const BACKFLIP_TUCK_VEC = new THREE.Vector3(0.90, 1.12, 0.90);
 const VICTORY_BOUNCE_VEC = new THREE.Vector3(1, 1, 1);
 const TEETER_SQUASH_VEC = new THREE.Vector3(1, 1, 1);
 const IDLE_BREATHE_VEC = new THREE.Vector3(1, 1, 1);
@@ -258,6 +291,14 @@ export class MangoPlayer {
   _actionLookup: Array<{ lower: string; action: THREE.AnimationAction }>;
   clipNames: string[];
   currentClipName: string | null;
+  _hasClipGroundPound: boolean;
+  _hasClipRun: boolean;
+  _hasClipSkid: boolean;
+  _hasClipLand: boolean;
+  _hasClipWalk: boolean;
+  _hasClipIdleFidget: boolean;
+  _hasClipDie: boolean;
+  _hasClipVictory: boolean;
   _heroPoseOverride: boolean;
   _currentYaw: number;
   _currentLean: number;
@@ -304,6 +345,14 @@ export class MangoPlayer {
   _skidGraceTimer: number;
   isSideFlipping: boolean;
   _sideFlipTimer: number;
+  isCrouching: boolean;
+  isBackflipping: boolean;
+  _backflipTimer: number;
+  _dropThroughTimer: number;
+  _platformCarryDx: number;
+  _platformCarryDy: number;
+  _platformVelX: number;
+  _platformVelY: number;
   airChainCount: number;
   isRolling: boolean;
   rollDir: number;
@@ -334,6 +383,7 @@ export class MangoPlayer {
   _climbProbeOut: Rect2D;
   _feet3DOut: { x: number; y: number; z: number };
   _center3DOut: { x: number; y: number; z: number };
+  _gpImpactOut: GroundPoundImpact;
   _fallbackDisposables: Array<{ dispose(): void }>;
   _disposed: boolean;
 
@@ -414,6 +464,14 @@ export class MangoPlayer {
     this._actionLookup = [];
     this.clipNames = [];
     this.currentClipName = null;
+    this._hasClipGroundPound = false;
+    this._hasClipRun = false;
+    this._hasClipSkid = false;
+    this._hasClipLand = false;
+    this._hasClipWalk = false;
+    this._hasClipIdleFidget = false;
+    this._hasClipDie = false;
+    this._hasClipVictory = false;
     this._heroPoseOverride = false;
 
     // Charming 3/4 turn angle (facing +X rotated toward +Z camera)
@@ -473,6 +531,14 @@ export class MangoPlayer {
     this._skidGraceTimer = 0;
     this.isSideFlipping = false;
     this._sideFlipTimer = 0;
+    this.isCrouching = false;
+    this.isBackflipping = false;
+    this._backflipTimer = 0;
+    this._dropThroughTimer = 0;
+    this._platformCarryDx = 0;
+    this._platformCarryDy = 0;
+    this._platformVelX = 0;
+    this._platformVelY = 0;
     this.airChainCount = 0;
     this.isRolling = false;
     this.rollDir = 1;
@@ -518,6 +584,16 @@ export class MangoPlayer {
     this._climbProbeOut = { x: 0, y: 0, w: 0, h: 0 };
     this._feet3DOut = { x: 0, y: 0, z: ACTOR_Z };
     this._center3DOut = { x: 0, y: 0, z: ACTOR_Z };
+    this._gpImpactOut = {
+      x: 0,
+      y: 0,
+      z: ACTOR_Z,
+      cx: 0,
+      cy: 0,
+      shockRadiusPx: GROUND_POUND_SHOCK_RADIUS_PX,
+      enemiesHit: 0,
+      budsPopped: 0,
+    };
     this._fallbackDisposables = [];
     this._disposed = false;
   }
@@ -574,6 +650,14 @@ export class MangoPlayer {
             action.setLoop(THREE.LoopRepeat, Infinity);
           }
         }
+        this._hasClipGroundPound = Boolean(this._findAction('groundpound'));
+        this._hasClipRun = Boolean(this._findAction('run'));
+        this._hasClipSkid = Boolean(this._findAction('skid'));
+        this._hasClipLand = Boolean(this._findAction('land'));
+        this._hasClipWalk = Boolean(this._findAction('walk'));
+        this._hasClipIdleFidget = Boolean(this._findAction('idlefidget'));
+        this._hasClipDie = Boolean(this._findAction('die'));
+        this._hasClipVictory = Boolean(this._findAction('victory'));
         this._playClip('idle', 0);
       }
       return true;
@@ -737,6 +821,14 @@ export class MangoPlayer {
     this._skidGraceTimer = 0;
     this.isSideFlipping = false;
     this._sideFlipTimer = 0;
+    this.isCrouching = false;
+    this.isBackflipping = false;
+    this._backflipTimer = 0;
+    this._dropThroughTimer = 0;
+    this._platformCarryDx = 0;
+    this._platformCarryDy = 0;
+    this._platformVelX = 0;
+    this._platformVelY = 0;
     this.airChainCount = 0;
     this.isRolling = false;
     this.rollDir = 1;
@@ -783,6 +875,9 @@ export class MangoPlayer {
     this._rollJumpFlourishTimer = 0;
     this.isSideFlipping = false;
     this._sideFlipTimer = 0;
+    this.isCrouching = false;
+    this.isBackflipping = false;
+    this._backflipTimer = 0;
     this._gpWindupTimer = 0;
     this.airChainCount += 1;
     const chainStretch = Math.min(0.14, (this.airChainCount - 1) * 0.035);
@@ -823,6 +918,10 @@ export class MangoPlayer {
     this._rollCoyoteTimer = 0;
     this.isSideFlipping = false;
     this._sideFlipTimer = 0;
+    this.isCrouching = false;
+    this.isBackflipping = false;
+    this._backflipTimer = 0;
+    this._dropThroughTimer = 0;
     this._skidGraceTimer = 0;
     this.airChainCount = 0;
     this.isSkidding = false;
@@ -875,7 +974,7 @@ export class MangoPlayer {
         const feet = this.getFeet3D();
         this.particles?.emitSparkle?.(feet.x, feet.y + 0.35, feet.z, 8, 0xffe478);
       }
-      this._playClip(this._findAction('victory') ? 'victory' : 'idle', 0.10);
+      this._playClip(this._hasClipVictory ? 'victory' : 'idle', 0.10);
     } else {
       this._playClip('jump', 0.08);
     }
@@ -937,10 +1036,16 @@ export class MangoPlayer {
     return this._center3DOut;
   }
 
+  get isDroppingThrough(): boolean {
+    return this._dropThroughTimer > 0;
+  }
+
   carryBy(dx: number, dy: number) {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     this.wx += dx;
     this.wy += dy;
+    this._platformCarryDx += dx;
+    this._platformCarryDy += dy;
     this._clampWorldX();
     // Keep 3D render interpolation phase-locked to moving WONDER_WAVE / RAIL platforms (zero 120Hz foot jitter!)
     const x3 = (this.wx + PLAYER_FRAME_W * 0.5) / TILE_SIZE;
@@ -986,9 +1091,21 @@ export class MangoPlayer {
       this._rollCoyoteTimer = 0;
       this.isSideFlipping = false;
       this._sideFlipTimer = 0;
+      this.isCrouching = false;
+      this.isBackflipping = false;
+      this._backflipTimer = 0;
+      this._dropThroughTimer = 0;
+      this._platformCarryDx = 0;
+      this._platformCarryDy = 0;
+      this._platformVelX = 0;
+      this._platformVelY = 0;
       this._skidGraceTimer = 0;
       this.airChainCount = 0;
       this.isSkidding = false;
+      this.isCrouching = false;
+      this.isBackflipping = false;
+      this._backflipTimer = 0;
+      this._dropThroughTimer = 0;
       this.isTeetering = false;
       this.teeterDir = 0;
       this.visualPivot.position.y = 0;
@@ -1028,7 +1145,7 @@ export class MangoPlayer {
       this.vy = Math.min(95, this.vy + 160 * dt);
       this.wx += this.vx * dt;
       this.wy += this.vy * dt;
-      this._playClip(this._findAction('die') ? 'die' : 'hurt', 0.06);
+      this._playClip(this._hasClipDie ? 'die' : 'hurt', 0.06);
       if (this.mixer) this.mixer.update(dt);
       this._morphTargets.EyeSurprised = 1.0;
       this._morphTargets.MouthOoh = 1.0;
@@ -1042,6 +1159,17 @@ export class MangoPlayer {
       }
       return;
     }
+
+    // Capture moving / WONDER_WAVE platform carry velocity from the previous tick for jump takeoff inheritance
+    if (this.onGround && (Math.abs(this._platformCarryDx) > 1e-4 || Math.abs(this._platformCarryDy) > 1e-4)) {
+      this._platformVelX = Math.max(-220, Math.min(220, this._platformCarryDx / dt));
+      this._platformVelY = Math.max(-180, Math.min(180, this._platformCarryDy / dt));
+    } else {
+      this._platformVelX = 0;
+      this._platformVelY = 0;
+    }
+    this._platformCarryDx = 0;
+    this._platformCarryDy = 0;
 
     if (this.hurtTimer > 0) this.hurtTimer = Math.max(0, this.hurtTimer - dt);
     if (this._climbRegrabLock > 0) this._climbRegrabLock = Math.max(0, this._climbRegrabLock - dt);
@@ -1062,6 +1190,12 @@ export class MangoPlayer {
     }
     if (this._sideFlipTimer > 0) {
       this._sideFlipTimer = Math.max(0, this._sideFlipTimer - dt);
+    }
+    if (this._backflipTimer > 0) {
+      this._backflipTimer = Math.max(0, this._backflipTimer - dt);
+    }
+    if (this._dropThroughTimer > 0) {
+      this._dropThroughTimer = Math.max(0, this._dropThroughTimer - dt);
     }
     this.lastCornerSlipDir = 0;
     this.lastBounceSuperBoosted = false;
@@ -1177,6 +1311,7 @@ export class MangoPlayer {
     if (
       this.physicsWorld &&
       this.wasOnGround &&
+      this._dropThroughTimer <= 0 &&
       this.prevFpLandedIdx >= 0 &&
       this.prevFpLandedIdx < floatPlatforms.length &&
       this.vy >= 0 &&
@@ -1201,9 +1336,13 @@ export class MangoPlayer {
 
     if (this.physicsWorld) {
       // Allow jumping / bouncepad launching cleanly UP through bridge planks & float platforms
-      // while keeping intact tops 100% solid when standing, running, or landing on top!
+      // (and one-way crouch drop-through during _dropThroughTimer) while keeping intact tops 100% solid!
       entities?.syncBridgePassThrough?.(effPrevBottom, this.vy);
-      entities?.syncFloatPassThrough?.(effPrevBottom, this.vy);
+      if (this._dropThroughTimer > 0) {
+        entities?.syncFloatPassThrough?.(effPrevBottom + 999, -999);
+      } else {
+        entities?.syncFloatPassThrough?.(effPrevBottom, this.vy);
+      }
 
       // Match Mango's KCC wall half-width to mango.glb's visual body + arms (0.36m) for 1:1 brick wall contact!
       const halfW3 = PLAYER_WALL_HALF_W;
@@ -1386,10 +1525,14 @@ export class MangoPlayer {
       this._rollJumpFlourishTimer = 0;
       this.isSideFlipping = false;
       this._sideFlipTimer = 0;
+      this.isBackflipping = false;
+      this._backflipTimer = 0;
       this.airChainCount = 0;
+    } else {
+      this.isCrouching = false;
     }
 
-    // Ground-Pound slam impact!
+    // Ground-Pound slam impact + 68px AoE shockwave payoff!
     if (wasGroundPounding && this.onGround) {
       this.isGroundPounding = false;
       this._gpWindupTimer = 0;
@@ -1399,12 +1542,33 @@ export class MangoPlayer {
       this._squashScale.set(1.32, 0.64, 1.32);
       this._squashVel.set(1.1, -1.8, 1.1);
       const feet = this.getFeet3D();
+      const impactCx = this.getCenterX();
+      const impactCy = this.getFeetY();
       this.particles?.emitGroundPoundShock(feet.x, feet.y, feet.z);
+      this.particles?.emitDust?.(feet.x, feet.y, feet.z, 8, 1.15);
       this.audio?.playGroundPound?.(this._pan(feet.x));
       if (this.landedBridgeIdx >= 0 && entities) {
-        entities.shatterBridgeAt?.(this.landedBridgeIdx, this.getCenterX());
+        entities.shatterBridgeAt?.(this.landedBridgeIdx, impactCx);
       }
-      this.callbacks.onGroundPound?.(feet);
+      const aoeRes = this._applyGroundPoundShockwave(
+        entities,
+        impactCx,
+        impactCy,
+        GROUND_POUND_SHOCK_RADIUS_PX,
+      );
+      if (aoeRes.enemiesHit > 0 || aoeRes.budsPopped > 0) {
+        this.particles?.emitSparkle?.(feet.x, feet.y + 0.14, feet.z, 8, 0xffe066);
+      }
+      const impact = this._gpImpactOut;
+      impact.x = feet.x;
+      impact.y = feet.y;
+      impact.z = feet.z;
+      impact.cx = impactCx;
+      impact.cy = impactCy;
+      impact.shockRadiusPx = GROUND_POUND_SHOCK_RADIUS_PX;
+      impact.enemiesHit = aoeRes.enemiesHit;
+      impact.budsPopped = aoeRes.budsPopped;
+      this.callbacks.onGroundPound?.(impact, impactCx, impactCy, GROUND_POUND_SHOCK_RADIUS_PX);
     } else if (!this.wasOnGround && this.onGround && preImpactVy > 75) {
       // Velocity-scaled spring-damped landing squash-and-recover & radial clay dust puffs
       const strength = Math.min(1, Math.max(0.28, preImpactVy / 400));
@@ -1513,6 +1677,7 @@ export class MangoPlayer {
       this.onGround &&
       !this.onVine &&
       !this.isRolling &&
+      !this.isCrouching &&
       !this.isGroundPounding &&
       !this._victoryMode &&
       Math.abs(this.vx) < 10 &&
@@ -1596,6 +1761,10 @@ export class MangoPlayer {
       this.rollTimer = 0;
       this._rollSpinRad = 0;
       this.isSkidding = false;
+      this.isCrouching = false;
+      this.isBackflipping = false;
+      this._backflipTimer = 0;
+      this._dropThroughTimer = 0;
       this.isTeetering = false;
       this.teeterDir = 0;
       this.visualPivot.position.y = 0;
@@ -1641,6 +1810,10 @@ export class MangoPlayer {
     this._apexFlutterTime = 0;
     this.isSideFlipping = false;
     this._sideFlipTimer = 0;
+    this.isCrouching = false;
+    this.isBackflipping = false;
+    this._backflipTimer = 0;
+    this._dropThroughTimer = 0;
     this._skidGraceTimer = 0;
     this.airChainCount = 0;
     this.isSkidding = false;
@@ -1761,31 +1934,34 @@ export class MangoPlayer {
         timeScale = 0.0;
       }
     } else if (this.isGroundPounding) {
-      desired = this._findAction('groundpound') ? 'groundpound' : 'fall';
+      desired = this._hasClipGroundPound ? 'groundpound' : 'fall';
       timeScale = 1.15;
     } else if (this.isRolling) {
-      desired = this._findAction('run') ? 'run' : 'jump';
+      desired = this._hasClipRun ? 'run' : 'jump';
       timeScale = 1.45;
     } else if (!this.onGround) {
       desired = this.vy < 35 && !this.isFastFalling ? 'jump' : 'fall';
       timeScale = this.isApexFluttering ? 1.25 : this.isFastFalling ? 1.3 : 1.0;
-    } else if (isSkidding && this._findAction('skid')) {
+    } else if (isSkidding && this._hasClipSkid) {
       desired = 'skid';
       timeScale = 1.0;
-    } else if (this._landAnimTimer > 0 && Math.abs(this.vx) < 35 && this._findAction('land')) {
+    } else if (this.isCrouching) {
+      desired = 'idle';
+      timeScale = 0.65;
+    } else if (this._landAnimTimer > 0 && Math.abs(this.vx) < 35 && this._hasClipLand) {
       desired = 'land';
       timeScale = 1.25;
     } else if (Math.abs(this.vx) > 10) {
       const absVx = Math.abs(this.vx);
       const speedNorm = Math.min(1.5, absVx / this.physics.walk_max_speed);
-      if (absVx < 175 && !this.isRunning && this._findAction('walk')) {
+      if (absVx < 175 && !this.isRunning && this._hasClipWalk) {
         desired = 'walk';
         timeScale = 0.72 + speedNorm * 0.52;
       } else {
         desired = 'run';
         timeScale = 0.58 + speedNorm * 0.68;
       }
-    } else if (this._fidgetPlaying && !this.isTeetering && this._findAction('idlefidget')) {
+    } else if (this._fidgetPlaying && !this.isTeetering && this._hasClipIdleFidget) {
       desired = 'idlefidget';
       timeScale = 1.0;
     } else {
@@ -1815,6 +1991,9 @@ export class MangoPlayer {
       mt.BrowDetermined = 0.85;
       mt.MouthSmile = 0.70;
       mt.BodyCheekSquash = 0.45;
+    } else if (this.isCrouching) {
+      mt.BrowDetermined = 0.50;
+      mt.BodyCheekSquash = 0.55;
     } else if (desired === 'skid' || isSkidding) {
       mt.BrowDetermined = 0.90;
       mt.BodyCheekSquash = 0.35;
@@ -1826,6 +2005,10 @@ export class MangoPlayer {
       if (this.isFastFalling) {
         mt.BrowDetermined = 0.92;
         mt.BodyCheekSquash = 0.25;
+      } else if (this.isBackflipping) {
+        mt.EyeHappyArc = 0.72;
+        mt.MouthSmile = 0.92;
+        mt.BrowRaised = 0.78;
       } else if (this.isSideFlipping) {
         mt.EyeHappyArc = 0.65;
         mt.MouthSmile = 0.85;
@@ -1854,7 +2037,12 @@ export class MangoPlayer {
       }
     }
 
-    const fade = desired === 'jump' || desired === 'hurt' || desired === 'groundpound' ? 0.06 : 0.10;
+    const fade =
+      desired === 'jump' || desired === 'hurt' || desired === 'groundpound'
+        ? 0.06
+        : desired === 'skid' || desired === 'land'
+          ? 0.08
+          : 0.11;
     this._playClip(desired, fade);
 
     const activeAction = this.currentClipName ? this.actions[this.currentClipName] : null;
@@ -1941,6 +2129,7 @@ export class MangoPlayer {
     let victoryBounce = 0;
     const isRollJumpSpinning = !this.onGround && this.isRollJumping && this._rollJumpFlourishTimer > 0;
     const isSideFlipSpinning = !this.onGround && this.isSideFlipping && this._sideFlipTimer > 0;
+    const isBackflipSpinning = !this.onGround && this.isBackflipping && this._backflipTimer > 0;
     if (this.isRolling) {
       const rollProgress = 1 - Math.max(0, Math.min(1, this.rollTimer / ROLL_DURATION));
       this._rollSpinRad = -Math.PI * 2 * rollProgress;
@@ -1951,6 +2140,10 @@ export class MangoPlayer {
       const flourishProgress = 1 - Math.max(0, Math.min(1, this._rollJumpFlourishTimer / ROLL_JUMP_FLOURISH_DUR));
       activeSpinRad = -Math.PI * 2 * flourishProgress;
       this.visualPivot.position.y = 0.24 * (1 - Math.cos(activeSpinRad));
+    } else if (isBackflipSpinning) {
+      const flipProgress = 1 - Math.max(0, Math.min(1, this._backflipTimer / BACKFLIP_SPIN_DUR));
+      activeSpinRad = Math.PI * 2 * flipProgress;
+      this.visualPivot.position.y = 0.25 * (1 - Math.cos(activeSpinRad));
     } else if (isSideFlipSpinning) {
       const flipProgress = 1 - Math.max(0, Math.min(1, this._sideFlipTimer / SIDE_FLIP_SPIN_DUR));
       activeSpinRad = Math.PI * 2 * flipProgress;
@@ -2007,12 +2200,16 @@ export class MangoPlayer {
       sqTarget = ROLL_CURL_VEC;
     } else if (isRollJumpSpinning) {
       sqTarget = ROLL_JUMP_TUCK_VEC;
+    } else if (isBackflipSpinning) {
+      sqTarget = BACKFLIP_TUCK_VEC;
     } else if (isSideFlipSpinning) {
       sqTarget = SIDE_FLIP_TUCK_VEC;
     } else if (isVictoryGrounded) {
       const stretch = (victoryBounce - 0.35) * 0.14;
       VICTORY_BOUNCE_VEC.set(1 - stretch * 0.55, 1 + stretch, 1 - stretch * 0.55);
       sqTarget = VICTORY_BOUNCE_VEC;
+    } else if (this.isCrouching) {
+      sqTarget = CROUCH_SQUASH_VEC;
     } else if (this.isSkidding) {
       sqTarget = SKID_BRACE_VEC;
     } else if (this.isTeetering) {
@@ -2050,7 +2247,9 @@ export class MangoPlayer {
     this.visualPivot.rotation.set(
       0,
       this._currentYaw,
-      this.isRolling || isRollJumpSpinning || isSideFlipSpinning ? activeSpinRad : this._currentLean,
+      this.isRolling || isRollJumpSpinning || isBackflipSpinning || isSideFlipSpinning
+        ? activeSpinRad
+        : this._currentLean,
     );
     this.visualPivot.scale.copy(this._squashScale);
 
@@ -2205,6 +2404,23 @@ export class MangoPlayer {
       }
     }
 
+    // True Stationary Crouch when holding Down on solid ground while slow (|vx| < 45) & not rolling/climbing
+    if (
+      !this.onVine &&
+      !this.isRolling &&
+      !this.isGroundPounding &&
+      !knockedBack &&
+      !this._victoryMode &&
+      this.onGround &&
+      down &&
+      !runDown &&
+      Math.abs(this.vx) < CROUCH_MAX_SPEED
+    ) {
+      this.isCrouching = true;
+    } else {
+      this.isCrouching = false;
+    }
+
     // Mid-air Stomp-Drop / Fast-Fall (hold Down mid-air) vs Ground Pound (Down + Run or double-tap Down mid-air!)
     if (!this.onGround && !this.onVine && !this.isRolling && !knockedBack) {
       const wantsGroundPound =
@@ -2237,6 +2453,7 @@ export class MangoPlayer {
             }
             this._squashScale.set(0.88, 1.16, 0.88);
             this._squashVel.set(-0.4, 0.8, -0.4);
+            this.audio?.playFastFall?.(this._pan(this.getFeet3D().x));
           }
         } else {
           this.isFastFalling = false;
@@ -2270,7 +2487,7 @@ export class MangoPlayer {
       }
     } else {
       this.isRunning = runDown;
-      this.moveDir = inputDir;
+      this.moveDir = this.isCrouching ? 0 : inputDir;
       if (!this.isRolling) {
         if (inputDir < 0) this.facingLeft = true;
         else if (inputDir > 0) this.facingLeft = false;
@@ -2297,6 +2514,7 @@ export class MangoPlayer {
     this._rollSpinRad = 0;
     this._rollDustTimer = 0.03;
     this.facingLeft = safeDir < 0;
+    this.isCrouching = false;
     this.isSkidding = false;
     this.isTeetering = false;
     this.teeterDir = 0;
@@ -2326,11 +2544,34 @@ export class MangoPlayer {
   _startJump() {
     let fromRoll = false;
     let fromSkidFlip = false;
+    let fromCrouchBackflip = false;
+    const onFloatPlatform = this.landedFpIdx >= 0 || this.prevFpLandedIdx >= 0;
     const reversingHard =
       this.onGround &&
       this.moveDir !== 0 &&
       ((this.moveDir > 0 && this.vx < -SKID_SPEED_THRESHOLD) ||
         (this.moveDir < 0 && this.vx > SKID_SPEED_THRESHOLD));
+
+    // One-Way Drop-Through: pressing Jump while crouched on a float platform drops smoothly through!
+    if (this.isCrouching && this.onGround && onFloatPlatform) {
+      this.isCrouching = false;
+      this.onGround = false;
+      this.landedFpIdx = -1;
+      this.prevFpLandedIdx = -1;
+      this._dropThroughTimer = DROP_THROUGH_GRACE_TIME;
+      this.wy += 3;
+      this.vy = 75;
+      this.jumpHeld = true;
+      this.jumpCutArmed = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
+      this._squashScale.set(0.90, 1.12, 0.90);
+      this._squashVel.set(-0.4, 0.7, -0.4);
+      const feet = this.getFeet3D();
+      this.particles?.emitDust?.(feet.x, feet.y, feet.z, 3, 0.6);
+      this.audio?.playStep?.('wood', this._pan(feet.x));
+      return;
+    }
 
     if (this.isRolling || (this._rollCoyoteTimer > 0 && Math.abs(this.vx) >= this.physics.walk_max_speed)) {
       const carryDir = this.isRolling ? this.rollDir : Math.sign(this.vx) || this.rollDir;
@@ -2349,8 +2590,22 @@ export class MangoPlayer {
       this._rollJumpFlourishTimer = ROLL_JUMP_FLOURISH_DUR;
       this.isSideFlipping = false;
       this._sideFlipTimer = 0;
+      this.isBackflipping = false;
+      this._backflipTimer = 0;
       this.visualPivot.position.y = 0;
       fromRoll = true;
+    } else if (this.isCrouching && this.onGround) {
+      // Joyful high Crouch-Backflip (~10% higher reach + graceful reverse tuck spin + sparkle puff!)
+      this.isCrouching = false;
+      this.isBackflipping = true;
+      this._backflipTimer = BACKFLIP_SPIN_DUR;
+      this.isRollJumping = false;
+      this._rollJumpFlourishTimer = 0;
+      this.isSideFlipping = false;
+      this._sideFlipTimer = 0;
+      const backDir = this.facingLeft ? 1 : -1;
+      this.vx = backDir * BACKFLIP_HORIZ_SPEED;
+      fromCrouchBackflip = true;
     } else if (
       this.moveDir !== 0 &&
       (this.isSkidding || this._skidGraceTimer > 0 || reversingHard)
@@ -2362,6 +2617,8 @@ export class MangoPlayer {
       this.isSkidding = false;
       this.isRollJumping = false;
       this._rollJumpFlourishTimer = 0;
+      this.isBackflipping = false;
+      this._backflipTimer = 0;
       const flipSpeed = Math.max(105, Math.min(this.physics.walk_max_speed * 0.78, Math.abs(this.vx) * 0.65));
       this.vx = this.moveDir * flipSpeed;
       fromSkidFlip = true;
@@ -2370,8 +2627,29 @@ export class MangoPlayer {
       this._rollJumpFlourishTimer = 0;
       this.isSideFlipping = false;
       this._sideFlipTimer = 0;
+      this.isBackflipping = false;
+      this._backflipTimer = 0;
     }
-    this.vy = fromSkidFlip ? JUMP_VY * SIDE_FLIP_VY_MULT : JUMP_VY;
+    this.isCrouching = false;
+    this.vy = fromCrouchBackflip
+      ? JUMP_VY * BACKFLIP_VY_MULT
+      : fromSkidFlip
+        ? JUMP_VY * SIDE_FLIP_VY_MULT
+        : JUMP_VY;
+
+    // Inherit moving / WONDER_WAVE platform momentum cleanly on jump takeoff (upward lift only, never downward drag!)
+    if (onFloatPlatform && (Math.abs(this._platformVelX) > 1 || Math.abs(this._platformVelY) > 1)) {
+      this.vx = Math.max(-ROLL_BURST_SPEED, Math.min(ROLL_BURST_SPEED, this.vx + this._platformVelX * 0.85));
+      if (Math.abs(this.vx) > this.physics.walk_max_speed) {
+        this.airIsRunning = true;
+      }
+      if (this._platformVelY < 0) {
+        this.vy += Math.max(-95, this._platformVelY * 0.55);
+      }
+      this._platformVelX = 0;
+      this._platformVelY = 0;
+    }
+
     this.onGround = false;
     this.isGroundPounding = false;
     this._gpWindupTimer = 0;
@@ -2382,21 +2660,42 @@ export class MangoPlayer {
     this.jumpCutArmed = true;
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
-    // Elastic Pixar takeoff stretch + upward spring pop & motion-arc trail on running/roll/side-flip leaps
-    if (fromSkidFlip) {
+    // Elastic Pixar takeoff stretch + upward spring pop & motion-arc trail on running/roll/backflip/side-flip leaps
+    if (fromCrouchBackflip) {
+      this._squashScale.set(0.80, 1.30, 0.80);
+      this._squashVel.set(-0.9, 1.7, -0.9);
+    } else if (fromSkidFlip) {
       this._squashScale.set(0.82, 1.28, 0.82);
       this._squashVel.set(-0.8, 1.5, -0.8);
     } else {
       this._squashScale.set(0.86, 1.24, 0.86);
       this._squashVel.set(-0.6, 1.2, -0.6);
     }
-    this._jumpTrailBoost = fromRoll || fromSkidFlip || Math.abs(this.vx) > 110;
-    this._jumpTrailColor = fromSkidFlip ? 0xffd966 : fromRoll ? 0xffe478 : 0xfff09a;
+    this._jumpTrailBoost = fromRoll || fromCrouchBackflip || fromSkidFlip || Math.abs(this.vx) > 110;
+    this._jumpTrailColor = fromCrouchBackflip
+      ? 0x8ef5ff
+      : fromSkidFlip
+        ? 0xffd966
+        : fromRoll
+          ? 0xffe478
+          : 0xfff09a;
     this._jumpTrailTimer = 0.02;
     const feet = this.getFeet3D();
-    this.particles?.emitDust(feet.x, feet.y, feet.z, fromSkidFlip ? 7 : 5, fromSkidFlip ? 0.95 : 0.82);
-    if (fromRoll || fromSkidFlip) {
-      this.particles?.emitSparkle?.(feet.x, feet.y + 0.16, feet.z, fromSkidFlip ? 6 : 4, this._jumpTrailColor);
+    this.particles?.emitDust(
+      feet.x,
+      feet.y,
+      feet.z,
+      fromCrouchBackflip || fromSkidFlip ? 7 : 5,
+      fromCrouchBackflip || fromSkidFlip ? 0.95 : 0.82,
+    );
+    if (fromRoll || fromCrouchBackflip || fromSkidFlip) {
+      this.particles?.emitSparkle?.(
+        feet.x,
+        feet.y + 0.16,
+        feet.z,
+        fromCrouchBackflip ? 7 : fromSkidFlip ? 6 : 4,
+        this._jumpTrailColor,
+      );
     }
     this.audio?.playJump(this._pan(feet.x));
     this.callbacks.onJump?.();
@@ -2465,12 +2764,13 @@ export class MangoPlayer {
     const running = prevGround ? this.isRunning : this.airIsRunning;
     const p = this.physics;
     const maxSpd = running ? p.run_max_speed : p.walk_max_speed;
+    // Eliminate sprint-startup air-control tax: holding Run on takeoff keeps full crisp air acceleration!
     let accel = prevGround
       ? running
         ? p.run_ground_accel
         : p.walk_ground_accel
       : running
-        ? p.air_accel_run
+        ? Math.max(p.air_accel_walk, p.air_accel_run)
         : p.air_accel_walk;
 
     // Extra crisp aerial control right near jump apex while jump is held
@@ -2577,7 +2877,11 @@ export class MangoPlayer {
     let bottom = this.wy + PLAYER_FRAME_H - PLAYER_FLOOR_SINK;
 
     // Stay-on check for moving float platforms
-    if (this.prevFpLandedIdx >= 0 && this.prevFpLandedIdx < floatPlatforms.length) {
+    if (
+      this._dropThroughTimer <= 0 &&
+      this.prevFpLandedIdx >= 0 &&
+      this.prevFpLandedIdx < floatPlatforms.length
+    ) {
       const sfp = floatPlatforms[this.prevFpLandedIdx];
       if (sfp.active && !sfp.falling) {
         const hOv =
@@ -2626,19 +2930,21 @@ export class MangoPlayer {
     }
 
     // Float platforms (STATIC / CRUMBLE / RAIL)
-    for (let i = 0; i < floatPlatforms.length; i++) {
-      const fp = floatPlatforms[i];
-      if (!fp.active || fp.falling) continue;
-      const hOv =
-        this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > fp.x &&
-        this.wx + PLAYER_PHYS_PAD_X < fp.x + fp.w;
-      if (!hOv) continue;
-      if (prevBottom <= fp.prevY && bottom >= fp.y) {
-        this.wy = fp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
-        this.vy = 0;
-        this.onGround = true;
-        this.landedFpIdx = i;
-        bottom = fp.y;
+    if (this._dropThroughTimer <= 0) {
+      for (let i = 0; i < floatPlatforms.length; i++) {
+        const fp = floatPlatforms[i];
+        if (!fp.active || fp.falling) continue;
+        const hOv =
+          this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X > fp.x &&
+          this.wx + PLAYER_PHYS_PAD_X < fp.x + fp.w;
+        if (!hOv) continue;
+        if (prevBottom <= fp.prevY && bottom >= fp.y) {
+          this.wy = fp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+          this.vy = 0;
+          this.onGround = true;
+          this.landedFpIdx = i;
+          bottom = fp.y;
+        }
       }
     }
   }
@@ -2773,20 +3079,22 @@ export class MangoPlayer {
     }
 
     // 2. Active float platforms (STATIC / CRUMBLE / RAIL / WONDER_WAVE)
-    for (let i = 0; i < floatPlatforms.length; i++) {
-      const fp = floatPlatforms[i];
-      if (!fp || !fp.active || fp.falling) continue;
-      if (pRight > fp.x - 2 && pLeft < fp.x + fp.w + 2) {
-        if (prevBottom > fp.y - 0.5 && feetY > fp.y && feetY <= fp.y + LEDGE_STEP_TOL_PX) {
-          const topY3 = (GAME_H - fp.y) / TILE_SIZE;
-          if (this.physicsWorld.hasHeadroomAt(pcx / TILE_SIZE, topY3, halfW3, halfH3, curZ3)) {
-            this.wy = fp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
-            this.vy = 0;
-            this.onGround = true;
-            this.landedFpIdx = i;
-            const feet = this.getFeet3D();
-            this.particles?.emitStepDust?.(feet.x, feet.y, feet.z, this.moveDir);
-            return true;
+    if (this._dropThroughTimer <= 0) {
+      for (let i = 0; i < floatPlatforms.length; i++) {
+        const fp = floatPlatforms[i];
+        if (!fp || !fp.active || fp.falling) continue;
+        if (pRight > fp.x - 2 && pLeft < fp.x + fp.w + 2) {
+          if (prevBottom > fp.y - 0.5 && feetY > fp.y && feetY <= fp.y + LEDGE_STEP_TOL_PX) {
+            const topY3 = (GAME_H - fp.y) / TILE_SIZE;
+            if (this.physicsWorld.hasHeadroomAt(pcx / TILE_SIZE, topY3, halfW3, halfH3, curZ3)) {
+              this.wy = fp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+              this.vy = 0;
+              this.onGround = true;
+              this.landedFpIdx = i;
+              const feet = this.getFeet3D();
+              this.particles?.emitStepDust?.(feet.x, feet.y, feet.z, this.moveDir);
+              return true;
+            }
           }
         }
       }
@@ -2801,15 +3109,17 @@ export class MangoPlayer {
     const pRight = this.wx + PLAYER_FRAME_W - PLAYER_PHYS_PAD_X;
 
     // 1. Float platforms (keep feet flush at fp.y so KCC never penetrates one-way top)
-    for (let i = 0; i < floatPlatforms.length; i++) {
-      const fp = floatPlatforms[i];
-      if (!fp.active || fp.falling) continue;
-      if (pRight > fp.x && pLeft < fp.x + fp.w && Math.abs(feetY - fp.y) <= 3.5) {
-        this.landedFpIdx = i;
-        if (feetY > fp.y) {
-          this.wy = fp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+    if (this._dropThroughTimer <= 0) {
+      for (let i = 0; i < floatPlatforms.length; i++) {
+        const fp = floatPlatforms[i];
+        if (!fp.active || fp.falling) continue;
+        if (pRight > fp.x && pLeft < fp.x + fp.w && Math.abs(feetY - fp.y) <= 3.5) {
+          this.landedFpIdx = i;
+          if (feetY > fp.y) {
+            this.wy = fp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+          }
+          return;
         }
-        return;
       }
     }
 
@@ -2857,6 +3167,9 @@ export class MangoPlayer {
         this.isFastFalling = false;
         this.isSideFlipping = false;
         this._sideFlipTimer = 0;
+        this.isCrouching = false;
+        this.isBackflipping = false;
+        this._backflipTimer = 0;
         this._gpWindupTimer = 0;
         this.airChainCount += 1;
         const chainStretch = Math.min(0.10, (this.airChainCount - 1) * 0.028);
@@ -2941,6 +3254,9 @@ export class MangoPlayer {
           this.isFastFalling = false;
           this.isSideFlipping = false;
           this._sideFlipTimer = 0;
+          this.isCrouching = false;
+          this.isBackflipping = false;
+          this._backflipTimer = 0;
           this._gpWindupTimer = 0;
           this.airChainCount += 1;
           const chainStretch = Math.min(0.10, (this.airChainCount - 1) * 0.028);
@@ -3056,6 +3372,10 @@ export class MangoPlayer {
           this._apexFlutterTime = 0;
           this.isSideFlipping = false;
           this._sideFlipTimer = 0;
+          this.isCrouching = false;
+          this.isBackflipping = false;
+          this._backflipTimer = 0;
+          this._dropThroughTimer = 0;
           this.airChainCount = 0;
           this.isRolling = false;
           this.rollTimer = 0;
@@ -3187,6 +3507,108 @@ export class MangoPlayer {
     return null;
   }
 
+  /**
+   * Ground-Pound shockwave AoE payoff: pops nearby grounded spiders & blooms nearby Whimsy Buds
+   * within `radiusPx` (68px) of the slam impact point!
+   */
+  _applyGroundPoundShockwave(
+    entities: PlayerEntitiesView | null,
+    impactCx: number,
+    impactCy: number,
+    radiusPx: number = GROUND_POUND_SHOCK_RADIUS_PX,
+  ): { enemiesHit: number; budsPopped: number } {
+    if (!entities) return { enemiesHit: 0, budsPopped: 0 };
+    if (typeof entities.applyGroundPoundShockwave === 'function') {
+      return entities.applyGroundPoundShockwave(impactCx, impactCy, radiusPx);
+    }
+
+    let enemiesHit = 0;
+    let budsPopped = 0;
+    const entAudio = entities.audio ?? this.audio;
+    const entParticles = entities.particles ?? this.particles;
+    const panFor = (x3: number) =>
+      typeof entities._audioPan === 'function' ? entities._audioPan(x3) : this._pan(x3);
+
+    // 1. Pop nearby grounded spiders & jumping spiders within shockwave radius
+    const spiderGroups = [entities._spiders, entities._jumpingSpiders];
+    for (let g = 0; g < spiderGroups.length; g++) {
+      const list = spiderGroups[g];
+      if (!Array.isArray(list)) continue;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s || !s.alive) continue;
+        const scx = s.x + 32; // SPIDER_ART_X (20) + SPIDER_ART_W * 0.5 (12)
+        const scy = (s.groundY ?? FLOOR_Y) + (s.y ?? 0);
+        if (Math.abs(scx - impactCx) <= radiusPx && Math.abs(scy - impactCy) <= 28) {
+          s.alive = false;
+          s.defeatTimer = 0.42;
+          s.stompFlashTimer = 0.055;
+          if (s.node?.scale) s.node.scale.set(1.36, 0.42, 1.36);
+          if (s.shadow) s.shadow.visible = false;
+          if (s.defeatAction) {
+            s.mixer?.stopAllAction?.();
+            s.defeatAction.reset().setEffectiveWeight(1).play();
+          }
+          entities._stompCombo = Math.min(8, (entities._stompCombo || 0) + 1);
+          const combo = entities._stompCombo;
+          const points = combo >= 4 ? 800 : combo === 3 ? 400 : combo === 2 ? 200 : 100;
+          const pos3 = s.currPos3 || {
+            x: scx / TILE_SIZE,
+            y: (GAME_H - scy) / TILE_SIZE,
+            z: ACTOR_Z,
+          };
+          entParticles?.emitStompPop?.(pos3.x, pos3.y, ACTOR_Z, combo);
+          entParticles?.emitPopup?.(pos3.x, pos3.y + 0.24, ACTOR_Z, `SHOCK! +${points}`, '#ffe066', 1.12);
+          entAudio?.playStomp?.(combo, panFor(pos3.x));
+          entities.callbacks?.onEnemyStomped?.(combo, points, pos3);
+          enemiesHit++;
+        }
+      }
+    }
+
+    // 2. Bloom nearby unbloomed Whimsy Buds within shockwave radius
+    const buds = entities._wonderBuds;
+    if (Array.isArray(buds)) {
+      for (let i = 0; i < buds.length; i++) {
+        const bud = buds[i];
+        if (!bud || bud.bloomed) continue;
+        const bcx = bud.x + 11;
+        const bcy = bud.y + 11;
+        if (Math.abs(bcx - impactCx) <= radiusPx && Math.abs(bcy - impactCy) <= 36) {
+          bud.bloomed = true;
+          bud.bloomProgress = 0.01;
+          if (bud.bloomAction) {
+            bud.idleAction?.stop?.();
+            bud.bloomAction.reset().play();
+          }
+          const pos = bud.node?.position || {
+            x: bcx / TILE_SIZE,
+            y: (GAME_H - bcy) / TILE_SIZE,
+            z: ACTOR_Z,
+          };
+          entParticles?.emitWonderPetalBurst?.(pos.x, pos.y + 0.24, pos.z, 16);
+          entParticles?.emitSparkle?.(pos.x, pos.y + 0.24, pos.z, 12, 0xff9ef0);
+          entParticles?.emitStarBurstGlints?.(pos.x, pos.y + 0.26, pos.z, 6, 0xffe878, 0.95);
+          if (bud.reward === 'coins') {
+            entParticles?.emitPopup?.(pos.x, pos.y + 0.45, pos.z, '+500 BLOSSOM!', '#ffe866', 1.08);
+            entAudio?.playCoin?.(4, panFor(pos.x));
+          } else if (bud.reward === 'bounce') {
+            entParticles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, 'BLOOM HOP!', '#78ffdf', 1.08);
+            entAudio?.playBounce?.('medium', panFor(pos.x));
+          } else {
+            entParticles?.emitCelebrationBurst?.(pos.x, pos.y + 0.3, pos.z);
+            entParticles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, '+300 SPARKLE!', '#ff9cf6', 1.08);
+            entAudio?.playStar?.(panFor(pos.x));
+          }
+          entities.callbacks?.onWonderBudTriggered?.(bud.reward, pos);
+          budsPopped++;
+        }
+      }
+    }
+
+    return { enemiesHit, budsPopped };
+  }
+
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
@@ -3199,6 +3621,14 @@ export class MangoPlayer {
     this._leafNode = null;
     this.actions = {};
     this._actionLookup.length = 0;
+    this._hasClipGroundPound = false;
+    this._hasClipRun = false;
+    this._hasClipSkid = false;
+    this._hasClipLand = false;
+    this._hasClipWalk = false;
+    this._hasClipIdleFidget = false;
+    this._hasClipDie = false;
+    this._hasClipVictory = false;
     this._morphMeshes.length = 0;
     for (let i = 0; i < this._fallbackDisposables.length; i++) {
       this._fallbackDisposables[i].dispose();
