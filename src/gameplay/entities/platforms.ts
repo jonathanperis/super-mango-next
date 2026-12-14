@@ -31,10 +31,9 @@ export const BRIDGE_FALL_INITIAL_VY = 20;
 export const BOUNCEPAD_SRC_H = 18;
 
 export const _tmpPos3 = new THREE.Vector3();
-const _WONDER_CYAN = new THREE.Color(0x1ce6ff);
-const _WONDER_AQUA = new THREE.Color(0x48ffe8);
-const _WONDER_GOLD = new THREE.Color(0xffda58);
-const _WONDER_TRIM_GOLD = new THREE.Color(0xffcc48);
+const _WONDER_CYAN = new THREE.Color(0x2cf2ff);
+const _WONDER_AQUA = new THREE.Color(0x88fffe);
+const _WONDER_TRIM_GOLD = new THREE.Color(0xc88622);
 const _tmpWaveColor = new THREE.Color();
 
 export function to3D(wxPx: number, wyPx: number, zPlane: number): THREE.Vector3 {
@@ -907,11 +906,11 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
             emissiveLum > 0.05;
           const isGoldTrim = !isRune && (mname.includes('gold') || mname.includes('trim') || mname.includes('bevel'));
           if (isRune) {
-            if (m.color) m.color.setHex(0x2cf2ff);
-            m.roughness = Math.min(0.14, Number.isFinite(m.roughness) ? m.roughness : 0.14);
+            if (m.color) m.color.setHex(0x4ff6ff);
+            m.roughness = Math.min(0.10, Number.isFinite(m.roughness) ? m.roughness : 0.10);
             if ('clearcoat' in m) {
-              m.clearcoat = 0.9;
-              m.clearcoatRoughness = 0.08;
+              m.clearcoat = 1.0;
+              m.clearcoatRoughness = 0.05;
             }
           }
           const rawIntensity = Number.isFinite(m.emissiveIntensity) ? m.emissiveIntensity : 0;
@@ -1224,11 +1223,10 @@ export function updateFloatPlatforms(ctx, dt, player) {
       fp.wonderGlow = (fp.wonderGlow ?? 0) + (targetGlow - (fp.wonderGlow ?? 0)) * Math.min(1, dt * 4.2);
       if (fp.wonderMats && fp.wonderMats.length > 0 && (fp.wonderGlow > 0.005 || targetGlow === 0)) {
         const g = fp.wonderGlow;
-        // Deep luminous turquoise-cyan -> warm golden shimmer on carved crystal runes synchronized with wave crest
-        // (stays vibrant & crisp without blowing out to flat white in bloom!)
+        // Electric aqua-cyan filigree glow (#4ff6ff -> #9efffe) on carved crystal runes contrasting
+        // crisply against warm antique-gold bronze corners (zero yellow mud, zero flat-white blowout!)
         const breath = 0.5 + 0.5 * Math.sin(ctx._time * 2.8 + fp.initT * 1.15);
-        _tmpWaveColor.lerpColors(_WONDER_CYAN, _WONDER_AQUA, 0.30 + 0.40 * breath);
-        _tmpWaveColor.lerp(_WONDER_GOLD, crestGlow * 0.24 + breath * 0.06);
+        _tmpWaveColor.lerpColors(_WONDER_CYAN, _WONDER_AQUA, crestGlow * 0.55 + breath * 0.22);
 
         const hasDedicatedRune = fp.wonderMats.some((e: any) => e.isRune);
         for (let mi = 0; mi < fp.wonderMats.length; mi++) {
@@ -1238,16 +1236,16 @@ export function updateFloatPlatforms(ctx, dt, player) {
             entry.mat.emissiveIntensity = entry.baseIntensity;
           } else if (entry.isRune) {
             entry.mat.emissive.lerpColors(entry.baseEmissive, _tmpWaveColor, g);
-            const boost = 0.68 + 0.90 * crestGlow + 0.07 * breath;
+            const boost = 0.84 + 0.84 * crestGlow + 0.04 * breath;
             entry.mat.emissiveIntensity = entry.effBaseIntensity * (1 - g) + boost * g;
           } else if (entry.isGoldTrim) {
             entry.mat.emissive.lerpColors(entry.baseEmissive, _WONDER_TRIM_GOLD, g);
-            const trimBoost = 0.07 + 0.13 * crestGlow;
+            const trimBoost = 0.05 + 0.08 * crestGlow;
             entry.mat.emissiveIntensity = entry.effBaseIntensity * (1 - g) + trimBoost * g;
           } else {
             entry.mat.emissive.lerpColors(entry.baseEmissive, _tmpWaveColor, g);
             const boost = hasDedicatedRune
-              ? 0.02 + 0.04 * crestGlow
+              ? 0.02 + 0.03 * crestGlow
               : 0.14 + 0.16 * crestGlow;
             entry.mat.emissiveIntensity = entry.effBaseIntensity * (1 - g) + boost * g;
           }

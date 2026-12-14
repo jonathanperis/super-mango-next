@@ -358,62 +358,81 @@ const WHIMSY_RIBBON_FRAG = /* glsl */ `
     return fract(p.x * p.y);
   }
 
+  float diamondFleck(vec2 q, float sizeScale) {
+    vec2 s = q * sizeScale;
+    vec2 a = abs(s);
+    float r = length(s);
+    // Crisp 4-point diamond star cross + luminous pinpoint core
+    float crossArms = exp(-(a.x * 28.0 + a.y * 5.8)) + exp(-(a.x * 5.8 + a.y * 28.0));
+    float diamond = exp(-(a.x + a.y) * 10.5);
+    float core = smoothstep(0.14, 0.02, r);
+    return (core * 0.92 + crossArms * 0.42 + diamond * 0.34) * smoothstep(0.48, 0.10, r);
+  }
+
   void main() {
-    float endFade = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
+    // Graceful tapered feathering from whisper-thin ends to luminous silky midsection
+    float endFade = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
+    float midSwell = 0.55 + 0.45 * sin(vUv.x * 3.14159265);
     float yCentered = (vUv.y - 0.5) * 2.0;
     float d = abs(yCentered);
-    float edgeFade = smoothstep(1.0, 0.18, d);
+    float edgeFade = smoothstep(1.0, 0.16, d);
 
-    // Whisper-thin delicate golden filament meandering softly through the gossamer veil
-    float coreOff = sin(vUv.x * 13.0 - uTime * 1.9 + vRibbonId * 2.4) * 0.12;
+    // Feathered slender golden-cream core filament meandering softly through the gossamer veil
+    float coreOff = sin(vUv.x * 13.0 - uTime * 1.9 + vRibbonId * 2.4) * 0.11;
     float dCore = abs(yCentered - coreOff);
-    float coreThread = exp(-dCore * dCore * 92.0);
+    float coreThread = exp(-dCore * dCore * (128.0 / (0.65 + 0.35 * midSwell)));
 
-    // Secondary airy cyan-orchid gossamer wisp
-    float secOff = cos(vUv.x * 10.5 - uTime * 1.45 + vRibbonId * 3.1) * 0.24;
+    // Secondary airy aqua-gold gossamer wisp
+    float secOff = cos(vUv.x * 10.5 - uTime * 1.45 + vRibbonId * 3.1) * 0.22;
     float dSec = abs(yCentered - secOff);
-    float secThread = exp(-dSec * dSec * 36.0) * 0.38;
+    float secThread = exp(-dSec * dSec * 44.0) * 0.34;
 
-    // Sheer, translucent silk glow (never thick or opaque!)
-    float silkWave = 0.62 + 0.38 * sin(vUv.x * 15.0 - uTime * 2.1 + vRibbonId * 1.9);
-    float gossamer = exp(-d * d * 6.5) * 0.16 * silkWave;
+    // Sheer, silky translucent ribbon aura
+    float silkWave = 0.64 + 0.36 * sin(vUv.x * 15.0 - uTime * 2.1 + vRibbonId * 1.9);
+    float gossamer = exp(-d * d * 7.2) * 0.15 * silkWave * midSwell;
 
-    // Crisp twinkling fairy-dust starlight dots drifting around the sweeping curve
-    vec2 spUv1 = vec2(vUv.x * 54.0 - uTime * 0.42 + vRibbonId * 7.3, vUv.y * 5.2);
+    // Layer 1: Sparkling golden diamond star-flecks twinkling closely along the sweeping curve
+    vec2 spUv1 = vec2(vUv.x * 48.0 - uTime * 0.38 + vRibbonId * 7.3, vUv.y * 4.8);
     vec2 c1 = floor(spUv1);
     vec2 f1 = fract(spUv1) - 0.5;
     float h1 = hash21(c1);
     float h1b = hash21(c1 + 19.7);
-    vec2 j1 = vec2(h1 - 0.5, h1b - 0.5) * 0.58;
-    float dist1 = length((f1 - j1) * vec2(1.0, 1.3));
-    float tw1 = pow(0.5 + 0.5 * sin(uTime * (3.8 + h1 * 3.0) + h1b * 6.2831), 2.4);
-    float spark1 = smoothstep(0.19, 0.02, dist1) * step(0.36, h1) * (0.25 + 0.75 * tw1);
+    vec2 j1 = vec2(h1 - 0.5, h1b - 0.5) * 0.52;
+    float tw1 = pow(0.5 + 0.5 * sin(uTime * (3.6 + h1 * 3.2) + h1b * 6.2831), 2.2);
+    float spark1 = diamondFleck(f1 - j1, 1.15) * step(0.42, h1) * (0.28 + 0.72 * tw1);
 
-    vec2 spUv2 = vec2(vUv.x * 32.0 - uTime * 0.24 + vRibbonId * 13.7, vUv.y * 3.4);
+    // Layer 2: Larger hero 4-point diamond stardust glints drifting gently along the gossamer trail
+    vec2 spUv2 = vec2(vUv.x * 26.0 - uTime * 0.22 + vRibbonId * 13.7, vUv.y * 3.2);
     vec2 c2 = floor(spUv2);
     vec2 f2 = fract(spUv2) - 0.5;
     float h2 = hash21(c2 + 7.1);
     float h2b = hash21(c2 + 31.3);
-    vec2 j2 = vec2(h2 - 0.5, h2b - 0.5) * 0.52;
-    float dist2 = length((f2 - j2) * vec2(1.0, 1.2));
-    float tw2 = pow(0.5 + 0.5 * sin(uTime * (2.8 + h2 * 2.5) + h2b * 6.2831), 2.0);
-    float spark2 = smoothstep(0.22, 0.03, dist2) * step(0.50, h2) * (0.3 + 0.7 * tw2);
+    vec2 j2 = vec2(h2 - 0.5, h2b - 0.5) * 0.46;
+    float tw2 = pow(0.5 + 0.5 * sin(uTime * (2.8 + h2 * 2.4) + h2b * 6.2831), 2.0);
+    float spark2 = diamondFleck(f2 - j2, 0.92) * step(0.56, h2) * (0.34 + 0.66 * tw2);
 
-    float sparkles = (spark1 * 0.78 + spark2 * 0.58) * edgeFade;
+    float goldSparkles = spark1 * 0.88 * edgeFade;
+    float heroSparkles = spark2 * 0.95 * edgeFade;
 
-    vec3 colGold = vec3(1.0, 0.84, 0.42);
-    vec3 colCyan = vec3(0.30, 0.92, 1.0);
-    vec3 colOrchid = vec3(0.84, 0.48, 1.0);
+    vec3 colCreamGold = vec3(1.0, 0.91, 0.56);
+    vec3 colWarmGold = vec3(1.0, 0.80, 0.34);
+    vec3 colCyan = vec3(0.32, 0.94, 1.0);
+    vec3 colOrchid = vec3(0.84, 0.50, 1.0);
     float flowMix = 0.5 + 0.5 * sin(vUv.x * 7.0 - uTime * 0.8 + vRibbonId * 2.1);
-    vec3 auraCol = mix(colCyan, colOrchid, 0.32 + 0.32 * sin(vUv.x * 5.0 + vRibbonId * 1.8));
-    vec3 baseCol = mix(colGold, auraCol, smoothstep(0.06, 0.68, d) * (0.48 + 0.34 * flowMix));
+    vec3 auraCol = mix(colCyan, colOrchid, 0.30 + 0.30 * sin(vUv.x * 5.0 + vRibbonId * 1.8));
+    vec3 baseCol = mix(colWarmGold, auraCol, smoothstep(0.06, 0.66, d) * (0.46 + 0.34 * flowMix));
 
-    vec3 rgb = baseCol * (gossamer + secThread * 0.42)
-             + colGold * (coreThread * 0.36)
-             + vec3(1.0, 0.93, 0.68) * sparkles;
+    vec3 rgb = baseCol * (gossamer + secThread * 0.40)
+             + colCreamGold * (coreThread * 0.42 * midSwell)
+             + colCreamGold * goldSparkles
+             + vec3(1.0, 0.96, 0.78) * heroSparkles;
 
     float fade = endFade * uOpacity;
-    float alpha = clamp((gossamer + secThread * 0.36 + coreThread * 0.38 + sparkles * 0.85) * fade, 0.0, 1.0);
+    float alpha = clamp(
+      (gossamer + secThread * 0.34 + coreThread * 0.44 * midSwell + (goldSparkles + heroSparkles) * 0.85) * fade,
+      0.0,
+      1.0
+    );
     if (alpha < 0.004) discard;
     gl_FragColor = vec4(rgb * fade, alpha);
   }
@@ -426,7 +445,7 @@ export function spawnWhimsyLightRibbons(ctx) {
   }> = [
     // Primary sweeping gossamer golden-cyan ribbon curving behind Act 3 floating platforms (x = 1020..1520, Z = -0.38..-0.46)
     {
-      halfW: 0.28,
+      halfW: 0.31,
       pts: [
         [1020, 198, -0.38],
         [1092, 162, -0.42],
@@ -440,7 +459,7 @@ export function spawnWhimsyLightRibbons(ctx) {
     },
     // Secondary counter-weaving lower golden-aqua fairy-dust ribbon gliding gracefully beneath the wave platforms (Z = -0.47..-0.54)
     {
-      halfW: 0.24,
+      halfW: 0.26,
       pts: [
         [1048, 152, -0.48],
         [1128, 194, -0.52],

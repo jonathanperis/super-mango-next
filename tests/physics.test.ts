@@ -1539,7 +1539,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       });
       expect(foundCrystalFresnel).toBe(true);
 
-      // 4. Act 3 WONDER_WAVE FloatCrystalRune deepens cyan-gold glow without blowing out to white (< 1.75)
+      // 4. Act 3 WONDER_WAVE FloatCrystalRune shines vivid electric aqua-cyan without yellow mud or white blowout (< 1.75)
       entities.setWonderActive(true);
       const waveFp = entities.getFloatPlatforms().find((fp: any) => fp.mode === 'WONDER_WAVE');
       expect(waveFp).toBeDefined();
@@ -1548,8 +1548,11 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       updateFloatPlatforms(entities, 0.001, null);
       const runeEntry = waveFp.wonderMats.find((e: any) => e.isRune);
       expect(runeEntry).toBeDefined();
-      expect(runeEntry.mat.emissiveIntensity).toBeGreaterThan(1.4);
+      expect(runeEntry.mat.emissiveIntensity).toBeGreaterThan(1.5);
       expect(runeEntry.mat.emissiveIntensity).toBeLessThan(1.75);
+      expect(runeEntry.mat.emissive.b).toBeGreaterThan(0.85);
+      expect(runeEntry.mat.emissive.g).toBeGreaterThan(0.85);
+      expect(runeEntry.mat.emissive.r).toBeLessThan(0.55);
 
       // 5. Clean 10-cycle rebuild zero-leak invariance (including WhimsyLightRibbons, GoalStarSunburst & WhimsySeedHaloRing)
       const baseChildren = entities.group.children.length;
