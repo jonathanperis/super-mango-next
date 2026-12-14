@@ -39,6 +39,13 @@ export interface WonderBudData {
   reward: 'coins' | 'bounce' | 'sparkle';
 }
 
+export interface SecretStashData {
+  id: number;
+  x: number;
+  y: number;
+  reward_score?: number;
+}
+
 export interface SpiderData {
   x: number;
   vx: number;
@@ -172,6 +179,7 @@ export interface LevelData {
   wonder_buds?: WonderBudData[];
   wonder_flower?: Point2D | null;
   wonder_seed?: Point2D | null;
+  secret_stashes?: SecretStashData[];
 }
 
 export interface PlayerInput {

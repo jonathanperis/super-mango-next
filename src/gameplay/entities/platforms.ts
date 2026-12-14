@@ -1238,7 +1238,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
         }
       }
 
-      // Emit crest glint pop when crossing peak height + subtle rising sparkles!
+      // Emit crest glint pop when crossing peak height + celebratory surf burst when Mango rides the wave!
       const prevSin = fp.prevWaveSin ?? waveSin;
       fp.prevWaveSin = waveSin;
       if (activeWonder && prevSin > -0.94 && waveSin <= -0.94 && fp.node.visible) {
@@ -1246,6 +1246,21 @@ export function updateFloatPlatforms(ctx, dt, player) {
         const cy3 = (GAME_H - fp.y) / TILE_SIZE;
         if (ctx._isNearCamera(cx3, 10.5)) {
           ctx.particles?.emitGlint?.(cx3, cy3 + 0.08, FLOAT_Z + 0.08, 0x78f5ff, 0.24);
+          if (landedIdx === i && player) {
+            ctx.particles?.emitSparkle?.(cx3, cy3 + 0.14, FLOAT_Z + 0.06, 8, 0xffe866);
+            ctx.particles?.emitStarBurstGlints?.(cx3, cy3 + 0.16, FLOAT_Z + 0.06, 4, 0x78f5ff, 0.92);
+          }
+        }
+      }
+      // Surfing sky-sparkle ribbon while Mango rides surging WONDER_WAVE platforms toward the Whimsy Seed Shrine!
+      if (activeWonder && landedIdx === i && player && fp.node.visible) {
+        fp.surfSparkleTimer = (fp.surfSparkleTimer ?? 0.10) - dt;
+        if (fp.surfSparkleTimer <= 0) {
+          fp.surfSparkleTimer = 0.14;
+          const px3 = player.getCenterX() / TILE_SIZE;
+          const py3 = (GAME_H - fp.y) / TILE_SIZE;
+          const surfCol = ctx._rand() < 0.5 ? 0xffe866 : 0x78f5ff;
+          ctx.particles?.emitSparkle?.(px3, py3 + 0.08, FLOAT_Z + 0.06, 3, surfCol);
         }
       }
 

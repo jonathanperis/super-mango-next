@@ -576,6 +576,152 @@ export function resetWonderInPlace(ctx) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Discoverable Ground-Pound Secret Coin Stashes (1 shared InstancedMesh!)
+// ---------------------------------------------------------------------------
+
+const _stashTmpMat = new THREE.Matrix4();
+const _stashTmpPos = new THREE.Vector3();
+const _stashTmpQuat = new THREE.Quaternion();
+const _stashTmpScale = new THREE.Vector3();
+const _stashZeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+
+export function spawnSecretStashes(ctx, stashesRaw = []) {
+  ctx._secretStashes = [];
+  ctx._secretStashInst = null;
+  if (!Array.isArray(stashesRaw) || stashesRaw.length === 0) return;
+
+  const ringGeo = new THREE.RingGeometry(0.16, 0.25, 22);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xffe266,
+    transparent: true,
+    opacity: 0.84,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
+  const inst = new THREE.InstancedMesh(ringGeo, ringMat, stashesRaw.length);
+  inst.name = 'SecretStashRings';
+  inst.castShadow = false;
+  inst.receiveShadow = false;
+  inst.renderOrder = 3;
+
+  for (let i = 0; i < stashesRaw.length; i++) {
+    const item = stashesRaw[i];
+    const id = Number(item.id ?? i + 1);
+    const x = Number(item.x ?? 822);
+    const y = Number(item.y ?? FLOOR_Y);
+    const rewardScore = Number(item.reward_score ?? 500);
+    const pos3 = to3D(x, y, ACTOR_Z);
+    const hitGroundY = ctx.physics?.raycastGroundY?.(pos3.x, pos3.y + 3.0, ACTOR_Z);
+    if (typeof hitGroundY === 'number') {
+      pos3.y = hitGroundY + 0.016;
+    } else {
+      pos3.y += 0.016;
+    }
+
+    _stashTmpPos.copy(pos3);
+    _stashTmpQuat.identity();
+    _stashTmpScale.set(1, 1, 1);
+    _stashTmpMat.compose(_stashTmpPos, _stashTmpQuat, _stashTmpScale);
+    inst.setMatrixAt(i, _stashTmpMat);
+
+    ctx._secretStashes.push({
+      id,
+      x,
+      y,
+      rewardScore,
+      popped: false,
+      phase: i * 1.9,
+      glintTimer: 0.45 + i * 0.25,
+      pos3,
+    });
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  inst.computeBoundingSphere();
+  ctx.group.add(inst);
+  ctx._secretStashInst = { mesh: inst, geo: ringGeo, mat: ringMat };
+}
+
+export function updateSecretStashes(ctx, dt = 0, player = null) {
+  const stashes = ctx._secretStashes || [];
+  const bundle = ctx._secretStashInst;
+  if (!bundle || stashes.length === 0) return;
+
+  const t = ctx._time;
+  const px3 = player ? player.getCenterX() / 48 : -999;
+  const py3 = player ? (300 - player.getFeetY()) / 48 : -999;
+  let anyActive = false;
+
+  for (let i = 0; i < stashes.length; i++) {
+    const st = stashes[i];
+    if (st.popped) {
+      bundle.mesh.setMatrixAt(i, _stashZeroMat);
+      continue;
+    }
+    anyActive = true;
+    const near = Math.abs(st.pos3.x - px3) < 2.2 && Math.abs(st.pos3.y - py3) < 1.5;
+    const pulse = 1.0 + Math.sin(t * (near ? 6.8 : 3.4) + st.phase) * (near ? 0.14 : 0.07);
+    _stashTmpPos.copy(st.pos3);
+    _stashTmpQuat.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, t * 0.9 + st.phase);
+    _stashTmpScale.set(pulse, 1, pulse);
+    _stashTmpMat.compose(_stashTmpPos, _stashTmpQuat, _stashTmpScale);
+    bundle.mesh.setMatrixAt(i, _stashTmpMat);
+
+    if (dt > 0 && ctx._isNearCamera(st.pos3.x, 10.5)) {
+      st.glintTimer -= dt * (near ? 2.2 : 1.0);
+      if (st.glintTimer <= 0) {
+        st.glintTimer = near ? 0.36 : 0.92;
+        ctx.particles?.emitGlint?.(st.pos3.x, st.pos3.y + 0.08, st.pos3.z + 0.04, 0xffe878, near ? 0.22 : 0.15);
+      }
+    }
+  }
+
+  bundle.mesh.visible = anyActive;
+  if (anyActive) {
+    bundle.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+export function handleGroundPoundShockwave(ctx, cx: number, cy: number, radiusPx = 76): number {
+  const stashes = ctx._secretStashes || [];
+  let poppedCount = 0;
+  const r = Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 76;
+
+  for (let i = 0; i < stashes.length; i++) {
+    const st = stashes[i];
+    if (st.popped) continue;
+    const dist = Math.hypot(cx - st.x, cy - st.y);
+    if (dist <= r) {
+      st.popped = true;
+      poppedCount++;
+      const pos = st.pos3;
+      ctx.particles?.emitShockwave?.(pos.x, pos.y + 0.04, pos.z, 0xffe252, 1.15);
+      ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y + 0.24, pos.z);
+      ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y + 0.28, pos.z, 8, 0xfff08a, 1.15);
+      // 5-coin golden fountain burst!
+      for (let k = 0; k < 5; k++) {
+        ctx.particles?.emitSparkle?.(
+          pos.x + (k - 2) * 0.20,
+          pos.y + 0.30 + (k % 2) * 0.16,
+          pos.z + 0.04,
+          5,
+          0xffd848
+        );
+      }
+      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.44, pos.z, `+${st.rewardScore} SECRET STASH!`, '#ffe866', 1.18);
+      ctx.callbacks.onSecretStashFound?.(st.id, st.rewardScore, pos);
+    }
+  }
+
+  if (poppedCount > 0) {
+    updateSecretStashes(ctx, 0, null);
+  }
+  return poppedCount;
+}
+
 export function makeFallbackWonderCoin() {
   const g = new THREE.Group();
   g.name = 'WonderCoinFallback';

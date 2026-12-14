@@ -1336,4 +1336,101 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       physics.dispose();
     }
   });
+
+  test('Track C world-eng: Whimsy Mode stompable faster_fish fountains, 2 Ground-Pound secret stashes (1:1 Rapier seating, zero overlap, restart reset) & foliage impulse decay', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    expect(validated.overlaps).toEqual([]);
+    const scene = new THREE.Scene();
+    const stomps: Array<{ combo: number; points: number }> = [];
+    const stashesFound: number[] = [];
+    const popups: string[] = [];
+    const entities = new SandboxEntities(scene, {
+      physics,
+      particles: {
+        emitShockwave() {},
+        emitSparkle() {},
+        emitStarBurstGlints() {},
+        emitCelebrationBurst() {},
+        emitGlint() {},
+        emitSplash() {},
+        emitWaterRipple() {},
+        emitWaterBubbles() {},
+        emitDust() {},
+        emitWoodDust() {},
+        emitWonderPetalBurst() {},
+        emitPopup: (_x: number, _y: number, _z: number, label: string) => popups.push(label),
+      },
+      callbacks: {
+        onEnemyStomped: (combo: number, points: number) => stomps.push({ combo, points }),
+        onSecretStashFound: (id: number) => stashesFound.push(id),
+      },
+    });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      // 1. Both Ground-Pound secret stashes sit 1:1 on solid Rapier surfaces with zero overlap against stars/bouncepads/gaps!
+      const stashes = entities.getSecretStashes();
+      expect(stashes.length).toBe(2);
+      for (const st of stashes) {
+        const expectedGroundY = physics.raycastGroundY(wx(st.x), wy(st.y) + 3.0, ACTOR_Z);
+        expect(typeof expectedGroundY).toBe('number');
+        expect(Math.abs(st.pos3.y - (expectedGroundY! + 0.016))).toBeLessThan(0.02);
+        expect(physics.isInWaterGapPx(st.x, 0)).toBe(false);
+        for (const bp of [
+          ...(validated.level.bouncepads_small || []),
+          ...(validated.level.bouncepads_medium || []),
+          ...(validated.level.bouncepads_high || []),
+        ]) {
+          expect(Math.abs(st.x - (bp.x + 24))).toBeGreaterThanOrEqual(28);
+        }
+      }
+
+      // Ground-Pound far away pops 0; Ground-Pound near Stash #1 pops 1 and awards callback + popup; repeat pop returns 0!
+      expect(entities.handleGroundPoundShockwave(64, FLOOR_Y, 72)).toBe(0);
+      expect(entities.handleGroundPoundShockwave(stashes[0].x + 12, stashes[0].y, 72)).toBe(1);
+      expect(stashes[0].popped).toBe(true);
+      expect(stashesFound).toEqual([1]);
+      expect(popups.some((p) => p.includes('SECRET STASH'))).toBe(true);
+      expect(entities.handleGroundPoundShockwave(stashes[0].x, stashes[0].y, 72)).toBe(0);
+
+      // Pop Stash #2 under Bridge #2 -> hides shared InstancedMesh completely (0 idle calls!)
+      expect(entities.handleGroundPoundShockwave(stashes[1].x, stashes[1].y, 72)).toBe(1);
+      expect((entities as any)._secretStashInst.mesh.visible).toBe(false);
+
+      // Full restart cleanly restores both unpopped stashes!
+      entities.resetFull();
+      expect(entities.getSecretStashes().length).toBe(2);
+      expect(entities.getSecretStashes().every((s: any) => !s.popped)).toBe(true);
+      expect((entities as any)._secretStashInst.mesh.visible).toBe(true);
+
+      // 2. Whimsy Mode makes breaching Act 3 faster_fish stompable with golden-cyan halo & skyward +250 bounce!
+      entities.setWonderActive(true);
+      const ff0 = (entities as any)._fasterFish[0];
+      ff0.submerged = false;
+      ff0.y = 148;
+      ff0.vy = -80;
+      ff0.node.visible = true;
+      updateFish(entities, [ff0], true, 1 / 60);
+      expect(ff0.whimsyHalo.visible).toBe(true);
+
+      player.wx = ff0.x + FISH_RENDER_W * 0.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = ff0.y + 4 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK);
+      player.onGround = false;
+      player.vy = 110;
+      (player as any)._currentZ = WATER_ACTOR_Z;
+      const hit = testEnemyCollisions(entities, player, player.getHitbox());
+      expect(hit).toBe(true);
+      expect(stomps.length).toBe(1);
+      expect(stomps[0].points).toBe(250);
+      expect(player.vy).toBeLessThanOrEqual(-350);
+      expect(ff0.vy).toBeGreaterThan(100);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
 });

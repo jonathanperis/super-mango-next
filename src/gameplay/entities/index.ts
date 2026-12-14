@@ -42,9 +42,12 @@ import {
   spawnWonderBuds,
   spawnWonderFlower,
   spawnWonderSeed,
+  spawnSecretStashes,
   updateWonderEntities,
+  updateSecretStashes,
   checkWonderCollisions,
   resetWonderInPlace,
+  handleGroundPoundShockwave,
 } from './wonder';
 import {
   spawnSpiders,
@@ -150,6 +153,10 @@ export class SandboxEntities {
   _wonderBuds: any[];
   _wonderFlower: any;
   _wonderSeed: any;
+  _secretStashes: any[];
+  _secretStashInst: { mesh: THREE.InstancedMesh; geo: THREE.BufferGeometry; mat: THREE.Material } | null;
+  _fishHaloGeo: THREE.RingGeometry | null;
+  _fishHaloMat: THREE.MeshBasicMaterial | null;
   _wonderActive: boolean;
   _wonderSeedCollected: boolean;
   _spiders: any[];
@@ -222,10 +229,21 @@ export class SandboxEntities {
     this._coinInstancedMeshes = [];
     this._healthStars = [];
     this._lastStar = null;
+    if (this._secretStashInst) {
+      this._secretStashInst.geo.dispose();
+      this._secretStashInst.mat.dispose();
+      this._secretStashInst.mesh.dispose();
+      this._secretStashInst = null;
+    }
+    this._secretStashes = [];
     this._wonderCoins = [];
     this._wonderBuds = [];
     this._wonderFlower = null;
     this._wonderSeed = null;
+    this._secretStashes = [];
+    this._secretStashInst = null;
+    this._fishHaloGeo = null;
+    this._fishHaloMat = null;
     this._wonderActive = false;
     this._wonderSeedCollected = false;
 
@@ -353,6 +371,7 @@ export class SandboxEntities {
       coins: this._coins.length,
       wonderCoins: this._wonderCoins.length,
       wonderBuds: this._wonderBuds.length,
+      secretStashes: this._secretStashes.length,
       hasWonderFlower: Boolean(this._wonderFlower),
       hasWonderSeed: Boolean(this._wonderSeed),
       healthStars: this._healthStars.length,
@@ -550,6 +569,7 @@ export class SandboxEntities {
     spawnWonderBuds(this, level?.wonder_buds || []);
     spawnWonderFlower(this, level?.wonder_flower || null);
     spawnWonderSeed(this, level?.wonder_seed || null);
+    spawnSecretStashes(this, level?.secret_stashes || []);
     spawnSpiders(this, level?.spiders || []);
     spawnJumpingSpiders(this, level?.jumping_spiders || []);
     spawnBirds(this, level?.birds || [], false);
@@ -651,10 +671,21 @@ export class SandboxEntities {
       for (const h of this._lastStar.haloStars) h.mat?.dispose();
     }
     this._lastStar = null;
+    if (this._secretStashInst) {
+      this._secretStashInst.geo.dispose();
+      this._secretStashInst.mat.dispose();
+      this._secretStashInst.mesh.dispose();
+      this._secretStashInst = null;
+    }
+    this._secretStashes = [];
     this._wonderCoins = [];
     this._wonderBuds = [];
     this._wonderFlower = null;
     this._wonderSeed = null;
+    this._secretStashes = [];
+    this._secretStashInst = null;
+    this._fishHaloGeo = null;
+    this._fishHaloMat = null;
     this._wonderActive = false;
     this._spiders = [];
     this._jumpingSpiders = [];
@@ -835,6 +866,7 @@ export class SandboxEntities {
     updateCheckpoints(this, dt);
     updateCollectiblesVisuals(this, dt);
     updateWonderEntities(this, dt, player);
+    updateSecretStashes(this, dt, player);
 
     this._applyOffscreenCulling(this._camFocusX, 6.4);
 
@@ -864,6 +896,14 @@ export class SandboxEntities {
     interpolateEnemies(this, a);
     interpolateHazards(this, a);
     interpolatePlatforms(this, a);
+  }
+
+  handleGroundPoundShockwave(cx: number, cy: number, radiusPx = 76): number {
+    return handleGroundPoundShockwave(this, cx, cy, radiusPx);
+  }
+
+  getSecretStashes() {
+    return this._secretStashes;
   }
 
   advanceVisualsOnly(dt) {
@@ -923,6 +963,14 @@ export class SandboxEntities {
     this._glintTex.dispose();
     this._shadowGeo.dispose();
     this._shadowMat.dispose();
+    if (this._fishHaloGeo) {
+      this._fishHaloGeo.dispose();
+      this._fishHaloGeo = null;
+    }
+    if (this._fishHaloMat) {
+      this._fishHaloMat.dispose();
+      this._fishHaloMat = null;
+    }
     this._shadowTex.dispose();
     for (const tex of Object.values(this._floatTopMaps)) {
       tex?.dispose?.();

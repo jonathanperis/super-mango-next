@@ -104,6 +104,8 @@ export interface WorldFoliageHandles {
   windUniform: { value: number };
   playerUniform: { value: THREE.Vector4 };
   playerVelUniform: { value: THREE.Vector3 };
+  impulseUniform: { value: THREE.Vector4 };
+  prevWindTime: number;
   swayingVines: THREE.Group[];
   mistMaterials: THREE.ShaderMaterial[];
 }
@@ -126,6 +128,7 @@ export interface SandboxWorldHandle {
   foliageHandles: WorldFoliageHandles;
   updateFoliage: (t: number) => void;
   updateFoliagePlayer: (x: number, y: number, z: number, speed?: number, vx?: number, vy?: number) => void;
+  triggerFoliageImpulse: (x3: number, y3: number, z3?: number, strength?: number) => void;
   updateSetpieces: (t: number) => void;
   setViewportAspect: (aspect: number) => void;
   dispose: () => void;
@@ -586,10 +589,11 @@ function applyFoliageWindSway(
   windUniform: { value: number } | null,
   playerUniform: { value: THREE.Vector4 } | null,
   playerVelUniform: { value: THREE.Vector3 } | null,
+  impulseUniform: { value: THREE.Vector4 } | null,
   { height = 0.25, amp = 0.03, freq = 2.15, reactive = true }: WindOptions = {}
 ): void {
   if (!mat || !windUniform) return;
-  // Constant program cache key: all wind params are uniforms, so every foliage material shares 1 compiled WebGLProgram!
+  // Constant program cache key: all wind & Ground-Pound radial impulse params are uniforms (0 extra shaders!)
   const key = 'foliage-wind-react-v3';
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
@@ -598,6 +602,7 @@ function applyFoliageWindSway(
     shader.uniforms.uWindTime = windUniform;
     shader.uniforms.uPlayerPos = playerUniform || { value: new THREE.Vector4(-999, -999, 0, 0) };
     shader.uniforms.uPlayerVel = playerVelUniform || { value: new THREE.Vector3(0, 0, 0) };
+    shader.uniforms.uFoliageImpulse = impulseUniform || { value: new THREE.Vector4(-999, -999, 0, 0) };
     shader.uniforms.uWindHeight = { value: height };
     shader.uniforms.uWindAmp = { value: amp };
     shader.uniforms.uWindFreq = { value: freq };
@@ -610,6 +615,7 @@ function applyFoliageWindSway(
           'uniform float uWindTime;',
           'uniform vec4 uPlayerPos;',
           'uniform vec3 uPlayerVel;',
+          'uniform vec4 uFoliageImpulse;',
           'uniform float uWindHeight;',
           'uniform float uWindAmp;',
           'uniform float uWindFreq;',
@@ -636,15 +642,28 @@ function applyFoliageWindSway(
           '  vec3 toBlade = wPosWind.xyz - uPlayerPos.xyz;',
           '  float distXZ = length(vec2(toBlade.x, toBlade.z * 1.15));',
           '  float vGate = 1.0 - smoothstep(0.18, 1.05, abs(toBlade.y));',
-          '  float wakeBoost = clamp(0.62 + uPlayerPos.w * 0.28 + uPlayerVel.z * 0.35, 0.62, 1.65);',
-          '  float push = (1.0 - smoothstep(0.06, 1.05, distXZ)) * vGate * wakeBoost;',
+          '  float wakeBoost = clamp(0.65 + uPlayerPos.w * 0.32 + uPlayerVel.z * 0.42, 0.65, 1.85);',
+          '  float push = (1.0 - smoothstep(0.06, 1.18, distXZ)) * vGate * wakeBoost;',
           '  vec2 pDir = normalize(vec2(toBlade.x, toBlade.z) + vec2(0.0001, 0.0001));',
-          '  // Blend radial separation with directional player velocity wake + springy meadow rustle',
-          '  float velLean = clamp(uPlayerVel.x * 0.14, -0.26, 0.26);',
-          '  float rustle = sin(uWindTime * 15.0 + wPosWind.x * 9.0) * 0.032 * uPlayerVel.z;',
-          '  transformed.x += (pDir.x * 0.22 + velLean + rustle) * push * wBend;',
-          '  transformed.z += pDir.y * push * 0.18 * wBend;',
-          '  transformed.y += (-0.048 + clamp(uPlayerVel.y * 0.025, -0.02, 0.04)) * push * wBend;',
+          '  // Velocity-reactive spring bend + lively trailing meadow rustle!',
+          '  float velLean = clamp(uPlayerVel.x * 0.17, -0.34, 0.34);',
+          '  float springHarm = sin(uWindTime * 16.0 - distXZ * 5.5 + wPosWind.x * 7.0) * 0.045 * uPlayerVel.z;',
+          '  transformed.x += (pDir.x * 0.24 + velLean + springHarm) * push * wBend;',
+          '  transformed.z += (pDir.y * 0.20 + springHarm * 0.4) * push * wBend;',
+          '  transformed.y += (-0.052 + clamp(uPlayerVel.y * 0.028, -0.024, 0.044)) * push * wBend;',
+          '  // Ground-Pound radial turf shockwave rustle (0 draw calls, decays smoothly over ~0.55s!)',
+          '  if (uFoliageImpulse.w > 0.01) {',
+          '    vec3 toImp = wPosWind.xyz - uFoliageImpulse.xyz;',
+          '    float impDist = length(vec2(toImp.x, toImp.z * 1.1));',
+          '    float impVGate = 1.0 - smoothstep(0.25, 1.45, abs(toImp.y));',
+          '    float waveFront = (1.0 - uFoliageImpulse.w) * 2.8;',
+          '    float ringEnv = exp(-pow((impDist - waveFront) * 1.6, 2.0)) * (1.0 - smoothstep(0.0, 3.2, impDist));',
+          '    float impAmp = ringEnv * impVGate * uFoliageImpulse.w * 0.36;',
+          '    vec2 impDir = normalize(vec2(toImp.x, toImp.z) + vec2(0.0001, 0.0001));',
+          '    transformed.x += impDir.x * impAmp * wBend;',
+          '    transformed.z += impDir.y * impAmp * 0.72 * wBend;',
+          '    transformed.y -= impAmp * 0.28 * wBend;',
+          '  }',
           '}',
         ].join('\n')
       );
@@ -911,6 +930,7 @@ function enhancePropPrototype(
     windUniform = null,
     playerUniform = null,
     playerVelUniform = null,
+    impulseUniform = null,
     windOpts = null,
     pbrKind = 'clay',
     usePbrAlbedo = false,
@@ -918,6 +938,7 @@ function enhancePropPrototype(
     windUniform?: { value: number } | null;
     playerUniform?: { value: THREE.Vector4 } | null;
     playerVelUniform?: { value: THREE.Vector3 } | null;
+    impulseUniform?: { value: THREE.Vector4 } | null;
     windOpts?: WindOptions | null;
     pbrKind?: 'clay' | 'wood' | 'stone' | 'foliage';
     usePbrAlbedo?: boolean;
@@ -973,7 +994,7 @@ function enhancePropPrototype(
       cloned.metalness = cloned.metalness ?? 0.0;
       cloned.roughness = cloned.roughness ?? 0.58;
       if (windUniform && windOpts) {
-        applyFoliageWindSway(cloned, windUniform, playerUniform, playerVelUniform, windOpts);
+        applyFoliageWindSway(cloned, windUniform, playerUniform, playerVelUniform, impulseUniform, windOpts);
       }
       applyWonderStylizedShading(cloned, {
         wrap: 0.36,
@@ -3136,6 +3157,24 @@ export function updateFoliagePlayer(
   }
 }
 
+export function triggerFoliageImpulse(
+  worldHandles: SandboxWorldHandle | WorldFoliageHandles | null | undefined,
+  x3: number,
+  y3: number,
+  z3 = 0.44,
+  strength = 1.0
+): void {
+  const handles = (worldHandles as SandboxWorldHandle)?.foliageHandles || (worldHandles as WorldFoliageHandles);
+  if (!handles?.impulseUniform) return;
+  const s = clamp(Number.isFinite(strength) ? strength : 1.0, 0.1, 1.5);
+  handles.impulseUniform.value.set(
+    Number.isFinite(x3) ? x3 : 0,
+    Number.isFinite(y3) ? y3 : 1,
+    Number.isFinite(z3) ? z3 : 0.44,
+    s
+  );
+}
+
 export function updateWorldFoliage(
   worldHandles: SandboxWorldHandle | WorldFoliageHandles | null | undefined,
   t: number
@@ -3143,8 +3182,13 @@ export function updateWorldFoliage(
   if (!worldHandles) return;
   const time = Number.isFinite(t) ? t : 0;
   const handles = (worldHandles as SandboxWorldHandle).foliageHandles || (worldHandles as WorldFoliageHandles);
+  const dt = Math.max(0, Math.min(0.1, time - (handles.prevWindTime ?? time)));
+  handles.prevWindTime = time;
   if (handles.windUniform) {
     handles.windUniform.value = time;
+  }
+  if (handles.impulseUniform && handles.impulseUniform.value.w > 0) {
+    handles.impulseUniform.value.w = Math.max(0, handles.impulseUniform.value.w - dt * 1.85);
   }
   const pu = handles.playerUniform?.value;
   if (Array.isArray(handles.swayingVines)) {
@@ -3283,6 +3327,7 @@ export async function buildSandboxWorld(
   const windUniform = { value: 0 };
   const playerUniform = { value: new THREE.Vector4(-999, -999, 0, 0) };
   const playerVelUniform = { value: new THREE.Vector3(0, 0, 0) };
+  const impulseUniform = { value: new THREE.Vector4(-999, -999, 0, 0) };
   const swayingVines: THREE.Group[] = [];
   const mistMaterials: THREE.ShaderMaterial[] = [];
 
@@ -3316,60 +3361,70 @@ export async function buildSandboxWorld(
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 0.25, amp: 0.028, freq: 2.35, reactive: true },
   });
   enhancePropPrototype(models.daisy, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 0.20, amp: 0.022, freq: 2.05, reactive: true },
   });
   enhancePropPrototype(models.flower_cluster, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 0.28, amp: 0.022, freq: 2.15, reactive: true },
   });
   enhancePropPrototype(models.meadow_bush, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 0.52, amp: 0.016, freq: 1.75, reactive: true },
   });
   enhancePropPrototype(models.dewdrop_leaf, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 0.12, amp: 0.012, freq: 2.40, reactive: true },
   });
   enhancePropPrototype(models.fg_fern_frond, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 0.88, amp: 0.036, freq: 1.55, reactive: false },
   });
   enhancePropPrototype(models.pine_tree, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 1.38, amp: 0.048, freq: 1.35, reactive: false },
   });
   enhancePropPrototype(models.tree_round_canopy, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 1.44, amp: 0.042, freq: 1.45, reactive: false },
   });
   enhancePropPrototype(models.mushroom_tan, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 0.24, amp: 0.008, freq: 1.85, reactive: true },
   });
   enhancePropPrototype(models.mushroom_red, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
     windOpts: { height: 0.24, amp: 0.008, freq: 1.95, reactive: true },
   });
   enhancePropPrototype(models.cliff_moss_drape, textures);
@@ -4040,6 +4095,8 @@ export async function buildSandboxWorld(
     windUniform,
     playerUniform,
     playerVelUniform,
+    impulseUniform,
+    prevWindTime: 0,
     swayingVines,
     mistMaterials,
   };
@@ -4059,6 +4116,9 @@ export async function buildSandboxWorld(
     },
     updateFoliagePlayer(x: number, y: number, z: number, speed = 0, vx?: number, vy?: number) {
       updateFoliagePlayer(foliageHandles, x, y, z, speed, vx, vy);
+    },
+    triggerFoliageImpulse(x3: number, y3: number, z3 = 0.44, strength = 1.0) {
+      triggerFoliageImpulse(foliageHandles, x3, y3, z3, strength);
     },
     updateSetpieces(t: number) {
       stepSetpieces(setpieces, t, setpieceState, scene, playerUniform.value.x);

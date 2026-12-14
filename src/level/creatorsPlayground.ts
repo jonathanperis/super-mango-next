@@ -110,6 +110,12 @@ export const CREATORS_PLAYGROUND: LevelData = {
   ],
   wonder_flower: { x: 1020.0, y: 216.0 },
   wonder_seed: { x: 1504.0, y: 124.0 },
+  secret_stashes: [
+    // Act 2 Elevated Vista Terrace: discoverable golden ring clear of Health Star #1 (792) & Checkpoint (940)
+    { id: 1, x: 822.0, y: 172.0, reward_score: 500 },
+    // Act 4 Viaduct Pit under Bridge #2: reward for Ground-Pounding through Bridge #2 (clear of Pillar #2 & Wood Bouncepad 1698!)
+    { id: 2, x: 1664.0, y: 252.0, reward_score: 500 },
+  ],
   last_star: {
     x: 1900.0,
     y: 92.0,

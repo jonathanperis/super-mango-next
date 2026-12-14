@@ -802,6 +802,27 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       }
     });
 
+    // Attach zero-alloc shared Whimsy shimmer halo on faster_fish (visible ONLY when breaching in Whimsy Mode!)
+    let whimsyHalo: THREE.Mesh | null = null;
+    if (isFaster) {
+      if (!ctx._fishHaloGeo) {
+        ctx._fishHaloGeo = new THREE.RingGeometry(0.24, 0.31, 20);
+      }
+      if (!ctx._fishHaloMat) {
+        ctx._fishHaloMat = new THREE.MeshBasicMaterial({
+          color: 0x7ef8ff,
+          transparent: true,
+          opacity: 0.78,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+      }
+      whimsyHalo = new THREE.Mesh(ctx._fishHaloGeo, ctx._fishHaloMat);
+      whimsyHalo.name = 'FishWhimsyHalo';
+      whimsyHalo.visible = false;
+      node.add(whimsyHalo);
+    }
+
     targetArr.push({
       initX: boundFx,
       initVx: fvx,
@@ -823,10 +844,12 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       splashedIn: false,
       telegraphSent: false,
       apexFlipped: false,
+      stompBounceCooldown: 0,
       yaw: initYaw,
       prevPos3: pos3.clone(),
       currPos3: pos3.clone(),
       node,
+      whimsyHalo,
       mixer: inst.mixer,
       breachAction: breachAct,
       apexFlipAction: apexFlipAct,
@@ -844,7 +867,11 @@ export function updateFish(ctx, arr, isFaster, dt) {
     const f = arr[i];
     f.prevPos3.copy(f.currPos3);
 
+    if ((f.stompBounceCooldown ?? 0) > 0) {
+      f.stompBounceCooldown = Math.max(0, f.stompBounceCooldown - dt);
+    }
     if (f.submerged) {
+      if (f.whimsyHalo) f.whimsyHalo.visible = false;
       f.node.visible = false;
       f.jumpTimer -= dt;
       // 0.55s pre-breach surface bubble + ripple telegraph at WATER_ACTOR_Z!
@@ -950,7 +977,25 @@ export function updateFish(ctx, arr, isFaster, dt) {
       f.submerged = true;
       f.jumpTimer = ctx._randRange(jMin, jMax);
       f.node.visible = false;
+      if (f.whimsyHalo) f.whimsyHalo.visible = false;
       continue;
+    }
+
+    // Golden-cyan Whimsy Mode shimmer halo & musical sparkle fountain trail on stompable faster_fish!
+    if (f.whimsyHalo) {
+      const showHalo = Boolean(ctx._wonderActive) && !f.submerged && f.node.visible;
+      f.whimsyHalo.visible = showHalo;
+      if (showHalo) {
+        const pulse = 1.0 + Math.sin(ctx._time * 10.5 + i * 1.7) * 0.14;
+        f.whimsyHalo.scale.setScalar(pulse);
+        f.whimsyHalo.rotation.z = ctx._time * 3.8 + i;
+        f.whimsySparkleTimer = (f.whimsySparkleTimer ?? 0.10) - dt;
+        if (f.whimsySparkleTimer <= 0 && ctx._isNearCamera(f.currPos3.x, 12)) {
+          f.whimsySparkleTimer = 0.11;
+          const col = ctx._rand() < 0.5 ? 0xffe866 : 0x6cf6ff;
+          ctx.particles?.emitSparkle?.(f.currPos3.x, f.currPos3.y, WATER_ACTOR_Z, 2, col);
+        }
+      }
     }
 
     to3DInto(f.x + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, f.currPos3);
@@ -1174,10 +1219,11 @@ export function testEnemyCollisions(ctx, player, phit) {
     }
   }
 
-  // 4. Fish & Faster Fish (contact damage only while visibly airborne/breaching, Z-lane gated!)
-  if (inWaterLane && player.hurtTimer <= 0) {
+  // 4. Fish & Faster Fish (stompable musical Whimsy fountains on faster_fish in Whimsy Mode; contact damage otherwise!)
+  if (inWaterLane) {
     for (let g = 0; g < 2; g++) {
       const arr = g === 0 ? ctx._fish : ctx._fasterFish;
+      const canWhimsyStomp = g === 1 && Boolean(ctx._wonderActive);
       for (let i = 0; i < arr.length; i++) {
         const f = arr[i];
         if (f.submerged || f.y >= FLOOR_Y + 12) continue;
@@ -1185,7 +1231,35 @@ export function testEnemyCollisions(ctx, player, phit) {
         _tmpEnemyBox.y = f.y + FISH_HITBOX_PAD_Y;
         _tmpEnemyBox.w = FISH_RENDER_W - 2 * FISH_HITBOX_PAD_X;
         _tmpEnemyBox.h = FISH_RENDER_H - FISH_HITBOX_PAD_Y - 16;
-        if (rectsIntersect(phit, _tmpEnemyBox)) {
+
+        if (canWhimsyStomp && isStomping && (f.stompBounceCooldown ?? 0) <= 0) {
+          _tmpStompBox.x = _tmpEnemyBox.x - 6;
+          _tmpStompBox.y = _tmpEnemyBox.y - 12;
+          _tmpStompBox.w = _tmpEnemyBox.w + 12;
+          _tmpStompBox.h = _tmpEnemyBox.h + 14;
+          if (rectsIntersect(phit, _tmpStompBox) && (feetY <= _tmpEnemyBox.y + _tmpEnemyBox.h * 0.96 || player.isGroundPounding)) {
+            f.stompBounceCooldown = 0.22;
+            f.vy = Math.max(165, Math.abs(f.vy) * 0.65);
+            f.apexFlipped = true;
+            ctx._stompCombo = Math.min(8, ctx._stompCombo + 1);
+            const combo = ctx._stompCombo;
+            const pos3 = f.currPos3 || to3D(_tmpEnemyBox.x + _tmpEnemyBox.w * 0.5, _tmpEnemyBox.y + _tmpEnemyBox.h * 0.5, WATER_ACTOR_Z);
+            ctx.particles?.emitShockwave?.(pos3.x, pos3.y, WATER_ACTOR_Z + 0.04, 0x6cf6ff, 0.88);
+            ctx.particles?.emitSparkle?.(pos3.x, pos3.y, WATER_ACTOR_Z, 14, 0xffe866);
+            ctx.particles?.emitStarBurstGlints?.(pos3.x, pos3.y, WATER_ACTOR_Z, 6, 0x78f5ff, 1.05);
+            ctx.particles?.emitPopup?.(pos3.x, pos3.y + 0.24, WATER_ACTOR_Z, 'WHIMSY BOUNCE +250!', '#78f5ff', 1.14);
+            ctx.audio?.playStomp?.(combo, ctx._audioPan(pos3.x));
+            player.applyStompBounce?.();
+            // Boost skyward slightly higher so chained fish bounces launch straight into Big Whimsy Coin #3!
+            if (typeof player.vy === 'number') {
+              player.vy = Math.min(player.vy, -375);
+            }
+            ctx.callbacks.onEnemyStomped?.(combo, 250, pos3);
+            return true;
+          }
+        }
+
+        if (player.hurtTimer <= 0 && rectsIntersect(phit, _tmpEnemyBox)) {
           ctx.callbacks.onPlayerDamaged?.(_tmpEnemyBox.x + _tmpEnemyBox.w * 0.5, _tmpEnemyBox.y + _tmpEnemyBox.h * 0.5, 'fish');
           return true;
         }
