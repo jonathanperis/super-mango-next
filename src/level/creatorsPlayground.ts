@@ -171,7 +171,7 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 476.0, y: 172.0, tile_count: 3 },
     { x: 1580.0, y: 172.0, tile_count: 3 },
   ],
-  ladders: [{ x: 724.0, y: 112.0, tile_count: 20 }],
+  ladders: [],
   ropes: [{ x: 1756.0, y: 172.0, tile_count: 3 }],
   checkpoints: [{ x: 940.0, y: 220.0 }],
 };

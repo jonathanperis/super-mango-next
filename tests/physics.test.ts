@@ -137,10 +137,9 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       }
       expect(Array.from(fishGapXs).sort((a, b) => a - b)).toEqual([384, 640, 1088, 1344]);
 
-      // Pillar vine/rope front Z clears recessed pillar face (+0.07) and ladder front Z sits on walkway (+0.36)
+      // Pillar vine/rope front Z clears recessed pillar face (+0.07)
       expect(physics.getClimbableFrontZ(476, 200)).toBeCloseTo(VINE_ROPE_FRONT_Z, 3);
       expect(physics.getClimbableFrontZ(476, 200)).toBeGreaterThan(PILLAR_VISUAL_FRONT_Z);
-      expect(physics.getClimbableFrontZ(724, 160)).toBeCloseTo(LADDER_FRONT_Z, 3);
     } finally {
       physics.dispose();
     }
@@ -185,7 +184,11 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
   });
 
   test('ladder climb clamps strictly to FLOOR_Y with clean floor dismount and top clamp', async () => {
-    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const ladderLevel = {
+      ...CREATORS_PLAYGROUND,
+      ladders: [{ x: 724.0, y: 112.0, tile_count: 20 }],
+    };
+    const physics = await PhysicsWorld.create(ladderLevel);
     const scene = new THREE.Scene();
     const dustCalls: number[] = [];
     const player = new MangoPlayer(scene, {
@@ -193,7 +196,8 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       particles: { emitDust: (...args: any[]) => dustCalls.push(args.length) },
     });
     try {
-      player.configureLevel(CREATORS_PLAYGROUND);
+      expect(physics.getClimbableFrontZ(724, 160)).toBeCloseTo(LADDER_FRONT_Z, 3);
+      player.configureLevel(ladderLevel);
       // Place Mango climbing near the bottom of the ladder (x=724, y=112, tile_count=20 -> raw bottom 286 > FLOOR_Y=252)
       player.onVine = true;
       player.climbSource = 1;
