@@ -14,7 +14,13 @@
       "src": "./ui/icon_mango.webp",
       "sizes": "256x256",
       "type": "image/webp",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "./ui/icon_mango.webp",
+      "sizes": "256x256",
+      "type": "image/webp",
+      "purpose": "maskable"
     }
   ]
 }

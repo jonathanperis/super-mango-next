@@ -3,11 +3,13 @@
  */
 
 export function loadJsonStorage<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+  if (typeof window === 'undefined') {
     return fallback;
   }
   try {
-    const raw = window.localStorage.getItem(key);
+    const storage = window.localStorage;
+    if (!storage) return fallback;
+    const raw = storage.getItem(key);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     return parsed == null ? fallback : (parsed as T);
@@ -17,12 +19,14 @@ export function loadJsonStorage<T>(key: string, fallback: T): T {
 }
 
 export function saveJsonStorage(key: string, value: unknown): void {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+  if (typeof window === 'undefined') {
     return;
   }
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    const storage = window.localStorage;
+    if (!storage) return;
+    storage.setItem(key, JSON.stringify(value));
   } catch {
-    // ignore storage quota / private-browsing errors
+    // ignore storage quota / private-browsing / SecurityError errors
   }
 }

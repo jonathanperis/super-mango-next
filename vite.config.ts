@@ -26,11 +26,66 @@ function googleAnalyticsPlugin(rawId: string): Plugin {
   };
 }
 
+function fnv1aHex(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function serviceWorkerVersionPlugin(): Plugin {
+  let rootDir = '.';
+  let outDir = 'dist';
+  let buildStamp = '';
+  return {
+    name: 'super-mango-sw-version',
+    apply: 'build',
+    configResolved(config) {
+      rootDir = config.root;
+      outDir = config.build.outDir;
+    },
+    generateBundle(_options, bundle) {
+      const parts: string[] = [];
+      for (const fileName of Object.keys(bundle).sort()) {
+        const item = bundle[fileName];
+        const size =
+          item.type === 'chunk'
+            ? item.code.length
+            : typeof item.source === 'string'
+              ? item.source.length
+              : item.source.byteLength;
+        parts.push(`${fileName}:${size}`);
+      }
+      buildStamp = `${fnv1aHex(parts.join('|'))}-${Date.now().toString(36)}`;
+    },
+    async closeBundle() {
+      const fsMod = 'node:' + 'fs';
+      const pathMod = 'node:' + 'path';
+      const fs = (await import(/* @vite-ignore */ fsMod)) as {
+        existsSync(p: string): boolean;
+        readFileSync(p: string, enc: string): string;
+        writeFileSync(p: string, data: string, enc: string): void;
+      };
+      const path = (await import(/* @vite-ignore */ pathMod)) as {
+        resolve(...segs: string[]): string;
+        join(...segs: string[]): string;
+      };
+      const swPath = path.join(path.resolve(rootDir, outDir), 'sw.js');
+      if (!fs.existsSync(swPath)) return;
+      const stamp = buildStamp || Date.now().toString(36);
+      const src = fs.readFileSync(swPath, 'utf8');
+      fs.writeFileSync(swPath, src.replaceAll('__BUILD_HASH__', stamp), 'utf8');
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', ['PUBLIC_', 'VITE_']);
   return {
     base: './',
-    plugins: [googleAnalyticsPlugin(env.PUBLIC_GA_ID ?? '')],
+    plugins: [googleAnalyticsPlugin(env.PUBLIC_GA_ID ?? ''), serviceWorkerVersionPlugin()],
   assetsInclude: ['**/*.glb', '**/*.wasm'],
   server: {
     port: 5173,

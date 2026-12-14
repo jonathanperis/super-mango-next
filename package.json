@@ -12,8 +12,8 @@
     "test:e2e": "bun scripts/verify-e2e.mjs",
     "test:perf": "bun scripts/verify-e2e.mjs --perf",
     "audio": "python3 scripts/audio/generate.py",
-    "models:world": "blender --background --python scripts/blender/world.py",
-    "models:chars": "blender --background --python scripts/blender/characters.py"
+    "models:world": "blender --background --python-exit-code 1 --python scripts/blender/world.py",
+    "models:chars": "blender --background --python-exit-code 1 --python scripts/blender/characters.py"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

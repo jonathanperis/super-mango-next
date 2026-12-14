@@ -1,5 +1,5 @@
-/* Stale-while-revalidate offline PWA cache for Super Mango Whimsy 3D Diorama. */
-const CACHE_NAME = 'super-mango-whimsy-v1';
+/* Build-versioned offline PWA Service Worker for Super Mango Whimsy 3D Diorama. */
+const CACHE_NAME = 'super-mango-whimsy-__BUILD_HASH__';
 
 const CORE_ASSETS = [
   './',
@@ -7,10 +7,6 @@ const CORE_ASSETS = [
   './manifest.webmanifest',
   './draco/draco_decoder.wasm',
   './draco/draco_wasm_wrapper.js',
-  './audio/bgm_rhythm_bass.ogg',
-  './audio/bgm_melody_flute.ogg',
-  './audio/bgm_sparkle_perc.ogg',
-  './audio/amb_meadow_breeze.ogg',
 ];
 
 const CACHEABLE_EXT = /\.(glb|webp|ogg|mp3|json|wasm|js|css|svg)$/i;
@@ -41,10 +37,50 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.searchParams.has('shot')) return;
 
-  const isNav = req.mode === 'navigate';
-  const isAsset = CACHEABLE_EXT.test(url.pathname) || url.pathname.includes('/audio/');
-  if (!isNav && !isAsset) return;
+  // Navigations: network-first so new deploys never serve stale index.html pointing at deleted chunks,
+  // with offline fallback to cached ./index.html (ignoring query strings).
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        fetch(req)
+          .then((res) => {
+            if (res && res.ok && res.type === 'basic') {
+              cache.put('./index.html', res.clone()).catch(() => {});
+            }
+            return res;
+          })
+          .catch(() =>
+            cache
+              .match('./index.html', { ignoreSearch: true })
+              .then((fallback) => fallback || cache.match(req, { ignoreSearch: true })),
+          ),
+      ),
+    );
+    return;
+  }
 
+  // Immutable Vite hashed bundles under ./assets/*: cache-first.
+  if (url.pathname.includes('/assets/')) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res && res.ok && res.type === 'basic') {
+              cache.put(req, res.clone()).catch(() => {});
+            }
+            return res;
+          });
+        }),
+      ),
+    );
+    return;
+  }
+
+  const isAsset = CACHEABLE_EXT.test(url.pathname) || url.pathname.includes('/audio/');
+  if (!isAsset) return;
+
+  // Non-hashed static assets (GLBs, textures, audio, Draco): stale-while-revalidate.
   event.respondWith(
     caches.open(CACHE_NAME).then((cache) =>
       cache.match(req).then((cached) => {

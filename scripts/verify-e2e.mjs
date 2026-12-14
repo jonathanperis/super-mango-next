@@ -89,13 +89,33 @@ class CdpClient {
   constructor(ws) {
     this.ws = ws;
     this.id = 1;
+    this.closed = false;
     this.pending = new Map();
     this.listeners = new Map();
+
+    const failAll = (reason) => {
+      if (this.closed) return;
+      this.closed = true;
+      const err = new Error(reason);
+      for (const p of this.pending.values()) {
+        clearTimeout(p.timer);
+        p.reject(err);
+      }
+      this.pending.clear();
+    };
+
+    ws.addEventListener('close', (ev) => {
+      failAll(`CDP WebSocket closed (code=${ev?.code ?? 'unknown'})`);
+    });
+    ws.addEventListener('error', (ev) => {
+      failAll(`CDP WebSocket error: ${ev?.message || 'connection failed'}`);
+    });
     ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(ev.data.toString());
       if (msg.id) {
         const p = this.pending.get(msg.id);
         if (p) {
+          clearTimeout(p.timer);
           this.pending.delete(msg.id);
           if (msg.error) p.reject(new Error(JSON.stringify(msg.error)));
           else p.resolve(msg.result);
@@ -106,11 +126,25 @@ class CdpClient {
       }
     });
   }
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 20000) {
+    if (this.closed || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP WebSocket not open for ${method}`));
+    }
     const id = this.id++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          reject(new Error(`CDP timeout after ${timeoutMs}ms waiting for ${method}`));
+        }
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
     });
   }
   on(method, fn) {
@@ -118,7 +152,15 @@ class CdpClient {
     this.listeners.get(method).push(fn);
   }
   close() {
-    this.ws.close();
+    this.closed = true;
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error('CDP client closed'));
+    }
+    this.pending.clear();
+    try {
+      this.ws.close();
+    } catch {}
   }
 }
 
@@ -391,9 +433,11 @@ if (!LIVE_URL) {
   }
 
   distInfo = dirStats(path.join(REPO_ROOT, 'dist'));
+  const distMBVal = +(distInfo.totalBytes / 1048576).toFixed(2);
   console.log(
-    `  dist/ footprint: ${(distInfo.totalBytes / 1048576).toFixed(2)} MB (${distInfo.totalFiles} files)`
+    `  dist/ footprint: ${distMBVal.toFixed(2)} MB (${distInfo.totalFiles} files)`
   );
+  assertCheck(failures, distMBVal <= 12, `dist/ footprint too large: ${distMBVal} MB (budget <= 12 MB)`);
 
   if (failures.length > 0) {
     console.error('PRE-FLIGHT FAILURES:\n - ' + failures.join('\n - '));
@@ -413,14 +457,18 @@ const vite = LIVE_URL
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
+const ANGLE_BACKEND =
+  process.env.E2E_ANGLE_BACKEND ||
+  (process.platform === 'darwin' ? 'metal' : process.platform === 'linux' ? 'swiftshader' : 'd3d11');
 const chromeProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'mango-e2e-chrome-'));
-const chrome = spawn(CHROME, [
+const chromeArgs = [
   '--headless=new',
   `--remote-debugging-port=${CDP_PORT}`,
   `--user-data-dir=${chromeProfile}`,
   '--window-size=1280,720',
   '--use-gl=angle',
-  '--use-angle=metal',
+  `--use-angle=${ANGLE_BACKEND}`,
+  ...(ANGLE_BACKEND === 'swiftshader' ? ['--enable-unsafe-swiftshader'] : []),
   '--enable-webgl',
   '--ignore-gpu-blocklist',
   '--no-first-run',
@@ -428,13 +476,37 @@ const chrome = spawn(CHROME, [
   '--disable-background-timer-throttling',
   '--enable-precise-memory-info',
   'about:blank',
-], { stdio: ['ignore', 'pipe', 'pipe'] });
+];
+const chrome = spawn(CHROME, chromeArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+
+let cleanedUp = false;
+function cleanupSync() {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  try { chrome.kill('SIGKILL'); } catch {}
+  if (vite) {
+    try { vite.kill('SIGKILL'); } catch {}
+  }
+  try { fs.rmSync(chromeProfile, { recursive: true, force: true }); } catch {}
+}
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    cleanupSync();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  });
+}
 
 async function waitReady(cdp, timeoutMs = 30000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
-    const ok = await evalJson(cdp, 'Boolean(window.__SANDBOX_READY__)');
-    if (ok) return Date.now() - t0;
+    const st = await evalJson(
+      cdp,
+      '({ ready: Boolean(window.__SANDBOX_READY__), error: window.__SANDBOX_ERROR__ || null })',
+    );
+    if (st?.error) {
+      throw new Error(`Sandbox boot error: ${st.error}`);
+    }
+    if (st?.ready) return Date.now() - t0;
     await sleep(60);
   }
   return -1;
@@ -546,6 +618,7 @@ try {
   report.perf['1280x720_1x'] = perf720;
 
   // Live first-keypress startup smoothness check + gesture -> triggers staggered audio decode & physics
+  const beforeInputStats = await evalJson(cdp, 'window.__SANDBOX_API__?.getStats?.() || null');
   await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
   await sleep(450);
@@ -556,6 +629,11 @@ try {
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight' });
   await sleep(300);
   const firstInputPerf = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
+  const afterInputStats = await evalJson(cdp, 'window.__SANDBOX_API__?.getStats?.() || null');
+  const playerWxDelta =
+    typeof beforeInputStats?.playerWx === 'number' && typeof afterInputStats?.playerWx === 'number'
+      ? +(afterInputStats.playerWx - beforeInputStats.playerWx).toFixed(2)
+      : 0;
   report.perf.firstInputSmoothness = {
     frameCount: firstInputPerf.frameCount,
     medianMs: firstInputPerf.medianMs,
@@ -624,6 +702,12 @@ try {
     ),
     glbFilesLoaded200: glbOk,
     audioFilesLoaded200: audioOk,
+    playerMovement: {
+      beforeWx: beforeInputStats?.playerWx ?? null,
+      afterWx: afterInputStats?.playerWx ?? null,
+      deltaWx: playerWxDelta,
+      audioState: afterInputStats?.audioState ?? null,
+    },
     pauseCheck,
     settingsMoodCheck,
     resumedCheck,
@@ -640,6 +724,7 @@ try {
   assertCheck(failures, badHttp.length === 0, `Live E2E HTTP errors: ${badHttp.join(' | ')}`);
   assertCheck(failures, audioOk >= 38, `Expected >= 38 audio cues 200 OK, got ${audioOk}`);
   assertCheck(failures, glbOk >= 40, `Expected >= 40 GLB models 200 OK, got ${glbOk}`);
+  assertCheck(failures, playerWxDelta > 0, `Gate 2 keyboard input did not move Mango (playerWx delta=${playerWxDelta})`);
   assertCheck(failures, pauseCheck?.paused && pauseCheck?.drawerVisible, 'Pause drawer did not open on Escape');
   assertCheck(failures, !pauseCheck?.hasStagesTab, 'Unexpected multi-stage Stages tab still present in drawer');
   assertCheck(failures, settingsMoodCheck?.preset === 'golden_hour', `Lighting preset switch failed: ${JSON.stringify(settingsMoodCheck)}`);
@@ -659,6 +744,7 @@ try {
   if (runPerfExtended) {
     console.log('[Gate 3] Extended 1920x1080 @ 1x and @ 2x Retina profiling...');
     resetTrackers();
+    await cdp.send('Runtime.evaluate', { expression: 'try { localStorage.clear(); } catch {}' });
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false,
     });
@@ -827,6 +913,16 @@ print(f"RMS={rms} MOOD_RMS={mood_rms}")
     if (pyRes.status === 0) {
       report.shots.anim_strip_path = path.join(SCREENSHOT_DIR, 'three_mega_anim_strip.png');
       report.shots.anim_strip_rms = pyRes.stdout.trim();
+      const rmsMatch = pyRes.stdout.match(/RMS=\[([^\]]+)\]/);
+      const animRms = rmsMatch
+        ? rmsMatch[1].split(',').map((s) => Number(s.trim())).filter(Number.isFinite)
+        : [];
+      report.shots.animFrameRms = animRms;
+      assertCheck(
+        failures,
+        animRms.length === 3 && animRms.every((v) => v > 1.0),
+        `anim_frame shots appear static (RMS=${JSON.stringify(animRms)}, expected all > 1.0)`,
+      );
       const moodMatch = pyRes.stdout.match(/MOOD_RMS=([0-9.]+)/);
       const moodRms = moodMatch ? Number(moodMatch[1]) : 0;
       report.shots.bridgeVsGoldenRms = moodRms;
@@ -838,12 +934,12 @@ print(f"RMS={rms} MOOD_RMS={mood_rms}")
 
   cdp.close();
 } finally {
-  chrome.kill('SIGTERM');
-  if (vite) vite.kill('SIGTERM');
-  await sleep(250);
-  chrome.kill('SIGKILL');
-  if (vite) vite.kill('SIGKILL');
-  fs.rmSync(chromeProfile, { recursive: true, force: true });
+  if (!cleanedUp) {
+    chrome.kill('SIGTERM');
+    if (vite) vite.kill('SIGTERM');
+    await sleep(250);
+    cleanupSync();
+  }
 }
 
 report.failures = failures;

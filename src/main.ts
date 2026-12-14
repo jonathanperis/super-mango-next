@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { CREATORS_PLAYGROUND } from './level/creatorsPlayground';
-import { TILE_SIZE, GAME_W, FLOOR_Y, worldWidthPx } from './level/coordinates';
+import { TILE_SIZE, GAME_W, worldWidthPx } from './level/coordinates';
 import type { GameSettings, LightingPreset, QualityTier, StageRecord } from './level/types';
-import { createSharedGltfLoader } from './core/assetLoader';
+import { createSharedGltfLoader, disposeSharedDracoLoader } from './core/assetLoader';
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
 import { InputController } from './core/input';
 import { PhysicsWorld } from './physics/physicsWorld';
@@ -64,6 +64,12 @@ const VALID_PRESETS: ReadonlySet<string> = new Set([
   'golden_hour',
   'alpenglow_sunset',
   'misty_dawn',
+]);
+
+const VALID_QUALITIES: ReadonlySet<string> = new Set([
+  'ultra',
+  'high',
+  'balanced',
 ]);
 
 const GAMEPLAY_DISMISS_KEYS: ReadonlySet<string> = new Set([
@@ -131,6 +137,37 @@ function showWebglFallback(): void {
   document.getElementById('webgl-fallback')?.classList.remove('hidden');
 }
 
+function showFatalBootError(err: unknown): void {
+  hideSplash(true);
+  const app = document.getElementById('app') || document.body;
+  let overlay = document.getElementById('boot-error-fallback');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'boot-error-fallback';
+    overlay.className = 'webgl-fallback';
+    overlay.setAttribute('role', 'alert');
+    app.appendChild(overlay);
+  }
+  const detail = err instanceof Error ? err.message : String(err || 'Unknown initialization error');
+  overlay.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'win-modal-card';
+  const title = document.createElement('div');
+  title.className = 'win-modal-title gameover';
+  title.textContent = 'Diorama Failed to Load';
+  const msg = document.createElement('div');
+  msg.className = 'win-modal-stats';
+  msg.textContent = `Super Mango Whimsy ran into a startup snag (${detail}). Please reload to try again.`;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'win-btn';
+  btn.textContent = 'Retry';
+  btn.addEventListener('click', () => window.location.reload());
+  card.append(title, msg, btn);
+  overlay.appendChild(card);
+  overlay.classList.remove('hidden');
+}
+
 async function boot(): Promise<void> {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
   const hudRoot = document.getElementById('hud-root');
@@ -167,6 +204,12 @@ async function boot(): Promise<void> {
     savedSettings.lightingPreset && VALID_PRESETS.has(savedSettings.lightingPreset)
       ? savedSettings.lightingPreset
       : 'sunny';
+  const hasValidSavedQuality = Boolean(
+    savedSettings.quality && VALID_QUALITIES.has(savedSettings.quality),
+  );
+  const savedQuality: QualityTier = hasValidSavedQuality
+    ? (savedSettings.quality as QualityTier)
+    : 'high';
 
   const settings: GameSettings = shotMode
     ? {
@@ -179,7 +222,7 @@ async function boot(): Promise<void> {
         reducedShake: false,
       }
     : {
-        quality: savedSettings.quality || 'high',
+        quality: savedQuality,
         lightingPreset: savedPreset,
         gtao: savedSettings.gtao === true,
         dof: savedSettings.dof !== false,
@@ -187,16 +230,20 @@ async function boot(): Promise<void> {
         timer: Boolean(savedSettings.timer),
         reducedShake: Boolean(savedSettings.reducedShake),
       };
-  let qualityManuallySet = !shotMode && Boolean(savedSettings.quality);
+  let qualityManuallySet = !shotMode && hasValidSavedQuality;
   let pbRecord: StageRecord = shotMode
     ? {}
     : loadJsonStorage<StageRecord>(RECORD_KEY, {});
 
   // 3. Initialize Pixar/Nintendo Diorama Renderer, PMREM, Sky, Lights & Composer
   setSplashProgress(32, 'Initializing 3D diorama studio…');
+  let onCtxLostHandler: (() => void) | null = null;
+  let onCtxRestoredHandler: (() => void) | null = null;
   const diorama = createDioramaScene(canvas, {
     isShotMode: Boolean(shotMode),
     quality: settings.quality,
+    onContextLost: () => onCtxLostHandler?.(),
+    onContextRestored: () => onCtxRestoredHandler?.(),
   });
   const { renderer, scene, camera } = diorama;
   const composer = createDioramaComposer(renderer, scene, camera, {
@@ -487,6 +534,7 @@ async function boot(): Promise<void> {
       if (channel === 'master') audio.setMasterVolume?.(v);
       else if (channel === 'music') audio.setMusicVolume?.(v);
       else if (channel === 'sfx') audio.setSfxVolume?.(v);
+      else if ((channel as string) === 'ambience') audio.setAmbienceVolume?.(v);
     },
     onUiClick: () => audio.playUiClick?.(),
     suppressWelcome: Boolean(shotMode),
@@ -858,6 +906,27 @@ async function boot(): Promise<void> {
   window.addEventListener('resize', handleResize);
   snapCameraToPlayer();
 
+  onCtxLostHandler = () => {
+    if (!shotMode && state.phase === 'playing' && !state.paused) {
+      setPaused(true, 'pause');
+    }
+    hud.showToast('Graphics context paused — restoring…', 2600);
+  };
+  onCtxRestoredHandler = () => {
+    (composer as { handleContextRestored?: () => void }).handleContextRestored?.();
+    (particles as { handleContextRestored?: () => void }).handleContextRestored?.();
+    handleResize();
+    diorama.setLightingPreset?.(settings.lightingPreset);
+    composer.setEffectToggles?.({
+      gtao: settings.gtao,
+      dof: settings.dof,
+      bloom: settings.bloom,
+    });
+    diorama.updateShadowFocus(_interpCamTarget.x, 2.0);
+    composer.render();
+    hud.showToast('Graphics restored!', 1600);
+  };
+
   // Pre-warm ALL shaders, particle pipelines & GPU upload buffers behind the loading splash
   // with 2 silent composer.render() frames BEFORE enabling culling & fading out splash!
   if (!shotMode) {
@@ -891,29 +960,11 @@ async function boot(): Promise<void> {
     hideSplash(false);
   }
 
-  // 7. Shortcuts, Pause & Gamepad Start Edge Controls
+  // 7. Shortcuts & Pause Controls
   function ensureLiveMusicStarted(): void {
     if (!shotMode && !state.musicStarted) {
       state.musicStarted = true;
       audio.startMusic?.();
-    }
-  }
-
-  let gpStartPrev = false;
-  function pollGamepadPauseEdge(): void {
-    try {
-      const pads = navigator.getGamepads?.();
-      if (!pads) return;
-      for (let i = 0; i < pads.length; i++) {
-        const gp = pads[i];
-        if (!gp) continue;
-        const startPressed = Boolean(gp.buttons?.[9]?.pressed);
-        if (startPressed && !gpStartPrev) setPaused();
-        gpStartPrev = startPressed;
-        break;
-      }
-    } catch {
-      // ignore
     }
   }
 
@@ -948,7 +999,6 @@ async function boot(): Promise<void> {
   };
 
   const onWindowBlur = (): void => {
-    inputCtrl.clearKeys();
     hud.clearTouchInput();
     audio.setWaterfallProximity(0, 0);
   };
@@ -982,18 +1032,34 @@ async function boot(): Promise<void> {
       applySettings('quality', q);
       hud.syncSettingsUi(settings);
     },
-    getStats: () => ({
-      stageId: level.id,
-      quality: settings.quality,
-      lightingPreset: settings.lightingPreset,
-      phase: state.phase,
-      paused: state.paused,
-      score: state.score,
-      hearts: state.hearts,
-      lives: state.lives,
-      renderInfo: renderer.info?.render || null,
-      memoryInfo: renderer.info?.memory || null,
-    }),
+    getStats: () => {
+      const audioInternal = audio as unknown as {
+        getState?: () => string;
+        _ctx?: { state?: string } | null;
+        isMuted?: () => boolean;
+      };
+      const audioState =
+        typeof audioInternal.getState === 'function'
+          ? audioInternal.getState()
+          : audioInternal._ctx?.state ?? (audioInternal.isMuted?.() ? 'muted' : 'uninitialized');
+      return {
+        stageId: level.id,
+        quality: settings.quality,
+        lightingPreset: settings.lightingPreset,
+        phase: state.phase,
+        paused: state.paused,
+        score: state.score,
+        hearts: state.hearts,
+        lives: state.lives,
+        playerWx: Number(player.wx.toFixed(2)),
+        playerWy: Number(player.wy.toFixed(2)),
+        playerOnGround: Boolean(player.onGround),
+        coinsCollected: entities ? entities.getCollectedCoinsCount() : 0,
+        audioState,
+        renderInfo: renderer.info?.render || null,
+        memoryInfo: renderer.info?.memory || null,
+      };
+    },
   };
 
   // 8. Deterministic URL Query QA Screenshot Mode (`?shot=...`)
@@ -1244,7 +1310,6 @@ async function boot(): Promise<void> {
 
   function tick(dt: number): void {
     elapsed += dt;
-    pollGamepadPauseEdge();
     if (state.paused) return;
 
     const inHitstop = state.hitstopTimer > 0;
@@ -1472,6 +1537,12 @@ async function boot(): Promise<void> {
 
   function frame(now: number): void {
     if (disposed) return;
+    if (diorama.isContextLost?.()) {
+      lastTs = now;
+      rafId = requestAnimationFrame(frame);
+      return;
+    }
+    (inputCtrl as { pollPauseButton?: () => boolean }).pollPauseButton?.();
     const rawDt = Math.max(0, (now - lastTs) / 1000);
     // Snap VSync cadence jitter near 60 Hz / 120 Hz ProMotion so fixed-step accumulator never alternates [0,1,2,0]!
     let frameDt = Math.min(0.05, rawDt);
@@ -1532,6 +1603,7 @@ async function boot(): Promise<void> {
     if (disposed) return;
     disposed = true;
     if (rafId) cancelAnimationFrame(rafId);
+    window.removeEventListener('pagehide', onPageHide);
     window.removeEventListener('resize', handleResize);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('blur', onWindowBlur);
@@ -1540,10 +1612,22 @@ async function boot(): Promise<void> {
     hud.dispose();
     audio.dispose();
     inputCtrl.dispose();
+    entities.dispose();
+    player.dispose();
+    particles.dispose();
+    composer.dispose();
+    diorama.dispose();
     physics.dispose();
+    disposeSharedDracoLoader();
   };
 
-  window.addEventListener('pagehide', cleanup, { once: true });
+  const onPageHide = (event: PageTransitionEvent): void => {
+    // Preserve BFCache snapshots when the page is merely frozen for back/forward navigation.
+    if (event.persisted) return;
+    cleanup();
+  };
+
+  window.addEventListener('pagehide', onPageHide);
 
   rafId = requestAnimationFrame(frame);
 }
@@ -1551,5 +1635,5 @@ async function boot(): Promise<void> {
 boot().catch((err) => {
   console.error('[Super Mango Whimsy] Fatal boot error:', err);
   window.__SANDBOX_ERROR__ = String(err?.stack || err);
-  hideSplash(true);
+  showFatalBootError(err);
 });
