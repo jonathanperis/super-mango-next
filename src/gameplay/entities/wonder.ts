@@ -10,6 +10,7 @@ export const WONDER_COIN_W = 24;
 export const WONDER_COIN_H = 24;
 export const WONDER_BUD_W = 22;
 export const WONDER_BUD_H = 22;
+export const WONDER_BUD_VANISH_DUR = 0.36;
 export const WONDER_FLOWER_W = 26;
 export const WONDER_FLOWER_H = 26;
 export const WONDER_SEED_W = 24;
@@ -126,6 +127,8 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
       reward,
       bloomed: false,
       bloomProgress: 0,
+      vanishTimer: 0,
+      vanished: false,
       phase: i * 1.4,
       wigglePhase: i * 1.4,
       proxBlend: 0,
@@ -659,11 +662,62 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
     }
   }
 
-  // 2. Pop-Up Whimsy Buds (phase-continuous gentle proximity anticipation -> single clean bloom -> calm steady glow!)
+  // 2. Pop-Up Whimsy Buds (phase-continuous gentle proximity anticipation -> bloom; 'bounce' stays permanent & springy, non-bounce pops & vanishes cleanly!)
   for (let i = 0; i < ctx._wonderBuds.length; i++) {
     const bud = ctx._wonderBuds[i];
     if (dt > 0 && (bud.reBounceCooldown ?? 0) > 0) {
       bud.reBounceCooldown = Math.max(0, bud.reBounceCooldown - dt);
+    }
+    // Catch non-bounce buds bloomed externally (e.g., player.ts ground-pound shockwave) and trigger immediate collider disable + vanish!
+    if (
+      bud.bloomed &&
+      bud.reward !== 'bounce' &&
+      !bud.vanished &&
+      (bud.vanishTimer ?? 0) <= 0 &&
+      bud.bloomProgress < 0.99
+    ) {
+      _startNonBounceBudVanish(ctx, bud);
+    }
+    if (bud.vanished) {
+      bud.node.visible = false;
+      bud.node.scale.setScalar(0);
+      continue;
+    }
+    if ((bud.vanishTimer ?? 0) > 0) {
+      if (dt > 0) {
+        bud.vanishTimer = Math.max(0, bud.vanishTimer - dt);
+        const p = 1 - bud.vanishTimer / WONDER_BUD_VANISH_DUR;
+        if (p < 0.32) {
+          // Stage 1: snappy elastic pop-swell up to ~1.32x
+          const k = p / 0.32;
+          const swell = 1.0 + Math.sin(k * Math.PI * 0.5) * 0.32;
+          bud.node.scale.set(swell, 1.0 + (swell - 1.0) * 1.08, swell);
+          bud.node.rotation.y += dt * 7.5;
+          bud.node.rotation.z = Math.sin(k * Math.PI) * 0.08;
+        } else {
+          // Stage 2: joyful spin-shrink smoothly down to 0
+          const k = (p - 0.32) / 0.68;
+          const shrink = Math.max(0, 1.32 * Math.pow(1 - k, 1.45));
+          bud.node.scale.setScalar(shrink);
+          bud.node.rotation.y += dt * 16.0;
+          bud.node.rotation.z = Math.sin(k * Math.PI * 2) * 0.14 * (1 - k);
+        }
+        const crown = bud.node.getObjectByName('WonderBudCrown');
+        if (crown) {
+          crown.scale.setScalar(0.55 + p * 0.95);
+          crown.rotation.y = p * Math.PI * 2.5;
+        }
+        if (bud.vanishTimer === 0) {
+          const pos = bud.basePos;
+          const col = bud.reward === 'coins' ? 0xffe866 : 0xff9cf6;
+          ctx.particles?.emitSparkle?.(pos.x, pos.y + 0.24, pos.z + 0.04, 8, col);
+          bud.vanished = true;
+          bud.node.visible = false;
+          bud.node.scale.setScalar(0);
+          bud.node.rotation.set(0, 0, 0);
+        }
+      }
+      continue;
     }
     if (!bud.bloomed) {
       // Smooth grounded + horizontal proximity (ignores Mango jumping high overhead; phase-integrated -> zero jitter!)
@@ -838,6 +892,16 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
 
 const _tmpWonderRect = { x: 0, y: 0, w: 0, h: 0 };
 
+function _startNonBounceBudVanish(ctx, bud) {
+  if (!bud || bud.reward === 'bounce' || bud.vanished || (bud.vanishTimer ?? 0) > 0) return;
+  if (bud.colliderId) {
+    ctx.physics?.setColliderEnabled?.(bud.colliderId, false);
+    ctx.physics?.setKinematicPlayerSolid?.(bud.colliderId, false);
+  }
+  bud.vanishTimer = WONDER_BUD_VANISH_DUR;
+  bud.vanished = false;
+}
+
 export function checkWonderCollisions(ctx, player, phit) {
   // 1. Big Whimsy Coins (3 per course)
   for (let i = 0; i < ctx._wonderCoins.length; i++) {
@@ -880,12 +944,13 @@ export function checkWonderCollisions(ctx, player, phit) {
     }
   }
 
-  // 2. Pop-Up Whimsy Buds (permanent solid Rapier collider — bump side cleanly, jump on top to bloom/hop!)
+  // 2. Pop-Up Whimsy Buds ('bounce' stays permanent & endlessly springy; 'coins'/'sparkle' pop, disable collider & vanish cleanly!)
   const playerCx = player ? player.getCenterX() : phit.x + phit.w * 0.5;
   const playerFeetY = player ? player.getFeetY() : phit.y + phit.h;
   const playerVy = player ? player.vy : 0;
   for (let i = 0; i < ctx._wonderBuds.length; i++) {
     const bud = ctx._wonderBuds[i];
+    if (bud.vanished || (bud.vanishTimer ?? 0) > 0) continue;
     const budCx = bud.basePos.x * TILE_SIZE;
     const budHalfWPx = (bud.colliderHx ?? 0.16) * TILE_SIZE;
     const budTopY = GAME_H - (bud.basePos.y + (bud.colliderHy ?? 0.26) * 2) * TILE_SIZE;
@@ -915,6 +980,7 @@ export function checkWonderCollisions(ctx, player, phit) {
         ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y + 0.26, pos.z, 6, 0xffe878, 0.95);
 
         if (bud.reward === 'coins') {
+          _startNonBounceBudVanish(ctx, bud);
           for (let k = 0; k < 5; k++) {
             ctx.particles?.emitSparkle?.(pos.x + (k - 2) * 0.18, pos.y + 0.35 + (k % 2) * 0.14, pos.z, 4, 0xffd848);
           }
@@ -937,6 +1003,7 @@ export function checkWonderCollisions(ctx, player, phit) {
           ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, 'BLOOM HOP!', '#78ffdf', 1.08);
           ctx.audio?.playBounce?.('medium', ctx._audioPan(pos.x));
         } else {
+          _startNonBounceBudVanish(ctx, bud);
           if (player && onTop) {
             player.vy = -215;
             player.onGround = false;
@@ -1021,12 +1088,14 @@ export function resetWonderInPlace(ctx) {
     const bud = buds[i];
     bud.bloomed = false;
     bud.bloomProgress = 0;
+    bud.vanishTimer = 0;
+    bud.vanished = false;
     bud.proxBlend = 0;
     bud.reBounceCooldown = 0;
     bud.bouncePopTimer = 0;
     bud.node.visible = true;
     bud.node.scale.set(1, 1, 1);
-    bud.node.rotation.z = 0;
+    bud.node.rotation.set(0, 0, 0);
     if (bud.colliderId) {
       ctx.physics?.setColliderEnabled?.(bud.colliderId, true);
       ctx.physics?.setKinematicPlayerSolid?.(bud.colliderId, true);
@@ -1184,6 +1253,39 @@ export function handleGroundPoundShockwave(ctx, cx: number, cy: number, radiusPx
       }
       ctx.particles?.emitPopup?.(pos.x, pos.y + 0.44, pos.z, `+${st.rewardScore} SECRET STASH!`, '#ffe866', 1.18);
       ctx.callbacks.onSecretStashFound?.(st.id, st.rewardScore, pos);
+    }
+  }
+
+  // Also ensure any nearby non-bounce Whimsy Bud popped by the ground-pound shockwave immediately disables its collider & vanishes!
+  const buds = ctx._wonderBuds || [];
+  for (let i = 0; i < buds.length; i++) {
+    const bud = buds[i];
+    if (!bud || bud.reward === 'bounce' || bud.vanished) continue;
+    const bcx = bud.x + WONDER_BUD_W * 0.5;
+    const bcy = bud.y + WONDER_BUD_H * 0.5;
+    if (Math.abs(bcx - cx) <= r && Math.abs(bcy - cy) <= 44) {
+      if (!bud.bloomed) {
+        bud.bloomed = true;
+        bud.bloomProgress = 0.01;
+        if (bud.bloomAction) {
+          bud.idleAction?.stop?.();
+          bud.bloomAction.reset().play();
+        }
+        const pos = bud.node.position;
+        ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y + 0.24, pos.z, 16);
+        ctx.particles?.emitSparkle?.(pos.x, pos.y + 0.24, pos.z, 12, 0xff9ef0);
+        ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y + 0.26, pos.z, 6, 0xffe878, 0.95);
+        if (bud.reward === 'coins') {
+          ctx.particles?.emitPopup?.(pos.x, pos.y + 0.45, pos.z, '+500 BLOSSOM!', '#ffe866', 1.08);
+          ctx.audio?.playCoin?.(4, ctx._audioPan(pos.x));
+        } else {
+          ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y + 0.3, pos.z);
+          ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, '+300 SPARKLE!', '#ff9cf6', 1.08);
+          ctx.audio?.playStar?.(ctx._audioPan(pos.x));
+        }
+        ctx.callbacks.onWonderBudTriggered?.(bud.reward, pos);
+      }
+      _startNonBounceBudVanish(ctx, bud);
     }
   }
 

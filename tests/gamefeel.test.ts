@@ -1863,7 +1863,7 @@ describe('Track A Physics, Character Controller & Input P0 Regression Guards', (
     const noPillarLevel = {
       ...CREATORS_PLAYGROUND,
       platforms: [],
-      star_yellows: [{ x: 390, y: 172 }],
+      star_yellows: [{ x: 432, y: 172 }],
     };
     const origStarY = noPillarLevel.star_yellows[0].y;
     const physics = await PhysicsWorld.create(noPillarLevel);
@@ -2013,7 +2013,7 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
       }
       expect(FLOOR_Y - backflipMinFeetY).toBeGreaterThan((FLOOR_Y - normalMinFeetY) * 1.12);
 
-      // (c) Intact Float Platform #0 (x=372..436, y=168) stays 100% SOLID on crouch & Down+Jump (zero pass-through!)
+      // (c) Intact Float Platform #0 (x=416..464, y=168) stays 100% SOLID on crouch & Down+Jump (zero pass-through!)
       const fp0 = entities.getFloatPlatforms()[0];
       player.resetToSpawn();
       player.wx = fp0.x + fp0.w * 0.5 - PLAYER_FRAME_W * 0.5;
@@ -2194,7 +2194,7 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
         }
 
         // Act 1: Jump onto Terrace #0 (x=144, y=220), hop onto/over solid Whimsy Bud #0 (x=306) to Green Bouncepad (x=334),
-        // then rise cleanly clear of solid Float Platform #0's left edge (x=372) before steering onto its top!
+        // then ride cleanly onto Static Float Platform #0 (x=416..464) and across to Pillar #1!
         if (player.onGround && cx >= 104 && cx < 138 && feetY > 230) {
           triggerJump(20);
         }
@@ -2204,20 +2204,23 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
         if (cx >= 260 && cx < 368) {
           inp.run = false;
         }
-        if (cx >= 352 && cx < 374 && !player.onGround && feetY > 170) {
-          inp = { left: true, right: false, run: false, jump: player.vy < -40 };
-        }
-        if (player.onGround && cx >= 412 && cx < 442 && feetY <= 174) {
-          triggerJump(18);
+        if (player.onGround && cx >= 446 && cx < 466 && feetY <= 174) {
+          triggerJump(14);
         }
 
-        // Act 2: Grab Vine #0 on Pillar #1 (x=476) & climb to Top Mantle (y=172) -> Bridge #1 -> Vista -> Checkpoint (940)
-        if (cx >= 436 && cx <= 496 && feetY > 176) {
+        // Act 2: Grab Vine #0 on Pillar #1 (x=476) if on low route, or cross Bridge #1 (516..596) -> Pillar #1B (592..640) -> Crumble (652..700) -> Vista (752) -> Checkpoint (940)
+        if (cx >= 436 && cx <= 496 && feetY > 184) {
           inp = { right: cx < 476, up: true, run: false };
           if (player.onGround && cx >= 445 && cx <= 476) triggerJump(10);
         }
         if (player.onVine) {
           inp = { up: true };
+        }
+        if (player.onGround && cx >= 624 && cx <= 642 && feetY <= 176) {
+          triggerJump(16);
+        }
+        if (player.onGround && cx >= 686 && cx <= 704 && feetY <= 174) {
+          triggerJump(20);
         }
         if (cx >= 635 && cx < 735 && feetY > 180) {
           inp.run = false;
@@ -2229,7 +2232,10 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
           inp = { left: true, run: false };
         }
 
-        // Act 3: Touch Whimsy Flower (1020) -> Wave Canyon -> Shrine (1408..1552) -> Whimsy Seed (1504, 124)
+        // Act 3: Touch Whimsy Flower (1020) -> hop onto Act 3 Whimsy Bud #2 (1184) -> Wave Canyon -> Shrine (1408..1552) -> Whimsy Seed (1504, 124)
+        if (player.onGround && cx >= 1152 && cx < 1178 && feetY > 230) {
+          triggerJump(12);
+        }
         if (player.onGround && cx >= 1372 && cx < 1404 && feetY > 235) {
           triggerJump(20);
         }
@@ -2587,8 +2593,8 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
     try {
       entities.buildLevel(CREATORS_PLAYGROUND);
 
-      const b0 = entities.getBridges()[0]; // x=516..628, y=172
-      const fp0 = entities.getFloatPlatforms()[0]; // x=372..436, y=168
+      const b0 = entities.getBridges()[0]; // x=516..596, y=172
+      const fp0 = entities.getFloatPlatforms()[0]; // x=416..464, y=168
 
       // Even when Mango is strictly below and rising fast (vy = -320), intact bridge planks & floats stay playerSolid === true!
       entities.syncBridgePassThrough(b0.baseY + 40, -320);
@@ -2650,7 +2656,7 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
     }
   });
 
-  test('Whimsy Buds register permanent solid Rapier colliders that stay solid before & after blooming, bounce cleanly on top, and disable on dispose', async () => {
+  test('Non-bounce Whimsy Buds (coins & sparkle) disable collider and vanish cleanly after top-touch or ground-pound pop, while bounce bud stays permanent & springy, and reset restores all buds', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const scene = new THREE.Scene();
     const budEvents: string[] = [];
@@ -2665,13 +2671,16 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
       entities.buildLevel(CREATORS_PLAYGROUND);
       player.configureLevel(CREATORS_PLAYGROUND);
 
-      const budCoins = (entities as any)._wonderBuds[0]; // x=306, coins
-      const budBounce = (entities as any)._wonderBuds[1]; // x=616, bounce
+      const budCoins = (entities as any)._wonderBuds[0]; // Act 1: x=306, coins
+      const budBounce = (entities as any)._wonderBuds[1]; // Act 2: x=616, bounce
+      const budSparkle = (entities as any)._wonderBuds[2]; // Act 3: x=1184, sparkle
       expect(budCoins.colliderId).toBe('wonder_bud_0');
       expect(budBounce.colliderId).toBe('wonder_bud_1');
+      expect(budSparkle.colliderId).toBe('wonder_bud_2');
 
       const budCoinsCx = budCoins.basePos.x * TILE_SIZE;
       const budBounceCx = budBounce.basePos.x * TILE_SIZE;
+      const budSparkleCx = budSparkle.basePos.x * TILE_SIZE;
 
       // (a) Walking horizontally into UNBLOOMED Whimsy Bud #0 stops cleanly at its solid side (never walks through!)
       player.wx = budCoinsCx - 34 - PLAYER_FRAME_W * 0.5;
@@ -2685,7 +2694,8 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
       }
       expect(player.getCenterX()).toBeLessThan(budCoinsCx - 16);
 
-      // (b) Jumping onto TOP of Whimsy Bud #0 blooms it, fires callback, and gives a playful springy hop!
+      // (b) Jumping onto TOP of Act 1 'coins' Whimsy Bud #0 blooms it, immediately disables its solid collider,
+      //     plays the elastic bloom-pop vanish (scales up ~1.32x then spin-shrinks to 0) & hides node cleanly!
       const budTopY = GAME_H - (budCoins.basePos.y + budCoins.colliderHy * 2) * TILE_SIZE;
       player.wx = budCoinsCx - PLAYER_FRAME_W * 0.5;
       player.wy = budTopY - 8 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
@@ -2698,24 +2708,69 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
         entities.step(DT, player, 3, 2000, budCoins.basePos.x);
       }
       expect(budCoins.bloomed).toBe(true);
+      expect(budCoins.vanishTimer).toBeGreaterThan(0);
       expect(budEvents).toContain('coins');
       expect(player.vy).toBeLessThan(-100);
 
-      // (c) Walking horizontally into ALREADY-BLOOMED Whimsy Bud #0 STILL stops cleanly at its solid side!
-      player.wx = budCoinsCx - 34 - PLAYER_FRAME_W * 0.5;
-      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
-      player.vx = 0;
-      player.vy = 0;
-      player.onGround = true;
-      for (let i = 0; i < 20; i++) {
-        player.step(DT, { ...EMPTY_INPUT, right: true }, entities);
-        physics.step(DT);
-        entities.step(DT, player, 3, 2000, budCoins.basePos.x);
-      }
-      expect(player.getCenterX()).toBeLessThan(budCoinsCx - 16);
+      // Immediately after popping, collider is disabled -> Mango walks freely through where the bud was!
+      const passCoinsRes = physics.movePlayer(
+        budCoins.basePos.x - 0.55,
+        wy(FLOOR_Y) + 0.25,
+        1.1,
+        0,
+        PLAYER_WALL_HALF_W,
+        0.24,
+        FRONT_LANE_Z,
+      );
+      expect(passCoinsRes.hitWallRight).toBe(false);
 
-      // (d) Jumping onto TOP of 'bounce' Whimsy Bud #1 bounces on first bloom AND stays bouncy on subsequent top jumps!
+      // Step through 0.36s vanish animation: peaks > 1.2x then shrinks to 0 and hides cleanly
+      let peakScaleX = 0;
+      for (let i = 0; i < 30; i++) {
+        entities.step(DT, null, 3, 2000, budCoins.basePos.x);
+        peakScaleX = Math.max(peakScaleX, budCoins.node.scale.x);
+      }
+      expect(peakScaleX).toBeGreaterThan(1.20);
+      expect(budCoins.vanished).toBe(true);
+      expect(budCoins.vanishTimer).toBe(0);
+      expect(budCoins.node.scale.x).toBe(0);
+      expect(budCoins.node.visible).toBe(false);
+
+      // (c) Act 3 'sparkle' Whimsy Bud #2 popped via ground-pound shockwave ALSO immediately disables collider & vanishes!
+      player.resetToSpawn();
+      player.wx = budSparkleCx - 36 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 56 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 0;
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true }, entities);
+      expect(player.isGroundPounding).toBe(true);
+      for (let i = 0; i < 40 && !budSparkle.bloomed; i++) {
+        player.step(DT, EMPTY_INPUT, entities);
+        physics.step(DT);
+        entities.step(DT, player, 3, 2000, budSparkle.basePos.x);
+      }
+      expect(budSparkle.bloomed).toBe(true);
+      // Step vanish animation to completion
+      for (let i = 0; i < 30; i++) {
+        entities.step(DT, null, 3, 2000, budSparkle.basePos.x);
+      }
+      expect(budSparkle.vanished).toBe(true);
+      expect(budSparkle.node.scale.x).toBe(0);
+      expect(budSparkle.node.visible).toBe(false);
+      const passSparkleRes = physics.movePlayer(
+        budSparkle.basePos.x - 0.55,
+        wy(FLOOR_Y) + 0.25,
+        1.1,
+        0,
+        PLAYER_WALL_HALF_W,
+        0.24,
+        FRONT_LANE_Z,
+      );
+      expect(passSparkleRes.hitWallRight).toBe(false);
+
+      // (d) Act 2 'bounce' Whimsy Bud #1 stays PERMANENTLY solid & visible after blooming and bounces endlessly!
       const bounceTopY = GAME_H - (budBounce.basePos.y + budBounce.colliderHy * 2) * TILE_SIZE;
+      player.resetToSpawn();
       player.wx = budBounceCx - PLAYER_FRAME_W * 0.5;
       player.wy = bounceTopY - 6 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
       player.vx = 0;
@@ -2727,12 +2782,29 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
         entities.step(DT, player, 3, 2000, budBounce.basePos.x);
       }
       expect(budBounce.bloomed).toBe(true);
+      expect(budBounce.vanished).toBe(false);
+      expect(budBounce.vanishTimer).toBe(0);
       expect(player.vy).toBeLessThan(-350);
 
-      // Advance cooldown past 0.25s, then jump on top of already-bloomed 'bounce' bud again -> bounces again!
-      for (let i = 0; i < 20; i++) {
+      // Advance past 0.45s -> 'bounce' bud stays visible, solid from the side, and endlessly bouncy on top!
+      for (let i = 0; i < 30; i++) {
         entities.step(DT, null, 3, 2000, budBounce.basePos.x);
       }
+      expect(budBounce.vanished).toBe(false);
+      expect(budBounce.node.visible).toBe(true);
+      expect(budBounce.node.scale.x).toBeGreaterThan(0.9);
+
+      const blockBounceRes = physics.movePlayer(
+        budBounce.basePos.x - 0.65,
+        wy(FLOOR_Y) + 0.25,
+        0.5,
+        0,
+        PLAYER_WALL_HALF_W,
+        0.24,
+        FRONT_LANE_Z,
+      );
+      expect(blockBounceRes.hitWallRight).toBe(true);
+
       player.wx = budBounceCx - PLAYER_FRAME_W * 0.5;
       player.wy = bounceTopY - 6 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
       player.vx = 0;
@@ -2750,10 +2822,32 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
       }
       expect(rebounced).toBe(true);
 
-      // (e) Disposing entities disables bud colliders cleanly so Mango passes freely through where the bud was!
+      // (e) resetToCheckpoint() cleanly restores vanished buds (vanishTimer=0, visible=true, scale=1, solid collider re-enabled!)
+      entities.resetToCheckpoint();
+      for (const bud of [budCoins, budBounce, budSparkle]) {
+        expect(bud.bloomed).toBe(false);
+        expect(bud.vanished).toBe(false);
+        expect(bud.vanishTimer).toBe(0);
+        expect(bud.node.visible).toBe(true);
+        expect(bud.node.scale.x).toBe(1);
+        expect(bud.node.scale.y).toBe(1);
+        expect(bud.node.scale.z).toBe(1);
+      }
+      const restoredBlockRes = physics.movePlayer(
+        budCoins.basePos.x - 0.65,
+        wy(FLOOR_Y) + 0.25,
+        0.5,
+        0,
+        PLAYER_WALL_HALF_W,
+        0.24,
+        FRONT_LANE_Z,
+      );
+      expect(restoredBlockRes.hitWallRight).toBe(true);
+
+      // (f) Disposing entities disables bud colliders cleanly so Mango passes freely through where the bud was!
       entities.dispose();
       const afterDispose = physics.movePlayer(
-        budCoins.basePos.x - 0.55,
+        budBounce.basePos.x - 0.55,
         wy(FLOOR_Y) + 0.25,
         1.1,
         0,
@@ -2765,6 +2859,81 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
     } finally {
       entities.dispose();
       player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Act 2 Bridge #1 has twin recessed support pillars at BOTH ends and Gap 1 Fish #0 breaches into 100% open sky beside Static Float Platform #0', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    try {
+      expect(validated.overlaps).toEqual([]);
+      expect(validated.reachabilityIssues).toEqual([]);
+      entities.buildLevel(validated.level);
+
+      // (a) Suspension Bridge #1 (x=516..596, brick_count=5, y=172) is anchored by recessed pillars at BOTH left & right ends!
+      const bridge1 = validated.level.bridges[0];
+      expect(bridge1.x).toBe(516);
+      expect(bridge1.brick_count).toBe(5);
+      const b1Left = bridge1.x;
+      const b1Right = bridge1.x + bridge1.brick_count * 16; // 596
+      const pillars = physics.getSolidPillarBoxesPx();
+
+      const leftPier = pillars.find(
+        (p) => p.surface === 'pillar' && p.y === bridge1.y && p.x <= b1Left && p.x + p.w >= b1Left - 4,
+      );
+      const rightPier = pillars.find(
+        (p) => p.surface === 'pillar' && p.y === bridge1.y && p.x <= b1Right + 4 && p.x + p.w >= b1Right,
+      );
+      expect(leftPier).toBeDefined();
+      expect(rightPier).toBeDefined();
+      expect(leftPier!.x).toBe(468);
+      expect(rightPier!.x).toBe(592);
+      expect(rightPier!.x + rightPier!.w).toBe(640); // flush with Gap 2's left lip!
+
+      // Foreground lane in front of Pillar #1B (x=592..640) stays 100% open at FRONT_LANE_Z (+0.52) while top is solid at PILLAR_TOP_Z!
+      const walkPast1B = physics.movePlayer(wx(560), wy(FLOOR_Y) + 0.33, 0.85, -0.02, PLAYER_WALL_HALF_W, 0.32, FRONT_LANE_Z);
+      expect(walkPast1B.hitWallRight).toBe(false);
+      const standOn1B = physics.movePlayer(wx(616), wy(172) + 0.36, 0, -0.15, PLAYER_WALL_HALF_W, 0.32, -0.18);
+      expect(standOn1B.grounded).toBe(true);
+
+      // (b) Gap 1 Fish #0 (x=394) has 100% open sky clearance beside Static Float Platform #0 (416..464, y=168)!
+      const fp0 = validated.level.float_platforms[0];
+      expect(fp0.x).toBe(416);
+      expect(fp0.tile_count).toBe(3);
+      const wc1 = validated.level.wonder_coins![0];
+      expect(wc1.x).toBe(432);
+      expect(wc1.y).toBe(126);
+
+      const fish0 = (entities as any)._fish[0];
+      const fish0CenterPx = fish0.initX + 24; // FISH_RENDER_W * 0.5 = 24
+      expect(fish0CenterPx).toBeCloseTo(394, 1);
+      expect(fish0CenterPx).toBeLessThan(fp0.x - 16);
+
+      // Upward Rapier raycast from water surface straight up at Fish #0's breach X must hit ZERO overhead platforms!
+      const skyRay = physics.raycastSolid(wx(fish0CenterPx), wy(FLOOR_Y), 0.28, 0, 1, 0, 4.5, LAYER_PLATFORM_SOLID);
+      expect(skyRay.hit).toBe(false);
+
+      // Simulate Fish #0 breaching through its entire arc -> crests high above Float Platform #0 (y < 168) without bonking!
+      fish0.jumpTimer = 0.01;
+      let minFishY = Infinity;
+      let bonkedEarly = false;
+      for (let i = 0; i < 120; i++) {
+        const prevVy = fish0.vy;
+        entities.step(DT, null, 3, 2000, wx(fish0CenterPx));
+        if (!fish0.submerged) {
+          minFishY = Math.min(minFishY, fish0.y + 22.5);
+          // A ceiling bonk flips vy abruptly from < -120 to > 40 while still below y=185
+          if (prevVy < -120 && fish0.vy > 40) bonkedEarly = true;
+        }
+      }
+      expect(bonkedEarly).toBe(false);
+      // Natural unobstructed apex with FISH_JUMP_VY=-430 from submergeY=286 reaches center Y < 200px (vs >208px when bonking overhead!)
+      expect(minFishY).toBeLessThan(200);
+    } finally {
+      entities.dispose();
       physics.dispose();
     }
   });

@@ -233,11 +233,12 @@ export function updateSpiders(ctx, dt) {
         }
       }
 
-      // Turn cleanly outside Whimsy Buds on the floor so spiders never clip through buds
+      // Turn cleanly outside active Whimsy Buds on the floor so spiders never clip through buds
       if (sGroundY >= FLOOR_Y - 1) {
         const buds = ctx._wonderBuds || [];
         for (let bi = 0; bi < buds.length; bi++) {
           const bud = buds[bi];
+          if (bud.vanished || (bud.vanishTimer ?? 0) > 0) continue;
           const budLeft = bud.x;
           const budRight = bud.x + 22;
           if (svx > 0 && artCenter + SPIDER_BUD_PAD >= budLeft && artCenter < budRight) {
@@ -440,10 +441,11 @@ export function updateJumpingSpiders(ctx, dt, player = null) {
 
       if (onG && !turned) {
         const artCenter = sx + centerOff;
-        // Turn cleanly outside Whimsy Buds so jumping spiders never clip into ground buds
+        // Turn cleanly outside active Whimsy Buds so jumping spiders never clip into ground buds
         const buds = ctx._wonderBuds || [];
         for (let bi = 0; bi < buds.length; bi++) {
           const bud = buds[bi];
+          if (bud.vanished || (bud.vanishTimer ?? 0) > 0) continue;
           const budLeft = bud.x;
           const budRight = bud.x + 22;
           if (svx > 0 && artCenter + SPIDER_BUD_PAD >= budLeft && artCenter < budRight) {
@@ -778,10 +780,20 @@ export function spawnFish(ctx, fishRaw, isFaster) {
         }
       }
       ctx._fishUsedGaps.add(bestW.index);
+      const minAnchor = bestW.x0Px + 4;
+      const maxAnchor = bestW.x1Px - 4;
+      // Preserve authored breach X when cleanly inside the water gap (e.g., Gap 1 Fish #0 at x=394 clearing Float Platform #0!)
+      const anchorX = fx >= minAnchor && fx <= maxAnchor ? fx : bestW.centerXPx;
       const halfSpan = 6;
-      p0 = bestW.centerXPx - halfSpan - FISH_RENDER_W * 0.5;
-      p1 = bestW.centerXPx + halfSpan + FISH_RENDER_W * 0.5;
-      boundFx = bestW.centerXPx - FISH_RENDER_W * 0.5;
+      const rawP0 = Number.isFinite(fItem.patrol_x0)
+        ? Math.max(minAnchor, Math.min(anchorX, Number(fItem.patrol_x0)))
+        : Math.max(minAnchor, anchorX - halfSpan);
+      const rawP1 = Number.isFinite(fItem.patrol_x1)
+        ? Math.min(maxAnchor, Math.max(anchorX, Number(fItem.patrol_x1)))
+        : Math.min(maxAnchor, anchorX + halfSpan);
+      p0 = rawP0 - FISH_RENDER_W * 0.5;
+      p1 = rawP1 + FISH_RENDER_W * 0.5;
+      boundFx = anchorX - FISH_RENDER_W * 0.5;
     }
 
     // Stagger initial breach timers cleanly across the 4 interior water gaps;

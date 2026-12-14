@@ -266,6 +266,8 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
       overlaps.push(`wonder_buds[${i}] at x=${bud.x} overlaps water gap`);
     }
     for (const p of pillars) {
+      // Recessed 2.5D pillars (`surface: 'pillar'`, maxZ = +0.12) sit strictly behind foreground Whimsy Buds (FRONT_LANE_Z = +0.52)
+      if (p.surface !== 'terrace') continue;
       if (budCx + budHalfPx > p.x - GRASS_OVERHANG_PX && budCx - budHalfPx < p.x + p.w + GRASS_OVERHANG_PX) {
         overlaps.push(`wonder_buds[${i}] at x=${bud.x} overlaps platform [${p.x}..${p.x + p.w}] overhang`);
       }

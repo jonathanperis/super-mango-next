@@ -53,6 +53,10 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 1748.0, tile_height: 2, tile_width: 1, surface: 'pillar' },
     { x: 1844.0, tile_height: 1, tile_width: 1, surface: 'terrace' },
     { x: 1892.0, tile_height: 2, tile_width: 2, surface: 'terrace' },
+
+    // Act 2 — Twin recessed support Pillar #1B (592..640, top y=172) anchoring Suspension Bridge #1's right posts (flush with Gap 2!)
+    // Appended at index 10 so existing indices 0..9 stay 100% stable; recessed in 2.5D depth behind Bud #1 (x=616) & foreground lane!
+    { x: 592.0, tile_height: 2, tile_width: 1, surface: 'pillar' },
   ],
   coins: [
     // Act 1 — Parabolic 5-coin jump arc clearing both the signpost and Terrace #1's patrolling spider
@@ -63,8 +67,8 @@ export const CREATORS_PLAYGROUND: LevelData = {
     { x: 248.0, y: 174.0 },
 
     // Act 2 — Bridge #1 & High-route symmetric skill ring framing Big Whimsy Coin #2
-    { x: 548.0, y: 142.0 },
-    { x: 584.0, y: 142.0 },
+    { x: 538.0, y: 142.0 },
+    { x: 566.0, y: 142.0 },
     { x: 622.0, y: 122.0 },
     { x: 660.0, y: 88.0 },
     { x: 698.0, y: 122.0 },
@@ -93,8 +97,8 @@ export const CREATORS_PLAYGROUND: LevelData = {
   star_greens: [],
   star_reds: [],
   wonder_coins: [
-    // Big Whimsy Coin #1 (1/3): elevated above Waterfall Gap 1
-    { id: 1, x: 396.0, y: 128.0 },
+    // Big Whimsy Coin #1 (1/3): centered cleanly above Static Float Platform #0 (416..464) beside Gap 1 Fish #0
+    { id: 1, x: 432.0, y: 126.0 },
     // Big Whimsy Coin #2 (2/3): centered inside Act 2 high-route skill coin ring
     { id: 2, x: 656.0, y: 124.0 },
     // Big Whimsy Coin #3 (3/3): crowning peak of Act 3 Whimsy Wave surge cleanly above C14
@@ -134,7 +138,8 @@ export const CREATORS_PLAYGROUND: LevelData = {
   ],
   // 4 leaping fish bound 1-to-1 to the 4 interior waterfall gaps [384, 640, 1088, 1344]
   fish: [
-    { x: 400.0, vx: 38.0, patrol_x0: 388.0, patrol_x1: 412.0 },
+    // Breaches cleanly at x=394 in open sky beside Static Float Platform #0 (416..464) — zero underside bonks!
+    { x: 394.0, vx: 38.0, patrol_x0: 388.0, patrol_x1: 400.0 },
     { x: 656.0, vx: -38.0, patrol_x0: 644.0, patrol_x1: 668.0 },
   ],
   faster_fish: [
@@ -150,18 +155,18 @@ export const CREATORS_PLAYGROUND: LevelData = {
   blue_flames: [],
   fire_flames: [],
   float_platforms: [
-    // Act 1: elevated platform over Waterfall Gap 1 holding Big Whimsy Coin #1
-    { mode: 'STATIC', x: 372.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
-    // Act 2 High Route: crumble canopy platform over Waterfall Gap 2 (cleanly separated from Bridge #1 post)
-    { mode: 'CRUMBLE', x: 638.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 0.0 },
+    // Act 1: elevated platform flush with Gap 1's right lip (416..464) holding Big Whimsy Coin #1 — 100% open sky over Gap 1 Fish #0!
+    { mode: 'STATIC', x: 416.0, y: 168.0, tile_count: 3, rail_index: 0, t_offset: 0.0, speed: 0.0 },
+    // Act 2 High Route: crumble canopy platform over Waterfall Gap 2 (cleanly clear of Pillar #1B overhang 645.1 & Wood Bouncepad 702!)
+    { mode: 'CRUMBLE', x: 652.0, y: 168.0, tile_count: 3, rail_index: 0, t_offset: 0.0, speed: 0.0 },
     // Act 3 Whimsy Twist: 3 musical surging WONDER_WAVE platforms cleanly clearing Waterfall Canyon grass lips!
     { mode: 'WONDER_WAVE', x: 1076.0, y: 186.0, tile_count: 4, rail_index: 0, t_offset: 0.0, speed: 2.2 },
     { mode: 'WONDER_WAVE', x: 1196.0, y: 168.0, tile_count: 4, rail_index: 0, t_offset: 1.4, speed: 2.2 },
     { mode: 'WONDER_WAVE', x: 1332.0, y: 176.0, tile_count: 4, rail_index: 0, t_offset: 2.8, speed: 2.2 },
   ],
   bridges: [
-    // Act 2 High Route: Suspension Bridge #1
-    { x: 516.0, y: 172.0, brick_count: 7 },
+    // Act 2 High Route: Suspension Bridge #1 anchored cleanly on twin recessed piers (Pillar #1 468..516 & Pillar #1B 592..640)
+    { x: 516.0, y: 172.0, brick_count: 5 },
     // Act 4 Viaduct Finale: Suspension Bridge #2
     { x: 1620.0, y: 172.0, brick_count: 8 },
   ],

@@ -793,7 +793,7 @@ export class SandboxEntities {
     }
     for (let i = 0; i < this._wonderBuds.length; i++) {
       const bud = this._wonderBuds[i];
-      bud.node.visible = !cull || Math.abs(bud.basePos.x - camX) <= maxDist;
+      bud.node.visible = !bud.vanished && (!cull || Math.abs(bud.basePos.x - camX) <= maxDist);
     }
     if (this._wonderFlower && this._wonderFlower.active) {
       this._wonderFlower.node.visible = !cull || Math.abs(this._wonderFlower.basePos.x - camX) <= maxDist;
