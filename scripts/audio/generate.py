@@ -49,6 +49,12 @@ OUT_DIR = REPO_ROOT / "public" / "audio"
 SR = 44100
 TWO_PI = 2.0 * math.pi
 
+# Studio EBU R128 mastering targets (strict -1.5 dBTP true-peak ceiling)
+LUFS_TARGET_SFX = -14.0
+LUFS_TARGET_BGM = -18.0
+LUFS_TARGET_AMB = -24.0
+TRUE_PEAK_CEILING_DB = -1.5
+
 
 # ---------------------------------------------------------------------------
 # Core DSP Primitives (Pure Vectorized NumPy)
@@ -218,26 +224,32 @@ def estimate_true_peak(x: np.ndarray, oversample: int = 4) -> float:
 
 
 def k_weight_signal(x: np.ndarray) -> np.ndarray:
-    """ITU-R BS.1770 K-weighting frequency response (high-shelf +4 dB @ 1682 Hz + RLB HPF @ 38 Hz)."""
+    """Exact ITU-R BS.1770-4 K-weighting filter (bilinear-transformed biquads @ 44.1 kHz)."""
     if x.ndim == 2:
         return np.column_stack([k_weight_signal(x[:, ch]) for ch in range(x.shape[1])])
     n = x.shape[0]
     n_fft = 1 << int(math.ceil(math.log2(max(8, n))))
     freqs = np.fft.rfftfreq(n_fft, d=1.0 / SR)
-    f_safe = np.maximum(freqs, 1e-3)
-    # Stage 1: +4.0 dB acoustic head high-shelf around 1681.97 Hz
-    shelf_ratio = (f_safe / 1681.97) ** 2
-    shelf_gain = np.sqrt((1.0 + (10.0 ** (4.0 / 10.0)) * shelf_ratio) / (1.0 + shelf_ratio))
-    # Stage 2: 2nd-order RLB high-pass at 38.14 Hz
-    hpf_ratio = (38.14 / f_safe) ** 4
-    hpf_gain = 1.0 / np.sqrt(1.0 + hpf_ratio)
-    hpf_gain[0] = 0.0
+    w = TWO_PI * freqs / SR
+    z1 = np.exp(-1j * w)
+    z2 = z1 * z1
+
+    # Stage 1: Acoustic head high-shelf (+4 dB @ 1681.97 Hz, bilinear coeffs for 44.1 kHz)
+    b0_1, b1_1, b2_1 = 1.5308412300503478, -2.6509799951547297, 1.1690790799215869
+    a1_1, a2_1 = -1.6636551132560204, 0.7125954280732254
+    h1 = (b0_1 + b1_1 * z1 + b2_1 * z2) / (1.0 + a1_1 * z1 + a2_1 * z2)
+
+    # Stage 2: RLB 2nd-order high-pass (38.14 Hz, bilinear coeffs for 44.1 kHz)
+    b0_2, b1_2, b2_2 = 1.0, -2.0, 1.0
+    a1_2, a2_2 = -1.9891696736297957, 0.9891990357870394
+    h2 = (b0_2 + b1_2 * z1 + b2_2 * z2) / (1.0 + a1_2 * z1 + a2_2 * z2)
+
     spec = np.fft.rfft(x, n=n_fft)
-    return np.fft.irfft(spec * shelf_gain * hpf_gain, n=n_fft)[:n]
+    return np.fft.irfft(spec * (h1 * h2), n=n_fft)[:n]
 
 
 def measure_integrated_lufs(x: np.ndarray) -> float:
-    """Measure gated integrated loudness (LUFS, ITU-R BS.1770-4)."""
+    """Measure gated integrated loudness (LUFS, ITU-R BS.1770-4; active RMS fallback for <400ms SFX)."""
     kw = k_weight_signal(x)
     if kw.ndim == 1:
         sq = kw * kw
@@ -247,7 +259,12 @@ def measure_integrated_lufs(x: np.ndarray) -> float:
     block = n_samples(0.40)
     hop = max(1, n_samples(0.10))
     if n < block:
-        mean_p = float(np.mean(sq))
+        # Short one-shot SFX (<400ms): measure K-weighted loudness over active non-silent body
+        peak_sq = float(np.max(sq)) if n > 0 else 0.0
+        if peak_sq <= 1e-12:
+            return -70.0
+        active = sq[sq >= peak_sq * 0.01]
+        mean_p = float(np.mean(active)) if active.size >= 32 else float(np.mean(sq))
         return -0.691 + 10.0 * math.log10(max(mean_p, 1e-12))
 
     powers = []
@@ -268,7 +285,7 @@ def measure_integrated_lufs(x: np.ndarray) -> float:
     return -0.691 + 10.0 * math.log10(max(gated_mean, 1e-12))
 
 
-def normalize_peak(x: np.ndarray, target_dbfs: float = -1.5) -> np.ndarray:
+def normalize_peak(x: np.ndarray, target_dbfs: float = TRUE_PEAK_CEILING_DB) -> np.ndarray:
     """True-peak normalize signal to `target_dbfs` dBTP (prevents inter-sample clipping)."""
     x = remove_dc(x)
     tp = estimate_true_peak(x)
@@ -280,13 +297,13 @@ def normalize_peak(x: np.ndarray, target_dbfs: float = -1.5) -> np.ndarray:
 
 def normalize_loudness(
     x: np.ndarray,
-    target_lufs: float = -14.5,
-    max_true_peak_db: float = -1.5,
-    max_rms_db: float | None = -14.0,
+    target_lufs: float = LUFS_TARGET_SFX,
+    max_true_peak_db: float = TRUE_PEAK_CEILING_DB,
+    max_rms_db: float | None = -13.5,
 ) -> np.ndarray:
     """
-    Integrated RMS/LUFS loudness normalizer with strict `-1.5 dBTP` true-peak ceiling.
-    Matches cue loudness evenly across SFX while guaranteeing zero inter-sample or encoder clipping.
+    Integrated EBU R128 LUFS / RMS loudness normalizer with strict `-1.5 dBTP` true-peak ceiling.
+    Collapses SFX loudness spread into a tight studio mix while guaranteeing zero clipping.
     """
     x = remove_dc(x)
     tp = estimate_true_peak(x)
@@ -294,7 +311,7 @@ def normalize_loudness(
         return x
 
     cur_lufs = measure_integrated_lufs(x)
-    gain_db = target_lufs - cur_lufs
+    gain_db = max(-24.0, min(18.0, target_lufs - cur_lufs))
     y = x * (10.0 ** (gain_db / 20.0))
 
     if max_rms_db is not None:
@@ -1109,8 +1126,8 @@ def gen_last_star_win() -> np.ndarray:
     buf = apply_reverb(buf, wet=0.26, rt60=0.62)
     return normalize_loudness(
         fade_edges(soft_saturate(buf, 1.04), 2.0, 65.0),
-        target_lufs=-11.5,
-        max_true_peak_db=-1.5,
+        target_lufs=LUFS_TARGET_SFX,
+        max_true_peak_db=TRUE_PEAK_CEILING_DB,
         max_rms_db=-13.5,
     )
 
@@ -1956,6 +1973,41 @@ def verify_pcm(name: str, wav_bytes: bytes, is_loop: bool) -> dict[str, float | 
     }
 
 
+def load_existing_bgm_stem(ffmpeg_bin: str, stem_path: Path, target_sec: float = 16.0) -> np.ndarray | None:
+    """Decode an existing Lyria 3 stereo BGM stem cleanly to exact 16.000s float64 stereo for LUFS remastering."""
+    if not stem_path.exists():
+        return None
+    proc = subprocess.run(
+        [ffmpeg_bin, "-v", "error", "-i", str(stem_path), "-ac", "2", "-ar", str(SR), "-f", "f32le", "pipe:1"],
+        capture_output=True,
+    )
+    if proc.returncode != 0 or len(proc.stdout) < SR * 8:
+        return None
+    stereo = np.frombuffer(proc.stdout, dtype="<f4").astype(np.float64).reshape(-1, 2)
+    n_target = n_samples(target_sec)
+    if stereo.shape[0] > n_target:
+        # Fold tiny trailing Opus padding back over the loop head so the seam stays click-free
+        extra = min(stereo.shape[0] - n_target, n_samples(0.05))
+        out = stereo[:n_target].copy()
+        if extra > 4:
+            w = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, extra)))
+            out[:extra, :] = out[:extra, :] * w[:, None] + stereo[n_target : n_target + extra, :] * (1.0 - w)[:, None]
+        return out
+    if stereo.shape[0] < n_target:
+        pad = np.zeros((n_target - stereo.shape[0], 2), dtype=np.float64)
+        return np.vstack([stereo, pad])
+    return stereo
+
+
+def master_cue(stem: str, samples: np.ndarray) -> np.ndarray:
+    """Apply consistent EBU R128 LUFS + -1.5 dBTP mastering across BGM (-18), Ambience (-24), and SFX (-14)."""
+    if stem.startswith("bgm_"):
+        return normalize_loudness(samples, target_lufs=LUFS_TARGET_BGM, max_true_peak_db=TRUE_PEAK_CEILING_DB, max_rms_db=None)
+    if stem.startswith("amb_"):
+        return normalize_loudness(samples, target_lufs=LUFS_TARGET_AMB, max_true_peak_db=TRUE_PEAK_CEILING_DB, max_rms_db=None)
+    return normalize_loudness(samples, target_lufs=LUFS_TARGET_SFX, max_true_peak_db=TRUE_PEAK_CEILING_DB, max_rms_db=-13.5)
+
+
 def transcode_ffmpeg(ffmpeg_bin: str, wav_bytes: bytes, out_path: Path, codec_args: list[str]) -> int:
     cmd = [ffmpeg_bin, "-v", "error", "-y", "-f", "wav", "-i", "pipe:0", *codec_args, str(out_path)]
     proc = subprocess.run(cmd, input=wav_bytes, capture_output=True)
@@ -1969,6 +2021,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--use-gemini", action="store_true", help="Use Lyria 3 BGM when GEMINI_API_KEY is set (studio DSP for mascot voice chirps).")
     parser.add_argument("--use-gemini-tts", action="store_true", help="Opt-in Gemini Audio TTS for Mango voices (strictly guarded <=0.65s, utterance-only prompts).")
     parser.add_argument("--use-elevenlabs", action="store_true", help="Use ElevenLabs Sound Generation API for select foley when ELEVENLABS_API_KEY is set.")
+    parser.add_argument("--preserve-bgm", action="store_true", help="Preserve & LUFS-remaster existing stereo bgm_*.ogg stems (e.g. Lyria 3) instead of overwriting with DSP.")
     parser.add_argument("--only", type=str, default="", help="Comma-separated list of stem names to regenerate selectively.")
     parser.add_argument("--keep-wav", action="store_true", help="Also write uncompressed .wav files alongside .ogg/.mp3.")
     args = parser.parse_args(argv)
@@ -2022,6 +2075,11 @@ def main(argv: list[str] | None = None) -> int:
             samples = lyria_stems[stem]
             source_tag = "LYR"
             gemini_used[stem] = lyria_model
+        elif args.preserve_bgm and stem.startswith("bgm_"):
+            preserved = load_existing_bgm_stem(ffmpeg_bin, OUT_DIR / f"{stem}.ogg", target_sec=16.0)
+            if preserved is not None:
+                samples = preserved
+                source_tag = "LYR"
         elif args.use_gemini_tts and stem in GEMINI_VOICE_PROMPTS:
             res = try_gemini_voice_pcm(stem, ffmpeg_bin)
             if res is not None:
@@ -2035,17 +2093,21 @@ def main(argv: list[str] | None = None) -> int:
         if samples is None:
             samples = gen_fn()
 
+        samples = master_cue(stem, samples)
         wav_bytes = wav_bytes_16bit(stem, samples)
         stats = verify_pcm(stem, wav_bytes, is_loop=is_loop)
         total_wav += int(stats["wav_bytes"])
 
-        is_stereo_loop = stats["ch"] == 2
-        opus_br = "96k" if is_stereo_loop else "64k"
-        mp3_br = "128k" if is_stereo_loop else "96k"
+        is_bgm = stem.startswith("bgm_")
+        is_amb = stem.startswith("amb_")
+        opus_br = "64k" if is_bgm else ("48k" if is_amb else "40k")
+        mp3_br = "112k" if is_bgm else ("96k" if is_amb else "80k")
 
         ogg_path = OUT_DIR / f"{stem}.ogg"
         mp3_path = OUT_DIR / f"{stem}.mp3"
         ogg_sz = transcode_ffmpeg(ffmpeg_bin, wav_bytes, ogg_path, ["-c:a", "libopus", "-b:a", opus_br, "-vbr", "on"])
+        if ogg_sz <= 520:
+            ogg_sz = transcode_ffmpeg(ffmpeg_bin, wav_bytes, ogg_path, ["-c:a", "libopus", "-b:a", "64k", "-vbr", "on"])
         mp3_sz = transcode_ffmpeg(ffmpeg_bin, wav_bytes, mp3_path, ["-c:a", "libmp3lame", "-b:a", mp3_br])
         if args.keep_wav:
             (OUT_DIR / f"{stem}.wav").write_bytes(wav_bytes)

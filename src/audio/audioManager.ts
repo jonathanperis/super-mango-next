@@ -162,6 +162,7 @@ export class AudioManager {
   private _sawSource: AudioBufferSourceNode | null = null;
   private _sawGain: GainNode | null = null;
   private _sawPanner: StereoPannerNode | null = null;
+  private _sawSleepTimer: ReturnType<typeof setTimeout> | null = null;
   private _sawTargetIntensity = 0;
   private _sawTargetPan = 0;
   private _waterfallSource: AudioBufferSourceNode | null = null;
@@ -169,6 +170,7 @@ export class AudioManager {
   private _waterfallLowpass: BiquadFilterNode | null = null;
   private _waterfallGain: GainNode | null = null;
   private _waterfallPanner: StereoPannerNode | null = null;
+  private _waterfallSleepTimer: ReturnType<typeof setTimeout> | null = null;
   private _waterfallTargetIntensity = 0;
   private _waterfallTargetPan = 0;
   private _lastWaterfallGain = -1;
@@ -1184,6 +1186,10 @@ export class AudioManager {
     }
 
     if (!this._ctx || !this._sfxBus || this._ctx.state !== 'running') return;
+    if (this._sawSleepTimer !== null) {
+      clearTimeout(this._sawSleepTimer);
+      this._sawSleepTimer = null;
+    }
     const ctx = this._ctx;
     const now = ctx.currentTime;
 
@@ -1221,9 +1227,40 @@ export class AudioManager {
     }
   }
 
+  private _releaseSawNodes(): void {
+    if (this._sawSleepTimer !== null) {
+      clearTimeout(this._sawSleepTimer);
+      this._sawSleepTimer = null;
+    }
+    if (this._sawSource) {
+      try {
+        this._sawSource.stop();
+        this._sawSource.disconnect();
+      } catch {}
+      this._sawSource = null;
+    }
+    for (const node of [this._sawGain, this._sawPanner]) {
+      try {
+        node?.disconnect();
+      } catch {}
+    }
+    this._sawGain = null;
+    this._sawPanner = null;
+  }
+
   private _silenceSaw(tau = 0.05): void {
     if (this._sawGain && this._ctx && this._ctx.state !== 'closed') {
-      this._sawGain.gain.setTargetAtTime(0.0, this._ctx.currentTime, tau);
+      try {
+        this._sawGain.gain.setTargetAtTime(0.0, this._ctx.currentTime, tau);
+      } catch {}
+    }
+    if (this._sawSource && this._sawSleepTimer === null && !this._disposed) {
+      this._sawSleepTimer = setTimeout(() => {
+        this._sawSleepTimer = null;
+        if (this._disposed || this._muted || this._hiddenSuspended || this._sawTargetIntensity <= 0.005) {
+          this._releaseSawNodes();
+        }
+      }, 2200);
     }
   }
 
@@ -1250,6 +1287,10 @@ export class AudioManager {
 
     const ctx = this._ctx;
     if (!ctx || !this._ambienceBus || !this._noiseBuffer || ctx.state !== 'running') return;
+    if (this._waterfallSleepTimer !== null) {
+      clearTimeout(this._waterfallSleepTimer);
+      this._waterfallSleepTimer = null;
+    }
     const now = ctx.currentTime;
 
     if (!this._waterfallSource) {
@@ -1310,21 +1351,65 @@ export class AudioManager {
     }
   }
 
+  private _releaseWaterfallNodes(): void {
+    if (this._waterfallSleepTimer !== null) {
+      clearTimeout(this._waterfallSleepTimer);
+      this._waterfallSleepTimer = null;
+    }
+    if (this._waterfallSource) {
+      try {
+        this._waterfallSource.stop();
+        this._waterfallSource.disconnect();
+      } catch {}
+      this._waterfallSource = null;
+    }
+    for (const node of [this._waterfallFilter, this._waterfallLowpass, this._waterfallGain, this._waterfallPanner]) {
+      try {
+        node?.disconnect();
+      } catch {}
+    }
+    this._waterfallFilter = null;
+    this._waterfallLowpass = null;
+    this._waterfallGain = null;
+    this._waterfallPanner = null;
+    this._lastWaterfallGain = -1;
+    this._lastWaterfallPan = 99;
+  }
+
   private _silenceWaterfall(tau = 0.06): void {
-    if (this._lastWaterfallGain === 0 && !this._waterfallGain) return;
+    if (this._lastWaterfallGain === 0 && !this._waterfallGain && !this._waterfallSource) return;
     this._lastWaterfallGain = 0;
     if (this._waterfallGain && this._ctx && this._ctx.state !== 'closed') {
       try {
         this._waterfallGain.gain.setTargetAtTime(0.0, this._ctx.currentTime, tau);
       } catch {}
     }
+    if (this._waterfallSource && this._waterfallSleepTimer === null && !this._disposed) {
+      this._waterfallSleepTimer = setTimeout(() => {
+        this._waterfallSleepTimer = null;
+        if (
+          this._disposed ||
+          this._muted ||
+          this._hiddenSuspended ||
+          this._paused ||
+          this._waterfallTargetIntensity <= 0.008
+        ) {
+          this._releaseWaterfallNodes();
+        }
+      }, 2200);
+    }
   }
 
   /**
-   * Subtle celebratory foley sparkles for Mango's expressive platforming moves
-   * (Hold-Jump Spring Super-Boost, Roll-Jump, Vine/Rope Mantle, Skid Side-Flip).
+   * Subtle celebratory & tactile foley cues for Mango's expressive platforming moves
+   * (Hold-Jump Spring Super-Boost, Roll-Jump, Vine/Rope Mantle, Skid Side-Flip,
+   * Crouch-Backflip, Fast-Fall dive, and Crumble warning shake). All stereo-panned
+   * by world X and routed through `_sfxBus` -> master safety limiter.
    */
-  playMoveFlourish(kind: 'super_boost' | 'roll_jump' | 'vine_mantle' | 'side_flip', pan = 0): void {
+  playMoveFlourish(
+    kind: 'super_boost' | 'roll_jump' | 'vine_mantle' | 'side_flip' | 'backflip' | 'fast_fall' | 'crumble_shake',
+    pan = 0,
+  ): void {
     if (!this._gestureUnlocked || !this._allowTrigger(`flourish_${kind}`, 90)) return;
     const ctx = this._ready();
     if (!ctx || !this._sfxBus) return;
@@ -1368,14 +1453,31 @@ export class AudioManager {
         const gain = ctx.createGain();
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(520, now);
-        osc.frequency.exponentialRampToValueAtTime(760, now + 0.085);
+        osc.frequency.exponentialRampToValueAtTime(790, now + 0.09);
         gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.linearRampToValueAtTime(0.062, now + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.11);
+        gain.gain.linearRampToValueAtTime(0.064, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.115);
         osc.connect(gain);
         gain.connect(dest);
         osc.start(now);
         osc.stop(now + 0.13);
+        // Subtle crisp vine-leaf brush rustle
+        if (this._noiseBuffer) {
+          const nSrc = ctx.createBufferSource();
+          nSrc.buffer = this._noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(2400, now);
+          bp.Q.value = 1.8;
+          const ng = ctx.createGain();
+          ng.gain.setValueAtTime(0.0001, now);
+          ng.gain.linearRampToValueAtTime(0.055, now + 0.012);
+          ng.gain.exponentialRampToValueAtTime(0.0006, now + 0.085);
+          nSrc.connect(bp);
+          bp.connect(ng);
+          ng.connect(dest);
+          nSrc.start(now, Math.random() * 0.4, 0.1);
+        }
       } else if (kind === 'side_flip') {
         const freqs = [587.33, 880.0, 1174.66];
         for (let i = 0; i < freqs.length; i++) {
@@ -1392,8 +1494,86 @@ export class AudioManager {
           osc.start(t);
           osc.stop(t + 0.16);
         }
+      } else if (kind === 'backflip') {
+        // Joyful buoyant ascending major-6th tuck flourish + airy reverse spin swoosh
+        const freqs = [523.25, 659.25, 880.0, 1046.5];
+        for (let i = 0; i < freqs.length; i++) {
+          const t = now + i * 0.026;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = i === freqs.length - 1 ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(freqs[i], t);
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(i === freqs.length - 1 ? 0.072 : 0.056, t + 0.008);
+          gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.15);
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start(t);
+          osc.stop(t + 0.17);
+        }
+      } else if (kind === 'fast_fall') {
+        // Snappy descending air-dive slip + soft filtered breeze drop
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(640, now);
+        osc.frequency.exponentialRampToValueAtTime(215, now + 0.12);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.068, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.14);
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(now);
+        osc.stop(now + 0.16);
+        if (this._noiseBuffer) {
+          const nSrc = ctx.createBufferSource();
+          nSrc.buffer = this._noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(2100, now);
+          bp.frequency.exponentialRampToValueAtTime(740, now + 0.12);
+          bp.Q.value = 1.4;
+          const ng = ctx.createGain();
+          ng.gain.setValueAtTime(0.0001, now);
+          ng.gain.linearRampToValueAtTime(0.065, now + 0.014);
+          ng.gain.exponentialRampToValueAtTime(0.0006, now + 0.13);
+          nSrc.connect(bp);
+          bp.connect(ng);
+          ng.connect(dest);
+          nSrc.start(now, Math.random() * 0.4, 0.15);
+        }
+      } else if (kind === 'crumble_shake') {
+        // Subtle terracotta clay pebble rattle clicks warning of imminent collapse
+        const taps = [620, 790, 540];
+        for (let i = 0; i < taps.length; i++) {
+          const t = now + i * 0.032;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(taps[i], t);
+          osc.frequency.exponentialRampToValueAtTime(taps[i] * 0.62, t + 0.026);
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(0.052 - i * 0.006, t + 0.003);
+          gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.032);
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start(t);
+          osc.stop(t + 0.04);
+        }
       }
     } catch {}
+  }
+
+  playFastFall(pan = 0): void {
+    this.playMoveFlourish('fast_fall', pan);
+  }
+
+  playCrumbleShake(pan = 0): void {
+    this.playMoveFlourish('crumble_shake', pan);
+  }
+
+  playBackflip(pan = 0): void {
+    this.playMoveFlourish('backflip', pan);
   }
 
   playStep(surface = 'grass', pan = 0): void {
@@ -1428,8 +1608,8 @@ export class AudioManager {
 
   playSkid(pan = 0): void {
     if (!this._gestureUnlocked || !this._allowTrigger('skid', 110)) return;
-    if (!this._playBuffer('mango_skid', { gain: 0.48, rate: jitterRate(0.06), pan })) {
-      this._synthStep(false);
+    if (!this._playBuffer('mango_skid', { gain: 0.52, rate: jitterRate(0.06), pan })) {
+      this._synthSkid(pan);
     }
   }
 
@@ -1473,6 +1653,7 @@ export class AudioManager {
     if (!this._playBuffer('ground_pound', { gain: 0.82, rate: jitterRate(0.04), pan })) {
       this._synthLand();
     }
+    this._synthGroundPoundSub(pan);
   }
 
   playUiClick(): void {
@@ -1684,6 +1865,61 @@ export class AudioManager {
       data[i] = data[i] * w + data[length - fade + i] * (1 - w);
     }
     return buffer;
+  }
+
+  private _synthSkid(pan = 0): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus || !this._noiseBuffer) return;
+    const now = ctx.currentTime;
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = this._noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2600, now);
+      bp.frequency.exponentialRampToValueAtTime(1100, now + 0.13);
+      bp.Q.value = 1.5;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.14, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+      const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;
+      src.connect(bp);
+      bp.connect(gain);
+      if (panner) {
+        gain.connect(panner);
+        panner.connect(this._sfxBus);
+      } else {
+        gain.connect(this._sfxBus);
+      }
+      src.start(now, Math.random() * 0.4, 0.16);
+    } catch {}
+  }
+
+  private _synthGroundPoundSub(pan = 0): void {
+    const ctx = this._ready();
+    if (!ctx || !this._sfxBus) return;
+    const now = ctx.currentTime;
+    try {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(125, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.19);
+      const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;
+      osc.connect(gain);
+      if (panner) {
+        gain.connect(panner);
+        panner.connect(this._sfxBus);
+      } else {
+        gain.connect(this._sfxBus);
+      }
+      osc.start(now);
+      osc.stop(now + 0.21);
+    } catch {}
   }
 
   private _synthStep(isWood: boolean): void {
@@ -2005,29 +2241,8 @@ export class AudioManager {
     this._decodeQueue.length = 0;
     this.stopMusic();
     this._flushPendingStopNodes();
-    if (this._sawSource) {
-      try {
-        this._sawSource.stop();
-        this._sawSource.disconnect();
-      } catch {}
-      this._sawSource = null;
-    }
-    if (this._waterfallSource) {
-      try {
-        this._waterfallSource.stop();
-        this._waterfallSource.disconnect();
-      } catch {}
-      this._waterfallSource = null;
-    }
-    for (const node of [this._waterfallFilter, this._waterfallLowpass, this._waterfallGain, this._waterfallPanner]) {
-      try {
-        node?.disconnect();
-      } catch {}
-    }
-    this._waterfallFilter = null;
-    this._waterfallLowpass = null;
-    this._waterfallGain = null;
-    this._waterfallPanner = null;
+    this._releaseSawNodes();
+    this._releaseWaterfallNodes();
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointerdown', this._handleGesture);
       window.removeEventListener('touchstart', this._handleGesture);

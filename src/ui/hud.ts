@@ -19,7 +19,10 @@ export interface HudStatsUpdate {
   score?: number;
   coinsCollected?: number;
   totalCoins?: number;
+  checkpointActive?: boolean;
 }
+
+export type StageRank = 'S' | 'A' | 'B' | 'C';
 
 export interface StageClearPayload {
   score: number;
@@ -27,6 +30,7 @@ export interface StageClearPayload {
   totalCoins: number;
   timeSec: number;
   bestTimeSec?: number;
+  prevBestTimeSec?: number;
   wonderCoinsCollected?: number;
   wonderCoinsTotal?: number;
   hasWonderSeed?: boolean;
@@ -99,6 +103,8 @@ export class HudUI {
   private _wonderCoinSlots: HTMLSpanElement[] = [];
   private _wonderSeedSlot!: HTMLSpanElement;
   private _wonderActiveBadge!: HTMLSpanElement;
+  private _checkpointBadge!: HTMLSpanElement;
+  private _checkpointActive = false;
   private _wonderCoinsCollected = 0;
   private _wonderCoinsTotal = 3;
   private _hasWonderSeed = false;
@@ -108,6 +114,7 @@ export class HudUI {
   private _toastEl!: HTMLDivElement;
   private _modalEl!: HTMLDivElement;
   private _modalTitle!: HTMLDivElement;
+  private _modalRankBadge!: HTMLSpanElement;
   private _modalWhimsyRow!: HTMLDivElement;
   private _masteryRow!: HTMLDivElement;
   private _modalStats!: HTMLDivElement;
@@ -358,7 +365,15 @@ export class HudUI {
     wonderBadge.textContent = '✨ WHIMSY!';
     this._wonderActiveBadge = wonderBadge;
 
+    const checkpointBadge = document.createElement('span');
+    checkpointBadge.className = 'hud-checkpoint-badge hidden';
+    checkpointBadge.setAttribute('aria-label', 'Checkpoint Reached');
+    checkpointBadge.title = 'Checkpoint Active';
+    checkpointBadge.textContent = '⚑ CP';
+    this._checkpointBadge = checkpointBadge;
+
     wonderStrip.appendChild(wonderPill);
+    wonderStrip.appendChild(checkpointBadge);
     wonderStrip.appendChild(wonderBadge);
     this._wonderStrip = wonderStrip;
 
@@ -403,11 +418,22 @@ export class HudUI {
     const card = document.createElement('div');
     card.className = 'win-modal-card';
 
+    const modalHeader = document.createElement('div');
+    modalHeader.className = 'win-modal-header';
+
     const title = document.createElement('div');
     title.id = 'win-modal-title';
     title.className = 'win-modal-title';
     title.textContent = 'STAGE CLEAR!';
     this._modalTitle = title;
+
+    const rankBadge = document.createElement('span');
+    rankBadge.className = 'win-rank-badge hidden';
+    rankBadge.textContent = 'RANK S';
+    this._modalRankBadge = rankBadge;
+
+    modalHeader.appendChild(title);
+    modalHeader.appendChild(rankBadge);
 
     const whimsyRow = document.createElement('div');
     whimsyRow.className = 'win-whimsy-row hidden';
@@ -437,7 +463,7 @@ export class HudUI {
 
     modalActions.appendChild(replayBtn);
 
-    card.appendChild(title);
+    card.appendChild(modalHeader);
     card.appendChild(whimsyRow);
     card.appendChild(masteryRow);
     card.appendChild(stats);
@@ -539,7 +565,7 @@ export class HudUI {
     movesRow.className = 'setting-row';
     movesRow.innerHTML =
       '<span class="setting-label">Moves</span>' +
-      '<span class="stage-meta">Crouch-Roll (Run + ↓) · Skid Side-Flip · Fast-Fall &amp; ↓ Ground Pound · Stomp · Hold Jump on Springs</span>';
+      '<span class="stage-meta">Crouch / Backflip (↓ + Jump) · Crouch-Roll (Run + ↓) · Skid Side-Flip · Fast-Fall &amp; ↓ Ground Pound · Stomp · Hold Jump on Springs</span>';
     pausePanel.appendChild(movesRow);
 
     const camRow = document.createElement('div');
@@ -889,6 +915,18 @@ export class HudUI {
     }
   }
 
+  setCheckpointActive(active: boolean): void {
+    const next = Boolean(active);
+    if (this._checkpointActive === next) return;
+    this._checkpointActive = next;
+    this._checkpointBadge.classList.toggle('hidden', !next);
+    if (next) {
+      this._triggerAnim(this._checkpointBadge, 'bloom-in');
+    } else {
+      this._checkpointBadge.classList.remove('bloom-in');
+    }
+  }
+
   setWonderProgress(
     wonderCoinsCollected: number,
     wonderCoinsTotal: number,
@@ -1029,7 +1067,10 @@ export class HudUI {
     this._scoreRafId = requestAnimationFrame(step);
   }
 
-  updateStats({ hearts, maxHearts, lives, score, coinsCollected, totalCoins }: HudStatsUpdate): void {
+  updateStats({ hearts, maxHearts, lives, score, coinsCollected, totalCoins, checkpointActive }: HudStatsUpdate): void {
+    if (typeof checkpointActive === 'boolean') {
+      this.setCheckpointActive(checkpointActive);
+    }
     const maxHeartsChanged = typeof maxHearts === 'number' && maxHearts !== this._maxHearts;
     if (maxHeartsChanged && typeof maxHearts === 'number') this._maxHearts = maxHearts;
 
@@ -1150,12 +1191,53 @@ export class HudUI {
     return mins > 0 ? `${mins}:${secs}` : `${secs}s`;
   }
 
+  private _computeStageRank(
+    mastery: StageClearPayload['mastery'],
+    wonderCoinsEarned: number,
+    hasWonderSeed: boolean,
+  ): StageRank {
+    const masteryStars =
+      (mastery?.allCoins ? 1 : 0) + (mastery?.noDamage ? 1 : 0) + (mastery?.underPar ? 1 : 0);
+    const whimsyPts = Math.max(0, Math.min(3, wonderCoinsEarned)) + (hasWonderSeed ? 1 : 0);
+    const totalPts = masteryStars + whimsyPts;
+    if (totalPts >= 6 || (masteryStars === 3 && wonderCoinsEarned >= 2)) return 'S';
+    if (totalPts >= 4) return 'A';
+    if (totalPts >= 2) return 'B';
+    return 'C';
+  }
+
+  private _renderStatChips(
+    statPairs: Array<{ key: string; val: string; deltaText?: string; deltaClass?: 'faster' | 'slower' }>,
+  ): void {
+    this._modalStats.innerHTML = '';
+    for (const item of statPairs) {
+      const chip = document.createElement('span');
+      chip.className = 'win-stat-chip';
+      const kEl = document.createElement('span');
+      kEl.className = 'win-stat-key';
+      kEl.textContent = item.key;
+      const vEl = document.createElement('span');
+      vEl.className = 'win-stat-val';
+      vEl.textContent = item.val;
+      chip.appendChild(kEl);
+      chip.appendChild(vEl);
+      if (item.deltaText) {
+        const dEl = document.createElement('span');
+        dEl.className = `win-delta-pill${item.deltaClass ? ` ${item.deltaClass}` : ''}`;
+        dEl.textContent = item.deltaText;
+        chip.appendChild(dEl);
+      }
+      this._modalStats.appendChild(chip);
+    }
+  }
+
   showStageClear({
     score,
     coinsCollected,
     totalCoins,
     timeSec,
     bestTimeSec,
+    prevBestTimeSec,
     wonderCoinsCollected = this._wonderCoinsCollected,
     wonderCoinsTotal = this._wonderCoinsTotal,
     hasWonderSeed = this._hasWonderSeed,
@@ -1168,6 +1250,13 @@ export class HudUI {
     // Proudly display collected Whimsy Coins (X/3) medallions + Whimsy Seed badge
     const wTotal = Math.max(0, Math.min(3, Math.round(wonderCoinsTotal || 3)));
     const wEarned = Math.max(0, Math.min(wTotal, Math.round(wonderCoinsCollected || 0)));
+
+    // Overall Stage Rank (S / A / B / C) synthesizing Mastery Stars + Whimsy Coins + Seed
+    const rank = this._computeStageRank(mastery, wEarned, hasWonderSeed);
+    this._modalRankBadge.className = `win-rank-badge rank-${rank.toLowerCase()}`;
+    this._modalRankBadge.textContent = `RANK ${rank}`;
+    this._modalRankBadge.setAttribute('aria-label', `Stage Rank ${rank}`);
+
     this._modalWhimsyRow.innerHTML = '';
     const medalsWrap = document.createElement('div');
     medalsWrap.className = 'win-whimsy-medals';
@@ -1194,32 +1283,35 @@ export class HudUI {
 
     const timeStr = this._formatTime(timeSec);
     const bestStr = Number.isFinite(bestTimeSec) ? this._formatTime(bestTimeSec as number) : timeStr;
-    this._modalStats.innerHTML = '';
-    const statPairs: Array<[string, string]> = [
-      ['SCORE', String(score)],
-      ['COINS', `${coinsCollected}/${totalCoins}`],
-      ['TIME', timeStr],
-      ['BEST', bestStr],
-    ];
-    for (const [k, v] of statPairs) {
-      const chip = document.createElement('span');
-      chip.className = 'win-stat-chip';
-      const kEl = document.createElement('span');
-      kEl.className = 'win-stat-key';
-      kEl.textContent = k;
-      const vEl = document.createElement('span');
-      vEl.className = 'win-stat-val';
-      vEl.textContent = v;
-      chip.appendChild(kEl);
-      chip.appendChild(vEl);
-      this._modalStats.appendChild(chip);
+    let deltaText: string | undefined;
+    let deltaClass: 'faster' | 'slower' | undefined;
+    if (isNewPb) {
+      if (typeof prevBestTimeSec === 'number' && Number.isFinite(prevBestTimeSec)) {
+        const diff = timeSec - prevBestTimeSec;
+        deltaText = `${diff <= 0 ? '' : '+'}${diff.toFixed(1)}s NEW PB!`;
+      } else {
+        deltaText = 'NEW PB!';
+      }
+      deltaClass = 'faster';
+    } else if (typeof bestTimeSec === 'number' && Number.isFinite(bestTimeSec)) {
+      const diff = timeSec - bestTimeSec;
+      deltaText = `${diff >= 0 ? '+' : ''}${diff.toFixed(1)}s`;
+      deltaClass = diff <= 0 ? 'faster' : 'slower';
     }
 
+    this._renderStatChips([
+      { key: 'SCORE', val: String(score) },
+      { key: 'COINS', val: `${coinsCollected}/${totalCoins}` },
+      { key: 'TIME', val: timeStr, deltaText, deltaClass },
+      { key: 'BEST', val: bestStr },
+    ]);
+
     this._masteryRow.innerHTML = '';
+    const parVal = mastery?.parTime ?? 28;
     const badges: Array<[string, boolean]> = [
       ['★ All Coins', Boolean(mastery?.allCoins)],
       ['★ No Damage', Boolean(mastery?.noDamage)],
-      [`★ Par <${mastery?.parTime ?? 28}s`, Boolean(mastery?.underPar)],
+      [`★ Par ≤ ${parVal}s`, Boolean(mastery?.underPar)],
     ];
     badges.forEach(([lbl, earned], idx) => {
       const b = document.createElement('span');
@@ -1239,10 +1331,14 @@ export class HudUI {
     this._captureFocusBeforeDialog(this._modalEl);
     this._modalTitle.textContent = 'GAME OVER';
     this._modalTitle.classList.add('gameover');
+    this._modalRankBadge.className = 'win-rank-badge hidden';
     this._modalWhimsyRow.classList.add('hidden');
     this._modalWhimsyRow.innerHTML = '';
     this._masteryRow.innerHTML = '';
-    this._modalStats.textContent = `SCORE ${score}  ·  COINS ${coinsCollected}/${totalCoins}`;
+    this._renderStatChips([
+      { key: 'SCORE', val: String(score) },
+      { key: 'COINS', val: `${coinsCollected}/${totalCoins}` },
+    ]);
     this._modalBtn.textContent = 'Try Again (R / Enter)';
     this._modalEl.classList.remove('hidden');
     this._modalBtn.focus?.({ preventScroll: true });
@@ -1279,6 +1375,7 @@ export class HudUI {
     this._rightPill.classList.remove('pop', 'hurt');
     this._wonderPill.classList.remove('pop', 'all-whimsy-coins');
     this._wonderActiveBadge.classList.remove('bloom-in', 'bump');
+    this.setCheckpointActive(false);
     for (const slot of this._wonderCoinSlots) {
       slot.classList.remove('bloom-pop', 'bump');
     }
