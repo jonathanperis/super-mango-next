@@ -383,6 +383,10 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
   return mat;
 }
 
+export interface SetQualityOptions {
+  preserveShadowMap?: boolean;
+}
+
 export interface DioramaSceneHandle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -408,7 +412,7 @@ export interface DioramaSceneHandle {
     radius?: number,
     duration?: number
   ) => void;
-  setQuality: (tier: QualityTier | string) => QualityTier;
+  setQuality: (tier: QualityTier | string, opts?: SetQualityOptions) => QualityTier;
   getQuality: () => QualityTier;
   isContextLost: () => boolean;
   resize: (w?: number, h?: number) => void;
@@ -981,8 +985,8 @@ export function createDioramaScene(
   let lastFocusX = 4.5;
   let lastFocusY = 2.0;
 
-  const getEffectiveDpr = (): number => {
-    const prof = QUALITY_PROFILES[activeQuality];
+  const getEffectiveDpr = (tier: QualityTier = activeQuality): number => {
+    const prof = QUALITY_PROFILES[tier];
     if (isShotMode) {
       return Math.min(window.devicePixelRatio || 1, prof.shotDprCap);
     }
@@ -1539,16 +1543,18 @@ export function createDioramaScene(
   let lastAppliedH = lastH;
   let lastAppliedDpr = renderer.getPixelRatio();
 
-  function setQuality(tier: QualityTier | string): QualityTier {
+  function setQuality(tier: QualityTier | string, opts?: SetQualityOptions): QualityTier {
     const key: QualityTier = tier in QUALITY_PROFILES ? (tier as QualityTier) : 'high';
-    const nextDpr = getEffectiveDpr();
-    if (key === activeQuality && renderer.getPixelRatio() === nextDpr) {
+    const nextDpr = getEffectiveDpr(key);
+    if (key === activeQuality && Math.abs(renderer.getPixelRatio() - nextDpr) < 1e-4) {
       return activeQuality;
     }
     activeQuality = key;
     const prof = QUALITY_PROFILES[key];
 
-    if (sunLight.shadow.mapSize.x !== prof.shadowSize) {
+    // Skip synchronous shadow-map disposal/reallocation during mid-gameplay auto-downgrades
+    // so DPR/bloom adjustments never stall the WebGL pipeline mid-jump!
+    if (!opts?.preserveShadowMap && sunLight.shadow.mapSize.x !== prof.shadowSize) {
       sunLight.shadow.mapSize.set(prof.shadowSize, prof.shadowSize);
       if (sunLight.shadow.map) {
         sunLight.shadow.map.dispose();
@@ -1557,12 +1563,18 @@ export function createDioramaScene(
     }
     sunLight.shadow.radius = prof.shadowRadius;
     syncForegroundFramingVisibility();
-    const effDpr = getEffectiveDpr();
-    renderer.setPixelRatio(effDpr);
-    renderer.setSize(lastW, lastH, false);
-    lastAppliedW = lastW;
-    lastAppliedH = lastH;
-    lastAppliedDpr = effDpr;
+    const effDpr = getEffectiveDpr(key);
+    if (
+      Math.abs(effDpr - lastAppliedDpr) >= 1e-4 ||
+      lastW !== lastAppliedW ||
+      lastH !== lastAppliedH
+    ) {
+      renderer.setPixelRatio(effDpr);
+      renderer.setSize(lastW, lastH, false);
+      lastAppliedW = lastW;
+      lastAppliedH = lastH;
+      lastAppliedDpr = effDpr;
+    }
     updateShadowFocus(lastFocusX, lastFocusY);
     return activeQuality;
   }

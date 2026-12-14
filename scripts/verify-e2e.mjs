@@ -686,6 +686,93 @@ try {
     if ((r.status === 200 || r.status === 304) && /\.glb$/i.test(pn)) glbOk++;
   }
 
+  // Gate 2a: Full 4-Act Traversal & Mid-Run Shader-Program-Stability / Freeze Check
+  console.log('[Gate 2a] Sweeping Acts 1 -> 2 -> 3 (Whimsy) -> 4 (Finale) for shader & frame stability...');
+  const preTraversal = await evalJson(
+    cdp,
+    `(() => {
+      const api = window.__SANDBOX_API__;
+      const stats = api?.getStats?.() || null;
+      const perfStats = window.__E2E_PERF__?.stats || null;
+      return {
+        hasProbe: typeof api?.setProbePose === 'function',
+        programCount: typeof stats?.programCount === 'number' ? stats.programCount : null,
+        programsCreated: perfStats?.programsCreated ?? null,
+        shaderCompiles: perfStats?.shaderCompiles ?? null,
+        lightingPreset: stats?.lightingPreset ?? null,
+      };
+    })()`
+  );
+  let traversalReport = null;
+  if (preTraversal?.hasProbe) {
+    const waypoints = [
+      { label: 'act1_start', x: 80, y: 252, wonder: false },
+      { label: 'act2_bridge1', x: 440, y: 252, wonder: false },
+      { label: 'act2_checkpoint', x: 890, y: 220, wonder: false },
+      { label: 'act3_whimsy_entry', x: 990, y: 220, wonder: true },
+      { label: 'act3_whimsy_wave', x: 1230, y: 252, wonder: true },
+      { label: 'act3_wonder_seed', x: 1470, y: 172, wonder: true },
+      { label: 'act4_bridge2', x: 1580, y: 172, wonder: false },
+      { label: 'act4_goal_star', x: 1860, y: 220, wonder: false },
+    ];
+    await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
+    for (const wp of waypoints) {
+      await evalJson(
+        cdp,
+        `(() => { window.__SANDBOX_API__.setProbePose(${wp.x}, ${wp.y}, ${wp.wonder}); return true; })()`
+      );
+      await sleep(160);
+    }
+    const traversalPerf = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
+    const postTraversal = await evalJson(
+      cdp,
+      `(() => {
+        const stats = window.__SANDBOX_API__?.getStats?.() || null;
+        const perfStats = window.__E2E_PERF__?.stats || null;
+        return {
+          programCount: typeof stats?.programCount === 'number' ? stats.programCount : null,
+          programsCreated: perfStats?.programsCreated ?? null,
+          shaderCompiles: perfStats?.shaderCompiles ?? null,
+        };
+      })()`
+    );
+    // Restore Act 1 sunny baseline cleanly before pause/settings/context-loss checks
+    await evalJson(cdp, `(() => { window.__SANDBOX_API__.setProbePose(80, 252, false); return true; })()`);
+    await sleep(120);
+
+    const rendererProgramDelta =
+      typeof preTraversal.programCount === 'number' && typeof postTraversal?.programCount === 'number'
+        ? postTraversal.programCount - preTraversal.programCount
+        : null;
+    const webglProgramsCreatedDelta =
+      typeof preTraversal.programsCreated === 'number' && typeof postTraversal?.programsCreated === 'number'
+        ? postTraversal.programsCreated - preTraversal.programsCreated
+        : null;
+    const shaderCompilesDelta =
+      typeof preTraversal.shaderCompiles === 'number' && typeof postTraversal?.shaderCompiles === 'number'
+        ? postTraversal.shaderCompiles - preTraversal.shaderCompiles
+        : null;
+
+    traversalReport = {
+      waypoints: waypoints.length,
+      frameCount: traversalPerf.frameCount,
+      bootProgramCount: preTraversal.programCount,
+      afterProgramCount: postTraversal?.programCount ?? null,
+      rendererProgramDelta,
+      webglProgramsCreatedDelta,
+      shaderCompilesDelta,
+      medianMs: traversalPerf.medianMs,
+      p95Ms: traversalPerf.p95Ms,
+      maxDeltaMs: traversalPerf.maxDeltaMs,
+      cpuMedianMs: traversalPerf.cpuMedianMs,
+      cpuMaxMs: traversalPerf.cpuMaxMs,
+    };
+    report.perf.traversalStability = traversalReport;
+    console.log(
+      `  [Gate 2a] 4-Act Traversal: programs=${preTraversal.programCount}->${postTraversal?.programCount} (delta=${rendererProgramDelta}, glCreateProgramDelta=${webglProgramsCreatedDelta}), maxFrameDelta=${traversalPerf.maxDeltaMs}ms, cpuMax=${traversalPerf.cpuMaxMs}ms`
+    );
+  }
+
   // Test Pause (Escape) -> Settings (golden_hour) -> Resume
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
@@ -772,6 +859,24 @@ try {
   assertCheck(failures, perf720.fpsMedian >= 55, `1280x720 FPS below target: ${perf720.fpsMedian} (budget >= 55 FPS)`);
   assertCheck(failures, firstInputPerf.maxDeltaMs < 200, `First-keypress frame hitch detected: maxDeltaMs=${firstInputPerf.maxDeltaMs}ms (budget < 200ms)`);
   assertCheck(failures, firstInputPerf.cpuMaxMs < 180, `First-keypress CPU stutter detected: cpuMaxMs=${firstInputPerf.cpuMaxMs}ms (budget < 180ms)`);
+  assertCheck(failures, preTraversal?.lightingPreset === 'sunny', `Expected default clean-load lightingPreset 'sunny', got ${JSON.stringify(preTraversal?.lightingPreset)}`);
+  if (traversalReport) {
+    assertCheck(
+      failures,
+      traversalReport.rendererProgramDelta === 0,
+      `Mid-run shader program compile detected across Acts 1-4: renderer.info.programs grew by +${traversalReport.rendererProgramDelta} (${traversalReport.bootProgramCount} -> ${traversalReport.afterProgramCount})`,
+    );
+    assertCheck(
+      failures,
+      traversalReport.webglProgramsCreatedDelta === 0,
+      `Mid-run WebGL2 createProgram detected across Acts 1-4: +${traversalReport.webglProgramsCreatedDelta} new programs`,
+    );
+    assertCheck(
+      failures,
+      traversalReport.maxDeltaMs <= 250,
+      `Mid-run traversal freeze detected across Acts 1-4: maxDeltaMs=${traversalReport.maxDeltaMs}ms (budget <= 250ms)`,
+    );
+  }
   assertCheck(failures, perf720.contextAttrs?.antialias === false, `Backbuffer antialias should be false (got ${perf720.contextAttrs?.antialias})`);
   assertCheck(failures, perf720.contextAttrs?.powerPreference === 'high-performance', `WebGL powerPreference should be high-performance (got ${perf720.contextAttrs?.powerPreference})`);
 

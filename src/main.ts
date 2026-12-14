@@ -29,6 +29,7 @@ declare global {
       closeDrawer: () => void;
       setLightingPreset: (preset: LightingPreset) => void;
       setQuality: (q: QualityTier) => void;
+      setProbePose: (wxPx: number, wyPx?: number, wonderActive?: boolean) => void;
       getStats: () => Record<string, unknown>;
     };
   }
@@ -274,6 +275,7 @@ async function boot(): Promise<void> {
   const diorama = createDioramaScene(canvas, {
     isShotMode: Boolean(shotMode),
     quality: settings.quality,
+    preset: settings.lightingPreset,
     onContextLost: () => onCtxLostHandler?.(),
     onContextRestored: () => onCtxRestoredHandler?.(),
   });
@@ -660,10 +662,27 @@ async function boot(): Promise<void> {
         hudTrackC.triggerHaptic?.('whimsy');
         hud.showToast('Checkpoint Reached!', 1600, 'checkpoint');
       },
-      onHealthStarCollected() {
-        state.hearts = Math.min(state.maxHearts, state.hearts + 1);
-        syncHud();
-        hud.popHearts();
+      onHealthStarCollected(_pos?: unknown, wasFullHealth?: boolean) {
+        if (wasFullHealth || state.hearts >= state.maxHearts) {
+          state.score += 300;
+          if (state.score >= state.nextLifeScore) {
+            state.lives += 1;
+            state.nextLifeScore += state.scorePerLife;
+            audio.playExtraLife?.();
+            hud.popHearts();
+            const c3 = player.getCenter3D();
+            particles.emitPopup(c3.x, c3.y + 0.5, ACTOR_Z, '1-UP!', '#7effa1', 1.2);
+            hud.showToast('1-UP! Extra Life!', 1600, 'life');
+          }
+          syncHud();
+          hud.popScore();
+          hudTrackC.triggerHaptic?.('coin');
+        } else {
+          state.hearts = Math.min(state.maxHearts, state.hearts + 1);
+          syncHud();
+          hud.popHearts();
+          hudTrackC.triggerHaptic?.('whimsy');
+        }
       },
       onWonderCoinCollected(_id: number, collected: number, total: number) {
         state.score += 500;
@@ -952,6 +971,13 @@ async function boot(): Promise<void> {
 
   entities.buildLevel(level);
   entities.setCullingEnabled(false);
+  // Keep NUM_POINT_LIGHTS constant (0) across the entire course so offscreen culling or
+  // collectible pickups can NEVER trigger mid-gameplay WebGL shader program recompiles!
+  scene.traverse((obj) => {
+    if ((obj as THREE.PointLight).isPointLight) {
+      obj.visible = false;
+    }
+  });
   player.configureLevel(level);
   syncHud();
 
@@ -991,8 +1017,10 @@ async function boot(): Promise<void> {
     hud.showToast('Graphics restored!', 1600);
   };
 
-  // 4. Pre-warm ALL shaders once against the exact runtime offscreen sceneRT & active light count
-  //    (avoids 3x duplicate shader compiles from renderTarget=null TONE_MAPPING + offscreen PointLights!)
+  // 4. Pre-warm ALL shaders once against the exact runtime offscreen sceneRT & constant light count.
+  //    Keep ALL scene & entity meshes visible (un-culled, including WhimsyLightRibbons,
+  //    GoalStarSunburst & submerged fish) during compileAsync + Wonder/Sunny warmup renders,
+  //    THEN restore normal visibility and enable offscreen culling AFTER warmup!
   if (!shotMode) {
     setSplashProgress(86, 'Pre-warming miniature shaders…');
     particles.emitDust(4.35, -12, ACTOR_Z, 1, 0.8);
@@ -1007,25 +1035,22 @@ async function boot(): Promise<void> {
     particlesFx.emitWaterfallMist?.(4.35, -12, ACTOR_Z, 1.0, 2);
     particles.update(FIXED_DT, 4.35);
 
-    entities.setCullingEnabled(true);
-    (entities as { _applyOffscreenCulling?: (camX: number) => void })._applyOffscreenCulling?.(
-      cameraRig.camTarget.x,
-    );
-
-    // Match Frame-0 runtime PointLight visibility during warmup so NUM_POINT_LIGHTS matches Frame 1
-    scene.updateMatrixWorld(true);
-    const savedPointLights: Array<{ light: THREE.PointLight; prevVisible: boolean }> = [];
-    const lightWorldPos = new THREE.Vector3();
+    entities.setCullingEnabled(false);
+    // Temporarily unhide ALL non-PointLight scene objects (WhimsyLightRibbons, GoalStarSunburst,
+    // submerged fish + FishWhimsyHalo, Act 2/3/4 entities, etc.) so compileAsync compiles 100%
+    // of materials upfront with zero mid-run shader compiles!
+    const savedHiddenObjects: THREE.Object3D[] = [];
     scene.traverse((obj) => {
       if ((obj as THREE.PointLight).isPointLight) {
-        const pl = obj as THREE.PointLight;
-        pl.getWorldPosition(lightWorldPos);
-        if (Math.abs(lightWorldPos.x - cameraRig.camTarget.x) > 8.5) {
-          savedPointLights.push({ light: pl, prevVisible: pl.visible });
-          pl.visible = false;
-        }
+        obj.visible = false;
+        return;
+      }
+      if (!obj.visible) {
+        savedHiddenObjects.push(obj);
+        obj.visible = true;
       }
     });
+    scene.updateMatrixWorld(true);
 
     const composerWarmup = composer as {
       getSceneRenderTarget?: () => THREE.WebGLRenderTarget | null;
@@ -1043,16 +1068,67 @@ async function boot(): Promise<void> {
     }
 
     // Warm up Whimsy Bloom & normal daylight shader/bloom paths silently behind splash (zero mid-game stutter!)
-    // Snap immediately to 1 -> render -> snap immediately back to 0 so frame 0 has zero purple twilight bleed!
+    // During Warmup Render #1, temporarily widen the sun shadow frustum across the entire course and
+    // disable frustum culling on shadow casters so WebGLShadowMap compiles 100% of Act 1–4 shadow-depth
+    // shader variants (instanced/skinned/alphaTest/flip-sided) upfront rather than stalling mid-run!
+    const shCam = diorama.sunLight.shadow.camera;
+    const prevLeft = shCam.left;
+    const prevRight = shCam.right;
+    const prevTop = shCam.top;
+    const prevBottom = shCam.bottom;
+    const prevNear = shCam.near;
+    const prevFar = shCam.far;
+    const halfCourseX = Math.max(26, (worldWPx / TILE_SIZE) * 0.65);
+    shCam.left = -halfCourseX;
+    shCam.right = halfCourseX;
+    shCam.top = 18;
+    shCam.bottom = -18;
+    shCam.near = 0.5;
+    shCam.far = 80;
+    shCam.updateProjectionMatrix();
+    diorama.updateShadowFocus((worldWPx / TILE_SIZE) * 0.5, 2.0);
+
+    const savedFrustumCulled: THREE.Object3D[] = [];
+    scene.traverse((obj) => {
+      if (
+        obj.frustumCulled &&
+        ((obj as THREE.Mesh).isMesh ||
+          (obj as THREE.Sprite).isSprite ||
+          (obj as THREE.Points).isPoints)
+      ) {
+        savedFrustumCulled.push(obj);
+        obj.frustumCulled = false;
+      }
+    });
+
+    // Snap immediately to 1 -> render -> restore shadow frustum -> snap immediately back to 0 so frame 0 has zero purple twilight bleed!
     diorama.setWonderMode(true, 1, true);
     composer.render();
+
+    for (let i = 0; i < savedFrustumCulled.length; i++) {
+      savedFrustumCulled[i].frustumCulled = true;
+    }
+    shCam.left = prevLeft;
+    shCam.right = prevRight;
+    shCam.top = prevTop;
+    shCam.bottom = prevBottom;
+    shCam.near = prevNear;
+    shCam.far = prevFar;
+    shCam.updateProjectionMatrix();
+    diorama.updateShadowFocus(cameraRig.camTarget.x, 2.0);
+
     diorama.setWonderMode(false, 0, true);
     composer.render();
 
-    for (let i = 0; i < savedPointLights.length; i++) {
-      savedPointLights[i].light.visible = savedPointLights[i].prevVisible;
+    // Restore normal hidden states and enable offscreen culling AFTER all shaders are compiled
+    for (let i = 0; i < savedHiddenObjects.length; i++) {
+      savedHiddenObjects[i].visible = false;
     }
     particles.clearDynamic();
+    entities.setCullingEnabled(true);
+    (entities as { _applyOffscreenCulling?: (camX: number) => void })._applyOffscreenCulling?.(
+      cameraRig.camTarget.x,
+    );
     setSplashProgress(100, 'Ready!');
     hideSplash(false);
   }
@@ -1121,6 +1197,29 @@ async function boot(): Promise<void> {
       applySettings('quality', q);
       hud.syncSettingsUi(settings);
     },
+    setProbePose: (wxPx, wyPx = 220, wonderActive) => {
+      player.wx = wxPx;
+      player.wy = wyPx;
+      player.vx = 0;
+      player.vy = 0;
+      if (typeof wonderActive === 'boolean' && state.wonderActive !== wonderActive) {
+        state.wonderActive = wonderActive;
+        diorama.setWonderMode(wonderActive, wonderActive ? 1 : 0, true);
+        const entInternal = entities as unknown as {
+          _wonderActive?: boolean;
+          _whimsyRibbons?: { mesh?: THREE.Mesh; mat?: THREE.ShaderMaterial };
+        };
+        entInternal._wonderActive = wonderActive;
+        if (entInternal._whimsyRibbons?.mesh) {
+          entInternal._whimsyRibbons.mesh.visible = wonderActive;
+          if (entInternal._whimsyRibbons.mat?.uniforms?.uOpacity) {
+            entInternal._whimsyRibbons.mat.uniforms.uOpacity.value = wonderActive ? 1 : 0;
+          }
+        }
+      }
+      cameraRig.snapToPlayer(player);
+      entities.step(FIXED_DT, player, state.hearts, cameraRig.camPx + GAME_W + 48, cameraRig.camTarget.x);
+    },
     getStats: () => {
       const audioInternal = audio as unknown as {
         getState?: () => string;
@@ -1150,6 +1249,7 @@ async function boot(): Promise<void> {
         webgpuReady,
         renderInfo: renderer.info?.render || null,
         memoryInfo: renderer.info?.memory || null,
+        programCount: Array.isArray(renderer.info?.programs) ? renderer.info.programs.length : 0,
       };
     },
   };
@@ -1375,18 +1475,21 @@ async function boot(): Promise<void> {
     }
     lastTs = now;
 
-    if (!state.paused && !qualityManuallySet && rawDt < 0.25) {
+    // Stutter-free Auto-Quality Governor: require sustained slowness (>= 120 frames with avgMs > 24.0,
+    // i.e., < 41.7 FPS for 2+ seconds, ignoring outlier spikes rawDt > 0.12) and preserve the shadow map
+    // so mid-gameplay quality step-downs never stall the WebGL pipeline mid-jump.
+    if (!state.paused && !qualityManuallySet && rawDt > 0 && rawDt <= 0.12) {
       govFrames++;
       govTimeAccum += rawDt;
-      if (govFrames >= 45) {
+      if (govFrames >= 120) {
         const avgMs = (govTimeAccum / govFrames) * 1000;
         govFrames = 0;
         govTimeAccum = 0;
-        if (avgMs > 19.5 && settings.quality !== 'balanced') {
+        if (avgMs > 24.0 && settings.quality !== 'balanced') {
           const nextTier: QualityTier = settings.quality === 'ultra' ? 'high' : 'balanced';
           settings.quality = nextTier;
           settings.gtao = false;
-          diorama.setQuality?.(nextTier);
+          diorama.setQuality?.(nextTier, { preserveShadowMap: true });
           composer.setQuality?.(nextTier);
           composer.setEffectToggles?.({
             gtao: false,
