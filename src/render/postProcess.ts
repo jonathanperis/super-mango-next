@@ -1133,7 +1133,9 @@ export function createDioramaComposer(
 
   function dispose(): void {
     bokehPass.uniforms.tDepth.value = null;
+    bokehPass.uniforms.tDiffuse.value = null;
     outputGradePass.uniforms.tBloom.value = null;
+    outputGradePass.uniforms.tDiffuse.value = null;
     renderPass.dispose();
     gtaoPass.dispose();
     bokehPass.dispose();

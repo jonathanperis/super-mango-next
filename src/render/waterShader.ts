@@ -65,6 +65,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uFoamColor;
   uniform vec3 uSkyColor;
   uniform vec3 uSunDir;
+  uniform vec3 uSunTint;
   uniform float uWonderMix;
 
   varying vec3 vWorldPos;
@@ -227,7 +228,8 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float crestSparkle = smoothstep(0.76, 0.96, crestSparkleWave) * (topFrontRim * 0.78 + fresnel * isTopFace * 0.65) * 0.62
                        + smoothstep(0.78, 0.97, lipTwinkle) * lipGlintBand * 0.54;
 
-    vec3 glintCol = mix(vec3(1.0, 0.98, 0.92), mix(vec3(0.78, 0.98, 1.0), vec3(1.0, 0.88, 1.0), 0.5 + 0.5 * sin(vWorldPos.x * 5.0 + uTime * 3.0)), wonder * 0.72);
+    vec3 dayGlintCol = mix(vec3(1.0, 0.99, 0.94), uSunTint, 0.55);
+    vec3 glintCol = mix(dayGlintCol, mix(vec3(0.78, 0.98, 1.0), vec3(1.0, 0.88, 1.0), 0.5 + 0.5 * sin(vWorldPos.x * 5.0 + uTime * 3.0)), wonder * 0.72);
     waterCol += glintCol * (celSpecSoft + celSpecCrisp + smoothGlint + fresnelSpec + topStarGlint + crestSparkle);
 
     float alpha = mix(0.94, 0.92, isTopFace);
@@ -267,6 +269,7 @@ export function createWaterMesh(
       uFoamColor: { value: new THREE.Color('#F7FDFF') },
       uSkyColor: { value: new THREE.Color('#5EC2F8') },
       uSunDir: { value: new THREE.Vector3(-10, 12, 9).normalize() },
+      uSunTint: { value: new THREE.Color('#FFF0C6') },
       uWonderMix: { value: 0.0 },
     },
     vertexShader: WATER_VERTEX_SHADER,
@@ -304,6 +307,7 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uFoamColor;
   uniform vec3 uHazeColor;
   uniform vec3 uSkyColor;
+  uniform vec3 uSunTint;
   uniform float uWonderMix;
   uniform int uGapCount;
   uniform float uGapXs[8];
@@ -391,11 +395,12 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
       waterCol += riverIrid * (0.22 + 0.38 * ripVal) * (0.45 + 0.55 * riverFresnel) * wonder;
     }
 
-    // Smooth cel-ribbon sun glints, crisp specular sparkles & foamy rapids along banks & plunge pools
+    // Smooth cel-ribbon sun glints, crisp mood-tinted specular sparkles & foamy rapids along banks & plunge pools
     float celRibbon = smoothstep(0.66, 0.87, ripVal);
     float sunSparkle = smoothstep(0.86, 0.97, ripVal) * (0.45 + 0.55 * riverFresnel);
-    vec3 sparkleCol = mix(vec3(0.86, 0.98, 1.0), vec3(0.84, 0.94, 1.0), wonder);
-    waterCol += sparkleCol * (celRibbon * 0.38 + sunSparkle * 0.52);
+    vec3 dayRiverSparkle = mix(vec3(0.86, 0.98, 1.0), uSunTint, 0.42);
+    vec3 sparkleCol = mix(dayRiverSparkle, vec3(0.84, 0.94, 1.0), wonder);
+    waterCol += sparkleCol * (celRibbon * 0.38 + sunSparkle * 0.54);
 
     float foamEdgeWave = sin(wx * 4.6 - uTime * 3.6 + wz * 2.2) * 0.045;
     float foamEdge = (1.0 - smoothstep(0.0, 0.16 + foamEdgeWave, abs(distMainRiver - 0.94))) * (0.58 + 0.18 * ripVal);
@@ -460,6 +465,7 @@ export function createValleyRiverMesh(
       uFoamColor: { value: new THREE.Color('#EFFBFF') },
       uHazeColor: { value: new THREE.Color('#9ED8FF') },
       uSkyColor: { value: new THREE.Color('#6AC4FA') },
+      uSunTint: { value: new THREE.Color('#FFF0C6') },
       uWonderMix: { value: 0.0 },
       uGapCount: { value: gapCount },
       uGapXs: { value: gapXs },

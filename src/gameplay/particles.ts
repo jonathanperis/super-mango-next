@@ -1256,6 +1256,32 @@ export class ParticleSystem {
     const glintCount = Math.max(6, Math.min(14, Math.round(n * 0.48)));
     this.emitStarBurstGlints(x3, y3 + 0.14, z3, glintCount, 0x86f6ff, 1.22);
     this.emitShockwave(x3, y3 - 0.05, z3, 0xff7ae0, 0.94, 0.28);
+    // Soft luminous pastel bloom puffs at bud/flower pop origin (reuses dust pool -> 0 extra draw calls)
+    for (let k = 0; k < 2; k++) {
+      const dIdx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
+      const dp = this._dustPool[dIdx];
+      const sign = k === 0 ? -1 : 1;
+      dp.active = true;
+      dp.age = 0;
+      dp.life = 0.44;
+      dp.size = 0.28;
+      dp.maxOpacity = 0.56;
+      dp.rot = this._randRange(0, Math.PI * 2);
+      dp.spin = sign * 2.2;
+      dp.drag = 2.6;
+      dp.buoyancy = 0.48;
+      dp.x = x3 + sign * 0.12;
+      dp.y = y3 + 0.04;
+      dp.z = z3 + 0.06;
+      dp.vx = sign * 0.52;
+      dp.vy = 0.34;
+      dp.vz = 0.05;
+      _tmpColor.setHex(k === 0 ? 0xffe4f6 : 0xdcfaff);
+      dp.r = _tmpColor.r;
+      dp.g = _tmpColor.g;
+      dp.b = _tmpColor.b;
+      dp.isMist = false;
+    }
 
     for (let i = 0; i < n; i++) {
       const idx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
@@ -1296,6 +1322,7 @@ export class ParticleSystem {
    */
   emitCelebrationBurst(x3, y3, z3) {
     this.emitStarBurstGlints(x3, y3, z3, 12, 0xffe97d, 1.35);
+    this.emitStarBurstGlints(x3, y3 + 0.18, z3 + 0.04, 6, 0xfff8e0, 0.92);
     this.emitShockwave(x3, y3 - 0.18, z3, 0xffe46b, 1.15, 0.22);
 
     const confettiCount = 28;

@@ -406,78 +406,78 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
   alpenglow_sunset: {
     id: 'alpenglow_sunset',
     label: 'Alpenglow',
-    bgHex: '#564494',
+    bgHex: '#4E3C8C',
     exposure: 1.06,
-    envIntensity: 0.51,
+    envIntensity: 0.52,
     sky: {
-      zenith: '#1A2264',
-      mid: '#6448A2',
-      horizon: '#F68278',
-      valley: '#FFC098',
-      sunGlow: '#FFAC8C',
-      sunGlowStrength: 0.125,
+      zenith: '#161D5C',
+      mid: '#5E429E',
+      horizon: '#F88476',
+      valley: '#FFC29A',
+      sunGlow: '#FFAC8A',
+      sunGlowStrength: 0.13,
       sunDir: [-0.62, 0.06, -0.78],
     },
     pmrem: {
-      topSky: '#2E3686',
-      horizonSky: '#F48480',
-      rightFill: '#9886DE',
-      groundBounce: '#AC5240',
-      groundDeep: '#682E2A',
-      keyColor: '#FFB68A',
-      keyIntensity: 12.6,
-      rimColor: '#FF8CA4',
-      rimIntensity: 7.2,
+      topSky: '#2A3282',
+      horizonSky: '#F6847E',
+      rightFill: '#9684DC',
+      groundBounce: '#AE5240',
+      groundDeep: '#642B28',
+      keyColor: '#FFB688',
+      keyIntensity: 12.8,
+      rimColor: '#FF8AA2',
+      rimIntensity: 7.4,
     },
-    sun: { color: '#FFB486', intensity: 3.12, offset: [-13.5, 9.0, 8.2] },
-    hemi: { sky: '#8084D8', ground: '#A24E42', intensity: 0.49 },
-    rim: { color: '#BEB4FF', intensity: 0.38, offset: [6, 7, -8] },
-    warmRim: { color: '#FF889E', intensity: 0.92, offset: [-7.5, 8.5, -8.5] },
-    hazeColor: '#F4ACA8',
-    horizonGlow: '#FFA89E',
+    sun: { color: '#FFB484', intensity: 3.16, offset: [-13.5, 9.0, 8.2] },
+    hemi: { sky: '#7E82D8', ground: '#A44E42', intensity: 0.50 },
+    rim: { color: '#BCB2FF', intensity: 0.39, offset: [6, 7, -8] },
+    warmRim: { color: '#FF869E', intensity: 0.94, offset: [-7.5, 8.5, -8.5] },
+    hazeColor: '#F2A8A8',
+    horizonGlow: '#FFA69A',
     mistNear: '#FFC4B4',
-    mistFar: '#F09EA6',
-    sunShaftColor: '#FFB89A',
-    sunShaftOpacity: 0.115,
-    grade: { shadowTint: [0.93, 0.93, 1.09], highlightTint: [1.07, 0.98, 0.94], saturation: 1.10 },
+    mistFar: '#EE9CA4',
+    sunShaftColor: '#FFB698',
+    sunShaftOpacity: 0.12,
+    grade: { shadowTint: [0.925, 0.93, 1.095], highlightTint: [1.072, 0.982, 0.938], saturation: 1.10 },
   },
   misty_dawn: {
     id: 'misty_dawn',
     label: 'Misty Dawn',
-    bgHex: '#68AEEB',
+    bgHex: '#64AAEA',
     exposure: 1.05,
     envIntensity: 0.56,
     sky: {
-      zenith: '#2E70D4',
-      mid: '#6CB2F0',
-      horizon: '#C6EAFF',
-      valley: '#E6F7FF',
-      sunGlow: '#FFF2DC',
-      sunGlowStrength: 0.068,
+      zenith: '#2B6ED2',
+      mid: '#6AB0F0',
+      horizon: '#C4ECFF',
+      valley: '#E8F7FF',
+      sunGlow: '#FFEEE0',
+      sunGlowStrength: 0.074,
       sunDir: [-0.46, 0.18, -0.87],
     },
     pmrem: {
-      topSky: '#4E94E6',
-      horizonSky: '#C4E8FF',
-      rightFill: '#D4EEFF',
-      groundBounce: '#B48466',
+      topSky: '#4B92E6',
+      horizonSky: '#C4EAFF',
+      rightFill: '#D6F0FF',
+      groundBounce: '#B68466',
       groundDeep: '#84604B',
-      keyColor: '#FFF3DE',
-      keyIntensity: 10.8,
-      rimColor: '#DDF2FF',
-      rimIntensity: 6.4,
+      keyColor: '#FFF1DC',
+      keyIntensity: 11.0,
+      rimColor: '#DFF4FF',
+      rimIntensity: 6.5,
     },
-    sun: { color: '#FFEFD4', intensity: 2.90, offset: [-10, 12.5, 9.0] },
-    hemi: { sky: '#B4DCFF', ground: '#AC8062', intensity: 0.58 },
-    rim: { color: '#D8F0FF', intensity: 0.44, offset: [6, 7, -8] },
-    warmRim: { color: '#FFECD0', intensity: 0.62, offset: [-7, 9, -9] },
-    hazeColor: '#C8EAFF',
-    horizonGlow: '#FFF0D4',
-    mistNear: '#DEF4FF',
-    mistFar: '#CBEBFF',
-    sunShaftColor: '#FFF8E8',
-    sunShaftOpacity: 0.095,
-    grade: { shadowTint: [0.955, 0.99, 1.06], highlightTint: [1.035, 1.015, 0.965], saturation: 1.04 },
+    sun: { color: '#FFEDD2', intensity: 2.94, offset: [-10, 12.5, 9.0] },
+    hemi: { sky: '#B2DCFF', ground: '#AE8264', intensity: 0.58 },
+    rim: { color: '#D8F2FF', intensity: 0.44, offset: [6, 7, -8] },
+    warmRim: { color: '#FFEBD0', intensity: 0.64, offset: [-7, 9, -9] },
+    hazeColor: '#C6EAFF',
+    horizonGlow: '#FFEFD4',
+    mistNear: '#E0F5FF',
+    mistFar: '#CAECFF',
+    sunShaftColor: '#FFF6E6',
+    sunShaftOpacity: 0.10,
+    grade: { shadowTint: [0.952, 0.99, 1.064], highlightTint: [1.038, 1.015, 0.962], saturation: 1.05 },
   },
 };
 
@@ -792,9 +792,10 @@ function createSkyDome(
           float waveH = -0.26 + uWonderPulseProgress * 0.58;
           float waveDist = (h - waveH) * 9.5;
           float sweepBand = exp(-waveDist * waveDist);
+          float ph = (h + 0.14) * 7.5;
           float shimmer = 0.65 + 0.35 * sin(d.x * 18.0 + uTime * 4.5);
           vec3 pulseCol = mix(vec3(0.32, 0.98, 1.0), vec3(1.0, 0.56, 0.92), 0.5 + 0.5 * sin(d.x * 4.0 + uTime * 3.0));
-          col += pulseCol * (sweepBand * 0.42 * shimmer + exp(-pow((h + 0.14) * 7.5, 2.0)) * 0.18) * uWonderPulse;
+          col += pulseCol * (sweepBand * 0.42 * shimmer + exp(-ph * ph) * 0.18) * uWonderPulse;
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -991,6 +992,7 @@ export function createDioramaScene(
   };
   const _wBaseColor = new THREE.Color();
   const _wBaseColor2 = new THREE.Color();
+  const _wSunTint = new THREE.Color();
   let cachedSceneFxRefs: {
     mistNear: THREE.ShaderMaterial[];
     mistFar: THREE.ShaderMaterial[];
@@ -1100,6 +1102,7 @@ export function createDioramaScene(
     }
     _wBaseColor.set(p.hazeColor).lerp(wonderPalette.haze, w);
     _wBaseColor2.set(p.sky.horizon).lerp(wonderPalette.horizon, w);
+    _wSunTint.set(p.sun.color).lerp(wonderPalette.sunLight, w);
     for (let i = 0; i < refs.valleyFloors.length; i++) {
       refs.valleyFloors[i].uniforms.uHazeColor.value.copy(_wBaseColor);
       if (refs.valleyFloors[i].uniforms.uSkyColor) {
@@ -1107,7 +1110,17 @@ export function createDioramaScene(
       }
     }
     for (let i = 0; i < refs.waterMeshes.length; i++) {
-      refs.waterMeshes[i].uniforms.uWonderMix.value = w;
+      const wu = refs.waterMeshes[i].uniforms;
+      wu.uWonderMix.value = w;
+      if (wu.uSkyColor && !wu.uHazeColor) {
+        wu.uSkyColor.value.copy(_wBaseColor2);
+      }
+      if (wu.uSunTint) {
+        wu.uSunTint.value.copy(_wSunTint);
+      }
+      if (wu.uSunDir) {
+        wu.uSunDir.value.copy(_wonderSharedUniforms.uWonderSunDir.value);
+      }
     }
   };
 
@@ -1271,23 +1284,7 @@ export function createDioramaScene(
     warmRimOffset.set(...p.warmRim.offset);
     syncWonderMoodUniforms(p);
 
-    // Notify any attached valley mist / sun-shaft / valley-floor materials in scene
-    scene.traverse((obj: any) => {
-      if (obj.userData?.mistTier === 'near' && obj.material?.uniforms?.uColor) {
-        obj.material.uniforms.uColor.value.set(p.mistNear);
-      } else if (obj.userData?.mistTier === 'far' && obj.material?.uniforms?.uColor) {
-        obj.material.uniforms.uColor.value.set(p.mistFar);
-      } else if (obj.userData?.isSunShaft && obj.material?.uniforms?.uColor) {
-        obj.material.uniforms.uColor.value.set(p.sunShaftColor);
-        obj.material.uniforms.uOpacity.value = p.sunShaftOpacity;
-      } else if (obj.userData?.isValleyFloor && obj.material?.uniforms?.uHazeColor) {
-        obj.material.uniforms.uHazeColor.value.set(p.hazeColor);
-        if (obj.material.uniforms.uSkyColor) {
-          obj.material.uniforms.uSkyColor.value.set(p.sky.horizon);
-        }
-      }
-    });
-
+    // Refresh cached FX references once; getWonderMode(true) applies active mood + Whimsy blend to all mist/shafts/water
     cachedSceneFxRefs = null;
     lastFgVisible = null;
     lastFgCount = -1;
