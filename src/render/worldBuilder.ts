@@ -470,10 +470,11 @@ function applyFoliageWindSway(
           '#endif',
           'float wH = clamp(position.y / max(uWindHeight, 0.001), 0.0, 1.0);',
           'float wBend = wH * wH;',
-          'float wWave = sin(uWindTime * uWindFreq + wPosWind.x * 1.45 + wPosWind.z * 0.95)',
-          '            + 0.42 * sin(uWindTime * (uWindFreq * 1.73) - wPosWind.x * 2.25 + wPosWind.z * 1.35);',
+          'float wGust = 0.78 + 0.36 * sin(uWindTime * 0.55 - wPosWind.x * 0.28 + wPosWind.z * 0.16);',
+          'float wWave = (sin(uWindTime * uWindFreq + wPosWind.x * 1.45 + wPosWind.z * 0.95)',
+          '            + 0.42 * sin(uWindTime * (uWindFreq * 1.73) - wPosWind.x * 2.25 + wPosWind.z * 1.35)) * wGust;',
           'transformed.x += wWave * uWindAmp * wBend;',
-          'transformed.z += wWave * (uWindAmp * 0.35) * wBend;',
+          'transformed.z += wWave * (uWindAmp * 0.38) * wBend;',
           'if (uReactive > 0.5) {',
           '  vec3 toBlade = wPosWind.xyz - uPlayerPos.xyz;',
           '  float distXZ = length(vec2(toBlade.x, toBlade.z * 1.15));',
@@ -2879,7 +2880,9 @@ export function updateWorldClouds(
     } = cld.userData;
     cld.position.x += driftSpeed * safeDt;
     if (cld.position.x > maxX) cld.position.x = minX;
-    cld.position.y = baseY + Math.sin(t * 0.55 + phase) * 0.08;
+    const bob = Math.sin(t * 0.55 + phase);
+    const puff = 1 + Math.sin(t * 0.72 + phase * 1.4) * 0.028;
+    cld.position.y = baseY + bob * 0.085;
     if (cloudInst && typeof cloudIndex === 'number') {
       composeMatrixInto(
         _tmpMat,
@@ -2889,8 +2892,8 @@ export function updateWorldClouds(
         0,
         0,
         0,
-        cld.scale.x,
-        cld.scale.y,
+        cld.scale.x * (2 - puff),
+        cld.scale.y * puff,
         cld.scale.z
       );
       if (cloudLocalMat) _tmpMat.multiply(cloudLocalMat);
@@ -2970,10 +2973,12 @@ export function updateWorldFoliage(
         }
       }
       ud.pushAngle = (ud.pushAngle || 0) + (targetPush - (ud.pushAngle || 0)) * 0.18;
+      const gust = 0.85 + 0.30 * Math.sin(time * 0.6 + phase * 0.5);
       vine.rotation.z =
-        Math.sin(time * 1.85 + phase) * amp +
-        Math.sin(time * 3.1 + phase * 1.7) * (amp * 0.35) +
+        (Math.sin(time * 1.85 + phase) * amp +
+        Math.sin(time * 3.1 + phase * 1.7) * (amp * 0.35)) * gust +
         ud.pushAngle;
+      vine.rotation.y = Math.sin(time * 1.15 + phase) * 0.065 + ud.pushAngle * 0.35;
     }
   }
   if (Array.isArray(handles.mistMaterials)) {

@@ -24,11 +24,13 @@ import {
   triggerBouncepad,
   updateBouncepads,
   spawnCheckpoints,
+  updateCheckpoints,
   checkCheckpoints,
 } from './platforms';
 import {
   collectStarRects,
   spawnCoins,
+  syncCoinInstances,
   spawnHealthStars,
   spawnLastStar,
   updateCollectiblesVisuals,
@@ -86,6 +88,9 @@ const NO_SHADOW_ASSETS = new Set([
   'wonder_coin',
   'wonder_flower',
   'wonder_seed',
+  'wonder_bud',
+  'bird',
+  'faster_bird',
   'fish',
   'faster_fish',
 ]);
@@ -121,6 +126,7 @@ export class SandboxEntities {
   _checkpoints: any[];
   _activeCheckpoint: any;
   _coins: any[];
+  _coinInstancedMeshes: Array<{ mesh: THREE.InstancedMesh; localMat: THREE.Matrix4; disposeGeoMat?: boolean }>;
   _healthStars: any[];
   _lastStar: any;
   _wonderCoins: any[];
@@ -196,6 +202,7 @@ export class SandboxEntities {
     this._checkpoints = [];
     this._activeCheckpoint = null;
     this._coins = [];
+    this._coinInstancedMeshes = [];
     this._healthStars = [];
     this._lastStar = null;
     this._wonderCoins = [];
@@ -529,13 +536,39 @@ export class SandboxEntities {
     }
   }
 
+  _disposeClonedMaterials(root: THREE.Object3D | null | undefined) {
+    if (!root) return;
+    root.traverse((obj: any) => {
+      if (!obj.isMesh && !obj.isSkinnedMesh) return;
+      const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+      for (let i = 0; i < mats.length; i++) mats[i]?.dispose?.();
+    });
+  }
+
   _clearEntities() {
     for (const b of this._bridges) {
       for (const br of b.bricks || []) br.debrisBody?.dispose?.();
+      for (const d of b.disposables || []) d?.dispose?.();
     }
+    for (const ci of this._coinInstancedMeshes || []) {
+      if (ci.disposeGeoMat) {
+        ci.mesh.geometry?.dispose?.();
+        if (Array.isArray(ci.mesh.material)) ci.mesh.material.forEach((m) => m?.dispose?.());
+        else (ci.mesh.material as any)?.dispose?.();
+      }
+      ci.mesh?.dispose?.();
+    }
+    this._coinInstancedMeshes = [];
     for (const fp of this._floatPlatforms) {
       fp.debrisBody?.dispose?.();
+      if (fp.mode === 'WONDER_WAVE') this._disposeClonedMaterials(fp.node);
     }
+    for (const st of this._healthStars) this._disposeClonedMaterials(st.node);
+    if (this._lastStar) this._disposeClonedMaterials(this._lastStar.node);
+    if (this._wonderFlower) this._disposeClonedMaterials(this._wonderFlower.node);
+    for (const bp of this._bouncepads) this._disposeClonedMaterials(bp.node);
+    for (const cp of this._checkpoints) this._disposeClonedMaterials(cp.node);
+    for (const fl of this._flames) this._disposeClonedMaterials(fl.node);
     for (const m of this._mixers) m.stopAllAction();
     this._mixers = [];
     this._mixerEntries = [];
@@ -549,6 +582,7 @@ export class SandboxEntities {
     this._bouncepads = [];
     this._checkpoints = [];
     this._coins = [];
+    this._coinInstancedMeshes = [];
     this._healthStars = [];
     if (this._lastStar?.haloStars) {
       for (const h of this._lastStar.haloStars) h.mat?.dispose();
@@ -596,13 +630,30 @@ export class SandboxEntities {
 
   setCullingEnabled(enabled: boolean) {
     this._cullingEnabled = Boolean(enabled);
+    if (!this._cullingEnabled) {
+      for (let i = 0; i < this._coins.length; i++) {
+        const c = this._coins[i];
+        if (c.active) c.node.visible = true;
+      }
+      syncCoinInstances(this);
+    }
   }
 
-  _applyOffscreenCulling(camX: number, maxDist = 12.8) {
+  _applyOffscreenCulling(camX: number, maxDist = 9.8) {
     const cull = this._cullingEnabled;
+    let coinVisChanged = false;
     for (let i = 0; i < this._coins.length; i++) {
       const c = this._coins[i];
-      if (c.active) c.node.visible = !cull || Math.abs(c.basePos.x - camX) <= maxDist;
+      if (c.active) {
+        const nextVis = !cull || Math.abs(c.basePos.x - camX) <= maxDist;
+        if (c.node.visible !== nextVis) {
+          c.node.visible = nextVis;
+          coinVisChanged = true;
+        }
+      }
+    }
+    if (coinVisChanged) {
+      syncCoinInstances(this);
     }
     for (let i = 0; i < this._healthStars.length; i++) {
       const st = this._healthStars[i];
@@ -717,10 +768,11 @@ export class SandboxEntities {
     updateCircularSaws(this, dt);
     updateFlames(this, dt);
     updateBouncepads(this, dt, player);
+    updateCheckpoints(this, dt);
     updateCollectiblesVisuals(this, dt);
     updateWonderEntities(this, dt, player);
 
-    this._applyOffscreenCulling(this._camFocusX, 12.8);
+    this._applyOffscreenCulling(this._camFocusX, 9.8);
 
     // Only step AnimationMixers for visible near-camera entities (~65% CPU skinning savings!)
     for (let i = 0; i < this._mixerEntries.length; i++) {
@@ -781,6 +833,25 @@ export class SandboxEntities {
 
   dispose() {
     this._clearEntities();
+    const disposedAssets = new Set<unknown>();
+    for (const gltf of Object.values(this._assets)) {
+      if (!gltf?.scene) continue;
+      gltf.scene.traverse((obj: any) => {
+        if (!obj.isMesh && !obj.isSkinnedMesh) return;
+        if (obj.geometry && !disposedAssets.has(obj.geometry)) {
+          disposedAssets.add(obj.geometry);
+          obj.geometry.dispose?.();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+        for (let i = 0; i < mats.length; i++) {
+          if (mats[i] && !disposedAssets.has(mats[i])) {
+            disposedAssets.add(mats[i]);
+            mats[i].dispose?.();
+          }
+        }
+      });
+    }
+    this._assets = {};
     this._ropeTex.dispose();
     this._glintTex.dispose();
     this._shadowGeo.dispose();

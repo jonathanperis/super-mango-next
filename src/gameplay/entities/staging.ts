@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FLOOR_Y, SAW_DISPLAY_H } from '../../level/coordinates';
 import { ACTOR_Z, PILLAR_TOP_Z } from '../player';
 import { SAW_Z, to3D } from './platforms';
-import { updateLastStarHalo } from './collectibles';
+import { syncCoinInstances, updateLastStarHalo } from './collectibles';
 import { SPIDER_ART_X, SPIDER_ART_W, placeShadow } from './enemies';
 import { SAW_DISPLAY_W } from './hazards';
 
@@ -72,6 +72,7 @@ export function stageConceptShowcase(ctx) {
   for (let i = arcTargets.length; i < ctx._coins.length; i++) {
     if (ctx._coins[i].x >= 1520) ctx._coins[i].node.visible = false;
   }
+  syncCoinInstances(ctx);
 
   if (ctx._lastStar) {
     ctx._lastStar.node.visible = false;
@@ -128,10 +129,10 @@ export function stageScreen2Shot(ctx) {
 export function setupAnimStripActors(ctx) {
   if (ctx._spiders.length > 1) {
     const sp = ctx._spiders[1];
-    sp.x = 1710;
-    sp.vx = -56;
-    sp.patrolX0 = 1600;
-    sp.patrolX1 = 1768;
+    sp.x = 1636;
+    sp.vx = -44;
+    sp.patrolX0 = 1612;
+    sp.patrolX1 = 1716;
     sp.yaw = 0.56;
     const pos3 = to3D(sp.x + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
     sp.node.position.copy(pos3);
@@ -181,4 +182,5 @@ export function stageBridgeActionShot(ctx) {
       c.node.rotation.y = -0.34;
     }
   }
+  syncCoinInstances(ctx);
 }

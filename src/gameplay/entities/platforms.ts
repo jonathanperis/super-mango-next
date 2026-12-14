@@ -196,13 +196,74 @@ export function railWorldPos(rail, tIn) {
   return { x: ciX + (cjX - ciX) * frac, y: ciY + (cjY - ciY) * frac };
 }
 
+const _tmpBridgeMat = new THREE.Matrix4();
+const _tmpBridgeFinal = new THREE.Matrix4();
+const _tmpBridgeZero = new THREE.Matrix4().makeScale(0, 0, 0);
+const _tmpBridgeQuat = new THREE.Quaternion();
+const _tmpBridgePos = new THREE.Vector3();
+const _tmpBridgeScale = new THREE.Vector3(1, 1, 1);
+
+function _extractSubMeshes(proto: THREE.Object3D) {
+  proto.updateMatrixWorld(true);
+  const subs: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material; localMat: THREE.Matrix4 }> = [];
+  proto.traverse((child: any) => {
+    if (!child.isMesh || !child.geometry || !child.material) return;
+    subs.push({
+      geometry: child.geometry,
+      material: child.material,
+      localMat: child.matrixWorld.clone(),
+    });
+  });
+  return subs;
+}
+
+function _syncBridgePlankInstances(b) {
+  if (!b?.plankInsts || b.plankInsts.length === 0) return;
+  const bricks = b.bricks;
+  for (let s = 0; s < b.plankInsts.length; s++) {
+    const entry = b.plankInsts[s];
+    const inst = entry.mesh;
+    const localMat = entry.localMat;
+    let anyVisible = false;
+    for (let k = 0; k < bricks.length; k++) {
+      const br = bricks[k];
+      const plank = br.node;
+      if (!br.active || !plank.visible) {
+        inst.setMatrixAt(k, _tmpBridgeZero);
+        continue;
+      }
+      anyVisible = true;
+      if (br.falling && br.debrisBody) {
+        _tmpBridgeMat.compose(plank.position, plank.quaternion, plank.scale);
+      } else {
+        _tmpBridgeQuat.setFromEuler(plank.rotation);
+        _tmpBridgeMat.compose(plank.position, _tmpBridgeQuat, plank.scale);
+      }
+      _tmpBridgeFinal.multiplyMatrices(_tmpBridgeMat, localMat);
+      inst.setMatrixAt(k, _tmpBridgeFinal);
+    }
+    inst.visible = anyVisible;
+    inst.instanceMatrix.needsUpdate = true;
+  }
+}
+
 export function spawnBridges(ctx, bridgesRaw) {
+  if (!Array.isArray(bridgesRaw) || bridgesRaw.length === 0) return;
+
   const ropeMat = new THREE.MeshStandardMaterial({
     color: 0xe3c28d,
     map: ctx._ropeTex,
     roughness: 0.85,
     metalness: 0.0,
   });
+
+  const postGltf = ctx._assets?.bridge_post;
+  const postIsFallback = !(postGltf && postGltf.scene);
+  const postSubs = _extractSubMeshes(postIsFallback ? makeFallbackPost() : postGltf.scene);
+
+  const plankGltf = ctx._assets?.bridge_plank;
+  const plankIsFallback = !(plankGltf && plankGltf.scene);
+  const plankSubs = _extractSubMeshes(plankIsFallback ? makeFallbackPlank() : plankGltf.scene);
 
   for (const bItem of bridgesRaw) {
     const bx = Number(bItem.x ?? 0);
@@ -212,6 +273,16 @@ export function spawnBridges(ctx, bridgesRaw) {
     const bridgeGroup = new THREE.Group();
     bridgeGroup.name = 'Bridge3D';
     ctx.group.add(bridgeGroup);
+    const disposables: Array<{ dispose?: () => void }> = [];
+    if (ctx._bridges.length === 0) {
+      disposables.push(ropeMat);
+      if (postIsFallback) {
+        for (const s of postSubs) disposables.push(s.geometry, s.material);
+      }
+      if (plankIsFallback) {
+        for (const s of plankSubs) disposables.push(s.geometry, s.material);
+      }
+    }
 
     const spanW3 = (bcount * BRIDGE_TILE_W) / TILE_SIZE;
     const xLeft3 = bx / TILE_SIZE;
@@ -219,14 +290,34 @@ export function spawnBridges(ctx, bridgesRaw) {
     const yTop3 = (GAME_H - by) / TILE_SIZE;
     const sagDepth = Math.max(0.065, Math.min(0.15, spanW3 * 0.048));
 
+    // Batch all 4 bridge end posts into 1 InstancedMesh per sub-mesh (8 meshes -> 2 instanced calls!)
     const endXs = [xLeft3 + 0.04, xRight3 - 0.04];
     const zSides = [-0.46, 0.46];
+    const postPositions: Array<[number, number, number]> = [];
     for (const endX of endXs) {
       for (const zSide of zSides) {
-        const { node: post } = ctx._instantiateAsset('bridge_post', () => makeFallbackPost());
-        post.position.set(endX, yTop3 - 0.06, PILLAR_TOP_Z + zSide);
-        bridgeGroup.add(post);
+        postPositions.push([endX, yTop3 - 0.06, PILLAR_TOP_Z + zSide]);
       }
+    }
+    _tmpBridgeQuat.identity();
+    _tmpBridgeScale.set(1, 1, 1);
+    for (let s = 0; s < postSubs.length; s++) {
+      const sub = postSubs[s];
+      const postInst = new THREE.InstancedMesh(sub.geometry, sub.material, postPositions.length);
+      postInst.name = `Inst_BridgePosts_${ctx._bridges.length}_${s}`;
+      postInst.castShadow = true;
+      postInst.receiveShadow = true;
+      for (let pi = 0; pi < postPositions.length; pi++) {
+        const [px, py, pz] = postPositions[pi];
+        _tmpBridgePos.set(px, py, pz);
+        _tmpBridgeMat.compose(_tmpBridgePos, _tmpBridgeQuat, _tmpBridgeScale);
+        _tmpBridgeFinal.multiplyMatrices(_tmpBridgeMat, sub.localMat);
+        postInst.setMatrixAt(pi, _tmpBridgeFinal);
+      }
+      postInst.instanceMatrix.needsUpdate = true;
+      postInst.computeBoundingSphere();
+      bridgeGroup.add(postInst);
+      disposables.push(postInst);
     }
 
     const ropeSamples = Math.max(10, bcount * 2);
@@ -254,12 +345,13 @@ export function spawnBridges(ctx, bridgesRaw) {
         pts.push(new THREE.Vector3(rx, ry, PILLAR_TOP_Z + zSide));
       }
       const curve = new THREE.CatmullRomCurve3(pts);
-      const tubeGeo = new THREE.TubeGeometry(curve, 28, 0.032, 8, false);
+      const tubeGeo = new THREE.TubeGeometry(curve, 24, 0.032, 7, false);
       registerRopeDeformer(tubeGeo, 0.72);
       const ropeMesh = new THREE.Mesh(tubeGeo, ropeMat);
       ropeMesh.castShadow = true;
       ropeMesh.receiveShadow = true;
       bridgeGroup.add(ropeMesh);
+      disposables.push(tubeGeo);
 
       const lowPts = [];
       for (let s = 0; s <= ropeSamples; s++) {
@@ -269,11 +361,27 @@ export function spawnBridges(ctx, bridgesRaw) {
         lowPts.push(new THREE.Vector3(rx, ry, PILLAR_TOP_Z + zSide * 0.88));
       }
       const lowCurve = new THREE.CatmullRomCurve3(lowPts);
-      const lowGeo = new THREE.TubeGeometry(lowCurve, 22, 0.018, 6, false);
+      const lowGeo = new THREE.TubeGeometry(lowCurve, 18, 0.018, 6, false);
       registerRopeDeformer(lowGeo, 1.0);
       const lowTube = new THREE.Mesh(lowGeo, ropeMat);
-      lowTube.castShadow = true;
+      // Under-plank suspension cable is occluded beneath solid planks -> skip redundant shadow pass
+      lowTube.castShadow = false;
       bridgeGroup.add(lowTube);
+      disposables.push(lowGeo);
+    }
+
+    // Batch all planks of this bridge into 1 InstancedMesh per sub-mesh (14-16 meshes -> 2 instanced calls!)
+    const plankInsts: Array<{ mesh: THREE.InstancedMesh; localMat: THREE.Matrix4 }> = [];
+    for (let s = 0; s < plankSubs.length; s++) {
+      const sub = plankSubs[s];
+      const plankInst = new THREE.InstancedMesh(sub.geometry, sub.material, bcount);
+      plankInst.name = `Inst_BridgePlanks_${ctx._bridges.length}_${s}`;
+      plankInst.castShadow = true;
+      plankInst.receiveShadow = true;
+      plankInst.frustumCulled = false;
+      bridgeGroup.add(plankInst);
+      plankInsts.push({ mesh: plankInst, localMat: sub.localMat });
+      disposables.push(plankInst);
     }
 
     const bricks = [];
@@ -283,13 +391,12 @@ export function spawnBridges(ctx, bridgesRaw) {
     for (let k = 0; k < bcount; k++) {
       const u = (k + 0.5) / bcount;
       const sagY = -Math.sin(u * Math.PI) * sagDepth;
-      const { node: plank } = ctx._instantiateAsset('bridge_plank', () => makeFallbackPlank());
+      const plank = new THREE.Object3D();
       const px3 = (bx + (k + 0.5) * BRIDGE_TILE_W) / TILE_SIZE;
       const baseY3 = yTop3 + sagY;
       const slopeTilt = -Math.cos(u * Math.PI) * sagDepth * 0.85;
       plank.position.set(px3, baseY3, PILLAR_TOP_Z);
       plank.rotation.set(0, 0, slopeTilt);
-      bridgeGroup.add(plank);
 
       const colliderId = `bridge_${bridgeIdx}_plank_${k}`;
       ctx.physics?.registerKinematicBox(
@@ -325,16 +432,21 @@ export function spawnBridges(ctx, bridgesRaw) {
       });
     }
 
-    ctx._bridges.push({
+    const bridgeRec = {
       x: bx,
       baseY: by,
       brickCount: bcount,
       bricks,
+      plankInsts,
+      disposables,
       ropeDeformers,
       lastRiderBrick: -1,
       prevDipBuf: new Float32Array(bcount),
+      _planksDirty: true,
       root: bridgeGroup,
-    });
+    };
+    _syncBridgePlankInstances(bridgeRec);
+    ctx._bridges.push(bridgeRec);
   }
 }
 
@@ -442,6 +554,10 @@ export function shatterBridgeAt(ctx, bridgeIdx, wxCenter) {
       br.dipVel -= 1.8;
     }
   }
+  if (brokeAny) {
+    b._planksDirty = true;
+    _syncBridgePlankInstances(b);
+  }
   return brokeAny;
 }
 
@@ -470,6 +586,8 @@ export function resetBridgesInPlace(ctx) {
       br.node.position.set(br.baseX3, br.baseY3, PILLAR_TOP_Z);
       br.node.rotation.set(0, 0, br.baseTilt);
     }
+    b._planksDirty = true;
+    _syncBridgePlankInstances(b);
     if (b.ropeDeformers) {
       for (const def of b.ropeDeformers) {
         for (let vi = 0; vi < def.posAttr.count; vi++) {
@@ -530,6 +648,7 @@ export function updateBridges(ctx, dt, player) {
     }
 
     let maxAbsDip = 0;
+    let anyPlankMoving = false;
     for (let k = 0; k < n; k++) {
       const br = bricks[k];
       if (!br.active) continue;
@@ -560,6 +679,9 @@ export function updateBridges(ctx, dt, player) {
           br.dipVel = 0;
         }
         if (Math.abs(br.dipY) > maxAbsDip) maxAbsDip = Math.abs(br.dipY);
+        if (Math.abs(br.dipY) > 0.0001 || Math.abs(br.dipVel) > 0.001 || br.fallDelay >= 0) {
+          anyPlankMoving = true;
+        }
 
         const wavePitch = (rightDip - leftDip) * 0.72;
         const waveRollX = br.dipVel * 0.045;
@@ -586,6 +708,7 @@ export function updateBridges(ctx, dt, player) {
         plank.position.set(br.baseX3 + rattleX, br.baseY3 + br.dipY + rattleY, PILLAR_TOP_Z);
         plank.rotation.set(waveRollX + rattlePitchX, 0, br.baseTilt + wavePitch + rattleZ);
       } else if (br.debrisBody) {
+        anyPlankMoving = true;
         br.debrisLife = (br.debrisLife ?? 0) + dt;
         br.debrisBody.readTransform(_tmpPos3, _tmpQuat);
         plank.position.copy(_tmpPos3);
@@ -608,6 +731,7 @@ export function updateBridges(ctx, dt, player) {
           br.debrisBody = null;
         }
       } else {
+        anyPlankMoving = true;
         br.fallVy += BRIDGE_FALL_GRAVITY * dt;
         br.yOffset += br.fallVy * dt;
         br.rotX += dt * 3.8;
@@ -619,6 +743,11 @@ export function updateBridges(ctx, dt, player) {
           plank.visible = false;
         }
       }
+    }
+
+    if (anyPlankMoving || b._planksDirty) {
+      b._planksDirty = anyPlankMoving;
+      _syncBridgePlankInstances(b);
     }
 
     if (b.ropeDeformers && (maxAbsDip > 0.0005 || b._ropesDirty)) {
@@ -1244,12 +1373,37 @@ export function spawnCheckpoints(ctx, level, activatedSet = new Set()) {
     node.position.copy(pos3);
     ctx.group.add(node);
 
+    const bannerMats: THREE.MeshStandardMaterial[] = [];
+    const finialMats: THREE.MeshStandardMaterial[] = [];
+    node.traverse((obj: any) => {
+      if (!obj.isMesh || !obj.material) return;
+      const nm = String(obj.name || '').toLowerCase();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        const mn = String(m.name || '').toLowerCase();
+        if (
+          nm.includes('banner') ||
+          nm.includes('cloth') ||
+          nm.includes('pennant') ||
+          ((nm.includes('flag') || mn.includes('flag')) && !nm.includes('pole') && !nm.includes('rig'))
+        ) {
+          bannerMats.push(m);
+        } else if (nm.includes('finial') || mn.includes('gold') || mn.includes('finial')) {
+          finialMats.push(m);
+        }
+      }
+    });
+
     const cpObj = {
       index: i,
       x: sp.x,
       y: sp.y,
       activated,
       raiseTimer: activated ? 1 : 0,
+      flutterPhase: i * 1.4,
+      glintTimer: 0.35,
+      bannerMats,
+      finialMats,
       node,
       idleAction: idleAct,
       raiseAction: raiseAct,
@@ -1260,27 +1414,83 @@ export function spawnCheckpoints(ctx, level, activatedSet = new Set()) {
   }
 }
 
+const _CP_GREEN_EMISSIVE = new THREE.Color(0x1ea84a);
+const _CP_GOLD_EMISSIVE = new THREE.Color(0xffd64a);
+
 function _tintCheckpointFlag(cp, activated) {
-  cp.node.traverse((obj) => {
-    if (!obj.isMesh || !obj.material) return;
-    const nm = String(obj.name || '').toLowerCase();
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (const m of mats) {
-      const mn = String(m.name || '').toLowerCase();
-      if (
-        nm.includes('banner') ||
-        nm.includes('cloth') ||
-        nm.includes('pennant') ||
-        ((nm.includes('flag') || mn.includes('flag')) && !nm.includes('pole') && !nm.includes('rig'))
-      ) {
-        m.color.setHex(activated ? 0x3be06e : 0xf2524a);
-        if (m.emissive) {
-          m.emissive.setHex(activated ? 0x1ea84a : 0x000000);
-          m.emissiveIntensity = activated ? 0.35 : 0.0;
+  const mats = cp.bannerMats || [];
+  for (let i = 0; i < mats.length; i++) {
+    const m = mats[i];
+    m.color.setHex(activated ? 0x3be06e : 0xf2524a);
+    if (m.emissive) {
+      m.emissive.setHex(activated ? 0x1ea84a : 0x000000);
+      m.emissiveIntensity = activated ? 0.35 : 0.0;
+    }
+  }
+}
+
+export function updateCheckpoints(ctx, dt = 0) {
+  const t = ctx._time;
+  for (let i = 0; i < ctx._checkpoints.length; i++) {
+    const cp = ctx._checkpoints[i];
+    if (!cp.activated) {
+      // Gentle unactivated breeze sway
+      cp.node.rotation.y = Math.sin(t * 2.1 + cp.flutterPhase) * 0.05;
+      continue;
+    }
+    if (cp.raiseTimer > 0 && cp.raiseTimer < 1 && dt > 0) {
+      cp.raiseTimer = Math.min(1, cp.raiseTimer + dt * 1.85);
+      const p = cp.raiseTimer;
+      // Elastic celebratory pole unfurl spring (rooted at y=0 so base stays 1:1 flush on terrace!)
+      const bounce = p < 0.30
+        ? 1.0 + 0.22 * Math.sin((p / 0.30) * Math.PI * 0.5)
+        : 1.0 + Math.cos(((p - 0.30) / 0.70) * Math.PI * 3.0) * 0.16 * (1 - p);
+      const invXZ = 1 / Math.sqrt(Math.max(0.7, bounce));
+      cp.node.scale.set(invXZ, bounce, invXZ);
+      cp.node.rotation.y = Math.sin(p * Math.PI * 5.0) * 0.24 * (1 - p * 0.5);
+
+      // Golden celebratory unfurl flash blending smoothly into warm emerald shimmer
+      const flash = Math.max(0, 1 - p * 1.35);
+      for (let m = 0; m < cp.bannerMats.length; m++) {
+        const mat = cp.bannerMats[m];
+        if (mat.emissive) {
+          mat.emissive.lerpColors(_CP_GREEN_EMISSIVE, _CP_GOLD_EMISSIVE, flash);
+          mat.emissiveIntensity = 0.34 + 0.55 * flash;
+        }
+      }
+      for (let m = 0; m < cp.finialMats.length; m++) {
+        const mat = cp.finialMats[m];
+        if (mat.emissive) {
+          mat.emissive.copy(_CP_GOLD_EMISSIVE);
+          mat.emissiveIntensity = 0.25 + 0.65 * flash;
+        }
+      }
+      if (cp.raiseTimer >= 1) {
+        cp.node.scale.set(1, 1, 1);
+      }
+    } else {
+      // Ongoing joyful golden-emerald flutter once raised!
+      const flutter = Math.sin(t * 4.4 + cp.flutterPhase) * 0.11 + Math.sin(t * 7.8 + cp.flutterPhase) * 0.035;
+      cp.node.rotation.y = flutter;
+      const shimmer = 0.5 + 0.5 * Math.sin(t * 3.8 + cp.flutterPhase);
+      for (let m = 0; m < cp.bannerMats.length; m++) {
+        const mat = cp.bannerMats[m];
+        if (mat.emissive) {
+          mat.emissive.lerpColors(_CP_GREEN_EMISSIVE, _CP_GOLD_EMISSIVE, 0.22 * shimmer);
+          mat.emissiveIntensity = 0.30 + 0.18 * shimmer;
+        }
+      }
+      if (dt > 0 && cp.node.visible) {
+        cp.glintTimer -= dt;
+        if (cp.glintTimer <= 0) {
+          cp.glintTimer = 0.95;
+          if (ctx._isNearCamera(cp.pos3.x, 10.5)) {
+            ctx.particles?.emitGlint?.(cp.pos3.x + 0.18, cp.pos3.y + 1.02, cp.pos3.z + 0.08, 0xffe878, 0.17);
+          }
         }
       }
     }
-  });
+  }
 }
 
 const _tmpCpBox = { x: 0, y: 0, w: 36, h: 72 };

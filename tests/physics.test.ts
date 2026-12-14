@@ -32,6 +32,7 @@ import {
   updateBridges,
   updateFloatPlatforms,
 } from '../src/gameplay/entities/platforms';
+import { updateWonderEntities } from '../src/gameplay/entities/wonder';
 import { SandboxEntities } from '../src/gameplay/entities/index';
 import {
   computeFloorPropExclusions,
@@ -736,8 +737,9 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(isExcluded(floorEx, wx(317))).toBe(true); // Act 1 Whimsy Bud
       expect(isExcluded(floorEx, wx(726))).toBe(true); // Act 2 Wood Bouncepad
       expect(isExcluded(floorEx, wx(1033))).toBe(true); // Act 3 Whimsy Flower
+      expect(isExcluded(floorEx, wx(1195))).toBe(true); // Act 3 Whimsy Bud #3
       expect(isExcluded(floorEx, wx(1280))).toBe(true); // Act 3 Floor Health Star
-      expect(isExcluded(floorEx, wx(1727))).toBe(true); // Act 4 Whimsy Bud
+      expect(isExcluded(floorEx, wx(1722))).toBe(true); // Act 4 Pit Rescue Bouncepad
       expect(isExcluded(floorEx, wx(1820))).toBe(true); // Act 4 Red Bouncepad
 
       // Platform exclusions: P1 bridge post, P2 Vista Terrace star, P3 checkpoint + P2 seam, P4/P8 seams, P5 Whimsy Seed, P6/P7 bridge posts
@@ -765,8 +767,9 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       entities.buildLevel(validated.level);
       entities.setWonderActive(true);
 
-      // 1. Step 300 ticks (5s) in active Whimsy Mode: verify zero spider-vs-bud overlap & WONDER_WAVE floor clearance
+      // 1. Step 300 ticks (5s) in active Whimsy Mode: verify zero spider-vs-bud & spider-vs-bouncepad overlap + WONDER_WAVE floor clearance
       const buds = (entities as any)._wonderBuds;
+      const bouncepads = (entities as any)._bouncepads;
       const floorSpiders = [(entities as any)._spiders[1], (entities as any)._jumpingSpiders[0]];
       const wavePlats = entities.getFloatPlatforms().filter((fp) => fp.mode === 'WONDER_WAVE');
       let maxWaveY = 0;
@@ -778,6 +781,10 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
           for (const bud of buds) {
             const budCx = bud.x + 11;
             expect(Math.abs(spCx - budCx)).toBeGreaterThanOrEqual(20);
+          }
+          for (const bp of bouncepads) {
+            const bpCx = bp.x + 24;
+            expect(Math.abs(spCx - bpCx)).toBeGreaterThanOrEqual(30);
           }
         }
         for (const fp of wavePlats) {
@@ -814,8 +821,116 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       const b0 = entities.getBridges()[0];
       expect(b0.bricks[2].dipY).toBeLessThan(0);
       expect(Math.abs(b0.bricks[1].dipY) + Math.abs(b0.bricks[3].dipY)).toBeGreaterThan(0.001);
+
+      // 4. Wave 2 instancing & Whimsy Flower bloom / Checkpoint unfurl verification
+      expect((entities as any)._coinInstancedMeshes.length).toBeGreaterThan(0);
+      expect((entities as any)._coinInstancedMeshes[0].mesh.count).toBe(21);
+      expect(b0.plankInsts.length).toBeGreaterThan(0);
+      expect(b0.plankInsts[0].mesh.count).toBe(b0.brickCount);
+      const wf = (entities as any)._wonderFlower;
+      expect(wf.light.intensity).toBeLessThanOrEqual(0.85);
+
+      const cp0 = entities.getCheckpoints()[0];
+      expect(cp0.activated).toBe(false);
+      cp0.activated = true;
+      cp0.raiseTimer = 0.01;
+      let peakCpScaleY = 1.0;
+      for (let i = 0; i < 45; i++) {
+        entities.step(1 / 60, null, 3, 2000, 19.5);
+        peakCpScaleY = Math.max(peakCpScaleY, cp0.node.scale.y);
+      }
+      expect(peakCpScaleY).toBeGreaterThan(1.12);
+      expect(cp0.node.scale.y).toBeCloseTo(1.0, 2);
+
+      // Clean resetFull() & dispose() without throwing or leaking entities
+      entities.resetFull();
+      expect(entities.getTotalCoins()).toBe(21);
+      expect((entities as any)._coinInstancedMeshes.length).toBeGreaterThan(0);
     } finally {
       entities.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Act 4 Viaduct Pit bouncepad rescues Mango cleanly above y = 172 (zero soft-lock) and Whimsy Bud wiggle stays phase-smooth during nearby jumps', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      // (a) Place Mango on the floor inside the Act 4 pit (x = 1620..1748) and walk onto the pit rescue Bouncepad (x = 1698)
+      const pitPad = entities.getBouncepads().find((bp: any) => bp.x >= 1620 && bp.x <= 1748);
+      expect(pitPad).toBeDefined();
+
+      player.wx = 1682 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.vy = 0;
+      player.onGround = true;
+
+      let minFeetY = player.getFeetY();
+      let bounced = false;
+      for (let i = 0; i < 75; i++) {
+        const input = !bounced ? { right: true } : {};
+        player.step(1 / 60, input, entities, wx(1710));
+        physics.step(1 / 60);
+        entities.step(1 / 60, player, 3, 2000, wx(1710));
+        if (player.vy < -400) bounced = true;
+        minFeetY = Math.min(minFeetY, player.getFeetY());
+      }
+      expect(bounced).toBe(true);
+      // Must launch cleanly ABOVE Bridge #2 & Pillar #3 top (y = 172) with generous headroom!
+      expect(minFeetY).toBeLessThan(150);
+
+      // (b) Whimsy Bud nearby-jump stability: phase-continuous while un-popped, completely calm once bloomed
+      const bud0 = (entities as any)._wonderBuds[0];
+      expect(bud0.bloomed).toBe(false);
+      let prevRotZ = bud0.node.rotation.z;
+      let prevScaleX = bud0.node.scale.x;
+      let maxRotJump = 0;
+      let maxScaleJump = 0;
+
+      // Simulate Mango jumping up and down rapidly right beside bud0
+      for (let i = 0; i < 90; i++) {
+        const jumpHeightPx = Math.abs(Math.sin(i * 0.22)) * 120;
+        const mockJumper = {
+          getCenterX: () => bud0.x + 11 + Math.sin(i * 0.14) * 32,
+          getFeetY: () => FLOOR_Y - jumpHeightPx,
+        };
+        (entities as any)._time += 1 / 60;
+        updateWonderEntities(entities, 1 / 60, mockJumper);
+        if (i > 0) {
+          maxRotJump = Math.max(maxRotJump, Math.abs(bud0.node.rotation.z - prevRotZ));
+          maxScaleJump = Math.max(maxScaleJump, Math.abs(bud0.node.scale.x - prevScaleX));
+        }
+        prevRotZ = bud0.node.rotation.z;
+        prevScaleX = bud0.node.scale.x;
+      }
+      // Smooth continuous wiggle (zero phase-snap spikes!)
+      expect(maxRotJump).toBeLessThan(0.025);
+      expect(maxScaleJump).toBeLessThan(0.02);
+
+      // Once bloomed & settled, subsequent jumps nearby must NEVER re-wiggle or tilt the bud
+      bud0.bloomed = true;
+      bud0.bloomProgress = 1;
+      for (let i = 0; i < 30; i++) {
+        const mockJumper = {
+          getCenterX: () => bud0.x + 11,
+          getFeetY: () => FLOOR_Y - (i % 2 === 0 ? 0 : 90),
+        };
+        (entities as any)._time += 1 / 60;
+        updateWonderEntities(entities, 1 / 60, mockJumper);
+        expect(bud0.node.rotation.z).toBe(0);
+        expect(bud0.node.scale.x).toBeGreaterThanOrEqual(0.97);
+        expect(bud0.node.scale.x).toBeLessThanOrEqual(1.03);
+      }
+    } finally {
+      entities.dispose();
+      player.dispose();
       physics.dispose();
     }
   });

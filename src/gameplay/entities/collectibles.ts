@@ -51,7 +51,72 @@ export function collectStarRects(level) {
   return rects;
 }
 
+const _tmpCoinQuat = new THREE.Quaternion();
+const _tmpCoinMat = new THREE.Matrix4();
+const _tmpCoinFinal = new THREE.Matrix4();
+const _tmpZeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+
+export function syncCoinInstances(ctx) {
+  const batches = ctx._coinInstancedMeshes;
+  if (!Array.isArray(batches) || batches.length === 0) return;
+  const coins = ctx._coins;
+  for (let b = 0; b < batches.length; b++) {
+    const entry = batches[b];
+    const inst = entry.mesh;
+    const localMat = entry.localMat;
+    let anyVisible = false;
+    for (let i = 0; i < coins.length; i++) {
+      const c = coins[i];
+      if (!c.node.visible) {
+        inst.setMatrixAt(i, _tmpZeroMat);
+        continue;
+      }
+      anyVisible = true;
+      _tmpCoinQuat.setFromEuler(c.node.rotation);
+      _tmpCoinMat.compose(c.node.position, _tmpCoinQuat, c.node.scale);
+      _tmpCoinFinal.multiplyMatrices(_tmpCoinMat, localMat);
+      inst.setMatrixAt(i, _tmpCoinFinal);
+    }
+    inst.visible = anyVisible;
+    inst.instanceMatrix.needsUpdate = true;
+  }
+}
+
 export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
+  ctx._coinInstancedMeshes = [];
+  if (!Array.isArray(coinsRaw) || coinsRaw.length === 0) return;
+
+  // Build compact InstancedMesh batches from coin.glb (2 draw calls total for all 21+ coins, 0 AnimationMixers!)
+  const gltf = ctx._assets?.coin;
+  const isFallback = !(gltf && gltf.scene);
+  const proto: THREE.Object3D = isFallback ? makeFallbackCoin() : gltf.scene;
+  proto.updateMatrixWorld(true);
+
+  const subMeshes: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material; localMat: THREE.Matrix4 }> = [];
+  proto.traverse((child: any) => {
+    if (!child.isMesh || !child.geometry || !child.material) return;
+    subMeshes.push({
+      geometry: child.geometry,
+      material: child.material,
+      localMat: child.matrixWorld.clone(),
+    });
+  });
+
+  for (let b = 0; b < subMeshes.length; b++) {
+    const sub = subMeshes[b];
+    const inst = new THREE.InstancedMesh(sub.geometry, sub.material, coinsRaw.length);
+    inst.name = `Inst_Coins_${b}`;
+    inst.castShadow = false;
+    inst.receiveShadow = true;
+    inst.frustumCulled = false;
+    ctx.group.add(inst);
+    ctx._coinInstancedMeshes.push({
+      mesh: inst,
+      localMat: sub.localMat,
+      disposeGeoMat: isFallback,
+    });
+  }
+
   for (let i = 0; i < coinsRaw.length; i++) {
     const cItem = coinsRaw[i];
     const cx = Number(cItem.x ?? 0);
@@ -64,23 +129,15 @@ export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
     }
     const active = !collectedSet.has(i);
 
-    const inst = ctx._instantiateAsset('coin', () => makeFallbackCoin());
-    const node = inst.node;
-
+    const node = new THREE.Object3D();
     const zPlane = resolveCollectibleZ(ctx, cx + COIN_W * 0.5, cy + COIN_H * 0.5);
     const basePos = to3D(cx + COIN_W * 0.5, cy + COIN_H * 0.5, zPlane);
     basePos.y += 0.16;
     node.position.copy(basePos);
     node.visible = active;
-    ctx.group.add(node);
 
     const phase = cx * 0.025 + i * 0.55;
-    const spinAct = findAction(inst.actions, 'spin');
-    if (spinAct) {
-      spinAct.setLoop(THREE.LoopRepeat, Infinity);
-      spinAct.play();
-      spinAct.time = posMod(phase * 0.35, spinAct.getClip().duration || 1);
-    }
+    node.rotation.y = phase;
 
     ctx._coins.push({
       x: cx,
@@ -90,11 +147,13 @@ export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
       basePos,
       phase,
       node,
-      hasSpinClip: Boolean(spinAct),
-      spinAction: spinAct,
-      mixer: inst.mixer,
+      hasSpinClip: false,
+      spinAction: null,
+      mixer: null,
     });
   }
+
+  syncCoinInstances(ctx);
 }
 
 export function spawnHealthStars(ctx, level) {
@@ -244,29 +303,31 @@ export function updateLastStarHalo(ctx, t) {
   if (!ls.haloGroup.visible) return;
   ls.haloGroup.position.copy(ls.node.position);
 
-  const shimmer = 0.5 + 0.5 * Math.sin(t * 3.6);
+  // Double-harmonic radiant crown pulse (golden glow + royal breath)
+  const shimmer = 0.5 + 0.35 * Math.sin(t * 3.6) + 0.15 * Math.sin(t * 7.2 + 0.8);
   for (let i = 0; i < ls.shimmerMats.length; i++) {
     const entry = ls.shimmerMats[i];
-    entry.mat.emissiveIntensity = entry.base + 0.16 * shimmer;
+    entry.mat.emissiveIntensity = entry.base + 0.22 * shimmer;
   }
 
-  const tilt = 0.34;
+  const tilt = 0.34 + Math.sin(t * 1.1) * 0.08;
+  const orbitBreath = 1.0 + Math.sin(t * 2.6) * 0.075;
   const cosT = Math.cos(tilt);
   const sinT = Math.sin(tilt);
   for (let k = 0; k < ls.haloStars.length; k++) {
     const h = ls.haloStars[k];
-    const ang = t * 1.35 + h.phase;
-    const ex = Math.cos(ang) * h.rx;
-    const ey = Math.sin(ang) * h.ry;
+    const ang = t * 1.42 + h.phase;
+    const ex = Math.cos(ang) * h.rx * orbitBreath;
+    const ey = Math.sin(ang) * h.ry * orbitBreath;
     const rx = ex * cosT - ey * sinT;
     const ry = ex * sinT + ey * cosT;
     const rz = 0.14 + Math.sin(ang + 0.6) * 0.10;
     h.sprite.position.set(rx, ry, rz);
 
     const tw = 0.5 + 0.5 * Math.sin(t * h.twinkleFreq + h.twinklePhase);
-    h.sprite.scale.setScalar(h.baseScale * (0.68 + 0.52 * tw));
-    h.mat.opacity = 0.56 + 0.42 * tw;
-    h.mat.rotation = Math.sin(t * 0.9 + h.twinklePhase) * 0.18;
+    h.sprite.scale.setScalar(h.baseScale * (0.72 + 0.54 * tw));
+    h.mat.opacity = 0.58 + 0.40 * tw;
+    h.mat.rotation = Math.sin(t * 1.05 + h.twinklePhase) * 0.22;
   }
 }
 
@@ -310,6 +371,7 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
       }
     }
   }
+  syncCoinInstances(ctx);
 
   for (let i = 0; i < ctx._healthStars.length; i++) {
     const st = ctx._healthStars[i];
@@ -348,7 +410,8 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
       );
     }
     ls.node.rotation.y = ctx._time * 1.35;
-    const pulse = 1 + Math.sin(ctx._time * 3.8) * 0.05;
+    ls.node.rotation.z = Math.sin(ctx._time * 1.9) * 0.065;
+    const pulse = 1 + Math.sin(ctx._time * 3.8) * 0.06 + Math.sin(ctx._time * 7.6) * 0.015;
     ls.node.scale.setScalar(pulse);
     if (dt > 0 && ls.node.visible) {
       ls.glintTimer = (ls.glintTimer ?? 0.42) - dt;

@@ -662,13 +662,20 @@ export function updateBirds(ctx, arr, isFaster, dt) {
 
     const by = b.baseY + Math.sin(bx * waveFreq) * waveAmp;
     const targetYaw = bvx > 0 ? Math.PI - 0.34 : 0.34;
-    b.yaw += (targetYaw - b.yaw) * Math.min(1, dt * 12);
+    const yawDiff = targetYaw - b.yaw;
+    b.yaw += yawDiff * Math.min(1, dt * 12);
 
     const dyDx = Math.cos(bx * waveFreq) * waveAmp * waveFreq;
-    const pitch = Math.max(-0.32, Math.min(0.32, -dyDx * Math.sign(bvx) * 0.6));
+    const pitch = Math.max(-0.34, Math.min(0.34, -dyDx * Math.sign(bvx) * 0.64));
+    // Aerodynamic banking roll into wave turns & direction pivots + buoyant wingbeat breath
+    const flapFreq = isFaster ? 13.5 : 10.2;
+    const flapWave = Math.sin(ctx._time * flapFreq + i * 1.7);
+    const bankRoll = Math.max(-0.34, Math.min(0.34, -dyDx * 0.36 + yawDiff * 0.22 + flapWave * 0.055));
+    const flapSy = 1 + flapWave * 0.042;
     to3DInto(bx + BIRD_ART_X + BIRD_ART_W * 0.5, by + BIRD_ART_H * 0.5, ACTOR_Z, b.currPos3);
     b.node.position.copy(b.currPos3);
-    b.node.rotation.set(0, b.yaw, pitch);
+    b.node.rotation.set(bankRoll, b.yaw, pitch);
+    b.node.scale.set(1 / Math.sqrt(flapSy), flapSy, 1 / Math.sqrt(flapSy));
 
     b.chirpTimer = (b.chirpTimer ?? ctx._randRange(1.8, 4.8)) - dt;
     if (b.chirpTimer <= 0) {
@@ -869,10 +876,14 @@ export function updateFish(ctx, arr, isFaster, dt) {
       }
     }
 
-    // Natural apex turn clip
+    // Natural apex turn clip + sunlit water-droplet shimmer at crest!
     if (!f.apexFlipped && prevVy < 0 && f.vy >= 0) {
       f.apexFlipped = true;
       if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.9).play();
+      const apexPos = to3DInto(f.x + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, _tmpPos3);
+      if (ctx._isNearCamera(apexPos.x, 11)) {
+        ctx.particles?.emitSparkle?.(apexPos.x, apexPos.y + 0.08, apexPos.z, 4, 0x9cf6ff);
+      }
     }
 
     // Re-entry splash when diving back through waterfall surface
@@ -899,10 +910,15 @@ export function updateFish(ctx, arr, isFaster, dt) {
     }
 
     to3DInto(f.x + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, f.currPos3);
-    // True 3D ballistic pitch for -X-facing fish.glb (smooth nose-up -> horizontal apex -> nose-down dive!)
+    // True 3D ballistic pitch + lively tail-whip roll & streamlined breach/dive stretch!
     const pitchUp = Math.max(-1.26, Math.min(1.26, Math.atan2(-f.vy, 95)));
+    const speedRatio = Math.min(1, Math.abs(f.vy) / 480);
+    const tailRoll = Math.sin(ctx._time * (isFaster ? 19 : 15) + i * 2.1) * (0.08 + 0.10 * (1 - speedRatio));
+    const stretch = 1.0 + speedRatio * 0.14;
+    const invS = 1 / Math.sqrt(stretch);
     f.node.position.copy(f.currPos3);
-    f.node.rotation.set(0, f.yaw, -pitchUp);
+    f.node.rotation.set(tailRoll, f.yaw, -pitchUp);
+    f.node.scale.set(stretch, invS, invS);
 
     // Defensively drive Wonder fish morphs (MouthGasp & EyeWide) peaking during Breach / ApexFlip!
     if (f.morphMeshes && f.morphMeshes.length > 0) {

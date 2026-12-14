@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FLOOR_Y } from '../../level/coordinates';
 import { ACTOR_Z } from '../player';
 import { resolveCollectibleZ } from './collectibles';
-import { findAction, rectsIntersect, to3D } from './platforms';
+import { cloneMaterialsUnique, findAction, rectsIntersect, to3D } from './platforms';
 
 export const WONDER_COIN_W = 24;
 export const WONDER_COIN_H = 24;
@@ -87,8 +87,11 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
       bloomed: false,
       bloomProgress: 0,
       phase: i * 1.4,
+      wigglePhase: i * 1.4,
+      proxBlend: 0,
       basePos,
       node,
+      idleAction: idleAct,
       bloomAction: bloomAct,
     });
   }
@@ -100,6 +103,39 @@ export function spawnWonderFlower(ctx, raw) {
   const y = Number(raw.y ?? 216);
   const inst = ctx._instantiateAsset('wonder_flower', () => makeFallbackWonderFlower());
   const node = inst.node;
+  cloneMaterialsUnique(node);
+
+  // Calibrate emissive & clearcoat so sculpted cyan petals, golden center, eyes & smile read crisply
+  // without clipping to blown-out pure white in the bloom pass!
+  const glowMats: Array<{ mat: THREE.MeshStandardMaterial; base: number }> = [];
+  node.traverse((obj: any) => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      const mn = String(m.name || '').toLowerCase();
+      if (mn.includes('halo')) {
+        m.emissiveIntensity = 0.44;
+        if ('clearcoat' in m) m.clearcoat = 0.40;
+        m.roughness = Math.max(0.22, m.roughness ?? 0.22);
+        glowMats.push({ mat: m, base: 0.44 });
+      } else if (mn.includes('petal')) {
+        m.emissiveIntensity = 0.50;
+        if ('clearcoat' in m) m.clearcoat = 0.45;
+        m.roughness = Math.max(0.24, m.roughness ?? 0.24);
+        glowMats.push({ mat: m, base: 0.50 });
+      } else if (mn.includes('center')) {
+        m.emissiveIntensity = 0.42;
+        if ('clearcoat' in m) m.clearcoat = 0.32;
+        m.roughness = Math.max(0.26, m.roughness ?? 0.26);
+        glowMats.push({ mat: m, base: 0.42 });
+      } else if (mn.includes('eyecatch')) {
+        m.emissiveIntensity = 0.42;
+      } else if (m.emissiveIntensity > 0.65) {
+        m.emissiveIntensity = 0.52;
+      }
+    }
+  });
+
   const zPlane = resolveCollectibleZ(ctx, x + WONDER_FLOWER_W * 0.5, y + WONDER_FLOWER_H * 0.5);
   const basePos = to3D(x + WONDER_FLOWER_W * 0.5, y + WONDER_FLOWER_H * 0.5, zPlane);
   node.position.copy(basePos);
@@ -111,8 +147,9 @@ export function spawnWonderFlower(ctx, raw) {
     floatAct.play();
   }
 
-  const glow = new THREE.PointLight(0x52e8ff, 1.8, 4.2, 1.6);
-  glow.position.set(0, 0.08, 0.25);
+  // Soft pastel cyan-gold rim glow offset cleanly in front (never scorching the flower's glossy face!)
+  const glow = new THREE.PointLight(0x64e8ff, 0.72, 4.4, 1.5);
+  glow.position.set(0, 0.14, 0.58);
   node.add(glow);
 
   ctx._wonderFlower = {
@@ -123,6 +160,7 @@ export function spawnWonderFlower(ctx, raw) {
     basePos,
     node,
     light: glow,
+    glowMats,
     hasClip: Boolean(floatAct),
     glintTimer: 0.25,
   };
@@ -167,6 +205,7 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
   const t = ctx._time;
   const POP_DUR = 0.26;
   const px3 = player ? player.getCenterX() / 48 : -999;
+  const py3 = player ? (300 - player.getFeetY()) / 48 : -999;
 
   // 1. Whimsy Coins (stately rhythmic bob, heroic tilt sway, glint pulse & celebratory spin-burst flourish!)
   for (let i = 0; i < ctx._wonderCoins.length; i++) {
@@ -208,22 +247,29 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
     }
   }
 
-  // 2. Pop-Up Whimsy Buds (eager proximity anticipation wiggle before pop -> elastic 2-stage bloom!)
+  // 2. Pop-Up Whimsy Buds (phase-continuous gentle proximity anticipation -> single clean bloom -> calm steady glow!)
   for (let i = 0; i < ctx._wonderBuds.length; i++) {
     const bud = ctx._wonderBuds[i];
     if (!bud.bloomed) {
-      const dist = Math.abs(bud.basePos.x - px3);
-      const prox = dist < 2.6 ? 1 - dist / 2.6 : 0;
-      const freq = 3.4 + prox * 6.8;
-      const amp = 0.055 + prox * 0.095;
-      const idleBob = 1 + Math.sin(t * freq + bud.phase) * amp;
+      // Smooth grounded + horizontal proximity (ignores Mango jumping high overhead; phase-integrated -> zero jitter!)
+      const dx = Math.abs(bud.basePos.x - px3);
+      const dy = Math.abs(bud.basePos.y - py3);
+      const rawProx = dx < 2.2 && dy < 1.15 ? (1 - dx / 2.2) * (1 - dy / 1.15) : 0;
+      const damp = dt > 0 ? Math.min(1, dt * 6.0) : 1;
+      bud.proxBlend = (bud.proxBlend ?? 0) + (rawProx - (bud.proxBlend ?? 0)) * damp;
+      const prox = bud.proxBlend;
+      const freq = 3.0 + prox * 2.4;
+      bud.wigglePhase = (bud.wigglePhase ?? bud.phase) + (dt > 0 ? dt * freq : 0);
+      const wp = bud.wigglePhase;
+      const amp = 0.042 + prox * 0.038;
+      const idleBob = 1 + Math.sin(wp) * amp;
       bud.node.scale.set(idleBob, 1 / Math.sqrt(idleBob), idleBob);
-      bud.node.rotation.z = Math.sin(t * (2.2 + prox * 6.4) + bud.phase) * (0.06 + prox * 0.14);
-      // Playful teaser sparkle when Mango gets close to a waiting Whimsy Bud
+      bud.node.rotation.z = Math.sin(wp * 0.72) * (0.042 + prox * 0.052);
+      // Gentle teaser sparkle when Mango walks close to an un-popped Whimsy Bud
       if (prox > 0.35 && dt > 0 && bud.node.visible) {
-        bud.teaseTimer = (bud.teaseTimer ?? 0.28) - dt;
+        bud.teaseTimer = (bud.teaseTimer ?? 0.35) - dt;
         if (bud.teaseTimer <= 0) {
-          bud.teaseTimer = 0.36;
+          bud.teaseTimer = 0.48;
           const p = bud.node.position;
           const col = bud.reward === 'bounce' ? 0x7affeb : bud.reward === 'coins' ? 0xffe866 : 0xff9cf6;
           ctx.particles?.emitGlint?.(p.x, p.y + 0.42, p.z + 0.06, col, 0.16);
@@ -234,21 +280,22 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       const p = bud.bloomProgress;
       // Elastic 2-stage bloom overshoot: snappy coil-pop -> springy settle
       const overshoot = p < 0.28
-        ? 0.84 + (0.64) * Math.sin((p / 0.28) * Math.PI * 0.5)
+        ? 0.84 + 0.64 * Math.sin((p / 0.28) * Math.PI * 0.5)
         : 1.0 + Math.cos(((p - 0.28) / 0.72) * Math.PI * 2.5) * 0.42 * (1 - p);
       const sxz = Math.max(0.75, overshoot);
       const sy = Math.max(0.75, 1 + (overshoot - 1) * 0.9);
       bud.node.scale.set(sxz, sy, sxz);
-      bud.node.rotation.z = Math.sin(p * Math.PI * 3) * 0.12 * (1 - p);
+      bud.node.rotation.z = Math.sin(p * Math.PI * 3) * 0.10 * (1 - p);
       const crown = bud.node.getObjectByName('WonderBudCrown');
       if (crown) {
         crown.scale.setScalar(0.55 + p * 0.88);
         crown.rotation.y = p * Math.PI * 1.75;
       }
     } else if (bud.bloomed) {
-      const glowPulse = 1.0 + Math.sin(t * 4.2 + bud.phase) * 0.045;
-      bud.node.scale.setScalar(glowPulse);
-      bud.node.rotation.z = Math.sin(t * 1.8 + bud.phase) * 0.03;
+      // Calm, serene post-bloom breath (completely immune to player jumps or re-wiggling!)
+      const calmPulse = 1.0 + Math.sin(t * 2.4 + bud.phase) * 0.025;
+      bud.node.scale.setScalar(calmPulse);
+      bud.node.rotation.z = 0;
     }
   }
 
@@ -263,8 +310,17 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       } else {
         wf.node.rotation.y = Math.sin(t * 1.5) * 0.28;
       }
-      const sc = 1 + Math.sin(t * 5.0) * 0.07;
+      const sc = 1 + Math.sin(t * 4.6) * 0.065;
       wf.node.scale.setScalar(sc);
+      if (wf.glowMats && wf.glowMats.length > 0) {
+        const lumPulse = 0.88 + 0.22 * (0.5 + 0.5 * Math.sin(t * 3.4));
+        for (let mi = 0; mi < wf.glowMats.length; mi++) {
+          wf.glowMats[mi].mat.emissiveIntensity = wf.glowMats[mi].base * lumPulse;
+        }
+      }
+      if (wf.light) {
+        wf.light.intensity = 0.62 + 0.18 * (0.5 + 0.5 * Math.sin(t * 3.4));
+      }
       if (dt > 0 && wf.node.visible) {
         wf.glintTimer -= dt;
         if (wf.glintTimer <= 0) {
@@ -375,6 +431,7 @@ export function checkWonderCollisions(ctx, player, phit) {
       bud.bloomed = true;
       bud.bloomProgress = 0.01;
       if (bud.bloomAction) {
+        bud.idleAction?.stop?.();
         bud.bloomAction.reset().play();
       }
       const pos = bud.node.position;
@@ -456,7 +513,7 @@ export function resetWonderInPlace(ctx) {
     ctx._wonderFlower.popTimer = 0;
     ctx._wonderFlower.node.visible = true;
     ctx._wonderFlower.node.scale.setScalar(1);
-    if (ctx._wonderFlower.light) ctx._wonderFlower.light.intensity = 1.8;
+    if (ctx._wonderFlower.light) ctx._wonderFlower.light.intensity = 0.72;
   }
 }
 
