@@ -1403,11 +1403,23 @@ export class AudioManager {
   /**
    * Subtle celebratory & tactile foley cues for Mango's expressive platforming moves
    * (Hold-Jump Spring Super-Boost, Roll-Jump, Vine/Rope Mantle, Skid Side-Flip,
-   * Crouch-Backflip, Fast-Fall dive, and Crumble warning shake). All stereo-panned
-   * by world X and routed through `_sfxBus` -> master safety limiter.
+   * Crouch-Backflip, Fast-Fall dive, Crumble warning shake, Wall-Jump, Mid-Air Twirl,
+   * Water-Skim splash-hop, and Secret Stash eruption). All stereo-panned by world X
+   * and routed through `_sfxBus` -> master safety limiter.
    */
   playMoveFlourish(
-    kind: 'super_boost' | 'roll_jump' | 'vine_mantle' | 'side_flip' | 'backflip' | 'fast_fall' | 'crumble_shake',
+    kind:
+      | 'super_boost'
+      | 'roll_jump'
+      | 'vine_mantle'
+      | 'side_flip'
+      | 'backflip'
+      | 'fast_fall'
+      | 'crumble_shake'
+      | 'wall_jump'
+      | 'twirl'
+      | 'water_skim'
+      | 'secret_stash',
     pan = 0,
   ): void {
     if (!this._gestureUnlocked || !this._allowTrigger(`flourish_${kind}`, 90)) return;
@@ -1560,6 +1572,120 @@ export class AudioManager {
           osc.start(t);
           osc.stop(t + 0.04);
         }
+      } else if (kind === 'wall_jump') {
+        // Crisp clay wall kick-off tap + buoyant 2-note spring launch pop
+        const kick = ctx.createOscillator();
+        const kGain = ctx.createGain();
+        kick.type = 'sine';
+        kick.frequency.setValueAtTime(245, now);
+        kick.frequency.exponentialRampToValueAtTime(112, now + 0.045);
+        kGain.gain.setValueAtTime(0.0001, now);
+        kGain.gain.linearRampToValueAtTime(0.09, now + 0.005);
+        kGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.055);
+        kick.connect(kGain);
+        kGain.connect(dest);
+        kick.start(now);
+        kick.stop(now + 0.065);
+
+        const freqs = [493.88, 739.99];
+        for (let i = 0; i < freqs.length; i++) {
+          const t = now + 0.014 + i * 0.028;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freqs[i], t);
+          osc.frequency.exponentialRampToValueAtTime(freqs[i] * 1.12, t + 0.09);
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(0.068, t + 0.008);
+          gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.12);
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start(t);
+          osc.stop(t + 0.14);
+        }
+      } else if (kind === 'twirl') {
+        // Playful breezy 360-deg mid-air flutter sparkle + silky air swirl
+        const freqs = [659.25, 880.0, 1318.51];
+        for (let i = 0; i < freqs.length; i++) {
+          const t = now + i * 0.024;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freqs[i], t);
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(0.056, t + 0.007);
+          gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.11);
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start(t);
+          osc.stop(t + 0.13);
+        }
+        if (this._noiseBuffer) {
+          const nSrc = ctx.createBufferSource();
+          nSrc.buffer = this._noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(1550, now);
+          bp.frequency.exponentialRampToValueAtTime(2900, now + 0.11);
+          bp.Q.value = 1.6;
+          const ng = ctx.createGain();
+          ng.gain.setValueAtTime(0.0001, now);
+          ng.gain.linearRampToValueAtTime(0.058, now + 0.014);
+          ng.gain.exponentialRampToValueAtTime(0.0006, now + 0.13);
+          nSrc.connect(bp);
+          bp.connect(ng);
+          ng.connect(dest);
+          nSrc.start(now, Math.random() * 0.4, 0.15);
+        }
+      } else if (kind === 'water_skim') {
+        // Buoyant alpine water-skip Minnaert bubble chirp + crisp aqua spray shimmer
+        const bub = ctx.createOscillator();
+        const bGain = ctx.createGain();
+        bub.type = 'sine';
+        bub.frequency.setValueAtTime(320, now);
+        bub.frequency.exponentialRampToValueAtTime(820, now + 0.11);
+        bGain.gain.setValueAtTime(0.0001, now);
+        bGain.gain.linearRampToValueAtTime(0.095, now + 0.008);
+        bGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.14);
+        bub.connect(bGain);
+        bGain.connect(dest);
+        bub.start(now);
+        bub.stop(now + 0.16);
+        if (this._noiseBuffer) {
+          const nSrc = ctx.createBufferSource();
+          nSrc.buffer = this._noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(2350, now);
+          bp.Q.value = 1.1;
+          const ng = ctx.createGain();
+          ng.gain.setValueAtTime(0.0001, now);
+          ng.gain.linearRampToValueAtTime(0.09, now + 0.012);
+          ng.gain.exponentialRampToValueAtTime(0.0006, now + 0.16);
+          nSrc.connect(bp);
+          bp.connect(ng);
+          ng.connect(dest);
+          nSrc.start(now, Math.random() * 0.4, 0.18);
+        }
+      } else if (kind === 'secret_stash') {
+        // Radiant golden discovery 5-note major-9th treasure chime
+        const freqs = [587.33, 739.99, 880.0, 1174.66, 1479.98];
+        for (let i = 0; i < freqs.length; i++) {
+          const t = now + i * 0.036;
+          const isLast = i === freqs.length - 1;
+          const dur = isLast ? 0.34 : 0.16;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = isLast ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(freqs[i], t);
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(isLast ? 0.095 : 0.072, t + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.0006, t + dur);
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start(t);
+          osc.stop(t + dur + 0.025);
+        }
       }
     } catch {}
   }
@@ -1574,6 +1700,22 @@ export class AudioManager {
 
   playBackflip(pan = 0): void {
     this.playMoveFlourish('backflip', pan);
+  }
+
+  playWallJump(pan = 0): void {
+    this.playMoveFlourish('wall_jump', pan);
+  }
+
+  playTwirl(pan = 0): void {
+    this.playMoveFlourish('twirl', pan);
+  }
+
+  playWaterSkim(pan = 0): void {
+    this.playMoveFlourish('water_skim', pan);
+  }
+
+  playSecretStash(pan = 0): void {
+    this.playMoveFlourish('secret_stash', pan);
   }
 
   playStep(surface = 'grass', pan = 0): void {

@@ -1,11 +1,32 @@
 import type { GameSettings, LightingPreset, QualityTier, StageRecord } from '../level/types';
 
 export type VolumeChannel = 'master' | 'music' | 'sfx' | 'ambience';
+export type TouchMode = 'auto' | 'always' | 'off';
+export type HapticKind =
+  | 'light'
+  | 'medium'
+  | 'heavy'
+  | 'tap'
+  | 'jump'
+  | 'land'
+  | 'coin'
+  | 'whimsy'
+  | 'hurt'
+  | 'wall_jump'
+  | 'water_skim'
+  | 'secret';
+
+export interface HudProgressFlags {
+  checkpoint?: boolean;
+  whimsy?: boolean;
+  goal?: boolean;
+}
 
 export interface HudCallbacks {
   onRestart?: () => void;
   onTogglePause?: (wantPaused?: boolean) => void;
   onSettingsChange?: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
+  onTouchModeChange?: (mode: TouchMode) => void;
   onVolumeChange?: (channel: VolumeChannel, value: number) => void;
   onUiClick?: () => void;
   suppressWelcome?: boolean;
@@ -63,8 +84,11 @@ export class HudUI {
   private _onRestart: (() => void) | null;
   private _onTogglePause: ((wantPaused?: boolean) => void) | null;
   private _onSettingsChange: (<K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void) | null;
+  private _onTouchModeChange: ((mode: TouchMode) => void) | null;
   private _onVolumeChange: ((channel: VolumeChannel, value: number) => void) | null;
   private _onUiClick: (() => void) | null;
+  private _touchMode: TouchMode = 'auto';
+  private _reducedShake = false;
 
   private _welcomeDismissed: boolean;
   private _hintFadeScheduled = false;
@@ -105,6 +129,15 @@ export class HudUI {
   private _wonderActiveBadge!: HTMLSpanElement;
   private _checkpointBadge!: HTMLSpanElement;
   private _checkpointActive = false;
+  private _progressFillEl!: HTMLDivElement;
+  private _progressPipEl!: HTMLSpanElement;
+  private _progressCpEl!: HTMLSpanElement;
+  private _progressWhimsyEl!: HTMLSpanElement;
+  private _progressGoalEl!: HTMLSpanElement;
+  private _lastProgressX = -1;
+  private _lastProgressCp = false;
+  private _lastProgressWhimsy = false;
+  private _lastProgressGoal = false;
   private _wonderCoinsCollected = 0;
   private _wonderCoinsTotal = 3;
   private _hasWonderSeed = false;
@@ -128,6 +161,16 @@ export class HudUI {
   private _sliderValueEls: Record<string, HTMLSpanElement> = {};
   private _lastFocusedBeforeDialog: HTMLElement | null = null;
   private _touchRoot!: HTMLDivElement;
+  private _touchPadEl!: HTMLDivElement;
+  private _touchKnobEl!: HTMLDivElement;
+  private _touchPadDirs: Record<'left' | 'right' | 'up' | 'down', HTMLSpanElement> = {} as any;
+  private _touchRunBtn!: HTMLButtonElement;
+  private _touchJumpBtn!: HTMLButtonElement;
+  private _padPointerId: number | null = null;
+  private _padAutoRun = false;
+  private _runBtnDown = false;
+  private _actionPointers = new Map<number, 'run' | 'jump'>();
+  private _handleGlobalPointerEnd: (e: PointerEvent) => void;
 
   private _touchState: TouchInputState = {
     left: false,
@@ -143,16 +186,22 @@ export class HudUI {
     this._onRestart = opts.onRestart || null;
     this._onTogglePause = opts.onTogglePause || null;
     this._onSettingsChange = opts.onSettingsChange || null;
+    this._onTouchModeChange = opts.onTouchModeChange || null;
     this._onVolumeChange = opts.onVolumeChange || null;
     this._onUiClick = opts.onUiClick || null;
 
     this._welcomeDismissed = Boolean(opts.suppressWelcome);
     this._isShotMode = Boolean(opts.isShotMode);
     this._handleDialogKeyDown = this._handleDialogKeyDown.bind(this);
+    this._handleGlobalPointerEnd = this._onGlobalPointerEnd.bind(this);
 
     this._buildDom();
     if (typeof document !== 'undefined') {
       document.addEventListener('keydown', this._handleDialogKeyDown);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerup', this._handleGlobalPointerEnd, { passive: true });
+      window.addEventListener('pointercancel', this._handleGlobalPointerEnd, { passive: true });
     }
     if (this._welcomeDismissed) {
       this._welcomeEl.classList.add('hidden');
@@ -372,9 +421,60 @@ export class HudUI {
     checkpointBadge.textContent = '⚑ CP';
     this._checkpointBadge = checkpointBadge;
 
-    wonderStrip.appendChild(wonderPill);
-    wonderStrip.appendChild(checkpointBadge);
-    wonderStrip.appendChild(wonderBadge);
+    const wonderRow = document.createElement('div');
+    wonderRow.className = 'hud-wonder-row';
+    wonderRow.appendChild(wonderPill);
+    wonderRow.appendChild(checkpointBadge);
+    wonderRow.appendChild(wonderBadge);
+
+    // 1c. Sleek Mini Sunpetal Course Progress Ribbon (Start -> ⚑ Checkpoint -> ✦ Whimsy -> ★ Goal)
+    const progressRibbon = document.createElement('div');
+    progressRibbon.className = 'hud-progress-ribbon';
+    progressRibbon.setAttribute('aria-label', 'Sunpetal Meadow Course Progress');
+
+    const progressTrack = document.createElement('div');
+    progressTrack.className = 'hud-progress-track';
+
+    const progressFill = document.createElement('div');
+    progressFill.className = 'hud-progress-fill';
+    this._progressFillEl = progressFill;
+
+    const cpMark = document.createElement('span');
+    cpMark.className = 'hud-progress-mark hud-progress-mark--cp';
+    cpMark.style.left = '45%';
+    cpMark.textContent = '⚑';
+    cpMark.setAttribute('aria-hidden', 'true');
+    this._progressCpEl = cpMark;
+
+    const whimsyMark = document.createElement('span');
+    whimsyMark.className = 'hud-progress-mark hud-progress-mark--whimsy';
+    whimsyMark.style.left = '54%';
+    whimsyMark.textContent = '✦';
+    whimsyMark.setAttribute('aria-hidden', 'true');
+    this._progressWhimsyEl = whimsyMark;
+
+    const goalMark = document.createElement('span');
+    goalMark.className = 'hud-progress-mark hud-progress-mark--goal';
+    goalMark.style.left = '96%';
+    goalMark.textContent = '★';
+    goalMark.setAttribute('aria-hidden', 'true');
+    this._progressGoalEl = goalMark;
+
+    const progressPip = document.createElement('span');
+    progressPip.className = 'hud-progress-pip';
+    progressPip.style.left = '3%';
+    progressPip.setAttribute('aria-hidden', 'true');
+    this._progressPipEl = progressPip;
+
+    progressTrack.appendChild(progressFill);
+    progressTrack.appendChild(cpMark);
+    progressTrack.appendChild(whimsyMark);
+    progressTrack.appendChild(goalMark);
+    progressTrack.appendChild(progressPip);
+    progressRibbon.appendChild(progressTrack);
+
+    wonderStrip.appendChild(wonderRow);
+    wonderStrip.appendChild(progressRibbon);
     this._wonderStrip = wonderStrip;
 
     // 2. Compact Sunlit Storybook Welcome Ribbon (auto-dismisses on first input)
@@ -565,7 +665,7 @@ export class HudUI {
     movesRow.className = 'setting-row';
     movesRow.innerHTML =
       '<span class="setting-label">Moves</span>' +
-      '<span class="stage-meta">Crouch / Backflip (↓ + Jump) · Crouch-Roll (Run + ↓) · Skid Side-Flip · Fast-Fall &amp; ↓ Ground Pound · Stomp · Hold Jump on Springs</span>';
+      '<span class="stage-meta">Wall-Jump · Mid-Air Twirl (Shift in air) · Crouch / Backflip (↓ + Jump) · Crouch-Roll · Skid Side-Flip · ↓ Ground-Pound Secrets · Hold Jump on Springs</span>';
     pausePanel.appendChild(movesRow);
 
     const camRow = document.createElement('div');
@@ -653,6 +753,7 @@ export class HudUI {
       inp.dataset.setting = key;
       inp.addEventListener('change', () => {
         this._clickSfx();
+        if (key === 'reducedShake') this._reducedShake = inp.checked;
         this._onSettingsChange?.(key, inp.checked);
       });
       row.appendChild(lbl);
@@ -721,6 +822,42 @@ export class HudUI {
     addToggle('bloom', 'Soft Bloom Glow', true);
     addToggle('timer', 'Show Speedrun Timer (T)', false);
     addToggle('reducedShake', 'Reduced Camera Shake', false);
+
+    // Touch Controls mode selector (Auto / Always / Off)
+    {
+      const row = document.createElement('label');
+      row.className = 'setting-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'setting-label';
+      lbl.textContent = 'Touch Controls';
+      const sel = document.createElement('select');
+      sel.className = 'setting-select';
+      sel.dataset.setting = 'touchMode';
+      const touchOpts: Array<[TouchMode, string]> = [
+        ['auto', 'Auto (Touch)'],
+        ['always', 'Always On'],
+        ['off', 'Off'],
+      ];
+      for (const [val, txt] of touchOpts) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = txt;
+        if (val === 'auto') opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => {
+        this._clickSfx();
+        const mode = (sel.value === 'always' || sel.value === 'off' ? sel.value : 'auto') as TouchMode;
+        this.setTouchMode(mode);
+        this._onTouchModeChange?.(mode);
+        (this._onSettingsChange as ((k: string, v: unknown) => void) | null)?.('touchMode', mode);
+      });
+      row.appendChild(lbl);
+      row.appendChild(sel);
+      settingsPanel.appendChild(row);
+      this._controls.touchMode = sel;
+    }
+
     addSlider('master', 'Master Volume', 0.78);
     addSlider('music', 'Music Volume', 0.36);
     addSlider('sfx', 'SFX Volume', 0.9);
@@ -740,43 +877,285 @@ export class HudUI {
     wrap.className = 'touch-controls';
     wrap.setAttribute('aria-label', 'Touch Controls');
 
-    const dpad = document.createElement('div');
-    dpad.className = 'touch-dpad';
-    const actions = document.createElement('div');
-    actions.className = 'touch-actions';
+    // Left: Continuous pointer-tracking Virtual Thumb-Pad (supports fluid ◀↔▶ slide,
+    // diagonal Crouch-Roll ▶+▼, stationary Crouch ▼, and outer-ring >72% auto-RUN!)
+    const pad = document.createElement('div');
+    pad.className = 'touch-pad';
+    pad.setAttribute('role', 'group');
+    pad.setAttribute('aria-label', 'Virtual Thumb-Pad');
+    this._touchPadEl = pad;
 
-    const bindTouchBtn = (label: string, key: keyof TouchInputState, extraClass = '') => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `touch-btn ${extraClass}`.trim();
-      btn.textContent = label;
-      btn.setAttribute('aria-label', key);
-      const setPressed = (down: boolean) => {
-        this._touchState[key] = down;
-        btn.classList.toggle('active', down);
-      };
-      btn.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        btn.setPointerCapture?.(e.pointerId);
-        setPressed(true);
-      });
-      btn.addEventListener('pointerup', () => setPressed(false));
-      btn.addEventListener('pointercancel', () => setPressed(false));
-      btn.addEventListener('lostpointercapture', () => setPressed(false));
-      return btn;
+    const dirs: Array<['left' | 'right' | 'up' | 'down', string]> = [
+      ['left', '◀'],
+      ['right', '▶'],
+      ['up', '▲'],
+      ['down', '▼'],
+    ];
+    for (const [dir, glyph] of dirs) {
+      const sp = document.createElement('span');
+      sp.className = `touch-pad-dir touch-pad-dir--${dir}`;
+      sp.textContent = glyph;
+      sp.setAttribute('aria-hidden', 'true');
+      pad.appendChild(sp);
+      this._touchPadDirs[dir] = sp;
+    }
+
+    const knob = document.createElement('div');
+    knob.className = 'touch-pad-knob';
+    knob.setAttribute('aria-hidden', 'true');
+    pad.appendChild(knob);
+    this._touchKnobEl = knob;
+
+    const updatePadFromPoint = (clientX: number, clientY: number) => {
+      const rect = pad.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const maxR = Math.max(24, rect.width * 0.42);
+      const rawDx = clientX - cx;
+      const rawDy = clientY - cy;
+      const dist = Math.hypot(rawDx, rawDy);
+      const scale = dist > maxR ? maxR / dist : 1;
+      const clampedX = rawDx * scale;
+      const clampedY = rawDy * scale;
+      knob.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0)`;
+
+      const nx = rawDx / maxR;
+      const ny = rawDy / maxR;
+      const normDist = dist / maxR;
+      const left = nx < -0.22;
+      const right = nx > 0.22;
+      const up = ny < -0.34;
+      const down = ny > 0.34;
+      const prevAutoRun = this._padAutoRun;
+      this._padAutoRun = normDist > 0.72 && (left || right);
+
+      this._touchState.left = left;
+      this._touchState.right = right;
+      this._touchState.up = up;
+      this._touchState.down = down;
+      this._touchState.run = this._runBtnDown || this._padAutoRun;
+
+      this._touchPadDirs.left.classList.toggle('active', left);
+      this._touchPadDirs.right.classList.toggle('active', right);
+      this._touchPadDirs.up.classList.toggle('active', up);
+      this._touchPadDirs.down.classList.toggle('active', down);
+      pad.classList.toggle('running', this._padAutoRun);
+      this._touchRunBtn?.classList.toggle('active', this._touchState.run);
+      if (this._padAutoRun && !prevAutoRun) {
+        this.triggerHaptic('tap');
+      }
     };
 
-    dpad.appendChild(bindTouchBtn('◀', 'left'));
-    dpad.appendChild(bindTouchBtn('▶', 'right'));
-    dpad.appendChild(bindTouchBtn('▲', 'up'));
-    dpad.appendChild(bindTouchBtn('▼', 'down'));
+    const resetPad = () => {
+      this._padPointerId = null;
+      this._padAutoRun = false;
+      this._touchState.left = false;
+      this._touchState.right = false;
+      this._touchState.up = false;
+      this._touchState.down = false;
+      this._touchState.run = this._runBtnDown;
+      knob.style.transform = 'translate3d(0px, 0px, 0px)';
+      pad.classList.remove('active', 'running');
+      this._touchPadDirs.left.classList.remove('active');
+      this._touchPadDirs.right.classList.remove('active');
+      this._touchPadDirs.up.classList.remove('active');
+      this._touchPadDirs.down.classList.remove('active');
+      this._touchRunBtn?.classList.toggle('active', this._touchState.run);
+    };
 
-    actions.appendChild(bindTouchBtn('RUN', 'run', 'touch-btn-run'));
-    actions.appendChild(bindTouchBtn('JUMP', 'jump', 'touch-btn-jump'));
+    pad.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (this._padPointerId !== null && this._padPointerId !== e.pointerId) return;
+      this._padPointerId = e.pointerId;
+      pad.setPointerCapture?.(e.pointerId);
+      pad.classList.add('active');
+      this.triggerHaptic('tap');
+      updatePadFromPoint(e.clientX, e.clientY);
+    });
+    pad.addEventListener('pointermove', (e) => {
+      if (this._padPointerId !== e.pointerId) return;
+      e.preventDefault();
+      updatePadFromPoint(e.clientX, e.clientY);
+    });
+    const endPad = (e: PointerEvent) => {
+      if (this._padPointerId !== e.pointerId) return;
+      resetPad();
+    };
+    pad.addEventListener('pointerup', endPad);
+    pad.addEventListener('pointercancel', endPad);
+    pad.addEventListener('lostpointercapture', () => {
+      if (this._padPointerId !== null) resetPad();
+    });
 
-    wrap.appendChild(dpad);
+    // Right: Ergonomic RUN / JUMP action cluster WITHOUT button-level setPointerCapture lockouts
+    // (smooth single-thumb rocking between RUN & JUMP, plus simultaneous multi-touch support!)
+    const actions = document.createElement('div');
+    actions.className = 'touch-actions';
+    actions.setAttribute('role', 'group');
+    actions.setAttribute('aria-label', 'Action Buttons');
+
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'touch-btn touch-btn-run';
+    runBtn.textContent = 'RUN';
+    runBtn.setAttribute('aria-label', 'Run or Twirl');
+    this._touchRunBtn = runBtn;
+
+    const jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.className = 'touch-btn touch-btn-jump';
+    jumpBtn.textContent = 'JUMP';
+    jumpBtn.setAttribute('aria-label', 'Jump');
+    this._touchJumpBtn = jumpBtn;
+
+    const hitTestAction = (x: number, y: number): 'run' | 'jump' | null => {
+      const padMargin = 8;
+      const jRect = jumpBtn.getBoundingClientRect();
+      if (
+        x >= jRect.left - padMargin &&
+        x <= jRect.right + padMargin &&
+        y >= jRect.top - padMargin &&
+        y <= jRect.bottom + padMargin
+      ) {
+        return 'jump';
+      }
+      const rRect = runBtn.getBoundingClientRect();
+      if (
+        x >= rRect.left - padMargin &&
+        x <= rRect.right + padMargin &&
+        y >= rRect.top - padMargin &&
+        y <= rRect.bottom + padMargin
+      ) {
+        return 'run';
+      }
+      return null;
+    };
+
+    const syncActionButtons = () => {
+      let runHeld = false;
+      let jumpHeld = false;
+      for (const act of this._actionPointers.values()) {
+        if (act === 'run') runHeld = true;
+        else if (act === 'jump') jumpHeld = true;
+      }
+      this._runBtnDown = runHeld;
+      this._touchState.run = this._runBtnDown || this._padAutoRun;
+      this._touchState.jump = jumpHeld;
+      runBtn.classList.toggle('active', this._touchState.run);
+      jumpBtn.classList.toggle('active', jumpHeld);
+    };
+
+    actions.addEventListener('pointerdown', (e) => {
+      const target = e.target as HTMLElement | null;
+      const hit: 'run' | 'jump' | null =
+        target === jumpBtn ? 'jump' : target === runBtn ? 'run' : hitTestAction(e.clientX, e.clientY);
+      if (!hit) return;
+      e.preventDefault();
+      this._actionPointers.set(e.pointerId, hit);
+      syncActionButtons();
+      this.triggerHaptic(hit === 'jump' ? 'jump' : 'tap');
+    });
+    actions.addEventListener('pointermove', (e) => {
+      if (!this._actionPointers.has(e.pointerId)) return;
+      e.preventDefault();
+      const prev = this._actionPointers.get(e.pointerId);
+      const hit = hitTestAction(e.clientX, e.clientY);
+      if (hit && hit !== prev) {
+        this._actionPointers.set(e.pointerId, hit);
+        syncActionButtons();
+        this.triggerHaptic(hit === 'jump' ? 'jump' : 'tap');
+      } else if (!hit) {
+        this._actionPointers.delete(e.pointerId);
+        syncActionButtons();
+      }
+    });
+    const endAction = (e: PointerEvent) => {
+      if (!this._actionPointers.has(e.pointerId)) return;
+      this._actionPointers.delete(e.pointerId);
+      syncActionButtons();
+    };
+    actions.addEventListener('pointerup', endAction);
+    actions.addEventListener('pointercancel', endAction);
+
+    actions.appendChild(runBtn);
+    actions.appendChild(jumpBtn);
+
+    wrap.appendChild(pad);
     wrap.appendChild(actions);
     return wrap;
+  }
+
+  private _onGlobalPointerEnd(e: PointerEvent): void {
+    if (this._actionPointers.delete(e.pointerId)) {
+      let runHeld = false;
+      let jumpHeld = false;
+      for (const act of this._actionPointers.values()) {
+        if (act === 'run') runHeld = true;
+        else if (act === 'jump') jumpHeld = true;
+      }
+      this._runBtnDown = runHeld;
+      this._touchState.run = this._runBtnDown || this._padAutoRun;
+      this._touchState.jump = jumpHeld;
+      this._touchRunBtn?.classList.toggle('active', this._touchState.run);
+      this._touchJumpBtn?.classList.toggle('active', jumpHeld);
+    }
+    if (this._padPointerId === e.pointerId) {
+      this._padPointerId = null;
+      this._padAutoRun = false;
+      this._touchState.left = false;
+      this._touchState.right = false;
+      this._touchState.up = false;
+      this._touchState.down = false;
+      this._touchState.run = this._runBtnDown;
+      if (this._touchKnobEl) this._touchKnobEl.style.transform = 'translate3d(0px, 0px, 0px)';
+      this._touchPadEl?.classList.remove('active', 'running');
+      this._touchPadDirs.left?.classList.remove('active');
+      this._touchPadDirs.right?.classList.remove('active');
+      this._touchPadDirs.up?.classList.remove('active');
+      this._touchPadDirs.down?.classList.remove('active');
+      this._touchRunBtn?.classList.toggle('active', this._touchState.run);
+    }
+  }
+
+  setTouchMode(mode: TouchMode): void {
+    const next: TouchMode = mode === 'always' || mode === 'off' ? mode : 'auto';
+    this._touchMode = next;
+    this._touchRoot.classList.toggle('visible', next === 'always');
+    this._touchRoot.classList.toggle('force-hidden', next === 'off');
+    if (this._controls.touchMode) {
+      (this._controls.touchMode as HTMLSelectElement).value = next;
+    }
+    if (next === 'off') {
+      this.clearTouchInput();
+    }
+  }
+
+  getTouchMode(): TouchMode {
+    return this._touchMode;
+  }
+
+  /**
+   * Safe feature-detected Android/mobile haptic feedback.
+   * Automatically suppressed when `reducedShake` or `prefers-reduced-motion` is enabled.
+   */
+  triggerHaptic(kind: HapticKind = 'light'): void {
+    if (this._reducedShake || this._isShotMode) return;
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    let pattern: number | number[] = 8;
+    if (kind === 'jump' || kind === 'land') pattern = 12;
+    else if (kind === 'medium' || kind === 'wall_jump' || kind === 'water_skim') pattern = [14, 24, 14];
+    else if (kind === 'whimsy' || kind === 'secret') pattern = [16, 28, 22];
+    else if (kind === 'heavy' || kind === 'hurt') pattern = [28, 30, 18];
+    try {
+      navigator.vibrate(pattern);
+    } catch {}
   }
 
   getTouchInput(): TouchInputState {
@@ -784,12 +1163,24 @@ export class HudUI {
   }
 
   clearTouchInput(): void {
+    this._padPointerId = null;
+    this._padAutoRun = false;
+    this._runBtnDown = false;
+    this._actionPointers.clear();
     this._touchState.left = false;
     this._touchState.right = false;
     this._touchState.up = false;
     this._touchState.down = false;
     this._touchState.jump = false;
     this._touchState.run = false;
+    if (this._touchKnobEl) this._touchKnobEl.style.transform = 'translate3d(0px, 0px, 0px)';
+    this._touchPadEl?.classList.remove('active', 'running');
+    this._touchPadDirs.left?.classList.remove('active');
+    this._touchPadDirs.right?.classList.remove('active');
+    this._touchPadDirs.up?.classList.remove('active');
+    this._touchPadDirs.down?.classList.remove('active');
+    this._touchRunBtn?.classList.remove('active');
+    this._touchJumpBtn?.classList.remove('active');
   }
 
   private _setDrawerTab(tabId: 'pause' | 'settings'): void {
@@ -829,7 +1220,7 @@ export class HudUI {
   }
 
   syncSettingsUi(
-    settings?: Partial<GameSettings>,
+    settings?: Partial<GameSettings> & { touchMode?: TouchMode },
     volumes?: { master?: number; music?: number; sfx?: number; ambience?: number }
   ): void {
     if (settings) {
@@ -839,6 +1230,12 @@ export class HudUI {
       if (this._controls.lightingPreset && settings.lightingPreset) {
         (this._controls.lightingPreset as HTMLSelectElement).value =
           settings.lightingPreset as LightingPreset;
+      }
+      if (settings.touchMode) {
+        this.setTouchMode(settings.touchMode);
+      }
+      if (typeof settings.reducedShake === 'boolean') {
+        this._reducedShake = settings.reducedShake;
       }
       const boolKeys: Array<'gtao' | 'dof' | 'bloom' | 'timer' | 'reducedShake'> = [
         'gtao',
@@ -924,6 +1321,38 @@ export class HudUI {
       this._triggerAnim(this._checkpointBadge, 'bloom-in');
     } else {
       this._checkpointBadge.classList.remove('bloom-in');
+    }
+    if (this._lastProgressCp !== next) {
+      this._lastProgressCp = next;
+      this._progressCpEl.classList.toggle('reached', next);
+    }
+  }
+
+  /**
+   * Diff-guarded Sunpetal Meadow mini course progress ribbon update (skips DOM writes
+   * whenever `|delta| < 0.004` and milestone flags are unchanged -> 0 per-frame DOM thrash).
+   */
+  updateProgress(normX: number, flags?: HudProgressFlags): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(normX) ? normX : 0));
+    if (this._lastProgressX < 0 || Math.abs(clamped - this._lastProgressX) >= 0.004) {
+      this._lastProgressX = clamped;
+      const pct = `${(clamped * 100).toFixed(1)}%`;
+      this._progressFillEl.style.width = pct;
+      this._progressPipEl.style.left = pct;
+    }
+    if (flags) {
+      if (typeof flags.checkpoint === 'boolean' && flags.checkpoint !== this._lastProgressCp) {
+        this._lastProgressCp = flags.checkpoint;
+        this._progressCpEl.classList.toggle('reached', flags.checkpoint);
+      }
+      if (typeof flags.whimsy === 'boolean' && flags.whimsy !== this._lastProgressWhimsy) {
+        this._lastProgressWhimsy = flags.whimsy;
+        this._progressWhimsyEl.classList.toggle('reached', flags.whimsy);
+      }
+      if (typeof flags.goal === 'boolean' && flags.goal !== this._lastProgressGoal) {
+        this._lastProgressGoal = flags.goal;
+        this._progressGoalEl.classList.toggle('reached', flags.goal);
+      }
     }
   }
 
@@ -1376,6 +1805,15 @@ export class HudUI {
     this._wonderPill.classList.remove('pop', 'all-whimsy-coins');
     this._wonderActiveBadge.classList.remove('bloom-in', 'bump');
     this.setCheckpointActive(false);
+    this._lastProgressX = -1;
+    this._lastProgressCp = false;
+    this._lastProgressWhimsy = false;
+    this._lastProgressGoal = false;
+    this._progressFillEl.style.width = '3%';
+    this._progressPipEl.style.left = '3%';
+    this._progressCpEl.classList.remove('reached');
+    this._progressWhimsyEl.classList.remove('reached');
+    this._progressGoalEl.classList.remove('reached');
     for (const slot of this._wonderCoinSlots) {
       slot.classList.remove('bloom-pop', 'bump');
     }
@@ -1392,6 +1830,10 @@ export class HudUI {
   dispose(): void {
     if (typeof document !== 'undefined') {
       document.removeEventListener('keydown', this._handleDialogKeyDown);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerup', this._handleGlobalPointerEnd);
+      window.removeEventListener('pointercancel', this._handleGlobalPointerEnd);
     }
     this._lastFocusedBeforeDialog = null;
     if (this._toastTimer) {

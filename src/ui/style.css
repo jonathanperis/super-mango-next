@@ -386,16 +386,105 @@ select:focus-visible,
    Centered cleanly in the open top-bar sky gap on desktop (0px overlap!) and compact row on mobile */
 .hud-wonder-strip {
   position: absolute;
-  top: max(18px, env(safe-area-inset-top));
+  top: max(16px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: calc(100vw - 20px);
+  pointer-events: none;
+  z-index: 11;
+}
+
+.hud-wonder-row {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  max-width: calc(100vw - 20px);
-  pointer-events: none;
-  z-index: 11;
+  max-width: 100%;
+}
+
+/* Sleek Mini Sunpetal Course Progress Ribbon (Start -> ⚑ CP -> ✦ Whimsy -> ★ Goal) */
+.hud-progress-ribbon {
+  width: 174px;
+  max-width: calc(100vw - 36px);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(24, 42, 86, 0.78) 0%, rgba(16, 28, 62, 0.84) 100%);
+  border: 1.5px solid rgba(255, 250, 236, 0.82);
+  box-shadow: 0 2px 0 rgba(12, 22, 52, 0.44), 0 4px 12px rgba(8, 18, 42, 0.24);
+}
+
+.hud-progress-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  display: flex;
+  align-items: center;
+}
+
+.hud-progress-track::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: rgba(255, 248, 226, 0.22);
+}
+
+.hud-progress-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 3%;
+  height: 4px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6be585 0%, #ffde54 68%, #ff9d42 100%);
+  box-shadow: 0 0 6px rgba(255, 222, 84, 0.52);
+}
+
+.hud-progress-mark {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1;
+  color: rgba(255, 248, 226, 0.56);
+  text-shadow: 0 1px 1px rgba(10, 18, 42, 0.8);
+  transition: color 0.2s ease, transform 0.2s ease;
+}
+
+.hud-progress-mark.reached {
+  color: #ffe45c;
+  transform: translate(-50%, -50%) scale(1.22);
+  text-shadow: 0 0 6px rgba(255, 222, 84, 0.85), 0 1px 1px rgba(24, 14, 4, 0.8);
+}
+
+.hud-progress-mark--whimsy.reached {
+  color: #9bf6ff;
+  text-shadow: 0 0 6px rgba(114, 240, 255, 0.9), 0 1px 1px rgba(18, 22, 58, 0.85);
+}
+
+.hud-progress-pip {
+  position: absolute;
+  top: 50%;
+  left: 3%;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 35% 35%, #ff828e 0%, #e02238 75%);
+  border: 1.5px solid #fffdf6;
+  box-shadow: 0 1px 3px rgba(10, 18, 42, 0.65);
+  z-index: 2;
 }
 
 .hud-wonder-pill {
@@ -561,7 +650,7 @@ select:focus-visible,
 /* Handcrafted Sunlit Parchment Welcome Ribbon (never darkens sky!) */
 .title-badge {
   position: absolute;
-  top: calc(max(16px, env(safe-area-inset-top)) + 56px);
+  top: calc(max(16px, env(safe-area-inset-top)) + 68px);
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
@@ -1227,15 +1316,81 @@ select:focus-visible,
 }
 
 .touch-controls.visible {
-  display: flex;
+  display: flex !important;
 }
 
-.touch-dpad,
-.touch-actions {
+.touch-controls.force-hidden {
+  display: none !important;
+}
+
+/* Continuous Pointer-Tracking Virtual Thumb-Pad */
+.touch-pad {
+  pointer-events: auto;
+  position: relative;
+  width: 124px;
+  height: 124px;
+  border-radius: 999px;
+  border: 3px solid var(--parchment-cream);
+  background: radial-gradient(circle at 50% 42%, rgba(47, 117, 219, 0.52) 0%, rgba(18, 48, 112, 0.72) 100%);
+  box-shadow: 0 5px 0 rgba(12, 34, 78, 0.52), 0 10px 24px rgba(8, 18, 36, 0.30),
+    inset 0 2px 0 rgba(255, 252, 240, 0.42), inset 0 -4px 10px rgba(8, 22, 54, 0.35);
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  touch-action: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.touch-pad.running {
+  border-color: #ffe258;
+  box-shadow: 0 5px 0 rgba(132, 74, 8, 0.54), 0 0 18px rgba(255, 222, 84, 0.55),
+    inset 0 2px 0 rgba(255, 252, 232, 0.52);
+}
+
+.touch-pad-dir {
+  position: absolute;
+  font-size: 13px;
+  font-weight: 900;
+  color: rgba(255, 252, 240, 0.62);
+  text-shadow: 0 1px 2px rgba(10, 24, 58, 0.65);
   pointer-events: none;
+  transition: color 0.08s ease, transform 0.08s ease;
+}
+
+.touch-pad-dir--left { left: 10px; top: 50%; transform: translateY(-50%); }
+.touch-pad-dir--right { right: 10px; top: 50%; transform: translateY(-50%); }
+.touch-pad-dir--up { top: 8px; left: 50%; transform: translateX(-50%); }
+.touch-pad-dir--down { bottom: 8px; left: 50%; transform: translateX(-50%); }
+
+.touch-pad-dir.active {
+  color: #ffe45c;
+  text-shadow: 0 0 8px rgba(255, 226, 92, 0.85);
+}
+
+.touch-pad-knob {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  border: 2.5px solid var(--parchment-cream);
+  background: linear-gradient(180deg, #5696f2 0%, #245cc2 100%);
+  box-shadow: 0 4px 0 rgba(12, 34, 78, 0.55), 0 6px 14px rgba(8, 18, 36, 0.34),
+    inset 0 2px 0 rgba(255, 252, 240, 0.55);
+  pointer-events: none;
+  will-change: transform;
+  transition: background 0.12s ease;
+}
+
+.touch-pad.running .touch-pad-knob {
+  background: linear-gradient(180deg, #ffe258 0%, #e8961c 100%);
+}
+
+.touch-actions {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 6px;
+  touch-action: none;
 }
 
 .touch-btn {
@@ -1261,20 +1416,21 @@ select:focus-visible,
 }
 
 .touch-btn-jump {
-  width: 66px;
-  height: 66px;
-  background: linear-gradient(180deg, #ff7a68 0%, #e43242 100%);
+  width: 68px;
+  height: 68px;
+  margin-bottom: 12px;
+  background: linear-gradient(180deg, #cf2b3b 0%, #a31828 100%);
   border-color: var(--parchment-cream);
-  box-shadow: 0 4px 0 rgba(138, 22, 36, 0.56), 0 8px 20px rgba(10, 22, 48, 0.30),
-    inset 0 2px 0 rgba(255, 252, 240, 0.48);
+  box-shadow: 0 4px 0 rgba(102, 16, 26, 0.62), 0 8px 20px rgba(10, 22, 48, 0.30),
+    inset 0 2px 0 rgba(255, 252, 240, 0.42);
   font-size: 14px;
 }
 
 .touch-btn-run {
-  width: 52px;
-  height: 52px;
-  background: linear-gradient(180deg, #ffe258 0%, #f0a418 100%);
-  color: #542804;
+  width: 54px;
+  height: 54px;
+  background: linear-gradient(180deg, #ffe258 0%, #e8961c 100%);
+  color: #3d1c02;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
   box-shadow: 0 4px 0 rgba(146, 84, 6, 0.52), 0 8px 18px rgba(10, 22, 48, 0.26),
     inset 0 2px 0 rgba(255, 252, 240, 0.58);
@@ -1356,7 +1512,7 @@ select:focus-visible,
   }
 
   .title-badge {
-    top: calc(max(16px, env(safe-area-inset-top)) + 98px);
+    top: calc(max(16px, env(safe-area-inset-top)) + 110px);
   }
 }
 
@@ -1426,7 +1582,20 @@ select:focus-visible,
 
   .hud-wonder-strip {
     top: calc(max(10px, env(safe-area-inset-top)) + 40px);
+    gap: 4px;
+  }
+
+  .hud-wonder-row {
     gap: 5px;
+  }
+
+  .hud-progress-ribbon {
+    width: 148px;
+    padding: 1.5px 6px;
+  }
+
+  .hud-progress-track {
+    height: 9px;
   }
 
   .hud-wonder-pill {
@@ -1456,7 +1625,7 @@ select:focus-visible,
   }
 
   .title-badge {
-    top: calc(max(10px, env(safe-area-inset-top)) + 76px);
+    top: calc(max(10px, env(safe-area-inset-top)) + 92px);
     gap: 7px;
     padding: 5px 12px;
     border-radius: 999px;
@@ -1493,29 +1662,30 @@ select:focus-visible,
     bottom: max(14px, env(safe-area-inset-bottom));
   }
 
-  .touch-dpad {
-    gap: 6px;
+  .touch-pad {
+    width: 112px;
+    height: 112px;
+  }
+
+  .touch-pad-knob {
+    width: 42px;
+    height: 42px;
   }
 
   .touch-actions {
-    gap: 8px;
-  }
-
-  .touch-btn {
-    width: 44px;
-    height: 44px;
-    font-size: 16px;
+    gap: 10px;
   }
 
   .touch-btn-run {
-    width: 48px;
-    height: 48px;
-    font-size: 11px;
+    width: 50px;
+    height: 50px;
+    font-size: 11.5px;
   }
 
   .touch-btn-jump {
-    width: 56px;
-    height: 56px;
+    width: 62px;
+    height: 62px;
+    margin-bottom: 10px;
     font-size: 13px;
   }
 }
@@ -1556,7 +1726,16 @@ select:focus-visible,
 
   .hud-wonder-strip {
     top: calc(max(8px, env(safe-area-inset-top)) + 42px);
+    gap: 3px;
+  }
+
+  .hud-wonder-row {
     gap: 6px;
+  }
+
+  .hud-progress-ribbon {
+    width: 152px;
+    padding: 1.5px 6px;
   }
 
   .hud-wonder-pill {
@@ -1585,7 +1764,7 @@ select:focus-visible,
   }
 
   .title-badge {
-    top: calc(max(8px, env(safe-area-inset-top)) + 76px);
+    top: calc(max(8px, env(safe-area-inset-top)) + 92px);
     padding: 4px 12px;
     gap: 7px;
   }
@@ -1692,21 +1871,26 @@ select:focus-visible,
     bottom: max(8px, env(safe-area-inset-bottom));
   }
 
-  .touch-btn {
-    width: 44px;
-    height: 44px;
-    font-size: 16px;
+  .touch-pad {
+    width: 102px;
+    height: 102px;
+  }
+
+  .touch-pad-knob {
+    width: 38px;
+    height: 38px;
   }
 
   .touch-btn-run {
-    width: 46px;
-    height: 46px;
+    width: 48px;
+    height: 48px;
     font-size: 11px;
   }
 
   .touch-btn-jump {
-    width: 54px;
-    height: 54px;
+    width: 58px;
+    height: 58px;
+    margin-bottom: 8px;
     font-size: 13px;
   }
 }
