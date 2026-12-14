@@ -16,6 +16,7 @@ import {
   APEX_GRAVITY_MULT,
   APEX_VY_THRESHOLD,
   COYOTE_TIME,
+  FAST_FALL_INIT_VY,
   GRAVITY,
   JUMP_BUFFER_TIME,
   MangoPlayer,
@@ -576,6 +577,304 @@ describe('Movement & Game-Feel Foundations', () => {
       }
     } finally {
       entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('velocity-scaled spring landing squash-and-recover, bouncepad stretch, sprint lean, idle breathe/blink, and apex flutter kick', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(CREATORS_PLAYGROUND);
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Soft drop vs hard drop landing squash scaling + spring rebound overshoot
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 4 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 140;
+      player.step(DT, EMPTY_INPUT, entities);
+      const softSquashY = player.visualPivot.scale.y;
+
+      player.resetToSpawn();
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 6 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 380;
+      player.step(DT, EMPTY_INPUT, entities);
+      const hardSquashY = player.visualPivot.scale.y;
+      expect(hardSquashY).toBeLessThan(softSquashY - 0.05);
+
+      let maxReboundY = hardSquashY;
+      for (let i = 0; i < 24; i++) {
+        player.step(DT, EMPTY_INPUT, entities);
+        maxReboundY = Math.max(maxReboundY, player.visualPivot.scale.y);
+      }
+      // Spring-damped recovery rebounds subtly past 1.0 before settling!
+      expect(maxReboundY).toBeGreaterThan(1.015);
+      expect(player.visualPivot.scale.y).toBeGreaterThan(0.95);
+      expect(player.visualPivot.scale.y).toBeLessThan(1.05);
+
+      // (b) Bouncepad launch applies joyous vertical stretch impulse
+      const smallPad = CREATORS_PLAYGROUND.bouncepads_small[0];
+      player.resetToSpawn();
+      player.wx = smallPad.x + 24 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 4 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 120;
+      player.step(DT, EMPTY_INPUT, entities);
+      expect(player.vy).toBeLessThan(-350);
+      expect(player.visualPivot.scale.y).toBeGreaterThan(1.25);
+
+      // (c) Apex flutter kick triggers while holding jump near apex
+      player.resetToSpawn();
+      let sawFlutter = false;
+      for (let i = 0; i < 40; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+        if (player.isApexFluttering) sawFlutter = true;
+      }
+      expect(sawFlutter).toBe(true);
+
+      // (d) Sprint lean is deeper than walk lean
+      player.resetToSpawn();
+      player.wx = 64 - PLAYER_FRAME_W * 0.5;
+      player.vx = player.physics.walk_max_speed;
+      player._currentLean = 0;
+      for (let i = 0; i < 20; i++) {
+        player.wx = 64 - PLAYER_FRAME_W * 0.5;
+        player.vx = player.physics.walk_max_speed;
+        player.step(DT, { ...EMPTY_INPUT, right: true }, null);
+      }
+      const walkLeanAbs = Math.abs(player._currentLean);
+
+      player._currentLean = 0;
+      for (let i = 0; i < 20; i++) {
+        player.wx = 64 - PLAYER_FRAME_W * 0.5;
+        player.vx = player.physics.run_max_speed;
+        player.step(DT, { ...EMPTY_INPUT, right: true, run: true }, null);
+      }
+      const sprintLeanAbs = Math.abs(player._currentLean);
+      expect(sprintLeanAbs).toBeGreaterThan(walkLeanAbs + 0.02);
+
+      // (e) Playful idle breathing + natural blink after 2.6s (pure during first 1.0s)
+      player.resetToSpawn();
+      let blinkedEarly = false;
+      let blinkedLater = false;
+      let minBreatheY = 2;
+      let maxBreatheY = 0;
+      for (let i = 0; i < 200; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        if (i < 60 && player.isBlinking) blinkedEarly = true;
+        if (i >= 150 && player.isBlinking) blinkedLater = true;
+        minBreatheY = Math.min(minBreatheY, player.visualPivot.scale.y);
+        maxBreatheY = Math.max(maxBreatheY, player.visualPivot.scale.y);
+      }
+      expect(blinkedEarly).toBe(false);
+      expect(blinkedLater).toBe(true);
+      expect(maxBreatheY - minBreatheY).toBeGreaterThan(0.015);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('mid-air fast-fall stomp-drop accelerates descent with steering and strict Rapier3D floor safety while Down+Run preserves ground pound', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    let gpCount = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      callbacks: { onGroundPound: () => gpCount++ },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Neutral fall time from y = 120px to FLOOR_Y
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = 120 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 0;
+      let neutralTicks = 0;
+      for (let i = 0; i < 60; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        neutralTicks++;
+        if (player.onGround) break;
+      }
+
+      // (b) Controlled Fast-Fall (holding Down + steering Right) from y = 120px to FLOOR_Y
+      player.resetToSpawn();
+      player.wx = 64 - PLAYER_FRAME_W * 0.5;
+      player.wy = 120 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 0;
+      const startX = player.getCenterX();
+      let fastTicks = 0;
+      let sawFastFall = false;
+      let peakFastVy = 0;
+      for (let i = 0; i < 60; i++) {
+        player.step(DT, { ...EMPTY_INPUT, down: true, right: true }, null);
+        fastTicks++;
+        if (player.isFastFalling) sawFastFall = true;
+        peakFastVy = Math.max(peakFastVy, player.vy);
+        // Zero floor sink on every tick!
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+        if (player.onGround) break;
+      }
+
+      expect(sawFastFall).toBe(true);
+      expect(player.isGroundPounding).toBe(false);
+      expect(peakFastVy).toBeGreaterThanOrEqual(FAST_FALL_INIT_VY);
+      expect(fastTicks).toBeLessThan(neutralTicks);
+      // Preserves crisp horizontal air steering during fast-fall
+      expect(player.getCenterX()).toBeGreaterThan(startX + 4);
+      expect(player.onGround).toBe(true);
+      expect(player.isFastFalling).toBe(false);
+      expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+      expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+
+      // (c) Mid-air Down + Run triggers full Ground Pound slam cleanly with zero floor sink
+      player.resetToSpawn();
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = 120 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 0;
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true }, null);
+      expect(player.isGroundPounding).toBe(true);
+      for (let i = 0; i < 45; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+        if (player.onGround) break;
+      }
+      expect(gpCount).toBe(1);
+      expect(player.onGround).toBe(true);
+      // Settle 2 ticks post-slam and verify rock-solid 1:1 FLOOR_Y seating (zero floor sink!)
+      player.step(DT, EMPTY_INPUT, null);
+      player.step(DT, EMPTY_INPUT, null);
+      expect(player.onGround).toBe(true);
+      expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+      expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('Mango rides surging WONDER_WAVE platforms smoothly with zero detachment/jitter and steps cleanly onto micro-missed ledges', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      // Trigger Whimsy Mode so WONDER_WAVE platforms surge at full 26px amplitude!
+      const wf = validated.level.wonder_flower!;
+      player.wx = wf.x + 13 - PLAYER_FRAME_W * 0.5;
+      player.wy = wf.y + 13 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
+      entities.step(DT, player, 3, 2000, wf.x / TILE_SIZE);
+      expect(entities.isWonderActive()).toBe(true);
+
+      const fps = entities.getFloatPlatforms();
+      const waveIdx = fps.findIndex((fp: any) => fp.mode === 'WONDER_WAVE');
+      expect(waveIdx).toBeGreaterThanOrEqual(0);
+      const waveFp = fps[waveIdx];
+
+      // Seat Mango cleanly on top of the surging WONDER_WAVE platform and ride for 180 ticks (3 full seconds!)
+      player.wx = waveFp.x + waveFp.w * 0.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = waveFp.y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.vy = 0;
+      player.onGround = true;
+      player.landedFpIdx = waveIdx;
+      player.prevFpLandedIdx = waveIdx;
+
+      let minWaveY = waveFp.y;
+      let maxWaveY = waveFp.y;
+      let maxRideErrorPx = 0;
+      for (let i = 0; i < 180; i++) {
+        player.step(DT, EMPTY_INPUT, entities, waveFp.x / TILE_SIZE);
+        physics.step(DT);
+        entities.step(DT, player, 3, 2000, waveFp.x / TILE_SIZE);
+        expect(player.onGround).toBe(true);
+        expect(player.landedFpIdx).toBe(waveIdx);
+        minWaveY = Math.min(minWaveY, waveFp.y);
+        maxWaveY = Math.max(maxWaveY, waveFp.y);
+        const rideErr = Math.abs(player.getFeetY() - waveFp.y);
+        maxRideErrorPx = Math.max(maxRideErrorPx, rideErr);
+        // Verify 3D interpolation _currPos3.y stays phase-locked to platform top!
+        const expectedY3 = (GAME_H - waveFp.y) / TILE_SIZE;
+        expect(Math.abs(player._currPos3.y - expectedY3)).toBeLessThan(0.05);
+      }
+      // Platform genuinely surged through crests & troughs (> 30px peak-to-peak) with razor-tight ride adhesion!
+      expect(maxWaveY - minWaveY).toBeGreaterThan(30);
+      expect(maxRideErrorPx).toBeLessThan(1.5);
+
+      // Ledge-step micro-tolerance: approaching Terrace 0 (x=144, collider left 139.2, top y=220) from the left
+      // with toes barely 2.5px below the lip while pressing right smoothly mantles up onto Terrace 0!
+      player.resetToSpawn();
+      player.wx = 121 - PLAYER_FRAME_W * 0.5;
+      player.wy = platformTopY(1) + 2.5 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.vx = 140;
+      player.vy = 20;
+      player.step(DT, { ...EMPTY_INPUT, right: true }, null);
+      expect(player.onGround).toBe(true);
+      expect(player.getFeetY()).toBeCloseTo(platformTopY(1), 1);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('hardening soak: bad dt guards, idempotent dispose(), and 1200-tick zero-drift stability', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    const ic = new InputController();
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // Bad dt values must never corrupt coordinates or velocities
+      player.step(NaN, EMPTY_INPUT, null);
+      player.step(0, EMPTY_INPUT, null);
+      player.step(-0.2, EMPTY_INPUT, null);
+      player.step(2.5, EMPTY_INPUT, null);
+      expect(Number.isFinite(player.wx)).toBe(true);
+      expect(Number.isFinite(player.wy)).toBe(true);
+      expect(Number.isFinite(player.vx)).toBe(true);
+      expect(Number.isFinite(player.vy)).toBe(true);
+      expect(player.onGround).toBe(true);
+
+      // 1,200-tick (20s) zero-drift idle soak
+      const startWx = player.wx;
+      for (let i = 0; i < 1200; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        physics.step(DT);
+        expect(player.onGround).toBe(true);
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+        expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+        expect(player.visualPivot.scale.y).toBeGreaterThan(0.95);
+        expect(player.visualPivot.scale.y).toBeLessThan(1.05);
+      }
+      expect(Math.abs(player.wx - startWx)).toBeLessThan(0.001);
+
+      // Double dispose() is 100% safe & idempotent
+      ic.dispose();
+      ic.dispose();
+      player.dispose();
+      player.dispose();
+      physics.dispose();
+      physics.dispose();
+    } finally {
+      ic.dispose();
       player.dispose();
       physics.dispose();
     }

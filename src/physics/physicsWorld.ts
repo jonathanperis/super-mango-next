@@ -605,6 +605,50 @@ export class PhysicsWorld {
     return out;
   }
 
+  /**
+   * Verify there is clear standing headroom at (x3, feetY3) with zero overhead solid penetration.
+   * Used by ledge-step micro-tolerance so Mango never steps up into an overhead wall or ceiling.
+   */
+  hasHeadroomAt(
+    x3: number,
+    feetY3: number,
+    halfW3: number,
+    halfH3: number,
+    curZ3: number = FRONT_LANE_Z,
+  ): boolean {
+    if (this._disposed) return true;
+    const footHalfW = Math.min(Math.max(0.05, halfW3), PLAYER_FOOT_HALF_W);
+    const safeHalfH = Math.max(0.05, halfH3);
+    const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
+
+    this._flushQueries();
+
+    if (Math.abs(footHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
+      this._playerHalfW = footHalfW;
+      this._playerHalfH = safeHalfH;
+      this._playerCollider.setHalfExtents({
+        x: this._playerHalfW,
+        y: this._playerHalfH,
+        z: PLAYER_COLLIDER_HZ,
+      });
+    }
+
+    // Place collider slightly above the target ledge top and sweep upward by 0.04m to ensure no overhead block
+    const probeY3 = feetY3 + safeHalfH + 0.012;
+    this._scratchPos.x = x3;
+    this._scratchPos.y = probeY3;
+    this._scratchPos.z = curZ3;
+    this._playerBody.setTranslation(this._scratchPos, true);
+    this._world.propagateModifiedBodyPositionsToColliders();
+
+    this._scratchDelta.x = 0;
+    this._scratchDelta.y = 0.04;
+    this._scratchDelta.z = 0;
+    this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
+    const corr = this._kcc.computedMovement();
+    return corr.y >= 0.032;
+  }
+
   registerKinematicBox(
     id: string,
     cx: number,

@@ -34,6 +34,7 @@ export class InputController {
   private _keys = new Set<string>();
   private _lastHorizKey: 'left' | 'right' | null = null;
   private _gpStartPrev = false;
+  private _disposed = false;
   private _scratchGpInput: PlayerInput = {
     left: false,
     right: false,
@@ -98,18 +99,29 @@ export class InputController {
   }
 
   triggerRumble(durationMs = 70, weak = 0.25, strong = 0.45): void {
-    if (typeof navigator === 'undefined') return;
+    if (this._disposed || typeof navigator === 'undefined') return;
+    const safeDur = Math.max(0, Math.min(2000, Number.isFinite(durationMs) ? durationMs : 0));
+    const safeWeak = Math.max(0, Math.min(1, Number.isFinite(weak) ? weak : 0));
+    const safeStrong = Math.max(0, Math.min(1, Number.isFinite(strong) ? strong : 0));
+    if (safeDur <= 0) return;
     try {
       const pads = navigator.getGamepads?.();
       if (!pads) return;
       for (let i = 0; i < pads.length; i++) {
-        const gp = pads[i] as (Gamepad & { vibrationActuator?: any }) | null;
+        const gp = pads[i] as (Gamepad & {
+          vibrationActuator?: {
+            playEffect?: (
+              type: string,
+              params: { duration: number; weakMagnitude: number; strongMagnitude: number },
+            ) => Promise<unknown> | undefined;
+          };
+        }) | null;
         if (!gp?.vibrationActuator) continue;
         gp.vibrationActuator
           .playEffect?.('dual-rumble', {
-            duration: durationMs,
-            weakMagnitude: weak,
-            strongMagnitude: strong,
+            duration: safeDur,
+            weakMagnitude: safeWeak,
+            strongMagnitude: safeStrong,
           })
           ?.catch?.(() => {});
       }
@@ -162,36 +174,44 @@ export class InputController {
 
   readInput(touchState?: Partial<PlayerInput> | null): PlayerInput {
     const gp = this._readGamepad();
-    const touch = touchState ?? {};
+    const hasTouch = touchState != null;
     const keyLeftRaw = this._keys.has('ArrowLeft') || this._keys.has('KeyA');
     const keyRightRaw = this._keys.has('ArrowRight') || this._keys.has('KeyD');
     // Last-pressed horizontal priority makes crisp turnaround skids effortless on keyboard!
     const keyLeft = keyLeftRaw && !(keyRightRaw && this._lastHorizKey === 'right');
     const keyRight = keyRightRaw && !(keyLeftRaw && this._lastHorizKey === 'left');
     return {
-      left: keyLeft || gp.left || Boolean(touch.left),
-      right: keyRight || gp.right || Boolean(touch.right),
-      up: this._keys.has('ArrowUp') || this._keys.has('KeyW') || gp.up || Boolean(touch.up),
-      down: this._keys.has('ArrowDown') || this._keys.has('KeyS') || gp.down || Boolean(touch.down),
+      left: keyLeft || gp.left || (hasTouch && Boolean(touchState.left)),
+      right: keyRight || gp.right || (hasTouch && Boolean(touchState.right)),
+      up: this._keys.has('ArrowUp') || this._keys.has('KeyW') || gp.up || (hasTouch && Boolean(touchState.up)),
+      down:
+        this._keys.has('ArrowDown') ||
+        this._keys.has('KeyS') ||
+        gp.down ||
+        (hasTouch && Boolean(touchState.down)),
       jump:
         this._keys.has('Space') ||
         this._keys.has('KeyZ') ||
         this._keys.has('KeyK') ||
         gp.jump ||
-        Boolean(touch.jump),
+        (hasTouch && Boolean(touchState.jump)),
       run:
         this._keys.has('ShiftLeft') ||
         this._keys.has('ShiftRight') ||
         this._keys.has('KeyX') ||
         this._keys.has('KeyJ') ||
         gp.run ||
-        Boolean(touch.run),
+        (hasTouch && Boolean(touchState.run)),
     };
   }
 
   dispose(): void {
+    if (this._disposed) return;
+    this._disposed = true;
     this._keys.clear();
     this._lastHorizKey = null;
+    this._onStartButton = null;
+    this._onGameplayActivity = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
