@@ -289,7 +289,7 @@ export class HudUI {
     for (let i = 0; i < this._maxHearts; i++) {
       const img = document.createElement('img');
       img.className = 'hud-icon hud-heart';
-      img.src = './ui/icon_star.webp';
+      img.src = './ui/icon_star.svg';
       img.alt = 'Heart';
       img.draggable = false;
       heartsGroup.appendChild(img);
@@ -303,7 +303,7 @@ export class HudUI {
     livesGroup.className = 'hud-group';
     const mangoImg = document.createElement('img');
     mangoImg.className = 'hud-icon';
-    mangoImg.src = './ui/icon_mango.webp';
+    mangoImg.src = './ui/icon_mango.svg';
     mangoImg.alt = 'Lives';
     mangoImg.draggable = false;
     const livesVal = document.createElement('span');
@@ -334,7 +334,7 @@ export class HudUI {
 
     const coinImg = document.createElement('img');
     coinImg.className = 'hud-icon hud-coin';
-    coinImg.src = './ui/icon_coin.webp';
+    coinImg.src = './ui/icon_coin.svg';
     coinImg.alt = 'Coins';
     coinImg.draggable = false;
     this._coinImg = coinImg;
