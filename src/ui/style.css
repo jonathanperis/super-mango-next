@@ -107,6 +107,11 @@ select:focus-visible,
   display: flex;
   align-items: center;
   justify-content: center;
+  padding:
+    max(16px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
   background:
     radial-gradient(circle at 50% 38%, rgba(255, 248, 214, 0.52) 0%, rgba(255, 248, 214, 0) 56%),
     linear-gradient(180deg, #167ce0 0%, #4fb6ff 52%, #b0e5ff 86%, #fff1cd 100%);
@@ -531,7 +536,7 @@ select:focus-visible,
 /* Handcrafted Sunlit Parchment Welcome Ribbon (never darkens sky!) */
 .title-badge {
   position: absolute;
-  top: 72px;
+  top: calc(max(16px, env(safe-area-inset-top)) + 56px);
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
@@ -628,49 +633,6 @@ select:focus-visible,
   text-shadow: none;
 }
 
-/* Floating World-Space Score / Combo Popups */
-.popup-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-  z-index: 12;
-}
-
-.float-popup {
-  position: absolute;
-  left: 0;
-  top: 0;
-  font-family: var(--font-display);
-  font-size: 20px;
-  font-weight: 900;
-  letter-spacing: 0.02em;
-  color: var(--accent-gold);
-  text-shadow: 0 2px 0 rgba(18, 28, 45, 0.85), 0 4px 12px rgba(0, 0, 0, 0.45);
-  transform: translate(-50%, -50%);
-  will-change: transform, opacity;
-  white-space: nowrap;
-}
-
-.float-popup-combo {
-  font-size: 24px;
-  color: #ff9f43;
-}
-
-.float-popup-heal {
-  color: var(--accent-mint);
-}
-
-.float-popup-checkpoint {
-  font-size: 22px;
-  color: var(--accent-sky);
-}
-
-.float-popup-life {
-  font-size: 25px;
-  color: #7effa1;
-}
-
 /* Stage Clear / Game Over Storybook Clay & Parchment Modal */
 .win-modal {
   position: absolute;
@@ -682,7 +644,11 @@ select:focus-visible,
   opacity: 1;
   transition: opacity 0.28s ease;
   z-index: 25;
-  padding: 16px;
+  padding:
+    max(16px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
 }
 
 .win-modal.hidden {
@@ -926,7 +892,11 @@ select:focus-visible,
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding:
+    max(16px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
   background: rgba(12, 22, 42, 0.44);
   backdrop-filter: blur(7px);
   -webkit-backdrop-filter: blur(7px);
@@ -1075,12 +1045,6 @@ select:focus-visible,
   color: var(--parchment-cream);
 }
 
-.setting-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .setting-slider {
   width: 130px;
   accent-color: var(--accent-gold);
@@ -1112,70 +1076,10 @@ select:focus-visible,
   cursor: pointer;
 }
 
-.stage-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-  gap: 10px;
-}
-
-.stage-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 12px 14px;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.07);
-  color: #ffffff;
-  font-family: var(--font-display);
-  text-align: left;
-  cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
-}
-
-.stage-card:hover {
-  transform: translateY(-2px);
-  background: rgba(255, 255, 255, 0.13);
-  border-color: rgba(255, 255, 255, 0.36);
-}
-
-.stage-card.active {
-  background: rgba(255, 212, 71, 0.16);
-  border-color: rgba(255, 212, 71, 0.72);
-}
-
-.stage-biome {
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--accent-sky);
-}
-
-.stage-biome.volcanic {
-  color: #ff9057;
-}
-
-.stage-name {
-  font-size: 14.5px;
-  font-weight: 800;
-  color: #ffffff;
-}
-
 .stage-meta {
   font-size: 12px;
   font-weight: 700;
   color: var(--text-soft);
-}
-
-.drawer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 12px 20px 16px;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-  justify-content: flex-end;
 }
 
 /* Mobile Touch Controls (auto-shown on coarse pointer / touch) */
@@ -1185,7 +1089,7 @@ select:focus-visible,
   left: 0;
   right: 0;
   bottom: max(12px, env(safe-area-inset-bottom));
-  padding: 0 max(14px, env(safe-area-inset-left)) 0 max(14px, env(safe-area-inset-right));
+  padding: 0 max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
   justify-content: space-between;
   align-items: flex-end;
   pointer-events: none;
@@ -1258,7 +1162,7 @@ select:focus-visible,
 /* Status Toast (Checkpoint / Whimsy / 1-UP / Mute feedback) */
 .hud-toast {
   position: absolute;
-  bottom: 58px;
+  bottom: calc(58px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translate(-50%, 6px) scale(0.94);
   padding: 7px 18px;
@@ -1379,7 +1283,7 @@ select:focus-visible,
   }
 
   .hud-wonder-strip {
-    top: 50px;
+    top: calc(max(10px, env(safe-area-inset-top)) + 40px);
     gap: 5px;
   }
 
@@ -1409,7 +1313,7 @@ select:focus-visible,
   }
 
   .title-badge {
-    top: 86px;
+    top: calc(max(10px, env(safe-area-inset-top)) + 76px);
     gap: 7px;
     padding: 5px 12px;
     border-radius: 999px;
@@ -1438,15 +1342,11 @@ select:focus-visible,
   .setting-slider {
     width: 104px;
   }
-
-  .stage-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 480px) {
   .touch-controls {
-    padding: 0 max(14px, env(safe-area-inset-left)) 0 max(14px, env(safe-area-inset-right));
+    padding: 0 max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
     bottom: max(14px, env(safe-area-inset-bottom));
   }
 
@@ -1487,7 +1387,7 @@ select:focus-visible,
   }
 
   .hud-toast {
-    bottom: 92px;
+    bottom: calc(92px + env(safe-area-inset-bottom));
   }
 }
 
@@ -1495,12 +1395,18 @@ select:focus-visible,
   .loading-mango,
   .hud-pill.pop,
   .hud-pill.hurt,
+  .hud-value.bump,
+  .hud-coins-count.bump,
+  .hud-icon.bump,
   .hud-icon.coin-pop,
   .hud-heart.heart-pulse,
   .hud-heart.low-health,
   .hud-wonder-pill.pop,
+  .wonder-slot.bump,
   .wonder-slot.bloom-pop,
+  .wonder-slot.bloom-pop::after,
   .wonder-active-badge,
+  .wonder-active-badge.bump,
   .wonder-active-badge.bloom-in,
   .hud-toast.toast-pop,
   .mastery-badge,
@@ -1509,7 +1415,12 @@ select:focus-visible,
   }
 
   .hud-pill,
+  .hud-action-btn,
   .title-badge,
+  .controls-hint,
+  .hud-toast,
+  .touch-btn,
+  .win-btn,
   .win-modal,
   .win-modal-card,
   .drawer-backdrop,

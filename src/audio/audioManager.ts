@@ -340,12 +340,12 @@ export class AudioManager {
     }
     if (changed && this._gestureUnlocked && !this._muted) {
       if (next) {
-        if (!this._playBuffer('star_pickup', { gain: 0.72, rate: 1.15 })) {
+        if (!this._playBuffer('star_pickup', { gain: 0.68, rate: 1.15 })) {
           this._synthStar();
         }
         this._synthWhimsyBloom(true);
       } else {
-        if (!this._playBuffer('checkpoint_flag', { gain: 0.66, rate: 1.08 })) {
+        if (!this._playBuffer('checkpoint_flag', { gain: 0.64, rate: 1.08 })) {
           this._synthStar();
         }
         this._synthWhimsyBloom(false);
@@ -474,7 +474,7 @@ export class AudioManager {
     const targets: Record<string, number> = {
       bgm_rhythm_bass: 0.78 + 0.16 * x,
       bgm_melody_flute: 0.45 + 0.55 * Math.min(1, x * 1.45),
-      bgm_sparkle_perc: clamp(0.06 + 0.92 * Math.pow(x, 1.25) + whimsyBoost, 0.06, 1.08),
+      bgm_sparkle_perc: clamp(0.06 + 0.90 * Math.pow(x, 1.25) + whimsyBoost, 0.06, 1.02),
     };
     for (const [stem, val] of Object.entries(targets)) {
       const node = this._stemGains.get(stem);
@@ -1204,7 +1204,7 @@ export class AudioManager {
       }
     }
 
-    const targetGain = level * level * 0.24;
+    const targetGain = level * level * 0.22;
     if (Math.abs(targetGain - this._lastWaterfallGain) > 0.003) {
       this._lastWaterfallGain = targetGain;
       try {
@@ -1431,7 +1431,7 @@ export class AudioManager {
     const semis = COIN_COMBO_SEMITONES[step];
     const scaleFactor = Math.pow(2, semis / 12);
     const rate = scaleFactor * jitterRate(0.01);
-    const gain = clamp(0.64 + step * 0.014, 0.64, 0.76);
+    const gain = clamp(0.62 + step * 0.012, 0.62, 0.72);
     if (!this._playBuffer('coin_pickup', { gain, rate, pan })) {
       this._synthCoin(step);
     }
@@ -1699,7 +1699,7 @@ export class AudioManager {
     osc.frequency.setValueAtTime(freq, now);
     osc.frequency.exponentialRampToValueAtTime(freq * 1.008, now + 0.16);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.085, now + 0.01);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.19);
     osc.connect(gain);
     const panner = Math.abs(pan) > 0.005 ? this._createPanner(ctx, pan) : null;

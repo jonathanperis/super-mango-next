@@ -373,7 +373,7 @@ export class HudUI {
     modal.appendChild(card);
     this._modalEl = modal;
 
-    // 7. Pause & Settings Frosted Glass Drawer (focused strictly on Creator's Playground!)
+    // 7. Pause & Settings Storybook Clay Drawer
     this._drawerBackdrop = this._buildDrawer();
 
     // 8. Multi-Touch Mobile Controls
@@ -971,7 +971,16 @@ export class HudUI {
 
     if (typeof score === 'number' && score !== this._score) {
       this._score = score;
-      if (this._isShotMode || score <= this._displayedScore || typeof requestAnimationFrame !== 'function') {
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (
+        this._isShotMode ||
+        prefersReducedMotion ||
+        score <= this._displayedScore ||
+        typeof requestAnimationFrame !== 'function'
+      ) {
         this._cancelScoreRoll();
         this._displayedScore = score;
         this._scoreVal.textContent = String(score);

@@ -931,8 +931,11 @@ async function boot(): Promise<void> {
     if (e.repeat) return;
 
     if (e.code === 'KeyR') {
+      e.preventDefault();
       restartGame(false);
     } else if (e.code === 'Enter' && state.phase !== 'playing') {
+      // Prevent default so focused Play Again button does not double-fire restartGame()
+      e.preventDefault();
       restartGame(false);
     } else if (e.code === 'KeyM') {
       const muted = audio.toggleMute();
@@ -947,6 +950,7 @@ async function boot(): Promise<void> {
   const onWindowBlur = (): void => {
     inputCtrl.clearKeys();
     hud.clearTouchInput();
+    audio.setWaterfallProximity(0, 0);
   };
 
   const onVisibilityChange = (): void => {
