@@ -461,50 +461,53 @@ if (!LIVE_URL) {
   const indexHtmlDistPath = path.join(REPO_ROOT, 'dist', 'index.html');
   if (fs.existsSync(indexHtmlDistPath)) {
     const indexHtml = fs.readFileSync(indexHtmlDistPath, 'utf8');
-    const rapierModulePreloadRe = /<link\b[^>]*rel=["']modulepreload["'][^>]*vendor-rapier[^>]*>/i;
-    const indexHtmlHasRapierPreload = rapierModulePreloadRe.test(indexHtml);
+    const indexHtmlHasRapier = /<(?:link|script)\b[^>]*rapier[^>]*>/i.test(indexHtml);
     const entryScriptMatch = indexHtml.match(/<script\b[^>]*type=["']module["'][^>]*src=["']\.?\/?(assets\/[^"']+\.js)["']/i);
     const entryRelPath = entryScriptMatch ? entryScriptMatch[1] : null;
-    let entryStaticRapierImport = false;
-    let entryDynamicRapierImport = false;
+    let entryHasRapierRef = false;
     let entryJsKB = null;
     if (entryRelPath) {
       const entryFullPath = path.join(REPO_ROOT, 'dist', entryRelPath);
       if (fs.existsSync(entryFullPath)) {
         const entryJs = fs.readFileSync(entryFullPath, 'utf8');
         entryJsKB = +(Buffer.byteLength(entryJs, 'utf8') / 1024).toFixed(1);
-        entryStaticRapierImport = /\bfrom\s*["']\.\/vendor-rapier[^"']*["']/.test(entryJs);
-        entryDynamicRapierImport = /vendor-rapier[^"']*\.js/.test(entryJs) && !entryStaticRapierImport;
+        entryHasRapierRef = /vendor-rapier|rapier3d/i.test(entryJs);
       }
     }
     const assetsDir = path.join(REPO_ROOT, 'dist', 'assets');
-    const rapierChunkName = fs.existsSync(assetsDir)
-      ? fs.readdirSync(assetsDir).find((f) => /^vendor-rapier.*\.js$/.test(f)) || null
-      : null;
-    const rapierChunkKB = rapierChunkName
-      ? +(fs.statSync(path.join(assetsDir, rapierChunkName)).size / 1024).toFixed(1)
-      : null;
+    const assetFiles = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
+    const rapierAssetFiles = assetFiles.filter((f) => /rapier/i.test(f));
+    const wasmAssetFiles = assetFiles.filter((f) => /\.wasm$/i.test(f));
     bundleHygiene = {
-      indexHtmlHasRapierPreload,
+      indexHtmlHasRapier,
       entryRelPath,
       entryJsKB,
-      entryStaticRapierImport,
-      entryDynamicRapierImport,
-      rapierChunkName,
-      rapierChunkKB,
+      entryHasRapierRef,
+      rapierAssetFiles,
+      wasmAssetFiles,
     };
     assertCheck(
       failures,
-      !indexHtmlHasRapierPreload,
-      'dist/index.html still statically preloads vendor-rapier via <link rel="modulepreload">',
+      !indexHtmlHasRapier,
+      'dist/index.html still contains a rapier reference',
     );
     assertCheck(
       failures,
-      !entryStaticRapierImport,
-      `Entry bundle ${entryRelPath} statically imports vendor-rapier (blocks boot!)`,
+      !entryHasRapierRef,
+      `Entry bundle ${entryRelPath} still contains a rapier reference`,
+    );
+    assertCheck(
+      failures,
+      rapierAssetFiles.length === 0,
+      `Unexpected rapier chunk(s) in dist/assets/: ${rapierAssetFiles.join(', ')}`,
+    );
+    assertCheck(
+      failures,
+      wasmAssetFiles.length === 0,
+      `Unexpected physics WASM chunk(s) in dist/assets/: ${wasmAssetFiles.join(', ')}`,
     );
     console.log(
-      `  dist/ bundle hygiene: entry=${entryRelPath || 'unknown'} (${entryJsKB ?? '?'} KB), rapierPreload=${indexHtmlHasRapierPreload}, rapierStaticImport=${entryStaticRapierImport}, rapierLazyChunk=${rapierChunkName || 'none'} (${rapierChunkKB ?? '?'} KB)`,
+      `  dist/ bundle hygiene: entry=${entryRelPath || 'unknown'} (${entryJsKB ?? '?'} KB), rapierAssets=${rapierAssetFiles.length}, wasmAssets=${wasmAssetFiles.length}`,
     );
   } else {
     failures.push('dist/index.html missing after build');
@@ -690,7 +693,7 @@ try {
   );
   const domRapierPreloadCount = await evalJson(
     cdp,
-    `[...document.querySelectorAll('link[rel="modulepreload"]')].filter((el) => /vendor-rapier/i.test(el.getAttribute('href') || '')).length`,
+    `[...document.querySelectorAll('link[rel="modulepreload"], script[src]')].filter((el) => /rapier/i.test(el.getAttribute('href') || el.getAttribute('src') || '')).length`,
   );
   const splashHidden = await evalJson(
     cdp,
@@ -756,8 +759,12 @@ try {
   for (const r of reqMap.values()) {
     if (!seenUrls.has(r.url) || r.encoded > seenUrls.get(r.url).encoded) seenUrls.set(r.url, r);
   }
+  const rapierNetworkUrls = [];
   for (const r of seenUrls.values()) {
     const pn = new URL(r.url).pathname;
+    if (/rapier/i.test(pn) || (/\.wasm$/i.test(pn) && !/draco_decoder\.wasm$/i.test(pn))) {
+      rapierNetworkUrls.push(pn);
+    }
     const ext = pn.endsWith('/') ? 'html' : (path.extname(pn).replace('.', '').toLowerCase() || 'other');
     const bytes = r.encoded > 0 ? r.encoded : r.contentLength;
     if (!netByExt[ext]) netByExt[ext] = { count: 0, bytes: 0 };
@@ -895,6 +902,7 @@ try {
     bootMs,
     bootReadyAtMs,
     domRapierPreloadCount,
+    rapierNetworkUrls,
     splashHidden,
     bootAutoplayWarnings,
     totalRequests: seenUrls.size,
@@ -919,8 +927,9 @@ try {
   };
 
   assertCheck(failures, bootMs > 0, 'Live boot timed out waiting for __SANDBOX_READY__');
-  assertCheck(failures, domRapierPreloadCount === 0, `Page statically preloads vendor-rapier via <link rel="modulepreload"> (count=${domRapierPreloadCount})`);
-  assertCheck(failures, report.e2e.totalNetMB < 5.0, `Total network transfer too large: ${report.e2e.totalNetMB} MB (budget < 5.0 MB)`);
+  assertCheck(failures, domRapierPreloadCount === 0, `Page references rapier in DOM preload/script tags (count=${domRapierPreloadCount})`);
+  assertCheck(failures, rapierNetworkUrls.length === 0, `Unexpected rapier/physics-WASM network requests: ${rapierNetworkUrls.join(', ')}`);
+  assertCheck(failures, report.e2e.totalNetMB < 4.0, `Total network transfer too large: ${report.e2e.totalNetMB} MB (budget < 4.0 MB)`);
   assertCheck(failures, splashHidden, 'Loading splash did not hide after boot');
   assertCheck(failures, bootAutoplayWarnings === 0, `Got ${bootAutoplayWarnings} Chrome AudioContext autoplay warnings on boot`);
   assertCheck(failures, errors.length === 0, `Live E2E console/JS errors: ${errors.join(' | ')}`);

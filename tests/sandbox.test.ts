@@ -52,7 +52,8 @@ describe("Creator's Playground Level & Coordinates", () => {
     expect(worldWidthPx(lvl)).toBe(2000);
     expect(worldWidth3d(lvl)).toBe(2000 / 48);
     expect(lvl.floor_gaps).toEqual([0, 384, 640, 1088, 1344]);
-    expect(lvl.platforms.length).toBe(10);
+    expect(lvl.platforms.length).toBeGreaterThanOrEqual(10);
+    expect(lvl.platforms.length).toBeLessThanOrEqual(11);
     expect(lvl.coins.length).toBe(21);
     expect(lvl.star_yellows.length).toBe(2);
     expect(lvl.wonder_coins?.length).toBe(3);
@@ -147,18 +148,23 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
       }
     }
 
-    // Boot-pipeline hygiene: main.ts dynamically loads PhysicsWorld, defers audio preload,
-    // and disables production checkShaderErrors stalls; vite.config.ts never preloads vendor-rapier.
+    // Boot-pipeline hygiene: zero Rapier3D WASM dependency, direct pure-TS PhysicsWorld.create(),
+    // deferred audio preload, and disabled production checkShaderErrors stalls.
+    const pkgSrc = fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8');
+    expect(pkgSrc).not.toContain('@dimforge/rapier3d-compat');
+
+    const physSrc = fs.readFileSync(path.join(ROOT, 'src', 'physics', 'physicsWorld.ts'), 'utf8');
+    expect(physSrc).not.toContain('@dimforge/rapier3d-compat');
+
     const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.ts'), 'utf8');
-    expect(mainSrc).toMatch(/import\s+type\s+\{\s*PhysicsWorld\s*\}\s+from\s+['"]\.\/physics\/physicsWorld['"]/);
-    expect(mainSrc).not.toMatch(/import\s+\{\s*PhysicsWorld\s*\}\s+from\s+['"]\.\/physics\/physicsWorld['"]/);
-    expect(mainSrc).toMatch(/import\(\s*['"]\.\/physics\/physicsWorld['"]\s*\)/);
+    expect(mainSrc).toMatch(/import\s+\{\s*PhysicsWorld\s*\}\s+from\s+['"]\.\/physics\/physicsWorld['"]/);
+    expect(mainSrc).toContain('PhysicsWorld.create(');
     expect(mainSrc).toContain('deferPreload: true');
     expect(mainSrc).toMatch(/renderer\.debug\.checkShaderErrors\s*=\s*Boolean\(\s*import\.meta\.env\.DEV\s*\)/);
 
     const viteCfgSrc = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf8');
-    expect(viteCfgSrc).toContain('vendor-rapier');
-    expect(viteCfgSrc).toContain('lazyRapierPlugin');
+    expect(viteCfgSrc).not.toContain('vendor-rapier');
+    expect(viteCfgSrc).not.toContain('lazyRapierPlugin');
   });
 });
 

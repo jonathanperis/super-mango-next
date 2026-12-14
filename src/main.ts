@@ -6,7 +6,7 @@ import { createSharedGltfLoader, disposeSharedDracoLoader } from './core/assetLo
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
 import { InputController } from './core/input';
 import { CameraRig } from './core/cameraRig';
-import type { PhysicsWorld } from './physics/physicsWorld';
+import { PhysicsWorld } from './physics/physicsWorld';
 import { validateAndResolveWorldVolumes } from './physics/validator';
 import { AudioManager } from './audio/audioManager';
 import { createDioramaScene } from './render/dioramaScene';
@@ -973,9 +973,9 @@ async function boot(): Promise<void> {
     },
   });
 
-  // 3. Flattened parallel boot: Async Rapier3D WASM + World GLBs/WebPs + Entity GLBs + Mango GLB concurrently!
+  // 3. Flattened parallel boot: Native zero-WASM PhysicsWorld + World GLBs/WebPs + Entity GLBs + Mango GLB concurrently!
   const [physics, world] = await Promise.all([
-    import('./physics/physicsWorld').then((m) => m.PhysicsWorld.create(CREATORS_PLAYGROUND)),
+    PhysicsWorld.create(CREATORS_PLAYGROUND),
     buildSandboxWorld(scene, CREATORS_PLAYGROUND, gltfLoader, texLoader),
     entities.loadAssets(gltfLoader, texLoader, CREATORS_PLAYGROUND),
     player.loadModel(gltfLoader, './models/characters/mango.glb'),

@@ -1,12 +1,15 @@
 /**
- * Rapier3D physics world wrapper (`@dimforge/rapier3d-compat`) for Super Mango Whimsy.
+ * Native Zero-Dependency Pure-TS 2.5D Swept AABB + Ballistic Debris Physics Engine
+ * for Super Mango Whimsy.
+ *
+ * Zero-WASM, zero-allocation analytical 2.5D swept AABB character solver, 3D slab raycaster,
+ * and lightweight ballistic debris rigid-body simulator.
  *
  * Coordinate convention: Three.js Y-up meters (`1 tile = 48px = 1.0m`):
  *   x3 = px / 48
  *   y3 = (300 - py) / 48
  *   gravity = -800 / 48 m/s²
  */
-import RAPIER from '@dimforge/rapier3d-compat';
 import {
   FLOOR_GAP_W,
   FLOOR_Y,
@@ -18,14 +21,9 @@ import {
 } from '../level/coordinates';
 import type { LevelData } from '../level/types';
 import {
-  LAYER_ALL,
   LAYER_ALL_SOLID,
-  LAYER_DEBRIS,
   LAYER_PLATFORM_SOLID,
-  LAYER_PLAYER,
   LAYER_TERRAIN_SOLID,
-  LAYER_WATER_VOLUME,
-  makeCollisionGroups,
 } from './layers';
 
 export interface PlayerMoveResult {
@@ -102,23 +100,38 @@ export function isTerracePlatform(p: { tile_width?: number; surface?: 'terrace' 
   return Math.max(1, Number(p.tile_width || 1)) >= 2;
 }
 
-interface KinematicEntry {
+interface SolidAabb {
+  handle: number;
   id: string;
-  body: RAPIER.RigidBody;
-  collider: RAPIER.Collider;
   cx: number;
   cy: number;
   cz: number;
-  bvhX: number;
-  bvhY: number;
-  bvhZ: number;
+  hx: number;
+  hy: number;
+  hz: number;
+  layer: number;
   enabled: boolean;
   playerSolid: boolean;
 }
 
 interface InternalDebris {
-  body: RAPIER.RigidBody;
-  collider: RAPIER.Collider;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  wx: number;
+  wy: number;
+  wz: number;
+  hx: number;
+  hy: number;
+  hz: number;
+  restitution: number;
   disposed: boolean;
 }
 
@@ -138,59 +151,41 @@ export const CORNER_SLIP_MAX_PX = 8;
 export const PLATFORM_LIP_PAD_X = 0.10;
 
 const GRAVITY_Y = -800 / TILE_SIZE; // -16.6667 m/s²
-const QUERY_SYNC_DT = 1e-6;
-const BVH_SYNC_DRIFT_M = 0.032;
 const FLOOR_Z_CENTER = 0.08;
 const FLOOR_HALF_Z = 0.84;
 const PLATFORM_HALF_Z = 0.82;
 const WATER_GAP_CLAMP_FEET_Y3 = wy(FLOOR_Y + 2);
 const WATER_GAP_WALL_HALF_W = Math.min(PLAYER_FOOT_HALF_W, (FLOOR_GAP_W * 0.5 - 2.5) / TILE_SIZE);
 
-let _rapierInitPromise: Promise<void> | null = null;
-
-async function ensureRapierInit(): Promise<void> {
-  if (!_rapierInitPromise) {
-    _rapierInitPromise = RAPIER.init();
-  }
-  await _rapierInitPromise;
-}
+const PLAYER_SOLID_MASK = LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID;
+const SKIN = 2e-4;
+const Z_EPS = 1e-4;
+const HORIZ_OVERLAP_TOL = 1e-4;
+const VERT_OVERLAP_TOL = 0.004;
+const HORIZ_PEN_TOL = 0.008;
+const VERT_DEPEN_TOL = 0.024;
 
 export class PhysicsWorld {
-  private _world: RAPIER.World;
-  private _kcc: RAPIER.KinematicCharacterController;
-  private _playerBody: RAPIER.RigidBody;
-  private _playerWallCollider: RAPIER.Collider;
-  private _playerFootCollider: RAPIER.Collider;
-  private _playerWallHalfW = PLAYER_WALL_HALF_W;
-  private _playerWallHalfH = 0.32;
-  private _playerFootHalfW = PLAYER_FOOT_HALF_W;
-  private _playerFootHalfH = 0.32;
-  private _setHalfExtentsCount = 0;
-
-  private _kinematics = new Map<string, KinematicEntry>();
+  private _nextHandle = 1;
+  private _staticBoxes: SolidAabb[] = [];
+  private _kinematics = new Map<string, SolidAabb>();
+  private _kinematicList: SolidAabb[] = [];
   private _colliderIds = new Map<number, string>();
-  private _playerPassThroughHandles = new Set<number>();
   private _debris = new Set<InternalDebris>();
   private _waterVolumes: WaterVolume[] = [];
   private _solidPillarsPx: SolidBoxPx[] = [];
   private _ladderBoxesPx: Array<{ x: number; y: number; w: number; h: number }> = [];
-  private _queryDirty = false;
-  private _positionsDirty = false;
-  private _playerPropX = NaN;
-  private _playerPropY = NaN;
-  private _playerPropZ = NaN;
   private _stepCount = 0;
+  private _setHalfExtentsCount = 0;
   private _disposed = false;
-  private readonly _kccPlayerFilter = (col: RAPIER.Collider): boolean =>
-    !this._playerPassThroughHandles.has(col.handle);
 
-  // Reusable scratch vectors & result structs to guarantee zero per-frame allocations in hot loops.
+  // Sweep scratch flags (zero allocations per sweep)
+  private _lastHitLeft = false;
+  private _lastHitRight = false;
+  private _lastGrounded = false;
+  private _lastHitCeiling = false;
+
   // Two-slot ping-pong for movePlayer() keeps callers holding 1 previous result (e.g. landRes vs walkRes) safe.
-  private _scratchPos = { x: 0, y: 0, z: 0 };
-  private _scratchDelta = { x: 0, y: 0, z: 0 };
-  private _scratchRayOrigin = { x: 0, y: 0, z: 0 };
-  private _scratchRayDir = { x: 0, y: 0, z: 0 };
-  private _scratchRay: RAPIER.Ray;
   private _scratchCornerSlip: CornerSlipResult = { slipped: false, x3: 0, y3: 0, dir: 0, offset3: 0 };
   private _scratchMoveResults: [PlayerMoveResult, PlayerMoveResult] = [
     { x3: 0, y3: 0, grounded: false, hitCeiling: false, hitWallLeft: false, hitWallRight: false },
@@ -200,42 +195,17 @@ export class PhysicsWorld {
   private _scratchRaycastResult: RaycastHitResult = { hit: false, toi: 0, x: 0, y: 0, z: 0, id: null };
 
   private constructor(level: LevelData) {
-    this._world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
-    this._world.timestep = 1 / 60;
-
-    this._kcc = this._world.createCharacterController(0.008);
-    this._kcc.setSlideEnabled(true);
-    this._kcc.setApplyImpulsesToDynamicBodies(false);
-    this._kcc.setMaxSlopeClimbAngle(Math.PI * 0.35);
-
-    this._scratchRay = new RAPIER.Ray(this._scratchRayOrigin, this._scratchRayDir);
-
-    // Kinematic player body with dedicated wall (0.36m) & foot (0.20m) cuboids so normal
-    // horizontal+vertical sweeps make ZERO redundant WASM setHalfExtents() ping-pong calls!
-    const pBodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, 4, FRONT_LANE_Z);
-    this._playerBody = this._world.createRigidBody(pBodyDesc);
-    const pWallColDesc = RAPIER.ColliderDesc.cuboid(
-      this._playerWallHalfW,
-      this._playerWallHalfH,
-      PLAYER_COLLIDER_HZ,
-    ).setCollisionGroups(makeCollisionGroups(LAYER_PLAYER, LAYER_ALL_SOLID));
-    this._playerWallCollider = this._world.createCollider(pWallColDesc, this._playerBody);
-    this._colliderIds.set(this._playerWallCollider.handle, '__player_wall__');
-
-    const pFootColDesc = RAPIER.ColliderDesc.cuboid(
-      this._playerFootHalfW,
-      this._playerFootHalfH,
-      PLAYER_COLLIDER_HZ,
-    ).setCollisionGroups(makeCollisionGroups(LAYER_PLAYER, LAYER_ALL_SOLID));
-    this._playerFootCollider = this._world.createCollider(pFootColDesc, this._playerBody);
-    this._colliderIds.set(this._playerFootCollider.handle, '__player_foot__');
-
     this._buildStaticWorld(level);
   }
 
   static async create(level: LevelData): Promise<PhysicsWorld> {
-    await ensureRapierInit();
     return new PhysicsWorld(level);
+  }
+
+  private _allocHandle(id: string): number {
+    const handle = this._nextHandle++;
+    this._colliderIds.set(handle, id);
+    return handle;
   }
 
   private _buildStaticWorld(level: LevelData): void {
@@ -253,13 +223,12 @@ export class PhysicsWorld {
     // 1. Register WaterVolume sensors for every floor gap
     const waterTopY = wy(FLOOR_Y + 6);
     const waterDepth = 5.8;
-    const waterCenterY = waterTopY - waterDepth * 0.5;
     gaps.forEach((gapX, index) => {
       const x0Px = gapX;
       const x1Px = gapX + FLOOR_GAP_W;
       const x0 = wx(x0Px);
       const x1 = wx(x1Px);
-      const vol: WaterVolume = {
+      this._waterVolumes.push({
         index,
         gapX,
         x0Px,
@@ -270,19 +239,8 @@ export class PhysicsWorld {
         x1,
         yTop: waterTopY,
         yBottom: waterTopY - waterDepth,
-      };
-      this._waterVolumes.push(vol);
-
-      const wBody = this._world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed().setTranslation(0.5 * (x0 + x1), waterCenterY, FLOOR_Z_CENTER),
-      );
-      const wCol = this._world.createCollider(
-        RAPIER.ColliderDesc.cuboid(0.5 * (x1 - x0), waterDepth * 0.5, FLOOR_HALF_Z)
-          .setSensor(true)
-          .setCollisionGroups(makeCollisionGroups(LAYER_WATER_VOLUME, LAYER_ALL)),
-        wBody,
-      );
-      this._colliderIds.set(wCol.handle, `water_gap_${index}`);
+      });
+      this._allocHandle(`water_gap_${index}`);
     });
 
     // 2. Register 100% solid floor spans between floor gaps
@@ -292,17 +250,21 @@ export class PhysicsWorld {
       if (sx1Px - sx0Px <= 0.5) return;
       const x0 = wx(sx0Px);
       const x1 = wx(sx1Px);
-      const body = this._world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed().setTranslation(0.5 * (x0 + x1), floorCenterY, FLOOR_Z_CENTER),
-      );
-      const col = this._world.createCollider(
-        RAPIER.ColliderDesc.cuboid(0.5 * (x1 - x0), floorHalfH, floorHalfZ)
-          .setFriction(0.75)
-          .setRestitution(0.15)
-          .setCollisionGroups(makeCollisionGroups(LAYER_TERRAIN_SOLID, LAYER_ALL)),
-        body,
-      );
-      this._colliderIds.set(col.handle, `floor_span_${spanIdx++}`);
+      const id = `floor_span_${spanIdx++}`;
+      const handle = this._allocHandle(id);
+      this._staticBoxes.push({
+        handle,
+        id,
+        cx: 0.5 * (x0 + x1),
+        cy: floorCenterY,
+        cz: FLOOR_Z_CENTER,
+        hx: 0.5 * (x1 - x0),
+        hy: floorHalfH,
+        hz: floorHalfZ,
+        layer: LAYER_TERRAIN_SOLID,
+        enabled: true,
+        playerSolid: true,
+      });
     };
 
     for (const gapX of gaps) {
@@ -345,22 +307,21 @@ export class PhysicsWorld {
       const yTop = wy(pyTop);
       const yBot = wy(FLOOR_Y);
 
-      const cx = 0.5 * (x0 + x1);
-      const cy = 0.5 * (yTop + yBot);
-      const hx = 0.5 * (x1 - x0) + PLATFORM_LIP_PAD_X;
-      const hy = 0.5 * (yTop - yBot);
-
-      const body = this._world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, platZCenter),
-      );
-      const col = this._world.createCollider(
-        RAPIER.ColliderDesc.cuboid(hx, hy, platHalfZ)
-          .setFriction(0.72)
-          .setRestitution(0.12)
-          .setCollisionGroups(makeCollisionGroups(LAYER_TERRAIN_SOLID, LAYER_ALL)),
-        body,
-      );
-      this._colliderIds.set(col.handle, isTerrace ? `terrace_${idx}` : `pillar_${idx}`);
+      const id = isTerrace ? `terrace_${idx}` : `pillar_${idx}`;
+      const handle = this._allocHandle(id);
+      this._staticBoxes.push({
+        handle,
+        id,
+        cx: 0.5 * (x0 + x1),
+        cy: 0.5 * (yTop + yBot),
+        cz: platZCenter,
+        hx: 0.5 * (x1 - x0) + PLATFORM_LIP_PAD_X,
+        hy: 0.5 * (yTop - yBot),
+        hz: platHalfZ,
+        layer: LAYER_TERRAIN_SOLID,
+        enabled: true,
+        playerSolid: true,
+      });
     });
 
     // 4. Record ladder rects so getClimbableFrontZ separates free-standing ladders from pillar vines/ropes
@@ -374,22 +335,6 @@ export class PhysicsWorld {
         h,
       });
     }
-
-    // Sync Rapier's internal queryPipeline BVH immediately so movePlayer & raycastSolid work before tick 1
-    this._queryDirty = true;
-    this._flushQueries();
-  }
-
-  private _syncBvhTracking(): void {
-    for (const entry of this._kinematics.values()) {
-      entry.bvhX = entry.cx;
-      entry.bvhY = entry.cy;
-      entry.bvhZ = entry.cz;
-    }
-  }
-
-  private _getPlayerFilterPredicate(): ((collider: RAPIER.Collider) => boolean) | undefined {
-    return this._playerPassThroughHandles.size > 0 ? this._kccPlayerFilter : undefined;
   }
 
   getStepCount(): number {
@@ -400,57 +345,153 @@ export class PhysicsWorld {
     return this._setHalfExtentsCount;
   }
 
-  private _syncWallColliderExtents(halfW: number, halfH: number): void {
-    if (Math.abs(halfW - this._playerWallHalfW) <= 1e-4 && Math.abs(halfH - this._playerWallHalfH) <= 1e-4) {
-      return;
+  private _sweepHorizList(
+    list: SolidAabb[],
+    curX3: number,
+    curY3: number,
+    curZ3: number,
+    dx: number,
+    halfW: number,
+    halfH: number,
+    allowedDx: number,
+  ): number {
+    const playerBot = curY3 - halfH + VERT_OVERLAP_TOL;
+    const playerTop = curY3 + halfH - VERT_OVERLAP_TOL;
+    const movingRight = dx > 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (!b.enabled || !b.playerSolid || (b.layer & PLAYER_SOLID_MASK) === 0) continue;
+      if (Math.abs(curZ3 - b.cz) >= PLAYER_COLLIDER_HZ + b.hz - Z_EPS) continue;
+      if (playerTop <= b.cy - b.hy || playerBot >= b.cy + b.hy) continue;
+
+      const sumX = halfW + b.hx;
+      if (movingRight) {
+        const leftFace = b.cx - sumX;
+        if (curX3 <= leftFace + HORIZ_PEN_TOL) {
+          if (curX3 + allowedDx > leftFace - SKIN) {
+            const clamped = leftFace - SKIN - curX3;
+            const nextAllowed = clamped > 0 ? clamped : 0;
+            if (nextAllowed < allowedDx) allowedDx = nextAllowed;
+            this._lastHitRight = true;
+          }
+        } else if (curX3 < b.cx) {
+          if (allowedDx > 0) allowedDx = 0;
+          this._lastHitRight = true;
+        }
+      } else {
+        const rightFace = b.cx + sumX;
+        if (curX3 >= rightFace - HORIZ_PEN_TOL) {
+          if (curX3 + allowedDx < rightFace + SKIN) {
+            const clamped = rightFace + SKIN - curX3;
+            const nextAllowed = clamped < 0 ? clamped : 0;
+            if (nextAllowed > allowedDx) allowedDx = nextAllowed;
+            this._lastHitLeft = true;
+          }
+        } else if (curX3 > b.cx) {
+          if (allowedDx < 0) allowedDx = 0;
+          this._lastHitLeft = true;
+        }
+      }
     }
-    this._playerWallHalfW = halfW;
-    this._playerWallHalfH = halfH;
-    this._playerWallCollider.setHalfExtents({
-      x: this._playerWallHalfW,
-      y: this._playerWallHalfH,
-      z: PLAYER_COLLIDER_HZ,
-    });
-    this._setHalfExtentsCount++;
+    return allowedDx;
   }
 
-  private _syncFootColliderExtents(halfW: number, halfH: number): void {
-    if (Math.abs(halfW - this._playerFootHalfW) <= 1e-4 && Math.abs(halfH - this._playerFootHalfH) <= 1e-4) {
-      return;
-    }
-    this._playerFootHalfW = halfW;
-    this._playerFootHalfH = halfH;
-    this._playerFootCollider.setHalfExtents({
-      x: this._playerFootHalfW,
-      y: this._playerFootHalfH,
-      z: PLAYER_COLLIDER_HZ,
-    });
-    this._setHalfExtentsCount++;
+  private _sweepHoriz(
+    curX3: number,
+    curY3: number,
+    curZ3: number,
+    dx: number,
+    halfW: number,
+    halfH: number,
+  ): number {
+    this._lastHitLeft = false;
+    this._lastHitRight = false;
+    if (Math.abs(dx) <= 1e-6) return 0;
+    let allowedDx = dx;
+    allowedDx = this._sweepHorizList(this._staticBoxes, curX3, curY3, curZ3, dx, halfW, halfH, allowedDx);
+    allowedDx = this._sweepHorizList(this._kinematicList, curX3, curY3, curZ3, dx, halfW, halfH, allowedDx);
+    return allowedDx;
   }
 
-  private _flushQueries(): void {
-    if (this._disposed) return;
-    if (this._queryDirty) {
-      this._queryDirty = false;
-      this._positionsDirty = false;
-      this._world.propagateModifiedBodyPositionsToColliders();
-      // Never pass timestep = 0 to Rapier 0.21 step(): dt=0 corrupts broad-phase KCC sweeps
-      // and causes periodic floor misses while idle. A tiny positive epsilon syncs the BVH cleanly
-      // ONLY on initial world build, collider add/toggle, or large kinematic teleports (> 2.4cm).
-      const prevDt = this._world.timestep;
-      this._world.timestep = QUERY_SYNC_DT;
-      this._world.step();
-      this._stepCount++;
-      this._world.timestep = prevDt;
-      this._syncBvhTracking();
-    } else if (this._positionsDirty) {
-      this._positionsDirty = false;
-      this._world.propagateModifiedBodyPositionsToColliders();
+  private _sweepVertList(
+    list: SolidAabb[],
+    curX3: number,
+    curY3: number,
+    curZ3: number,
+    dy: number,
+    halfW: number,
+    halfH: number,
+    allowedDy: number,
+  ): number {
+    const playerLeft = curX3 - halfW + HORIZ_OVERLAP_TOL;
+    const playerRight = curX3 + halfW - HORIZ_OVERLAP_TOL;
+
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (!b.enabled || !b.playerSolid || (b.layer & PLAYER_SOLID_MASK) === 0) continue;
+      if (Math.abs(curZ3 - b.cz) >= PLAYER_COLLIDER_HZ + b.hz - Z_EPS) continue;
+      if (playerRight <= b.cx - b.hx || playerLeft >= b.cx + b.hx) continue;
+
+      if (dy < -1e-7) {
+        const topFace = b.cy + b.hy + halfH;
+        if (curY3 >= topFace - VERT_DEPEN_TOL) {
+          const targetY = topFace + SKIN;
+          if (curY3 + allowedDy <= targetY) {
+            const candDy = targetY - curY3;
+            if (candDy >= allowedDy) {
+              allowedDy = candDy;
+              this._lastGrounded = true;
+            }
+          }
+        } else if (curY3 > b.cy) {
+          if (allowedDy < 0) allowedDy = 0;
+          this._lastGrounded = true;
+        }
+      } else if (dy > 1e-7) {
+        const botFace = b.cy - b.hy - halfH;
+        if (curY3 <= botFace + VERT_DEPEN_TOL) {
+          const targetY = botFace - SKIN;
+          if (curY3 + allowedDy >= targetY) {
+            const candDy = targetY - curY3;
+            const clamped = candDy < 0 ? 0 : candDy;
+            if (clamped <= allowedDy) {
+              allowedDy = clamped;
+              this._lastHitCeiling = true;
+            }
+          }
+        } else if (curY3 < b.cy) {
+          if (allowedDy > 0) allowedDy = 0;
+          this._lastHitCeiling = true;
+        }
+      } else {
+        const topFace = b.cy + b.hy + halfH;
+        if (Math.abs(curY3 - topFace) <= 0.01) {
+          this._lastGrounded = true;
+        }
+      }
     }
+    return allowedDy;
+  }
+
+  private _sweepVert(
+    curX3: number,
+    curY3: number,
+    curZ3: number,
+    dy: number,
+    halfW: number,
+    halfH: number,
+  ): number {
+    this._lastGrounded = false;
+    this._lastHitCeiling = false;
+    let allowedDy = dy;
+    allowedDy = this._sweepVertList(this._staticBoxes, curX3, curY3, curZ3, dy, halfW, halfH, allowedDy);
+    allowedDy = this._sweepVertList(this._kinematicList, curX3, curY3, curZ3, dy, halfW, halfH, allowedDy);
+    return allowedDy;
   }
 
   /**
-   * Sweep player cuboid through solid terrain & kinematic platforms using Rapier's KCC.
+   * Sweep player cuboid through solid terrain & kinematic platforms using exact 2-pass swept AABB.
    */
   movePlayer(
     curX3: number,
@@ -492,122 +533,18 @@ export class PhysicsWorld {
     }
     const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
 
-    if (this._queryDirty) {
-      this._flushQueries();
-      this._playerPropX = NaN;
-    }
-
-    // Position player body & propagate once (combining any pending kinematic position updates -> 0 duplicate calls!)
-    const playerMoved =
-      !(Math.abs(curX3 - this._playerPropX) <= 1e-7) ||
-      !(Math.abs(curY3 - this._playerPropY) <= 1e-7) ||
-      !(Math.abs(curZ3 - this._playerPropZ) <= 1e-7);
-    if (playerMoved) {
-      this._scratchPos.x = curX3;
-      this._scratchPos.y = curY3;
-      this._scratchPos.z = curZ3;
-      this._playerBody.setTranslation(this._scratchPos, true);
-      this._positionsDirty = true;
-      this._playerPropX = curX3;
-      this._playerPropY = curY3;
-      this._playerPropZ = curZ3;
-    }
-    if (this._positionsDirty) {
-      this._positionsDirty = false;
-      this._world.propagateModifiedBodyPositionsToColliders();
-    }
-
-    const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
-    const filterPredicate = this._getPlayerFilterPredicate();
-
-    let nextX3 = curX3;
-    let nextY3 = curY3;
-    let grounded = false;
-    let hitCeiling = false;
-    let hitWallLeft = false;
-    let hitWallRight = false;
-
     // Pass 1: Horizontal sweep using visual body+arms half-width (0.36m, clamped inside water gaps) on curZ3
-    if (Math.abs(safeDx3) > 1e-6) {
-      this._syncWallColliderExtents(wallHalfW, safeHalfH);
-      this._scratchDelta.x = safeDx3;
-      this._scratchDelta.y = 0;
-      this._scratchDelta.z = 0;
-      this._kcc.computeColliderMovement(
-        this._playerWallCollider,
-        this._scratchDelta,
-        undefined,
-        filterGroups,
-        filterPredicate,
-      );
-      const corrX = this._kcc.computedMovement();
-      nextX3 = curX3 + corrX.x;
-
-      const countX = this._kcc.numComputedCollisions();
-      for (let i = 0; i < countX; i++) {
-        const col = this._kcc.computedCollision(i);
-        const n = col?.normal1;
-        if (!n) continue;
-        if (n.x > 0.55) hitWallLeft = true;
-        if (n.x < -0.55) hitWallRight = true;
-      }
-      if (safeDx3 < -1e-4 && corrX.x > safeDx3 + 1e-3) hitWallLeft = true;
-      if (safeDx3 > 1e-4 && corrX.x < safeDx3 - 1e-3) hitWallRight = true;
-    }
-
-    if (
-      !(Math.abs(nextX3 - this._playerPropX) <= 1e-6) ||
-      !(Math.abs(vertZ3 - this._playerPropZ) <= 1e-6)
-    ) {
-      this._scratchPos.x = nextX3;
-      this._scratchPos.y = curY3;
-      this._scratchPos.z = vertZ3;
-      this._playerBody.setTranslation(this._scratchPos, true);
-      this._world.propagateModifiedBodyPositionsToColliders();
-      this._playerPropX = nextX3;
-      this._playerPropY = curY3;
-      this._playerPropZ = vertZ3;
-    }
+    const corrX = this._sweepHoriz(curX3, curY3, curZ3, safeDx3, wallHalfW, safeHalfH);
+    const nextX3 = curX3 + corrX;
+    const hitWallLeft = this._lastHitLeft;
+    const hitWallRight = this._lastHitRight;
 
     // Pass 2: Vertical sweep using exact shoe-stance half-width (0.20m) so Mango stands crisply on corners
     // without hovering in mid-air AND drops naturally into 32px water gaps!
-    this._syncFootColliderExtents(footHalfW, safeHalfH);
-    this._scratchDelta.x = 0;
-    this._scratchDelta.y = safeDy3;
-    this._scratchDelta.z = 0;
-    this._kcc.computeColliderMovement(
-      this._playerFootCollider,
-      this._scratchDelta,
-      undefined,
-      filterGroups,
-      filterPredicate,
-    );
-    const corrY = this._kcc.computedMovement();
-    nextY3 = curY3 + corrY.y;
-
-    grounded = this._kcc.computedGrounded();
-    const countY = this._kcc.numComputedCollisions();
-    for (let i = 0; i < countY; i++) {
-      const col = this._kcc.computedCollision(i);
-      const n = col?.normal1;
-      if (!n) continue;
-      if (n.y > 0.55) grounded = true;
-      if (n.y < -0.55) hitCeiling = true;
-    }
-    if (safeDy3 > 1e-4 && corrY.y < safeDy3 - 1e-3) hitCeiling = true;
-
-    if (
-      !(Math.abs(nextX3 - this._playerPropX) <= 1e-7) ||
-      !(Math.abs(nextY3 - this._playerPropY) <= 1e-7) ||
-      !(Math.abs(curZ3 - this._playerPropZ) <= 1e-7)
-    ) {
-      this._scratchPos.x = nextX3;
-      this._scratchPos.y = nextY3;
-      this._scratchPos.z = curZ3;
-      this._playerBody.setTranslation(this._scratchPos, true);
-      this._positionsDirty = true;
-      this._playerPropX = NaN;
-    }
+    const corrY = this._sweepVert(nextX3, curY3, vertZ3, safeDy3, footHalfW, safeHalfH);
+    const nextY3 = curY3 + corrY;
+    const grounded = this._lastGrounded;
+    const hitCeiling = this._lastHitCeiling || (safeDy3 > 1e-4 && corrY < safeDy3 - 1e-3);
 
     out.x3 = nextX3;
     out.y3 = nextY3;
@@ -655,66 +592,21 @@ export class PhysicsWorld {
     const wallHalfW = Math.max(0.05, halfW3);
     const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
     const safeHalfH = Math.max(0.05, halfH3);
-    const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
-    const filterPredicate = this._getPlayerFilterPredicate();
-
-    this._flushQueries();
 
     const firstDir = preferredDir > 0 ? 1 : -1;
     const secondDir = -firstDir;
     const steps = 8;
 
     const testUpClear = (testX3: number): number | null => {
-      this._syncFootColliderExtents(footHalfW, safeHalfH);
-      this._scratchPos.x = testX3;
-      this._scratchPos.y = curY3;
-      this._scratchPos.z = curZ3;
-      this._playerBody.setTranslation(this._scratchPos, true);
-      this._world.propagateModifiedBodyPositionsToColliders();
-
-      this._scratchDelta.x = 0;
-      this._scratchDelta.y = dy3;
-      this._scratchDelta.z = 0;
-      this._kcc.computeColliderMovement(
-        this._playerFootCollider,
-        this._scratchDelta,
-        undefined,
-        filterGroups,
-        filterPredicate,
-      );
-      const corrY = this._kcc.computedMovement();
-      if (corrY.y < dy3 - 1e-3) return null;
-      const countY = this._kcc.numComputedCollisions();
-      for (let i = 0; i < countY; i++) {
-        const col = this._kcc.computedCollision(i);
-        const n = col?.normal1;
-        if (n && n.y < -0.55) return null;
-      }
-      return curY3 + corrY.y;
+      const corrY = this._sweepVert(testX3, curY3, curZ3, dy3, footHalfW, safeHalfH);
+      if (this._lastHitCeiling || corrY < dy3 - 1e-3) return null;
+      return curY3 + corrY;
     };
 
-    const testHorizReach = (dir: number, shift3: number): number => {
-      this._syncWallColliderExtents(wallHalfW, safeHalfH);
-      this._scratchPos.x = curX3;
-      this._scratchPos.y = curY3;
-      this._scratchPos.z = curZ3;
-      this._playerBody.setTranslation(this._scratchPos, true);
-      this._world.propagateModifiedBodyPositionsToColliders();
+    const testHorizReach = (dir: number, shift3: number): number =>
+      this._sweepHoriz(curX3, curY3, curZ3, dir * shift3, wallHalfW, safeHalfH);
 
-      this._scratchDelta.x = dir * shift3;
-      this._scratchDelta.y = 0;
-      this._scratchDelta.z = 0;
-      this._kcc.computeColliderMovement(
-        this._playerWallCollider,
-        this._scratchDelta,
-        undefined,
-        filterGroups,
-        filterPredicate,
-      );
-      return this._kcc.computedMovement().x;
-    };
-
-    // Coarse-first rejection at s = steps (maxSlip3): rejects flat ceiling head-bonks in <= 4 KCC sweeps instead of 32!
+    // Coarse-first rejection at s = steps (maxSlip3)
     let firstDirViable = false;
     let secondDirViable = false;
     let firstMaxReach = 0;
@@ -751,21 +643,11 @@ export class PhysicsWorld {
           if (shift3 > maxReach + 1e-3) continue;
           const dir = dIdx === 0 ? firstDir : secondDir;
 
-          // Reuse cached s = steps probe result when full maxSlip3 was unobstructed
           if (s === steps && maxReach >= maxSlip3 - 1e-3) {
             const cachedY = dIdx === 0 ? firstMaxNextY : secondMaxNextY;
             if (cachedY !== null) {
-              const testX3 = curX3 + dir * maxReach;
-              this._scratchPos.x = testX3;
-              this._scratchPos.y = cachedY;
-              this._scratchPos.z = curZ3;
-              this._playerBody.setTranslation(this._scratchPos, true);
-              this._world.propagateModifiedBodyPositionsToColliders();
-              this._playerPropX = testX3;
-              this._playerPropY = cachedY;
-              this._playerPropZ = curZ3;
               out.slipped = true;
-              out.x3 = testX3;
+              out.x3 = curX3 + dir * maxReach;
               out.y3 = cachedY;
               out.dir = dir;
               out.offset3 = maxReach;
@@ -780,14 +662,6 @@ export class PhysicsWorld {
           const testX3 = curX3 + corrX;
           const nextY3 = testUpClear(testX3);
           if (nextY3 !== null) {
-            this._scratchPos.x = testX3;
-            this._scratchPos.y = nextY3;
-            this._scratchPos.z = curZ3;
-            this._playerBody.setTranslation(this._scratchPos, true);
-            this._world.propagateModifiedBodyPositionsToColliders();
-            this._playerPropX = testX3;
-            this._playerPropY = nextY3;
-            this._playerPropZ = curZ3;
             out.slipped = true;
             out.x3 = testX3;
             out.y3 = nextY3;
@@ -799,21 +673,31 @@ export class PhysicsWorld {
       }
     }
 
-    // Restore player body to pre-probe position
-    this._scratchPos.x = curX3;
-    this._scratchPos.y = curY3;
-    this._scratchPos.z = curZ3;
-    this._playerBody.setTranslation(this._scratchPos, true);
-    this._world.propagateModifiedBodyPositionsToColliders();
-    this._playerPropX = curX3;
-    this._playerPropY = curY3;
-    this._playerPropZ = curZ3;
     out.slipped = false;
     out.x3 = curX3;
     out.y3 = curY3;
     out.dir = 0;
     out.offset3 = 0;
     return out;
+  }
+
+  private _hasOverlapInList(
+    list: SolidAabb[],
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    curZ3: number,
+  ): boolean {
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (!b.enabled || !b.playerSolid || (b.layer & PLAYER_SOLID_MASK) === 0) continue;
+      if (Math.abs(curZ3 - b.cz) >= PLAYER_COLLIDER_HZ + b.hz - Z_EPS) continue;
+      if (maxX <= b.cx - b.hx || minX >= b.cx + b.hx) continue;
+      if (maxY <= b.cy - b.hy || minY >= b.cy + b.hy) continue;
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -839,52 +723,22 @@ export class PhysicsWorld {
     }
     const footHalfW = Math.min(Math.max(0.05, halfW3), PLAYER_FOOT_HALF_W);
     const safeHalfH = Math.max(0.05, halfH3);
-    const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
+    // Standing volume from feetY3 + 0.012m through top + 0.032m upward clearance
+    const minX = x3 - footHalfW + HORIZ_OVERLAP_TOL;
+    const maxX = x3 + footHalfW - HORIZ_OVERLAP_TOL;
+    const minY = feetY3 + 0.012;
+    const maxY = feetY3 + safeHalfH * 2 + 0.044;
 
-    this._flushQueries();
-
-    this._syncFootColliderExtents(footHalfW, safeHalfH);
-
-    // Place collider slightly above the target ledge top and sweep upward by 0.04m to ensure no overhead block
-    const probeY3 = feetY3 + safeHalfH + 0.012;
-    this._scratchPos.x = x3;
-    this._scratchPos.y = probeY3;
-    this._scratchPos.z = curZ3;
-    this._playerBody.setTranslation(this._scratchPos, true);
-    this._world.propagateModifiedBodyPositionsToColliders();
-    this._playerPropX = x3;
-    this._playerPropY = probeY3;
-    this._playerPropZ = curZ3;
-
-    this._scratchDelta.x = 0;
-    this._scratchDelta.y = 0.04;
-    this._scratchDelta.z = 0;
-    this._kcc.computeColliderMovement(
-      this._playerFootCollider,
-      this._scratchDelta,
-      undefined,
-      filterGroups,
-      this._getPlayerFilterPredicate(),
-    );
-    const corr = this._kcc.computedMovement();
-    return corr.y >= 0.032;
+    if (this._hasOverlapInList(this._staticBoxes, minX, maxX, minY, maxY, curZ3)) return false;
+    if (this._hasOverlapInList(this._kinematicList, minX, maxX, minY, maxY, curZ3)) return false;
+    return true;
   }
 
   /**
-   * Immediately resync Rapier's kinematic player body on respawn/teleport so rapid resets carry zero stale state.
+   * Stateless pure-TS solver carries zero cached player body state; preserved for API compatibility.
    */
-  resetPlayerPosition(x3: number, y3: number, z3: number = FRONT_LANE_Z): void {
-    if (this._disposed || !Number.isFinite(x3) || !Number.isFinite(y3) || !Number.isFinite(z3)) {
-      return;
-    }
-    this._scratchPos.x = x3;
-    this._scratchPos.y = y3;
-    this._scratchPos.z = z3;
-    this._playerBody.setTranslation(this._scratchPos, true);
-    this._world.propagateModifiedBodyPositionsToColliders();
-    this._playerPropX = x3;
-    this._playerPropY = y3;
-    this._playerPropZ = z3;
+  resetPlayerPosition(_x3: number, _y3: number, _z3: number = FRONT_LANE_Z): void {
+    // Pure-TS swept AABB queries use caller coordinates directly with zero stale state.
   }
 
   registerKinematicBox(
@@ -898,103 +752,63 @@ export class PhysicsWorld {
     layer: number = LAYER_PLATFORM_SOLID,
   ): void {
     if (this._disposed) return;
+    const safeHx = Math.max(0.01, hx);
+    const safeHy = Math.max(0.01, hy);
+    const safeHz = Math.max(0.01, hz);
+
     const prev = this._kinematics.get(id);
     if (prev) {
-      this._playerPassThroughHandles.delete(prev.collider.handle);
-      this._colliderIds.delete(prev.collider.handle);
-      this._world.removeRigidBody(prev.body);
-      this._kinematics.delete(id);
+      prev.cx = cx;
+      prev.cy = cy;
+      prev.cz = cz;
+      prev.hx = safeHx;
+      prev.hy = safeHy;
+      prev.hz = safeHz;
+      prev.layer = layer;
+      prev.enabled = true;
+      prev.playerSolid = true;
+      return;
     }
 
-    // Use a fixed rigid body (repositionable via setTranslation + propagateModifiedBodyPositionsToColliders):
-    // Rapier3D's KCC hits a 20-iteration zero-slide stall on top of kinematicPositionBased bodies,
-    // whereas fixed bodies slide cleanly in 1 iteration while supporting full movement & dynamic collisions!
-    const body = this._world.createRigidBody(
-      RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, cz),
-    );
-    const collider = this._world.createCollider(
-      RAPIER.ColliderDesc.cuboid(Math.max(0.01, hx), Math.max(0.01, hy), Math.max(0.01, hz))
-        .setFriction(0.75)
-        .setRestitution(0.1)
-        .setCollisionGroups(makeCollisionGroups(layer, LAYER_ALL)),
-      body,
-    );
-    this._kinematics.set(id, {
+    const handle = this._allocHandle(id);
+    const entry: SolidAabb = {
+      handle,
       id,
-      body,
-      collider,
       cx,
       cy,
       cz,
-      bvhX: cx,
-      bvhY: cy,
-      bvhZ: cz,
+      hx: safeHx,
+      hy: safeHy,
+      hz: safeHz,
+      layer,
       enabled: true,
       playerSolid: true,
-    });
-    this._colliderIds.set(collider.handle, id);
-    this._queryDirty = true;
+    };
+    this._kinematics.set(id, entry);
+    this._kinematicList.push(entry);
   }
 
   setKinematicBoxPos(id: string, cx: number, cy: number, cz: number): void {
     if (this._disposed || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) return;
     const entry = this._kinematics.get(id);
     if (!entry) return;
-    if (
-      Math.abs(entry.cx - cx) < 1e-5 &&
-      Math.abs(entry.cy - cy) < 1e-5 &&
-      Math.abs(entry.cz - cz) < 1e-5
-    ) {
-      return;
-    }
     entry.cx = cx;
     entry.cy = cy;
     entry.cz = cz;
-    this._scratchPos.x = cx;
-    this._scratchPos.y = cy;
-    this._scratchPos.z = cz;
-    entry.body.setTranslation(this._scratchPos, true);
-    this._positionsDirty = true;
-    // Small per-frame displacements (e.g. WONDER_WAVE/RAIL) stay inside Rapier's BVH fat-AABB margin
-    // and are refreshed by propagateModifiedBodyPositionsToColliders() + the single frame world.step().
-    // Only request an immediate BVH sync if the box drifted beyond the margin (teleports/resets).
-    if (
-      Math.abs(cx - entry.bvhX) > BVH_SYNC_DRIFT_M ||
-      Math.abs(cy - entry.bvhY) > BVH_SYNC_DRIFT_M ||
-      Math.abs(cz - entry.bvhZ) > BVH_SYNC_DRIFT_M
-    ) {
-      this._queryDirty = true;
-    }
   }
 
   setColliderEnabled(id: string, enabled: boolean): void {
     if (this._disposed) return;
     const entry = this._kinematics.get(id);
     if (!entry) return;
-    const nextEnabled = Boolean(enabled);
-    if (entry.enabled === nextEnabled) return;
-    entry.enabled = nextEnabled;
-    entry.collider.setEnabled(nextEnabled);
-    this._queryDirty = true;
+    entry.enabled = Boolean(enabled);
   }
 
-  /**
-   * Toggle whether a kinematic platform collider blocks the player KCC via the KCC filterPredicate
-   * (zero mid-frame collider-group mutations, zero QUERY_SYNC_DT BVH rebuilds!) while keeping
-   * LAYER_PLATFORM_SOLID active for fish upward raycasts and dynamic debris.
-   */
   setKinematicPlayerSolid(id: string, playerSolid: boolean): void {
     if (this._disposed) return;
     const entry = this._kinematics.get(id);
     if (!entry) return;
-    const nextSolid = Boolean(playerSolid);
-    if (entry.playerSolid === nextSolid) return;
-    entry.playerSolid = nextSolid;
-    if (nextSolid) {
-      this._playerPassThroughHandles.delete(entry.collider.handle);
-    } else {
-      this._playerPassThroughHandles.add(entry.collider.handle);
-    }
+    entry.playerSolid = Boolean(playerSolid);
   }
 
   spawnDynamicDebris(
@@ -1014,55 +828,45 @@ export class PhysicsWorld {
       };
     }
 
-    const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
-      .setTranslation(cx, cy, cz)
-      .setLinvel(opts.vx ?? 0, opts.vy ?? 0, opts.vz ?? 0)
-      .setAngvel({
-        x: opts.angVelX ?? 0,
-        y: opts.angVelY ?? 0,
-        z: opts.angVelZ ?? 0,
-      })
-      .setLinearDamping(0.25)
-      .setAngularDamping(0.35);
-
-    const body = this._world.createRigidBody(bodyDesc);
-    const colDesc = RAPIER.ColliderDesc.cuboid(
-      Math.max(0.02, hx),
-      Math.max(0.02, hy),
-      Math.max(0.02, hz),
-    )
-      .setRestitution(opts.restitution ?? 0.32)
-      .setFriction(0.65)
-      .setCollisionGroups(makeCollisionGroups(LAYER_DEBRIS, LAYER_ALL_SOLID | LAYER_DEBRIS));
-
-    if (typeof opts.mass === 'number' && opts.mass > 0) {
-      colDesc.setMass(opts.mass);
-    }
-
-    const collider = this._world.createCollider(colDesc, body);
-    const rec: InternalDebris = { body, collider, disposed: false };
+    const rec: InternalDebris = {
+      x: cx,
+      y: cy,
+      z: cz,
+      vx: opts.vx ?? 0,
+      vy: opts.vy ?? 0,
+      vz: opts.vz ?? 0,
+      qx: 0,
+      qy: 0,
+      qz: 0,
+      qw: 1,
+      wx: opts.angVelX ?? 0,
+      wy: opts.angVelY ?? 0,
+      wz: opts.angVelZ ?? 0,
+      hx: Math.max(0.02, hx),
+      hy: Math.max(0.02, hy),
+      hz: Math.max(0.02, hz),
+      restitution: opts.restitution ?? 0.32,
+      disposed: false,
+    };
     this._debris.add(rec);
 
     const self = this;
     return {
       readTransform(posOut, quatOut) {
         if (rec.disposed || self._disposed) return;
-        const t = rec.body.translation();
-        const r = rec.body.rotation();
-        posOut.x = t.x;
-        posOut.y = t.y;
-        posOut.z = t.z;
-        quatOut.x = r.x;
-        quatOut.y = r.y;
-        quatOut.z = r.z;
-        quatOut.w = r.w;
+        posOut.x = rec.x;
+        posOut.y = rec.y;
+        posOut.z = rec.z;
+        quatOut.x = rec.qx;
+        quatOut.y = rec.qy;
+        quatOut.z = rec.qz;
+        quatOut.w = rec.qw;
       },
       isInWater() {
         if (rec.disposed || self._disposed) return false;
-        const t = rec.body.translation();
         for (let i = 0; i < self._waterVolumes.length; i++) {
           const w = self._waterVolumes[i];
-          if (t.x >= w.x0 && t.x <= w.x1 && t.y <= w.yTop) return true;
+          if (rec.x >= w.x0 && rec.x <= w.x1 && rec.y <= w.yTop) return true;
         }
         return false;
       },
@@ -1070,12 +874,98 @@ export class PhysicsWorld {
         if (rec.disposed) return;
         rec.disposed = true;
         self._debris.delete(rec);
-        if (!self._disposed) {
-          self._world.removeRigidBody(rec.body);
-        }
       },
     };
   }
+
+  private _raycastList(
+    list: SolidAabb[],
+    ox: number,
+    oy: number,
+    oz: number,
+    ndx: number,
+    ndy: number,
+    ndz: number,
+    filterMask: number,
+    bestToi: number,
+    outHit: { toi: number; id: string | null },
+  ): void {
+    const absX = Math.abs(ndx);
+    const absY = Math.abs(ndy);
+    const absZ = Math.abs(ndz);
+    const invX = absX >= 1e-12 ? 1 / ndx : 0;
+    const invY = absY >= 1e-12 ? 1 / ndy : 0;
+    const invZ = absZ >= 1e-12 ? 1 / ndz : 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (!b.enabled || (b.layer & filterMask) === 0) continue;
+
+      let tmin = 0;
+      let tmax = outHit.toi;
+
+      // X slab
+      const minX = b.cx - b.hx;
+      const maxX = b.cx + b.hx;
+      if (absX < 1e-12) {
+        if (ox < minX || ox > maxX) continue;
+      } else {
+        let t1 = (minX - ox) * invX;
+        let t2 = (maxX - ox) * invX;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      // Y slab
+      const minY = b.cy - b.hy;
+      const maxY = b.cy + b.hy;
+      if (absY < 1e-12) {
+        if (oy < minY || oy > maxY) continue;
+      } else {
+        let t1 = (minY - oy) * invY;
+        let t2 = (maxY - oy) * invY;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      // Z slab
+      const minZ = b.cz - b.hz;
+      const maxZ = b.cz + b.hz;
+      if (absZ < 1e-12) {
+        if (oz < minZ || oz > maxZ) continue;
+      } else {
+        let t1 = (minZ - oz) * invZ;
+        let t2 = (maxZ - oz) * invZ;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (tmin >= 0 && tmin <= bestToi && tmin <= outHit.toi) {
+        outHit.toi = tmin;
+        outHit.id = b.id;
+      }
+    }
+  }
+
+  private _scratchRayHit: { toi: number; id: string | null } = { toi: 0, id: null };
 
   raycastSolid(
     ox: number,
@@ -1107,6 +997,7 @@ export class PhysicsWorld {
       out.id = null;
       return out;
     }
+
     const len = Math.hypot(dx, dy, dz);
     if (len < 1e-6) {
       out.hit = false;
@@ -1117,22 +1008,20 @@ export class PhysicsWorld {
       out.id = null;
       return out;
     }
-    this._flushQueries();
+
     const inv = 1 / len;
     const ndx = dx * inv;
     const ndy = dy * inv;
     const ndz = dz * inv;
 
-    this._scratchRay.origin.x = ox;
-    this._scratchRay.origin.y = oy;
-    this._scratchRay.origin.z = oz;
-    this._scratchRay.dir.x = ndx;
-    this._scratchRay.dir.y = ndy;
-    this._scratchRay.dir.z = ndz;
+    const hitState = this._scratchRayHit;
+    hitState.toi = maxDist;
+    hitState.id = null;
 
-    const filterGroups = makeCollisionGroups(LAYER_ALL, filterMask);
-    const hit = this._world.castRay(this._scratchRay, maxDist, true, undefined, filterGroups);
-    if (!hit) {
+    this._raycastList(this._staticBoxes, ox, oy, oz, ndx, ndy, ndz, filterMask, maxDist, hitState);
+    this._raycastList(this._kinematicList, ox, oy, oz, ndx, ndy, ndz, filterMask, maxDist, hitState);
+
+    if (hitState.id === null) {
       out.hit = false;
       out.toi = maxDist;
       out.x = ox + ndx * maxDist;
@@ -1142,18 +1031,18 @@ export class PhysicsWorld {
       return out;
     }
 
-    const toi = hit.timeOfImpact;
+    const toi = hitState.toi;
     out.hit = true;
     out.toi = toi;
     out.x = ox + ndx * toi;
     out.y = oy + ndy * toi;
     out.z = oz + ndz * toi;
-    out.id = this._colliderIds.get(hit.collider.handle) ?? null;
+    out.id = hitState.id;
     return out;
   }
 
   /**
-   * Raycast straight downward onto Rapier3D solid terrain to seat grounded entities 1:1 with zero sink/overlap.
+   * Raycast straight downward onto solid terrain to seat grounded entities 1:1 with zero sink/overlap.
    */
   raycastGroundY(
     x3: number,
@@ -1198,48 +1087,108 @@ export class PhysicsWorld {
     return fallbackZ;
   }
 
+  private _collideDebrisAgainstList(list: SolidAabb[], d: InternalDebris, prevY: number, effHy: number): void {
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (!b.enabled || (b.layer & LAYER_ALL_SOLID) === 0) continue;
+      if (Math.abs(d.z - b.cz) >= d.hz + b.hz) continue;
+      if (Math.abs(d.x - b.cx) >= d.hx + b.hx) continue;
+
+      const boxTop = b.cy + b.hy;
+      const surfY = boxTop + effHy;
+      if (d.vy <= 0 && prevY >= boxTop - 0.14 && d.y <= surfY) {
+        d.y = surfY;
+        if (Math.abs(d.vy) > 0.6) {
+          d.vy = -d.vy * d.restitution;
+          d.vx *= 0.72;
+          d.vz *= 0.72;
+          d.wx *= 0.68;
+          d.wy *= 0.68;
+          d.wz *= 0.68;
+        } else {
+          d.vy = 0;
+          d.vx *= 0.55;
+          d.vz *= 0.55;
+          d.wx *= 0.5;
+          d.wy *= 0.5;
+          d.wz *= 0.5;
+        }
+      }
+    }
+  }
+
   step(dt: number): void {
     if (this._disposed || !Number.isFinite(dt) || dt <= 0) return;
 
-    // Gate full Rapier rigid-body solver step on active dynamic debris (99%+ of gameplay has 0 debris -> 30x speedup!).
-    if (this._debris.size > 0) {
-      const stepDt = Math.min(dt, 0.05);
-      this._world.timestep = stepDt;
+    // 0.000 ms when no dynamic debris bodies are active (99%+ of gameplay!)
+    if (this._debris.size === 0) return;
+
+    const stepDt = Math.min(dt, 0.05);
+    const linDamp = Math.exp(-0.25 * stepDt);
+    const angDamp = Math.exp(-0.35 * stepDt);
+    const dragXZ = Math.exp(-5.0 * stepDt);
+    const dragY = Math.exp(-9.05 * stepDt);
+    const buoyDy = 15.0 * stepDt;
+    const halfDt = 0.5 * stepDt;
+
+    for (const d of this._debris) {
+      if (d.disposed) continue;
 
       // Frame-rate independent buoyant water drag on submerged dynamic debris planks/blocks
-      const dragXZ = Math.exp(-5.0 * stepDt);
-      const dragY = Math.exp(-9.05 * stepDt);
-      const buoyDy = 15.0 * stepDt;
-      for (const rec of this._debris) {
-        if (rec.disposed) continue;
-        const t = rec.body.translation();
-        for (let i = 0; i < this._waterVolumes.length; i++) {
-          const w = this._waterVolumes[i];
-          if (t.x >= w.x0 && t.x <= w.x1 && t.y <= w.yTop) {
-            const v = rec.body.linvel();
-            this._scratchPos.x = v.x * dragXZ;
-            this._scratchPos.y = v.y * dragY + buoyDy;
-            this._scratchPos.z = v.z * dragXZ;
-            rec.body.setLinvel(this._scratchPos, true);
-            break;
-          }
+      for (let i = 0; i < this._waterVolumes.length; i++) {
+        const w = this._waterVolumes[i];
+        if (d.x >= w.x0 && d.x <= w.x1 && d.y <= w.yTop) {
+          d.vx *= dragXZ;
+          d.vy = d.vy * dragY + buoyDy;
+          d.vz *= dragXZ;
+          break;
         }
       }
 
-      this._queryDirty = false;
-      this._positionsDirty = false;
-      this._world.step();
-      this._stepCount++;
-      this._playerPropX = NaN;
-      this._syncBvhTracking();
-      return;
+      // Gravity + damping
+      d.vy += GRAVITY_Y * stepDt;
+      d.vx *= linDamp;
+      d.vy *= linDamp;
+      d.vz *= linDamp;
+      d.wx *= angDamp;
+      d.wy *= angDamp;
+      d.wz *= angDamp;
+
+      // Integrate translation
+      const prevY = d.y;
+      d.x += d.vx * stepDt;
+      d.y += d.vy * stepDt;
+      d.z += d.vz * stepDt;
+
+      // Integrate orientation quaternion from angular velocity (dq/dt = 0.5 * omega * q)
+      const qx = d.qx;
+      const qy = d.qy;
+      const qz = d.qz;
+      const qw = d.qw;
+      const nqx = qx + halfDt * (d.wx * qw + d.wy * qz - d.wz * qy);
+      const nqy = qy + halfDt * (-d.wx * qz + d.wy * qw + d.wz * qx);
+      const nqz = qz + halfDt * (d.wx * qy - d.wy * qx + d.wz * qw);
+      const nqw = qw + halfDt * (-d.wx * qx - d.wy * qy - d.wz * qz);
+      const qLen = Math.hypot(nqx, nqy, nqz, nqw);
+      if (qLen > 1e-8) {
+        const invLen = 1 / qLen;
+        d.qx = nqx * invLen;
+        d.qy = nqy * invLen;
+        d.qz = nqz * invLen;
+        d.qw = nqw * invLen;
+      }
+
+      // Effective rotated vertical half-extent for crisp floor/terrace bounce & resting contact
+      const m10 = 2 * (d.qx * d.qy + d.qw * d.qz);
+      const m11 = 1 - 2 * (d.qx * d.qx + d.qz * d.qz);
+      const m12 = 2 * (d.qy * d.qz - d.qw * d.qx);
+      const effHy = Math.abs(m10) * d.hx + Math.abs(m11) * d.hy + Math.abs(m12) * d.hz;
+
+      this._collideDebrisAgainstList(this._staticBoxes, d, prevY, effHy);
+      this._collideDebrisAgainstList(this._kinematicList, d, prevY, effHy);
     }
 
-    // Zero dynamic debris active: only flush BVH on collider add/toggle or kinematic drift > BVH_SYNC_DRIFT_M,
-    // or propagate modified kinematic positions if dirty.
-    if (this._queryDirty || this._positionsDirty) {
-      this._flushQueries();
-    }
+    this._stepCount++;
   }
 
   dispose(): void {
@@ -1250,14 +1199,9 @@ export class PhysicsWorld {
     }
     this._debris.clear();
     this._kinematics.clear();
+    this._kinematicList.length = 0;
+    this._staticBoxes.length = 0;
     this._colliderIds.clear();
-    this._playerPassThroughHandles.clear();
-    try {
-      this._world.removeCharacterController(this._kcc);
-    } catch {}
-    try {
-      this._world.free();
-    } catch {}
   }
 }
 

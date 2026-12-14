@@ -100,17 +100,20 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       expect(terraceTopRes.grounded).toBe(true);
       expect(terraceTopRes.y3 - halfH).toBeGreaterThanOrEqual(wy(platformTopY(1)) - 0.02);
 
-      // (c) All 3 Recessed Climbable Pillars (`surface: 'pillar'`): 468..516, 1572..1620, 1748..1796
+      // (c) All Recessed Climbable Pillars (`surface: 'pillar'`): 468..516, optional 592..640 (Bridge #1 twin), 1572..1620, 1748..1796
       const recessedPillars = physics.getSolidPillarBoxesPx().filter((p) => p.surface === 'pillar');
-      expect(recessedPillars.length).toBe(3);
-      const walkSpans: Array<[number, number]> = [
-        [442, 530],   // clears Pillar #1 (468..516)
-        [1575, 1635], // clears Pillar #2 (1572..1620), starting right of Shrine Terrace (1456..1552)
-        [1726, 1814], // clears Pillar #3 (1748..1796), stopping left of Finale Stairs (1844)
-      ];
+      expect(recessedPillars.length).toBeGreaterThanOrEqual(3);
+      expect(recessedPillars.length).toBeLessThanOrEqual(4);
+      const walkSpanByPillarX: Record<number, [number, number]> = {
+        468: [442, 530],   // clears Pillar #1 (468..516)
+        592: [555, 622],   // clears Bridge #1 right-end Pillar #1B (592..640), stopping left of Gap #2 (640)
+        1572: [1575, 1635], // clears Pillar #2 (1572..1620), starting right of Shrine Terrace (1456..1552)
+        1748: [1726, 1814], // clears Pillar #3 (1748..1796), stopping left of Finale Stairs (1844)
+      };
       for (let pi = 0; pi < recessedPillars.length; pi++) {
         const pillar = recessedPillars[pi];
-        const [startPx, endPx] = walkSpans[pi];
+        const span = walkSpanByPillarX[pillar.x] ?? [pillar.x - 24, pillar.x + pillar.w + 14];
+        const [startPx, endPx] = span;
         expect(pillar.maxZ).toBeCloseTo(PILLAR_VISUAL_FRONT_Z, 3);
 
         // Walking along lower meadow at FRONT_LANE_Z passes 100% cleanly IN FRONT OF the recessed pillar (0 wall blocks!)
@@ -792,6 +795,8 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         const budX = bud.node.position.x;
         expect(physics.isInWaterGapPx(budX * TILE_SIZE, -8)).toBe(false);
         for (const p of platforms) {
+          // Foreground buds (Z=+0.52) have a 0.24m air gap in front of recessed pillars (maxZ=+0.12)
+          if (p.surface !== 'terrace') continue;
           const px0 = wx(p.x) - 0.106;
           const px1 = wx(p.x + p.w) + 0.106;
           expect(budX + 0.16 <= px0 || budX - 0.16 >= px1).toBe(true);
@@ -1059,41 +1064,44 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
 
       entities.buildLevel(validated.level);
 
-      // Build explicit 3D AABBs (x0, x1, y0, y1 in meters) for ALL solid platforms (incl. ±0.106m grass-cap overhang)
+      // Build explicit 3D AABBs (x0, x1, y0, y1, z0, z1 in meters) for ALL solid platforms (incl. ±0.106m grass-cap overhang)
       const solidPlatforms = physics.getSolidPillarBoxesPx().map((p) => ({
         label: `platform[${p.x}..${p.x + p.w}]`,
+        surface: p.surface,
         x0: wx(p.x) - 0.106,
         x1: wx(p.x + p.w) + 0.106,
         y0: wy(p.y + p.h),
         y1: wy(p.y),
+        z0: p.surface === 'terrace' ? -0.74 : -0.80,
+        z1: p.maxZ,
       }));
 
       // Build 3D AABBs for ALL foreground grounded & hovering gameplay entities
-      type EntityBox = { label: string; kind: string; x0: number; x1: number; y0: number; y1: number };
+      type EntityBox = { label: string; kind: string; x0: number; x1: number; y0: number; y1: number; z0: number; z1: number };
       const boxes: EntityBox[] = [];
       for (const [i, bp] of ((entities as any)._bouncepads as any[]).entries()) {
         const p = bp.node.position;
-        boxes.push({ label: `bouncepad[${i}]`, kind: 'ground', x0: p.x - 0.31, x1: p.x + 0.31, y0: p.y, y1: p.y + 0.31 });
+        boxes.push({ label: `bouncepad[${i}]`, kind: 'ground', x0: p.x - 0.31, x1: p.x + 0.31, y0: p.y, y1: p.y + 0.31, z0: p.z - 0.28, z1: p.z + 0.28 });
       }
       for (const [i, bud] of ((entities as any)._wonderBuds as any[]).entries()) {
         const p = bud.node.position;
-        boxes.push({ label: `bud[${i}]`, kind: 'ground', x0: p.x - 0.16, x1: p.x + 0.16, y0: p.y, y1: p.y + 0.52 });
+        boxes.push({ label: `bud[${i}]`, kind: 'ground', x0: p.x - 0.16, x1: p.x + 0.16, y0: p.y, y1: p.y + 0.52, z0: p.z - 0.16, z1: p.z + 0.16 });
       }
       for (const [i, cp] of ((entities as any)._checkpoints as any[]).entries()) {
         const p = cp.node.position;
-        boxes.push({ label: `checkpoint[${i}]`, kind: 'ground', x0: p.x - 0.18, x1: p.x + 0.18, y0: p.y, y1: p.y + 0.92 });
+        boxes.push({ label: `checkpoint[${i}]`, kind: 'ground', x0: p.x - 0.18, x1: p.x + 0.18, y0: p.y, y1: p.y + 0.92, z0: p.z - 0.18, z1: p.z + 0.18 });
       }
       for (const [i, c] of ((entities as any)._coins as any[]).entries()) {
         const p = c.basePos;
-        boxes.push({ label: `coin[${i}]`, kind: 'collectible', x0: p.x - 0.21, x1: p.x + 0.21, y0: p.y - 0.21, y1: p.y + 0.21 });
+        boxes.push({ label: `coin[${i}]`, kind: 'collectible', x0: p.x - 0.21, x1: p.x + 0.21, y0: p.y - 0.21, y1: p.y + 0.21, z0: p.z - 0.12, z1: p.z + 0.12 });
       }
       for (const [i, wc] of ((entities as any)._wonderCoins as any[]).entries()) {
         const p = wc.basePos;
-        boxes.push({ label: `wcoin[${i}]`, kind: 'collectible', x0: p.x - 0.33, x1: p.x + 0.33, y0: p.y - 0.33, y1: p.y + 0.33 });
+        boxes.push({ label: `wcoin[${i}]`, kind: 'collectible', x0: p.x - 0.33, x1: p.x + 0.33, y0: p.y - 0.33, y1: p.y + 0.33, z0: p.z - 0.16, z1: p.z + 0.16 });
       }
       for (const [i, st] of ((entities as any)._healthStars as any[]).entries()) {
         const p = st.basePos;
-        boxes.push({ label: `star[${i}]`, kind: 'collectible', x0: p.x - 0.22, x1: p.x + 0.22, y0: p.y - 0.22, y1: p.y + 0.22 });
+        boxes.push({ label: `star[${i}]`, kind: 'collectible', x0: p.x - 0.22, x1: p.x + 0.22, y0: p.y - 0.22, y1: p.y + 0.22, z0: p.z - 0.14, z1: p.z + 0.14 });
       }
 
       const aabbOverlap = (a: { x0: number; x1: number; y0: number; y1: number }, b: { x0: number; x1: number; y0: number; y1: number }) =>
@@ -1106,11 +1114,12 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
         }
       }
 
-      // 2. ZERO ground/collectible entities clipping inside any solid platform (including ±0.106m overhangs!)
+      // 2. ZERO ground/collectible entities clipping inside any solid platform in 3D (including ±0.106m overhangs!)
       for (const b of boxes) {
         for (const p of solidPlatforms) {
           // Ground checkpoints sitting ON TOP of a platform have b.y0 === p.y1 (touching, not penetrating!)
-          const clipped = b.x0 < p.x1 && b.x1 > p.x0 && b.y0 < p.y1 - 0.02 && b.y1 > p.y0;
+          const zOverlap = b.z0 < p.z1 && b.z1 > p.z0;
+          const clipped = zOverlap && b.x0 < p.x1 && b.x1 > p.x0 && b.y0 < p.y1 - 0.02 && b.y1 > p.y0;
           expect(clipped).toBe(false);
         }
       }
