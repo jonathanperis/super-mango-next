@@ -136,16 +136,28 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     vec3 cascadeGlow = (aquaRibbonCol * celRibbonAqua * (0.34 + 0.16 * wonder)
                       + specRibbonCol * celRibbonSpec * (0.48 + 0.06 * wonder)) * cascadeDepthFade * isFrontFace;
 
-    // Gentle frothy misty aerated sheen & animated base splash collar toward waterfall plunge base
+    // Gentle frothy misty aerated sheen, responsive sunlit mist shimmer & animated base splash collar
     float plungeFroth = sin(vWorldPos.x * 16.0 - uTime * 4.5 + sin(vWorldPos.y * 6.0) * 0.9) * 0.5 + 0.5;
     float baseWave = sin(vWorldPos.x * 19.0 + uTime * 5.4) * 0.08 + cos(vWorldPos.x * 11.0 - uTime * 3.8) * 0.06;
     float baseCollar = smoothstep(uHeight * 0.72 + baseWave, uHeight * 0.96, distTop) * isFrontFace * (0.34 + 0.24 * plungeFroth);
     float plungeMistBand = smoothstep(1.10, 3.2, distTop) * isFrontFace * (0.16 + 0.09 * sheetSurge + 0.06 * plungeFroth) * (1.0 - 0.28 * wonder);
     vec3 plungeCol = mix(vec3(0.72, 0.96, 1.0), vec3(0.68, 0.72, 0.98), wonder * 0.8);
     waterCol = mix(waterCol, plungeCol, clamp(plungeMistBand + baseCollar * 0.65, 0.0, 0.68));
+    // Responsive sunlit mist shimmer across the waterfall plunge veil
+    float mistShimmer = (plungeMistBand + baseCollar * 0.55) * (0.55 + 0.45 * sin(vWorldPos.x * 12.0 + uTime * 3.2 + vWorldPos.y * 5.0));
+    vec3 mistGlowCol = mix(mix(vec3(0.92, 0.99, 1.0), uSunTint, 0.45), iridTint, wonder * 0.72);
+    waterCol += mistGlowCol * mistShimmer * 0.16;
+
+    // Layered aqua caustics: primary surface lattice + refracted deep parallax caustic layer!
+    vec2 refractedXZ = vWorldPos.xz - V.xz * 0.14;
+    float deepRib1 = 1.0 - abs(sin(refractedXZ.x * 6.2 - uTime * 1.55 + refractedXZ.y * 4.8));
+    float deepRib2 = 1.0 - abs(cos(refractedXZ.x * 4.4 + uTime * 2.10 - refractedXZ.y * 6.0));
+    float causticDeep = smoothstep(0.58, 0.94, deepRib1 * deepRib2) * smoothstep(0.02, 0.55, shallowT) * isTopFace;
 
     vec3 causticCol = mix(vec3(0.10, 0.54, 0.66), vec3(0.34, 0.72, 1.0), wonder * 0.75);
+    vec3 deepCausticCol = mix(vec3(0.06, 0.68, 0.76), vec3(0.38, 0.88, 1.0), wonder * 0.7);
     vec3 causticGlow = causticCol * causticNet * (0.44 + 0.30 * isTopFace)
+                     + deepCausticCol * causticDeep * 0.34
                      + mix(vec3(0.16, 0.68, 0.80), iridTint, wonder * 0.65) * ribbonBand * (0.30 * isFrontFace + 0.28 * isTopFace);
     waterCol += causticGlow + cascadeGlow;
     waterCol = mix(waterCol, deepCol, 0.08 * isTopFace);
@@ -169,11 +181,15 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
       waterCol += pearlShift * (fresnel * 0.32 + fresnelSharp * 0.26) * wonder;
     }
 
-    // 5. Crisp curling frothy white seafoam, animated foamy crest highlights & shoreline ripples
-    float foamWave = sin(vWorldPos.z * 11.0 + uTime * 4.2 + vWorldPos.x * 4.5) * 0.016;
-    float edgeBand = 1.0 - smoothstep(0.0, 0.068 + foamWave, distEdgeX);
-    float sideSpray = edgeBand * isFrontFace * (1.0 - smoothstep(0.0, 0.72, distTop)) * (0.78 + 0.22 * sheetSurge);
-    float wallFoam = max(edgeBand * isTopFace, sideSpray);
+    // 5. Crisp modulated shoreline contact-foam lace, animated foamy crest highlights & shoreline ripples
+    float foamWave = sin(vWorldPos.z * 11.0 + uTime * 4.2 + vWorldPos.x * 4.5) * 0.018;
+    float foamLace = 0.68 + 0.32 * sin(vWorldPos.z * 19.0 - uTime * 3.4 + vWorldPos.y * 12.0)
+                          * cos(vWorldPos.x * 14.0 + uTime * 4.1);
+    float edgeBand = (1.0 - smoothstep(0.0, 0.076 + foamWave, distEdgeX)) * foamLace;
+    float distBackZ = halfD + vLocalPos.z;
+    float backContactFoam = (1.0 - smoothstep(0.0, 0.082 + abs(foamWave), distBackZ)) * isTopFace * (0.72 + 0.28 * foamLace);
+    float sideSpray = edgeBand * isFrontFace * (1.0 - smoothstep(0.0, 0.76, distTop)) * (0.80 + 0.20 * sheetSurge);
+    float wallFoam = max(max(edgeBand * isTopFace, sideSpray), backContactFoam);
     float lipScallop = sin(vWorldPos.x * 15.0 + uTime * 4.4) * 0.026
                      + cos(vWorldPos.x * 9.0 - uTime * 3.2) * 0.018
                      + sin(vWorldPos.x * 23.0 + uTime * 5.8) * 0.009;
@@ -378,16 +394,20 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     float ripCube = ripVal * ripVal * ripVal;
     waterCol += mix(vec3(0.08, 0.36, 0.46), vec3(0.32, 0.68, 1.0), wonder * 0.7) * ripCube * 0.58;
 
-    // Soft animated caustic shimmer bands dancing along river flow & waterfall plunge pools
+    // Layered animated river caustics (surface shimmer + refracted secondary current lattice!)
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
     float cBandA = 1.0 - abs(sin(flowX * 2.8 + wz * 2.2 + sin(wz * 2.6 - uTime * 1.8) * 0.75));
     float cBandB = 1.0 - abs(sin(flowX * 1.9 - wz * 3.1 + cos(wx * 1.4 + uTime * 2.1) * 0.65));
     float riverCaustic = smoothstep(0.52, 0.92, cBandA * cBandB);
+    float deepFlowX = (wx - viewDir.x * 0.22) * 1.35 - uTime * 1.05;
+    float cDeepA = 1.0 - abs(sin(deepFlowX * 3.1 - wz * 2.5 + uTime * 1.4));
+    float cDeepB = 1.0 - abs(cos(deepFlowX * 2.2 + wz * 3.4 - uTime * 1.7));
+    float riverCausticDeep = smoothstep(0.58, 0.94, cDeepA * cDeepB) * smoothstep(0.15, 0.85, deepFactor);
     float causticBoost = 0.36 + 0.52 * plungeCausticMask;
     vec3 riverCausticCol = mix(vec3(0.18, 0.72, 0.86), vec3(0.46, 0.86, 1.0), wonder * 0.75);
-    waterCol += riverCausticCol * riverCaustic * causticBoost;
+    waterCol += riverCausticCol * (riverCaustic * causticBoost + riverCausticDeep * 0.28);
 
     // Grazing Fresnel sky sheen (fast multiply replaces pow!) & iridescent aurora reflection across river bends
-    vec3 viewDir = normalize(cameraPosition - vWorldPos);
     float rf = 1.0 - clamp(viewDir.y, 0.0, 1.0);
     float riverFresnel = rf * rf;
     if (wonder > 0.002) {
@@ -400,10 +420,12 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     float sunSparkle = smoothstep(0.86, 0.97, ripVal) * (0.45 + 0.55 * riverFresnel);
     vec3 dayRiverSparkle = mix(vec3(0.86, 0.98, 1.0), uSunTint, 0.42);
     vec3 sparkleCol = mix(dayRiverSparkle, vec3(0.84, 0.94, 1.0), wonder);
-    waterCol += sparkleCol * (celRibbon * 0.38 + sunSparkle * 0.54);
+    waterCol += sparkleCol * (celRibbon * 0.38 + sunSparkle * 0.54 + plungeCausticMask * 0.14 * (0.5 + 0.5 * ripVal));
 
-    float foamEdgeWave = sin(wx * 4.6 - uTime * 3.6 + wz * 2.2) * 0.045;
-    float foamEdge = (1.0 - smoothstep(0.0, 0.16 + foamEdgeWave, abs(distMainRiver - 0.94))) * (0.58 + 0.18 * ripVal);
+    float foamEdgeWave = sin(wx * 4.6 - uTime * 3.6 + wz * 2.2) * 0.048
+                       + cos(wx * 9.2 + uTime * 2.8 - wz * 4.1) * 0.022;
+    float bankFoamLace = 0.64 + 0.36 * sin(wx * 11.5 - uTime * 4.2 + wz * 6.0);
+    float foamEdge = (1.0 - smoothstep(0.0, 0.17 + foamEdgeWave, abs(distMainRiver - 0.94))) * (0.62 + 0.18 * ripVal) * bankFoamLace;
     // Crisp animated splash-apron foam rim where each waterfall feeder meets the main canyon river
     float feederShoreEdge = smoothstep(0.18, 0.44, feederMask) * (1.0 - smoothstep(0.55, 0.92, feederMask))
                           * (0.48 + 0.32 * sin(wz * 10.0 + uTime * 5.2 + wx * 3.5));

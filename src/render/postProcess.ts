@@ -649,7 +649,22 @@ const FusedOutputGradeShader = {
       vec4 texel = texture2D(tDiffuse, vUv);
       float rush = clamp(uSparkleRush, 0.0, 1.6);
       float wonder = clamp(uWonderMode, 0.0, 1.0);
+      float pulse = clamp(uWonderPulse, 0.0, 1.0);
       vec3 hdr = max(sampleFxaa311(vUv, texel.rgb), vec3(0.0));
+      // Silky radial chromatic edge shimmer strictly during non-immediate Whimsy transformation pulse
+      // (0.0 on immediate Frame-0 snap & steady-state -> zero extra texture taps in normal play!)
+      if (pulse > 0.002) {
+        vec2 radial = vUv - 0.5;
+        float rEdge = smoothstep(0.28, 0.92, length(radial * vec2(1.12, 1.0)));
+        float caStrength = rEdge * pulse;
+        if (caStrength > 0.002) {
+          vec2 caDir = normalize(radial + vec2(1e-5)) * uTexelSize * (2.6 * caStrength);
+          float rSplit = max(texture2D(tDiffuse, clamp(vUv + caDir, vec2(0.001), vec2(0.999))).r, 0.0);
+          float bSplit = max(texture2D(tDiffuse, clamp(vUv - caDir, vec2(0.001), vec2(0.999))).b, 0.0);
+          hdr.r = mix(hdr.r, rSplit, 0.55 * caStrength);
+          hdr.b = mix(hdr.b, bSplit, 0.55 * caStrength);
+        }
+      }
       if (uBloomStrength > 0.001) {
         hdr += texture2D(tBloom, vUv).rgb * uBloomStrength;
       }
@@ -678,7 +693,6 @@ const FusedOutputGradeShader = {
       col *= mix(wShadow, wHigh, smoothstep(0.18, 0.82, luma));
 
       // Joyful iridescent Whimsy aurora edge shimmer + transformation pulse halo + Sparkle Rush golden highlight kiss
-      float pulse = clamp(uWonderPulse, 0.0, 1.0);
       if (wonder > 0.001 || pulse > 0.001) {
         float waveA = 0.5 + 0.5 * sin(vUv.x * 7.5 + uTime * 2.1 + sin(vUv.y * 4.8 - uTime * 1.4));
         float edgeGlow = smoothstep(0.34, 0.94, length((vUv - 0.5) * vec2(1.15, 1.05)));

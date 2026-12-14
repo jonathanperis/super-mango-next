@@ -106,6 +106,10 @@ const _wonderSharedUniforms = {
   uWonderMode: { value: 0 },
   uWonderPulse: { value: 0 },
   uWonderTime: { value: 0 },
+  uWonderOrigin: { value: new THREE.Vector3(24.0, 2.5, 0.0) },
+  uWonderWaveRadius: { value: -1.0 },
+  uAccentGlowPosRadius: { value: new THREE.Vector4(0.0, -999.0, 0.0, 0.0) },
+  uAccentGlowColor: { value: new THREE.Vector4(1.0, 0.88, 0.4, 0.0) },
 };
 
 /**
@@ -164,6 +168,10 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
     shader.uniforms.uWonderMode = _wonderSharedUniforms.uWonderMode;
     shader.uniforms.uWonderPulse = _wonderSharedUniforms.uWonderPulse;
     shader.uniforms.uWonderTime = _wonderSharedUniforms.uWonderTime;
+    shader.uniforms.uWonderOrigin = _wonderSharedUniforms.uWonderOrigin;
+    shader.uniforms.uWonderWaveRadius = _wonderSharedUniforms.uWonderWaveRadius;
+    shader.uniforms.uAccentGlowPosRadius = _wonderSharedUniforms.uAccentGlowPosRadius;
+    shader.uniforms.uAccentGlowColor = _wonderSharedUniforms.uAccentGlowColor;
     shader.uniforms.uWonderWrap = { value: wrap };
     shader.uniforms.uWonderShadowTint = { value: shadowTintCol };
     shader.uniforms.uWonderShadowStrength = { value: shadowTintStrength };
@@ -216,6 +224,10 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             'uniform float uWonderMode;',
             'uniform float uWonderPulse;',
             'uniform float uWonderTime;',
+            'uniform vec3 uWonderOrigin;',
+            'uniform float uWonderWaveRadius;',
+            'uniform vec4 uAccentGlowPosRadius;',
+            'uniform vec4 uAccentGlowColor;',
             'uniform float uWonderWrap;',
             'uniform vec3 uWonderShadowTint;',
             'uniform float uWonderShadowStrength;',
@@ -318,6 +330,26 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '    vec3 wAuroraRim = mix( vec3( 0.40, 0.96, 1.0 ), vec3( 1.0, 0.54, 0.92 ), 0.5 + 0.5 * sin( vWonderWorldPos.x * 0.42 + uWonderTime * 1.25 ) );',
             '    outgoingLight += wAuroraRim * wFresnel * ( ( uWonderMode * 0.13 + uWonderPulse * 0.26 ) * ( 0.45 + 0.55 * wUpBias ) );',
             '  }',
+            '  // 3D world-space radial Whimsy shockwave sweeping outward across clay diorama geometry',
+            '  if ( uWonderWaveRadius >= 0.0 && uWonderPulse > 0.002 ) {',
+            '    float wWaveDist = distance( vWonderWorldPos, uWonderOrigin );',
+            '    float wRingDelta = ( wWaveDist - uWonderWaveRadius ) * 0.72;',
+            '    float wRingCore = exp( -wRingDelta * wRingDelta );',
+            '    float wTrail = smoothstep( uWonderWaveRadius - 5.5, uWonderWaveRadius, wWaveDist )',
+            '                 * ( 1.0 - smoothstep( uWonderWaveRadius, uWonderWaveRadius + 1.4, wWaveDist ) );',
+            '    vec3 wWaveCol = mix( vec3( 0.28, 0.96, 1.0 ), vec3( 1.0, 0.44, 0.90 ), 0.5 + 0.5 * sin( wWaveDist * 1.3 - uWonderTime * 6.0 ) );',
+            '    outgoingLight += wWaveCol * ( ( wRingCore * 0.64 + wTrail * 0.16 ) * uWonderPulse );',
+            '  }',
+            '  // Zero-recompile analytic dynamic accent bounce glow (Ground-Pound, Whimsy Buds, Secret Stashes, Goal Star)',
+            '  if ( uAccentGlowColor.a > 0.002 && uAccentGlowPosRadius.w > 0.001 ) {',
+            '    vec3 wGlowVec = uAccentGlowPosRadius.xyz - vWonderWorldPos;',
+            '    float wGlowDist = length( wGlowVec );',
+            '    float wGlowNorm = clamp( 1.0 - wGlowDist / uAccentGlowPosRadius.w, 0.0, 1.0 );',
+            '    float wGlowFalloff = wGlowNorm * wGlowNorm;',
+            '    vec3 wGlowDirView = normalize( ( viewMatrix * vec4( wGlowVec / max( wGlowDist, 0.001 ), 0.0 ) ).xyz );',
+            '    float wGlowFacing = 0.35 + 0.65 * clamp( dot( wN, wGlowDirView ) * 0.65 + 0.35, 0.0, 1.0 );',
+            '    outgoingLight += ( diffuseColor.rgb * 0.78 + vec3( 0.22 ) ) * uAccentGlowColor.rgb * ( wGlowFalloff * wGlowFacing * uAccentGlowColor.a * 0.85 );',
+            '  }',
             '}',
             '#include <opaque_fragment>',
           ].join('\n')
@@ -351,9 +383,18 @@ export interface DioramaSceneHandle {
   setLightingPreset: (presetName: LightingPreset | string) => LightingPresetConfig;
   getLightingPreset: () => LightingPreset;
   setWonderMode: (active: boolean, intensity?: number, immediate?: boolean) => void;
+  setWonderOrigin: (x: number, y: number, z?: number) => void;
   getWonderMode: () => number;
   triggerSparkleRush: (intensity?: number) => void;
   getSparkleRush: () => number;
+  triggerAccentGlow: (
+    x: number,
+    y: number,
+    z?: number,
+    colorHex?: THREE.ColorRepresentation,
+    radius?: number,
+    duration?: number
+  ) => void;
   setQuality: (tier: QualityTier | string) => QualityTier;
   getQuality: () => QualityTier;
   isContextLost: () => boolean;
@@ -1137,6 +1178,7 @@ export function createDioramaScene(
     _wonderSharedUniforms.uWonderGroundBounce.value.set(p.hemi.ground).lerp(wonderPalette.hemiGround, w);
     _wonderSharedUniforms.uWonderMode.value = w;
     _wonderSharedUniforms.uWonderPulse.value = pulse;
+    _wonderSharedUniforms.uWonderWaveRadius.value = pulse > 0.002 ? pulseProgress * 28.0 : -1.0;
 
     const refs = refreshSceneFxRefs();
     _wBaseColor.set(p.mistNear).lerp(wonderPalette.mistNear, w);
@@ -1233,6 +1275,67 @@ export function createDioramaScene(
     getWonderMode(true);
   }
 
+  function setWonderOrigin(x: number, y: number, z = 0): void {
+    const sx = Number.isFinite(x) ? x : lastFocusX;
+    const sy = Number.isFinite(y) ? y : lastFocusY;
+    const sz = Number.isFinite(z) ? z : 0;
+    _wonderSharedUniforms.uWonderOrigin.value.set(sx, sy, sz);
+  }
+
+  // ---- Zero-Recompile Analytic Dynamic Accent Glow (Ground-Pound, Buds, Secret Stashes, Goal Star) ----
+  const accentGlowState = {
+    active: false,
+    color: new THREE.Color(0xffe066),
+    peakIntensity: 1.0,
+    startMs: -10000,
+    durationMs: 550,
+  };
+
+  function updateAccentGlow(): void {
+    if (!accentGlowState.active) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = now - accentGlowState.startMs;
+    if (elapsed < 0 || elapsed >= accentGlowState.durationMs) {
+      accentGlowState.active = false;
+      _wonderSharedUniforms.uAccentGlowColor.value.w = 0;
+      _wonderSharedUniforms.uAccentGlowPosRadius.value.w = 0;
+      return;
+    }
+    const t = elapsed / accentGlowState.durationMs;
+    const env = t < 0.12 ? t / 0.12 : Math.pow(1 - (t - 0.12) / 0.88, 1.8);
+    _wonderSharedUniforms.uAccentGlowColor.value.w =
+      accentGlowState.peakIntensity * Math.max(0, Math.min(1, env));
+  }
+
+  function triggerAccentGlow(
+    x: number,
+    y: number,
+    z = 0,
+    colorHex: THREE.ColorRepresentation = 0xffe066,
+    radius = 3.2,
+    duration = 0.55
+  ): void {
+    const gx = Number.isFinite(x) ? x : lastFocusX;
+    const gy = Number.isFinite(y) ? y : lastFocusY;
+    const gz = Number.isFinite(z) ? z : 0;
+    const safeRadius = Number.isFinite(radius) ? Math.max(0.5, Math.min(10.0, radius)) : 3.2;
+    const safeDurMs = Number.isFinite(duration)
+      ? Math.max(120, Math.min(2500, duration * 1000))
+      : 550;
+    accentGlowState.color.set(colorHex);
+    accentGlowState.active = true;
+    accentGlowState.peakIntensity = 1.0;
+    accentGlowState.startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    accentGlowState.durationMs = safeDurMs;
+    _wonderSharedUniforms.uAccentGlowPosRadius.value.set(gx, gy, gz, safeRadius);
+    _wonderSharedUniforms.uAccentGlowColor.value.set(
+      accentGlowState.color.r,
+      accentGlowState.color.g,
+      accentGlowState.color.b,
+      1.0
+    );
+  }
+
   const TIME_WRAP_SEC = 3600;
   const getWrappedTimeSec = (): number => {
     const raw = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
@@ -1246,14 +1349,17 @@ export function createDioramaScene(
     const nowSec = getWrappedTimeSec();
     _wonderSharedUniforms.uWonderTime.value = nowSec;
     skyDome.material.uniforms.uTime.value = nowSec;
+    updateAccentGlow();
   };
 
   scene.userData.lightingPreset = initPreset;
   scene.userData.getSparkleRush = getSparkleRush;
   scene.userData.triggerSparkleRush = triggerSparkleRush;
   scene.userData.setWonderMode = setWonderMode;
+  scene.userData.setWonderOrigin = setWonderOrigin;
   scene.userData.getWonderMode = () => getWonderMode(false);
   scene.userData.getWonderPulse = getWonderPulse;
+  scene.userData.triggerAccentGlow = triggerAccentGlow;
   scene.userData.syncForegroundFraming = syncForegroundFramingVisibility;
   scene.userData.prewarmWhimsyShaders = prewarmWhimsyShaders;
   scene.userData.isWonderModeActive = false;
@@ -1322,6 +1428,7 @@ export function createDioramaScene(
     _wonderSharedUniforms.uWonderTime.value = nowSec;
     skyDome.material.uniforms.uTime.value = nowSec;
     getWonderMode(false);
+    updateAccentGlow();
     syncForegroundFramingVisibility();
   }
 
@@ -1484,9 +1591,11 @@ export function createDioramaScene(
     setLightingPreset,
     getLightingPreset: () => activePresetName,
     setWonderMode,
+    setWonderOrigin,
     getWonderMode: () => getWonderMode(false),
     triggerSparkleRush,
     getSparkleRush,
+    triggerAccentGlow,
     setQuality,
     getQuality: () => activeQuality,
     isContextLost: () => contextLost,
