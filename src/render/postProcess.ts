@@ -362,18 +362,19 @@ const DioramaBokehShader = {
       float dist = length(rel);
       float ang = atan(rel.y, rel.x);
 
-      float r1 = 0.5 + 0.5 * sin(ang * 22.0 + uTime * 0.16);
-      float r2 = 0.5 + 0.5 * sin(ang * 37.0 - uTime * 0.11 + 1.3);
-      float r3 = 0.5 + 0.5 * cos(ang * 13.0 + uTime * 0.08 + 0.7);
-      float rays = (r1 * r1) * 0.50 + (r2 * r2 * r2) * 0.34 + (r3 * r3) * 0.16;
+      float r1 = 0.5 + 0.5 * sin(ang * 23.0 + uTime * 0.16);
+      float r2 = 0.5 + 0.5 * sin(ang * 39.0 - uTime * 0.11 + 1.3);
+      float r3 = 0.5 + 0.5 * cos(ang * 13.5 + uTime * 0.08 + 0.7);
+      // Crisp shaft separation with clean inter-beam contrast so sky blue stays richly saturated!
+      float rays = (r1 * r1 * r1) * 0.56 + (r2 * r2 * r2) * 0.32 + (r3 * r3) * 0.12;
 
-      float radialDecay = exp(-dist * 0.98);
+      float radialDecay = exp(-dist * 0.96);
       float verticalMask = smoothstep(0.06, 0.42, uv.y);
       float depthWeight = rawDepth >= 0.9999
-        ? 0.72
-        : mix(0.16, 0.96, smoothstep(-0.6, 10.5, zEye - uFocusDist));
+        ? 0.64
+        : mix(0.15, 0.98, smoothstep(-0.6, 10.5, zEye - uFocusDist));
 
-      float scatter = rays * radialDecay * verticalMask * depthWeight * dayGate * 1.28;
+      float scatter = rays * radialDecay * verticalMask * depthWeight * dayGate * 1.46;
       return col + uSunShaftColor * scatter;
     }
 
@@ -726,7 +727,7 @@ const FusedOutputGradeShader = {
       // Luminous Wonder pastel sky-lavender shadow lift + warm-gold highlight kiss
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
       float shadowMask = 1.0 - smoothstep(0.04, 0.44, luma);
-      vec3 wonderLift = mix(uShadowLift, vec3(0.013, 0.012, 0.036), wonder);
+      vec3 wonderLift = mix(uShadowLift, vec3(0.008, 0.009, 0.026), wonder);
       col += wonderLift * shadowMask;
       vec3 wShadow = mix(uShadowTint, vec3(0.94, 0.94, 1.09), wonder * 0.65);
       vec3 wHigh = mix(uHighlightTint, vec3(1.06, 1.02, 0.96), wonder * 0.50);
@@ -851,8 +852,8 @@ class DioramaGTAOPass extends GTAOPass {
   }
 }
 
-const _wonderHazeCol = new THREE.Color('#5A48A2');
-const _wonderHorizonGlowCol = new THREE.Color('#9E56A6');
+const _wonderHazeCol = new THREE.Color('#2B2466');
+const _wonderHorizonGlowCol = new THREE.Color('#683E88');
 
 class DioramaBokehPass extends ShaderPass {
   private _camera: THREE.PerspectiveCamera;
@@ -905,14 +906,14 @@ class DioramaBokehPass extends ShaderPass {
       if (preset?.hazeColor) {
         this.uniforms.uHazeColor.value.set(preset.hazeColor);
         if (wonderW > 0.001) {
-          _wonderHazeCol.set('#5A48A2');
+          _wonderHazeCol.set('#2B2466');
           this.uniforms.uHazeColor.value.lerp(_wonderHazeCol, wonderW);
         }
       }
       const baseGlow = preset?.horizonGlow || preset?.hazeColor || '#FFE8BD';
       this.uniforms.uHorizonGlowColor.value.set(baseGlow);
       if (wonderW > 0.001) {
-        _wonderHorizonGlowCol.set('#9E56A6');
+        _wonderHorizonGlowCol.set('#683E88');
         this.uniforms.uHorizonGlowColor.value.lerp(_wonderHorizonGlowCol, wonderW);
       }
       if (preset?.sunShaftColor) {
