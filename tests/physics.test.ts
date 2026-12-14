@@ -1178,11 +1178,10 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       floatScene.add(new THREE.Mesh(floatGeo, floatStoneMat), new THREE.Mesh(floatGeo, floatRuneMat));
       entities._assets.float_platform = { scene: floatScene, animations: [] };
       const dummyTex = new THREE.DataTexture(new Uint8Array([200, 180, 160, 255]), 1, 1);
-      entities._floatTopMaps = {
-        map: dummyTex,
-        normalMap: dummyTex,
-        roughnessMap: dummyTex,
-        aoMap: dummyTex,
+      const dummyNormal = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+      entities._heroPropsAtlas = {
+        albedo: dummyTex,
+        normal: dummyNormal,
       };
 
       const starGeo = new THREE.BoxGeometry(0.4, 0.4, 0.1);
@@ -1209,7 +1208,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       entities.buildLevel(validated.level);
       player.configureLevel(validated.level);
 
-      // 1. All 5 float platforms bind map/normalMap/roughnessMap/aoMap onto FloatWonderStone
+      // 1. All 5 float platforms bind shared NB3 hero_props_atlas albedo & normalMap onto FloatWonderStone
       expect(entities.getFloatPlatforms().length).toBe(5);
       for (const fp of entities.getFloatPlatforms()) {
         let foundStone = false;
@@ -1217,9 +1216,9 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
           if (obj.isMesh && obj.material?.name === 'FloatWonderStone') {
             foundStone = true;
             expect(obj.material.map).toBe(dummyTex);
-            expect(obj.material.normalMap).toBe(dummyTex);
-            expect(obj.material.roughnessMap).toBe(dummyTex);
-            expect(obj.material.aoMap).toBe(dummyTex);
+            expect(obj.material.normalMap).toBe(dummyNormal);
+            expect(obj.material.color.getHex()).toBe(0xffffff);
+            expect(obj.material.vertexColors).toBe(false);
           }
         });
         expect(foundStone).toBe(true);

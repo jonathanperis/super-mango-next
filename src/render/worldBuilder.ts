@@ -154,6 +154,11 @@ interface ClayTextures {
   riverBouldersNormal: THREE.Texture | null;
   riverBouldersRough: THREE.Texture | null;
   meadowFloraAtlas: THREE.Texture | null;
+  feltWoolAlbedo: THREE.Texture | null;
+  feltWoolNormal: THREE.Texture | null;
+  chiseledMountainNormal: THREE.Texture | null;
+  heroPropsAtlas: THREE.Texture | null;
+  heroPropsAtlasNormal: THREE.Texture | null;
 }
 
 interface Disposable {
@@ -246,9 +251,17 @@ function remapGrayscaleToRange(
   return out;
 }
 
+export interface HeroPropsAtlasPair {
+  albedo: THREE.Texture | null;
+  normal: THREE.Texture | null;
+}
+
+const _sharedHeroAtlasCache = new WeakMap<THREE.TextureLoader, Promise<HeroPropsAtlasPair>>();
+
 async function loadAtlasTextureSafe(
   texLoader: THREE.TextureLoader,
-  url: string
+  url: string,
+  srgb = true
 ): Promise<THREE.Texture | null> {
   try {
     const tex = await new Promise<THREE.Texture>((resolve, reject) => {
@@ -262,12 +275,32 @@ async function loadAtlasTextureSafe(
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
     tex.anisotropy = 4;
-    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.needsUpdate = true;
     return tex;
   } catch {
     return null;
   }
+}
+
+/**
+ * Deduplicated loader for Stage 4A 2x2 `hero_props_atlas{,_normal}.webp` shared across
+ * `worldBuilder.ts` (signpost, waterwheel, rope_segment) and `entities/` (float_platform,
+ * bridge_plank, bridge_post, bridge catenary ropes) so only 1 network fetch & 1 GPU upload occur.
+ */
+export function loadSharedHeroPropsAtlas(texLoader: THREE.TextureLoader): Promise<HeroPropsAtlasPair> {
+  const existing = _sharedHeroAtlasCache.get(texLoader);
+  if (existing) return existing;
+  const promise = Promise.all([
+    loadAtlasTextureSafe(texLoader, './textures/hero_props_atlas.webp', true),
+    loadAtlasTextureSafe(texLoader, './textures/hero_props_atlas_normal.webp', false),
+  ]).then(([albedo, normal]) => ({ albedo, normal }));
+  _sharedHeroAtlasCache.set(texLoader, promise);
+  return promise;
+}
+
+export function clearSharedHeroPropsAtlasCache(texLoader?: THREE.TextureLoader | null): void {
+  if (texLoader) _sharedHeroAtlasCache.delete(texLoader);
 }
 
 async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTextures> {
@@ -288,6 +321,10 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     riverBouldersNormal,
     riverBouldersRough,
     meadowFloraAtlas,
+    feltWoolAlbedo,
+    feltWoolNormal,
+    chiseledMountainNormal,
+    heroPropsAtlasPair,
   ] = await Promise.all([
     loadTextureSafe(texLoader, ['./textures/grass_turf_albedo.webp'], { repeatX: 1.5, repeatY: 1.5, srgb: true }),
     loadTextureSafe(texLoader, ['./textures/grass_turf_normal.webp'], { repeatX: 1.5, repeatY: 1.5 }),
@@ -304,8 +341,14 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     loadTextureSafe(texLoader, ['./textures/river_boulders_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
     loadTextureSafe(texLoader, ['./textures/river_boulders_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
     loadTextureSafe(texLoader, ['./textures/river_boulders_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadAtlasTextureSafe(texLoader, './textures/meadow_flora_atlas.webp'),
+    loadAtlasTextureSafe(texLoader, './textures/meadow_flora_atlas.webp', true),
+    loadTextureSafe(texLoader, ['./textures/felt_wool_albedo.webp'], { repeatX: 1.7, repeatY: 1.7, srgb: true }),
+    loadTextureSafe(texLoader, ['./textures/felt_wool_normal.webp'], { repeatX: 1.7, repeatY: 1.7 }),
+    loadTextureSafe(texLoader, ['./textures/chiseled_mountain_normal.webp'], { repeatX: 1.5, repeatY: 1.5 }),
+    loadSharedHeroPropsAtlas(texLoader),
   ]);
+  const heroPropsAtlas = heroPropsAtlasPair.albedo;
+  const heroPropsAtlasNormal = heroPropsAtlasPair.normal;
   // Skip loading legacy clay_normal/clay_bump fallbacks when Nano Banana PBR sets load (-95 KB wire, -4 MB VRAM!)
   const needClayFallback = !terracottaRough;
   const needGrassFallback = !grassTurfRough;
@@ -339,6 +382,11 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     riverBouldersNormal,
     riverBouldersRough,
     meadowFloraAtlas,
+    feltWoolAlbedo,
+    feltWoolNormal,
+    chiseledMountainNormal,
+    heroPropsAtlas,
+    heroPropsAtlasNormal,
   };
 }
 
@@ -926,11 +974,14 @@ function enhanceTerrainPrototype(
   return proto;
 }
 
-function enhanceCloudPrototype(proto: THREE.Group | null | undefined): THREE.Group | null {
+function enhanceCloudPrototype(
+  proto: THREE.Group | null | undefined,
+  textures: ClayTextures
+): THREE.Group | null {
   if (!proto) return null;
-  // Warm sunlit cream-white top -> pastel sky-periwinkle underside (Super Mario Bros. Wonder cumulus!)
-  const topCol = new THREE.Color('#FFFDF5');
-  const botCol = new THREE.Color('#B8CEF8');
+  // Soft bumpy hand-felted wool clouds: warm cream-white crown -> soft warm cream-putty underside (Act 1 North Star!)
+  const topCol = new THREE.Color('#FFFDF7');
+  const botCol = new THREE.Color('#DFD9CE');
   const tmpCol = new THREE.Color();
 
   proto.traverse((child: any) => {
@@ -950,23 +1001,26 @@ function enhanceCloudPrototype(proto: THREE.Group | null | undefined): THREE.Gro
     }
     const cloudMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#FFFFFF'),
+      map: textures.feltWoolAlbedo || null,
+      normalMap: textures.feltWoolNormal || null,
+      normalScale: new THREE.Vector2(0.68, 0.68),
       vertexColors: Boolean(geom?.attributes?.color),
-      roughness: 0.86,
+      roughness: 0.94,
       metalness: 0.0,
-      emissive: new THREE.Color('#88C8FA'),
-      emissiveIntensity: 0.085,
-      envMapIntensity: 0.38,
+      emissive: new THREE.Color('#94C8FA'),
+      emissiveIntensity: 0.055,
+      envMapIntensity: 0.22,
     });
     applyWonderStylizedShading(cloudMat, {
-      wrap: 0.42,
+      wrap: 0.44,
       shadowTint: '#9EC2FA',
-      shadowTintStrength: 0.20,
-      rimColor: '#FFF6D4',
-      coolRimColor: '#CBE6FF',
-      rimStrength: 0.34,
-      rimPower: 2.3,
-      bottomBounceColor: '#A8D4FF',
-      bottomBounceStrength: 0.08,
+      shadowTintStrength: 0.16,
+      rimColor: '#FFF7DA',
+      coolRimColor: '#D4EAFF',
+      rimStrength: 0.30,
+      rimPower: 2.2,
+      bottomBounceColor: '#C8DCFF',
+      bottomBounceStrength: 0.06,
     });
     const prevMat = child.material;
     child.material = cloudMat;
@@ -978,7 +1032,10 @@ function enhanceCloudPrototype(proto: THREE.Group | null | undefined): THREE.Gro
   return proto;
 }
 
-function enhanceMountainPrototype(proto: THREE.Group | null | undefined): THREE.Group | null {
+function enhanceMountainPrototype(
+  proto: THREE.Group | null | undefined,
+  textures: ClayTextures
+): THREE.Group | null {
   if (!proto) return null;
   proto.traverse((child: any) => {
     if (!child.isMesh) return;
@@ -987,20 +1044,22 @@ function enhanceMountainPrototype(proto: THREE.Group | null | undefined): THREE.
     const mats: THREE.Material[] = Array.isArray(child.material) ? child.material : [child.material];
     const upgraded = mats.map((m) => {
       const cloned: any = m ? m.clone() : new THREE.MeshStandardMaterial({ color: '#5C7C9C' });
-      cloned.roughness = Math.max(0.72, cloned.roughness ?? 0.82);
+      cloned.roughness = 0.86;
       if (hasColor) cloned.vertexColors = true;
       cloned.flatShading = false;
-      cloned.normalMap = null;
+      // Bind NB3 chiseled clay-knife angular rock facet normal map onto alpine peaks!
+      cloned.normalMap = textures.chiseledMountainNormal || null;
+      cloned.normalScale = new THREE.Vector2(1.05, 1.05);
       cloned.metalness = 0.0;
-      cloned.envMapIntensity = 0.55;
+      cloned.envMapIntensity = 0.36;
       applyWonderStylizedShading(cloned, {
-        wrap: 0.28,
+        wrap: 0.26,
         shadowTint: '#7AB8F2',
-        shadowTintStrength: 0.14,
+        shadowTintStrength: 0.15,
         rimColor: '#FFF6DC',
         coolRimColor: '#A8DCFF',
-        rimStrength: 0.16,
-        rimPower: 3.0,
+        rimStrength: 0.18,
+        rimPower: 2.9,
         bottomBounceStrength: 0.0,
       });
       cloned.needsUpdate = true;
@@ -1014,8 +1073,8 @@ function enhanceMountainPrototype(proto: THREE.Group | null | undefined): THREE.
   return proto;
 }
 
-function applyWonderHillStripes(mat: THREE.MeshStandardMaterial): void {
-  const key = 'wonder-hill-stripes-v1';
+function applyFeltWoolHillShading(mat: THREE.MeshStandardMaterial): void {
+  const key = 'felt-wool-hill-v1';
   const prevCompile = mat.onBeforeCompile;
   const prevCacheKey = mat.customProgramCacheKey;
   mat.onBeforeCompile = (shader, renderer) => {
@@ -1029,14 +1088,12 @@ function applyWonderHillStripes(mat: THREE.MeshStandardMaterial): void {
         '#include <color_fragment>',
         [
           '#include <color_fragment>',
-          '// Crisp Super Mario Bros. Wonder vertical scalloped stripes + sunlit crown lift',
-          'float hAng = atan(vHillLocalPos.x, max(abs(vHillLocalPos.z), 0.12));',
-          'float hStripe = smoothstep(-0.18, 0.18, sin(hAng * 10.0));',
-          'vec3 hLight = vec3(1.10, 1.12, 0.94);',
-          'vec3 hDeep = vec3(0.82, 0.95, 0.88);',
-          'diffuseColor.rgb *= mix(hDeep, hLight, hStripe);',
-          'float hCrown = smoothstep(0.15, 1.15, vHillLocalPos.y);',
-          'diffuseColor.rgb *= mix(0.88, 1.06, hCrown);',
+          '// Plush craft-felt dome hills matching Act 1 North Star (rich warm olive-meadow crown + gentle misty base fade)',
+          'float hCrown = smoothstep(0.06, 1.08, vHillLocalPos.y);',
+          'vec3 feltMeadow = mix(vec3(0.072, 0.210, 0.042), vec3(0.228, 0.448, 0.086), hCrown);',
+          'diffuseColor.rgb = mix(feltMeadow, diffuseColor.rgb * vec3(0.84, 0.90, 0.76), 0.20);',
+          'float hMistBase = 1.0 - smoothstep(0.0, 0.36, vHillLocalPos.y);',
+          'diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.76 + vec3(0.14, 0.19, 0.16), hMistBase * 0.38);',
         ].join('\n')
       );
   };
@@ -1058,14 +1115,16 @@ function enhancePropPrototype(
     windOpts = null,
     pbrKind = 'clay',
     usePbrAlbedo = false,
+    atlasDisableVertexColors = false,
   }: {
     windUniform?: { value: number } | null;
     playerUniform?: { value: THREE.Vector4 } | null;
     playerVelUniform?: { value: THREE.Vector3 } | null;
     impulseUniform?: { value: THREE.Vector4 } | null;
     windOpts?: WindOptions | null;
-    pbrKind?: 'clay' | 'wood' | 'stone' | 'foliage';
+    pbrKind?: 'clay' | 'wood' | 'stone' | 'foliage' | 'hero_atlas';
     usePbrAlbedo?: boolean;
+    atlasDisableVertexColors?: boolean;
   } = {}
 ): THREE.Group | null {
   if (!proto) return null;
@@ -1088,7 +1147,28 @@ function enhancePropPrototype(
         matTag.includes('petal');
 
       if (!isGlossyOrMetal) {
-        if (pbrKind === 'wood' && textures.carvedWoodNormal) {
+        if (pbrKind === 'hero_atlas' && textures.heroPropsAtlas) {
+          cloned.map = textures.heroPropsAtlas;
+          cloned.color?.set('#FFFFFF');
+          if (atlasDisableVertexColors) cloned.vertexColors = false;
+          if (textures.heroPropsAtlasNormal) {
+            cloned.normalMap = textures.heroPropsAtlasNormal;
+            cloned.normalScale = new THREE.Vector2(0.58, 0.58);
+          }
+          cloned.roughness = 0.74;
+          cloned.metalness = 0.0;
+          cloned.envMapIntensity = 0.42;
+        } else if (pbrKind === 'foliage' && textures.feltWoolNormal) {
+          if (textures.feltWoolAlbedo && !cloned.map) {
+            cloned.map = textures.feltWoolAlbedo;
+            cloned.color?.set('#FFFFFF');
+          }
+          cloned.normalMap = textures.feltWoolNormal;
+          cloned.normalScale = new THREE.Vector2(0.58, 0.58);
+          cloned.roughness = 0.88;
+          cloned.metalness = 0.0;
+          cloned.envMapIntensity = 0.24;
+        } else if (pbrKind === 'wood' && textures.carvedWoodNormal) {
           if (usePbrAlbedo && textures.carvedWoodAlbedo && !cloned.map) {
             cloned.map = textures.carvedWoodAlbedo;
             cloned.color?.set('#FFF6EA');
@@ -3443,10 +3523,10 @@ function buildMeadowFloraCards(
   // Build strict clearances for Mango spawn, platforms, spiders, bouncepads, Whimsy buds, secret stashes, checkpoints & landmarks
   // (floating mid-air coins are intentionally NOT excluded so clover/daisies can bloom naturally beneath coin arcs like vision_act1_sunlit!)
   const extraFloorEx: PropExclusionInterval[] = [
-    { x0: wx(54) - 0.46, x1: wx(54) + 0.46 }, // Act 1 signpost
+    { x0: wx(54) - 0.36, x1: wx(54) + 0.36 }, // Act 1 signpost
   ];
   const spawn = effectiveSpawn(level as LevelData);
-  extraFloorEx.push({ x0: wx(spawn.x) - 0.56, x1: wx(spawn.x) + 0.56 });
+  extraFloorEx.push({ x0: wx(spawn.x) - 0.42, x1: wx(spawn.x) + 0.42 });
   for (const p of level?.platforms || []) {
     const px0 = wx(Number(p.x ?? 0));
     const pw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
@@ -3526,32 +3606,32 @@ function buildMeadowFloraCards(
     });
   };
 
-  // 1. Walkable foreground floor spans (strictly inset 0.34m from every waterfall edge!)
+  // 1. Walkable foreground floor spans (strictly inset 0.32m from every waterfall edge!)
   for (let si = 0; si < floorSpans.length; si++) {
     const sp = floorSpans[si];
-    const x0 = clamp(wx(sp.a), -2.8, wx(worldWidthPx(level as LevelData)) + 2.2) + 0.34;
-    const x1 = clamp(wx(sp.b), -2.8, wx(worldWidthPx(level as LevelData)) + 2.2) - 0.34;
+    const x0 = clamp(wx(sp.a), -2.8, wx(worldWidthPx(level as LevelData)) + 2.2) + 0.32;
+    const x1 = clamp(wx(sp.b), -2.8, wx(worldWidthPx(level as LevelData)) + 2.2) - 0.32;
     const usableW = x1 - x0;
     if (usableW < 0.28) continue;
 
     const seed = 4100 + si * 73;
-    const slots = Math.max(1, Math.floor(usableW / 0.66));
+    const slots = Math.max(1, Math.floor(usableW / 0.46));
     for (let s = 0; s < slots; s++) {
-      if (hashUnit(seed, s, 11) < 0.16) continue;
+      if (hashUnit(seed, s, 11) < 0.10) continue;
       const fx = clamp(
-        x0 + ((s + 0.5) * usableW) / slots + (hashUnit(seed, s, 13) - 0.5) * 0.36,
+        x0 + ((s + 0.5) * usableW) / slots + (hashUnit(seed, s, 13) - 0.5) * 0.30,
         x0,
         x1
       );
-      if (isBlocked(extraFloorEx, fx, 0.16)) continue;
+      if (isBlocked(extraFloorEx, fx, 0.12)) continue;
       const hKind = hashUnit(seed, s, 17);
-      const quad: 0 | 1 | 2 = hKind < 0.36 ? 0 : hKind < 0.70 ? 1 : 2;
+      const quad: 0 | 1 | 2 = hKind < 0.34 ? 0 : hKind < 0.68 ? 1 : 2;
       // Scatter tastefully across rear meadow grass (-0.42..-0.04) + delicate front walkable rim (+0.48..+0.68)
-      const isFrontLip = hashUnit(seed, s, 19) > 0.56;
+      const isFrontLip = hashUnit(seed, s, 19) > 0.52;
       const fz = isFrontLip
         ? FLOOR_Z_CENTER + 0.44 + hashUnit(seed, s, 23) * 0.20
-        : FLOOR_Z_CENTER - 0.10 - hashUnit(seed, s, 23) * 0.34;
-      pushCard(fx, floorTopY, fz, FLOOR_Z_CENTER, FLOOR_SCALE_Z, seed, s, quad, isFrontLip ? 0.88 : 1.0);
+        : FLOOR_Z_CENTER - 0.08 - hashUnit(seed, s, 23) * 0.34;
+      pushCard(fx, floorTopY, fz, FLOOR_Z_CENTER, FLOOR_SCALE_Z, seed, s, quad, isFrontLip ? 0.90 : 1.02);
     }
   }
 
@@ -3562,8 +3642,8 @@ function buildMeadowFloraCards(
     if (!p) continue;
     const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
     const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
-    const px0 = wx(Number(p.x ?? 0)) + 0.26;
-    const px1 = wx(Number(p.x ?? 0) + tw * TILE_SIZE) - 0.26;
+    const px0 = wx(Number(p.x ?? 0)) + 0.22;
+    const px1 = wx(Number(p.x ?? 0) + tw * TILE_SIZE) - 0.22;
     const usableW = px1 - px0;
     if (usableW < 0.22) continue;
 
@@ -3573,28 +3653,28 @@ function buildMeadowFloraCards(
     for (const sp of level?.spiders || []) {
       const sx = wx(Number(sp.x ?? 0) + 16);
       if (sx >= px0 - 0.4 && sx <= px1 + 0.4) {
-        pEx.push({ x0: sx - 0.36, x1: sx + 0.36 });
+        pEx.push({ x0: sx - 0.32, x1: sx + 0.32 });
       }
     }
 
     const seed = 4700 + pi * 59;
-    const slots = Math.max(1, Math.floor(usableW / 0.62));
+    const slots = Math.max(1, Math.floor(usableW / 0.44));
     for (let s = 0; s < slots; s++) {
-      if (hashUnit(seed, s, 11) < 0.18) continue;
+      if (hashUnit(seed, s, 11) < 0.10) continue;
       const fx = clamp(
-        px0 + ((s + 0.5) * usableW) / slots + (hashUnit(seed, s, 13) - 0.5) * 0.28,
+        px0 + ((s + 0.5) * usableW) / slots + (hashUnit(seed, s, 13) - 0.5) * 0.24,
         px0,
         px1
       );
-      if (isBlocked(pEx, fx, 0.14)) continue;
+      if (isBlocked(pEx, fx, 0.10)) continue;
       const hKind = hashUnit(seed, s, 17);
-      const quad: 0 | 1 | 2 = hKind < 0.34 ? 0 : hKind < 0.68 ? 1 : 2;
+      const quad: 0 | 1 | 2 = hKind < 0.32 ? 0 : hKind < 0.68 ? 1 : 2;
       // Sit along rear grass crest (-0.38..-0.12) or front grass lip (+0.48..+0.62), keeping spider patrol center clean!
-      const isFront = hashUnit(seed, s, 21) > 0.55;
+      const isFront = hashUnit(seed, s, 21) > 0.50;
       const fz = isFront
         ? PLATFORM_Z_CENTER + 0.46 + hashUnit(seed, s, 23) * 0.14
         : PLATFORM_Z_CENTER - 0.14 - hashUnit(seed, s, 23) * 0.26;
-      pushCard(fx, pTopY, fz, PLATFORM_Z_CENTER, PLATFORM_SCALE_Z, seed, s, quad, isFront ? 0.84 : 0.96);
+      pushCard(fx, pTopY, fz, PLATFORM_Z_CENTER, PLATFORM_SCALE_Z, seed, s, quad, isFront ? 0.88 : 0.98);
     }
   }
 
@@ -3788,13 +3868,13 @@ function buildWaterfallPlungeFoam(
   for (let gi = 0; gi < waterGapAnchors.length; gi++) {
     const g = waterGapAnchors[gi];
     const halfW = g.width * 0.5;
-    // Primary foreground waterfall plunge mist clouds visible at the river-stone base on desktop 16:9 (y ~ -0.44..-0.22m)
+    // Primary foreground waterfall plunge mist clouds visibly foaming right above the bottom edge of desktop 16:9 (Act 1 North Star!)
     const primaryOffsets: Array<[number, number, number, number, number]> = [
-      [-0.78, -0.42, 1.00, 0.64, 0.50],
-      [-0.28, -0.32, 1.06, 0.78, 0.60],
-      [0.18, -0.36, 1.08, 0.80, 0.62],
-      [0.72, -0.42, 1.01, 0.64, 0.50],
-      [0.0, -0.22, 0.98, 0.66, 0.50],
+      [-0.78, -0.22, 1.02, 0.80, 0.62],
+      [-0.28, -0.12, 1.08, 0.96, 0.72],
+      [0.20, -0.16, 1.10, 0.98, 0.74],
+      [0.74, -0.22, 1.03, 0.80, 0.62],
+      [0.0, -0.02, 1.00, 0.84, 0.62],
     ];
     for (let pi = 0; pi < primaryOffsets.length; pi++) {
       const [ox, py, pz, sx, sy] = primaryOffsets[pi];
@@ -3908,18 +3988,18 @@ function buildWaterfallPlungeFoam(
 
       void main() {
         vec4 tex = texture2D(uAtlas, vAtlasUv);
-        float alpha = tex.a * (0.78 + 0.16 * vPulse);
+        float alpha = tex.a * (0.86 + 0.14 * vPulse);
         if (alpha < 0.02) discard;
 
         // Crisp frothy aqua-white splash mist (warm golden crest in Act 4; luminous cyan-teal spray in Whimsy Mode)
-        vec3 dayCol = tex.rgb * vec3(1.06, 1.12, 1.16) + vec3(0.06, 0.11, 0.13);
-        vec3 goldenCol = tex.rgb * vec3(1.18, 1.08, 0.94) + vec3(0.10, 0.08, 0.04);
+        vec3 dayCol = tex.rgb * vec3(1.16, 1.20, 1.24) + vec3(0.10, 0.14, 0.16);
+        vec3 goldenCol = tex.rgb * vec3(1.20, 1.10, 0.96) + vec3(0.12, 0.09, 0.05);
         vec3 col = mix(dayCol, goldenCol, uMoodWarmth * 0.65);
 
         vec3 whimsyCol = tex.rgb * vec3(0.68, 1.24, 1.42) + vec3(0.06, 0.24, 0.34);
         col = mix(col, whimsyCol, uWonderMode * 0.78);
 
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
       }
     `,
   });
@@ -4822,11 +4902,11 @@ export async function buildSandboxWorld(
   enhanceTerrainPrototype(models.dirt_slab_wide, 'slab', textures, waterGapUniforms);
   enhanceTerrainPrototype(models.dirt_stone_inlay, 'inlay', textures, waterGapUniforms);
   enhanceRiverCliffPrototype(models.river_cliff_base, textures, waterGapUniforms, floorBrickBaseY);
-  enhanceCloudPrototype(models.cloud_puff);
-  enhanceCloudPrototype(models.cloud_puff_wide);
-  enhanceCloudPrototype(models.cloud_puff_tall);
-  enhanceMountainPrototype(models.mountain_alpine);
-  enhanceMountainPrototype(models.mountain_alpine_b);
+  enhanceCloudPrototype(models.cloud_puff, textures);
+  enhanceCloudPrototype(models.cloud_puff_wide, textures);
+  enhanceCloudPrototype(models.cloud_puff_tall, textures);
+  enhanceMountainPrototype(models.mountain_alpine, textures);
+  enhanceMountainPrototype(models.mountain_alpine_b, textures);
   enhancePropPrototype(models.grass_tuft, textures, {
     windUniform,
     playerUniform,
@@ -4854,6 +4934,7 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 0.52, amp: 0.016, freq: 1.75, reactive: true },
+    pbrKind: 'foliage',
   });
   enhancePropPrototype(models.dewdrop_leaf, textures, {
     windUniform,
@@ -4882,6 +4963,7 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 1.44, amp: 0.042, freq: 1.45, reactive: false },
+    pbrKind: 'foliage',
   });
   enhancePropPrototype(models.mushroom_tan, textures, {
     windUniform,
@@ -4903,22 +4985,29 @@ export async function buildSandboxWorld(
       if (!c.isMesh) return;
       promoteBakedAoAttribute(c.geometry);
       const hasColor = Boolean(c.geometry?.attributes?.color);
-      const mat: any = c.material ? c.material.clone() : new THREE.MeshStandardMaterial({ color: '#78DA64' });
+      const prevMat = c.material;
+      const mat: any = prevMat ? prevMat.clone() : new THREE.MeshStandardMaterial({ color: '#FFFFFF' });
       if (hasColor) mat.vertexColors = true;
+      mat.color?.set('#FFFFFF');
+      mat.map = textures.feltWoolAlbedo || null;
+      mat.normalMap = textures.feltWoolNormal || null;
+      mat.normalScale = new THREE.Vector2(0.85, 0.85);
       mat.metalness = 0.0;
-      mat.roughness = 0.66;
-      applyWonderHillStripes(mat);
+      mat.roughness = 0.94;
+      mat.envMapIntensity = 0.16;
+      applyFeltWoolHillShading(mat);
       applyWonderStylizedShading(mat, {
-        wrap: 0.36,
+        wrap: 0.42,
         shadowTint: '#5EC4EC',
-        shadowTintStrength: 0.16,
-        rimColor: '#FFF9C8',
-        coolRimColor: '#9AE2FF',
-        rimStrength: 0.30,
-        rimPower: 2.5,
-        dappledLight: 0.065,
+        shadowTintStrength: 0.14,
+        rimColor: '#F8F4C4',
+        coolRimColor: '#A6E6FF',
+        rimStrength: 0.28,
+        rimPower: 2.1,
+        dappledLight: 0.04,
       });
       c.material = mat;
+      if (prevMat && prevMat !== mat) prevMat.dispose?.();
     });
   }
   enhancePropPrototype(models.stone_arch, textures, { pbrKind: 'stone', usePbrAlbedo: true });
@@ -4927,10 +5016,11 @@ export async function buildSandboxWorld(
   enhancePropPrototype(models.ladder_rung, textures, { pbrKind: 'wood', usePbrAlbedo: true });
   enhancePropPrototype(models.ladder_rail_post, textures, { pbrKind: 'wood', usePbrAlbedo: true });
   enhancePropPrototype(models.wooden_fence, textures, { pbrKind: 'wood', usePbrAlbedo: true });
-  enhancePropPrototype(models.signpost, textures, { pbrKind: 'wood', usePbrAlbedo: false });
-  enhancePropPrototype(models.waterwheel, textures, { pbrKind: 'wood', usePbrAlbedo: false });
+  enhancePropPrototype(models.signpost, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: true });
+  enhancePropPrototype(models.waterwheel, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: true });
   enhancePropPrototype(models.bridge_anchor_bracket, textures, { pbrKind: 'wood', usePbrAlbedo: false });
-  for (const optKey of ['lilypad', 'rope_segment', 'vine_segment']) {
+  enhancePropPrototype(models.rope_segment, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: false });
+  for (const optKey of ['lilypad', 'vine_segment']) {
     enhancePropPrototype(models[optKey], textures);
   }
 
@@ -5830,6 +5920,7 @@ export async function buildSandboxWorld(
           obj.dispose();
         }
       };
+      clearSharedHeroPropsAtlasCache(activeTexLoader);
       for (const item of disposables) disposeObj(item);
       for (const proto of Object.values(models)) {
         if (!proto) continue;

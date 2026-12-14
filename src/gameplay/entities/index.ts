@@ -4,6 +4,11 @@ import { FLOOR_GAP_W, worldWidthPx } from '../../level/coordinates';
 import { CREATORS_PLAYGROUND } from '../../level/creatorsPlayground';
 import { createContactShadowTexture } from '../player';
 import { createStarGlintTexture } from '../particles';
+import {
+  loadSharedHeroPropsAtlas,
+  clearSharedHeroPropsAtlasCache,
+  type HeroPropsAtlasPair,
+} from '../../render/worldBuilder';
 
 import {
   createBraidedRopeTexture,
@@ -134,6 +139,8 @@ export class SandboxEntities {
   _ropeTex: THREE.CanvasTexture;
   _glintTex: THREE.CanvasTexture;
   _floatTopMaps: Record<string, THREE.Texture>;
+  _heroPropsAtlas: HeroPropsAtlasPair;
+  _texLoaderRef: THREE.TextureLoader | null;
   _shadowTex: THREE.CanvasTexture;
   _shadowGeo: THREE.CircleGeometry;
   _shadowMat: THREE.MeshBasicMaterial;
@@ -211,6 +218,8 @@ export class SandboxEntities {
         ? createStarGlintTexture()
         : (new THREE.DataTexture(new Uint8Array([255, 250, 214, 255]), 1, 1) as unknown as THREE.CanvasTexture);
     this._floatTopMaps = {};
+    this._heroPropsAtlas = { albedo: null, normal: null };
+    this._texLoaderRef = null;
 
     this._shadowTex = createContactShadowTexture();
     this._shadowGeo = new THREE.CircleGeometry(0.40, 24);
@@ -479,24 +488,10 @@ export class SandboxEntities {
       }
     }
 
-    if (texLoader && needed.float_platform) {
-      const texSpecs: Array<[string, string, boolean]> = [
-        ['map', './textures/float_stone_top.webp', true],
-        ['normalMap', './textures/float_stone_top_normal.webp', false],
-        ['roughnessMap', './textures/float_stone_top_rough.webp', false],
-        ['aoMap', './textures/float_stone_top_ao.webp', false],
-      ];
-      await Promise.allSettled(
-        texSpecs.map(([prop, url, isSrgb]) =>
-          texLoader.loadAsync(url).then((tex) => {
-            tex.wrapS = THREE.RepeatWrapping;
-            tex.wrapT = THREE.RepeatWrapping;
-            tex.repeat.set(1.5, 1.5);
-            if (isSrgb) tex.colorSpace = THREE.SRGBColorSpace;
-            this._floatTopMaps[prop] = tex;
-          })
-        )
-      );
+    if (texLoader && (needed.float_platform || needed.bridge_plank || needed.bridge_post)) {
+      this._texLoaderRef = texLoader;
+      // Reuse Stage 4A shared hero_props_atlas{,_normal}.webp (0 duplicate fetches, drops 81.8 KB float_stone_top*.webp!)
+      this._heroPropsAtlas = await loadSharedHeroPropsAtlas(texLoader);
     }
   }
 
@@ -1011,6 +1006,12 @@ export class SandboxEntities {
     for (const tex of Object.values(this._floatTopMaps)) {
       tex?.dispose?.();
     }
+    this._floatTopMaps = {};
+    clearSharedHeroPropsAtlasCache(this._texLoaderRef);
+    this._heroPropsAtlas.albedo?.dispose?.();
+    this._heroPropsAtlas.normal?.dispose?.();
+    this._heroPropsAtlas = { albedo: null, normal: null };
+    this._texLoaderRef = null;
     this.group.parent?.remove(this.group);
   }
 }

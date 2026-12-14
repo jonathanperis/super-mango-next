@@ -247,23 +247,92 @@ function _syncBridgePlankInstances(b) {
   }
 }
 
+function extractHeroAtlasRopeSubTex(
+  srcTex: THREE.Texture | null | undefined,
+  srgb: boolean
+): THREE.CanvasTexture | null {
+  const img = srcTex?.image as HTMLImageElement | HTMLCanvasElement | undefined;
+  if (!img || typeof document === 'undefined') return null;
+  const srcW = (img as HTMLImageElement).naturalWidth || img.width || 512;
+  const srcH = (img as HTMLImageElement).naturalHeight || img.height || 512;
+  const halfW = Math.floor(srcW * 0.5);
+  const halfH = Math.floor(srcH * 0.5);
+  if (halfW < 16 || halfH < 16) return null;
+  const pad = 4;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const c = canvas.getContext('2d');
+  if (!c) return null;
+  // Crop BL Braided Hemp Rope quadrant (image y in [halfH..srcH], x in [0..halfW]) cleanly inside border
+  c.drawImage(img, pad, halfH + pad, halfW - pad * 2, halfH - pad * 2, 0, 0, 256, 256);
+  const out = new THREE.CanvasTexture(canvas);
+  out.wrapS = THREE.RepeatWrapping;
+  out.wrapT = THREE.RepeatWrapping;
+  out.repeat.set(5.5, 1.0);
+  out.anisotropy = 4;
+  out.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  out.needsUpdate = true;
+  return out;
+}
+
+function bindHeroAtlasToSubMeshes(
+  subs: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material; localMat: THREE.Matrix4 }>,
+  atlasAlbedo: THREE.Texture | null | undefined,
+  atlasNormal: THREE.Texture | null | undefined
+): void {
+  if (!atlasAlbedo) return;
+  for (let i = 0; i < subs.length; i++) {
+    const mat = subs[i].material as THREE.MeshStandardMaterial | undefined;
+    if (!mat || !('map' in mat)) continue;
+    mat.map = atlasAlbedo;
+    if (atlasNormal) {
+      mat.normalMap = atlasNormal;
+      mat.normalScale?.set(0.58, 0.58);
+    }
+    mat.color?.setHex(0xffffff);
+    mat.vertexColors = false;
+    mat.roughness = 0.74;
+    mat.metalness = 0.0;
+    mat.needsUpdate = true;
+  }
+}
+
 export function spawnBridges(ctx, bridgesRaw) {
   if (!Array.isArray(bridgesRaw) || bridgesRaw.length === 0) return;
 
+  const heroAtlas = ctx._heroPropsAtlas;
+  if (heroAtlas?.albedo && !ctx._floatTopMaps.bridgeRopeAlbedo) {
+    const ropeAlb = extractHeroAtlasRopeSubTex(heroAtlas.albedo, true);
+    if (ropeAlb) ctx._floatTopMaps.bridgeRopeAlbedo = ropeAlb;
+  }
+  if (heroAtlas?.normal && !ctx._floatTopMaps.bridgeRopeNormal) {
+    const ropeNrm = extractHeroAtlasRopeSubTex(heroAtlas.normal, false);
+    if (ropeNrm) ctx._floatTopMaps.bridgeRopeNormal = ropeNrm;
+  }
+  const hasAtlasRope = Boolean(ctx._floatTopMaps.bridgeRopeAlbedo);
   const ropeMat = new THREE.MeshStandardMaterial({
-    color: 0xe3c28d,
-    map: ctx._ropeTex,
-    roughness: 0.85,
+    color: hasAtlasRope ? 0xffffff : 0xe3c28d,
+    map: ctx._floatTopMaps.bridgeRopeAlbedo || ctx._ropeTex,
+    normalMap: ctx._floatTopMaps.bridgeRopeNormal || null,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughness: 0.82,
     metalness: 0.0,
   });
 
   const postGltf = ctx._assets?.bridge_post;
   const postIsFallback = !(postGltf && postGltf.scene);
   const postSubs = _extractSubMeshes(postIsFallback ? makeFallbackPost() : postGltf.scene);
+  if (!postIsFallback) {
+    bindHeroAtlasToSubMeshes(postSubs, heroAtlas?.albedo, heroAtlas?.normal);
+  }
 
   const plankGltf = ctx._assets?.bridge_plank;
   const plankIsFallback = !(plankGltf && plankGltf.scene);
   const plankSubs = _extractSubMeshes(plankIsFallback ? makeFallbackPlank() : plankGltf.scene);
+  if (!plankIsFallback) {
+    bindHeroAtlasToSubMeshes(plankSubs, heroAtlas?.albedo, heroAtlas?.normal);
+  }
 
   for (const bItem of bridgesRaw) {
     const bx = Number(bItem.x ?? 0);
@@ -850,24 +919,22 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
             ) {
               // WONDER_WAVE already cloned all slab materials uniquely above; avoid double-cloning!
               const targetMat = mode === 'WONDER_WAVE' ? origMat : origMat.clone();
-              if (!targetMat.map && ctx._floatTopMaps.map) {
-                targetMat.map = ctx._floatTopMaps.map;
-                targetMat.normalMap = ctx._floatTopMaps.normalMap || null;
-                targetMat.normalScale?.set(0.75, 0.75);
-                if (ctx._floatTopMaps.roughnessMap) {
-                  targetMat.roughnessMap = ctx._floatTopMaps.roughnessMap;
-                  targetMat.roughness = 1.0;
-                }
-                if (ctx._floatTopMaps.aoMap) {
-                  if (obj.geometry?.attributes?.uv && !obj.geometry.attributes.uv1) {
-                    obj.geometry.setAttribute('uv1', obj.geometry.attributes.uv);
-                  }
-                  targetMat.aoMap = ctx._floatTopMaps.aoMap;
-                  targetMat.aoMapIntensity = 0.65;
-                }
+              const atlasAlb = ctx._heroPropsAtlas?.albedo;
+              const atlasNrm = ctx._heroPropsAtlas?.normal;
+              if (atlasAlb) {
+                targetMat.map = atlasAlb;
+                targetMat.normalMap = atlasNrm || null;
+                targetMat.normalScale?.set(0.62, 0.62);
+                targetMat.roughnessMap = null;
+                targetMat.aoMap = null;
+                targetMat.roughness = 0.68;
+                targetMat.metalness = 0.0;
+                targetMat.color.setHex(0xffffff);
+                targetMat.vertexColors = false;
                 targetMat.needsUpdate = true;
+              } else {
+                targetMat.color.multiply(new THREE.Color(0xf2d9bc));
               }
-              targetMat.color.multiply(new THREE.Color(0xf2d9bc));
               if (mode !== 'WONDER_WAVE') fpDisposables.push(targetMat);
               return targetMat;
             }
