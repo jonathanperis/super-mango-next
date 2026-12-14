@@ -170,6 +170,12 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
                      + sin(vWorldPos.x * 23.0 + uTime * 5.8) * 0.009;
     float frontLine = isFrontFace * (1.0 - smoothstep(0.022, 0.125 + lipScallop, distTop));
     float frontCollar = isFrontFace * (1.0 - smoothstep(0.08, 0.25 + abs(lipScallop), distTop)) * (0.44 + 0.14 * sheetSurge);
+    // Crisp layered vertical foam streaks streaming over the waterfall lip
+    float streakWaveA = 0.5 + 0.5 * sin(vWorldPos.x * 24.0 + sin(vWorldPos.y * 3.6 + uTime * 5.2) * 0.55);
+    float streakWaveB = 0.5 + 0.5 * cos(vWorldPos.x * 37.0 - uTime * 1.4 + vWorldPos.y * 2.2);
+    float lipStreakReach = 0.26 + 0.42 * streakWaveA;
+    float lipStreaks = isFrontFace * smoothstep(0.56, 0.84, streakWaveA * 0.65 + streakWaveB * 0.35)
+                     * (1.0 - smoothstep(0.04, lipStreakReach, distTop)) * 0.78;
     float topFrontRim = isTopFace * (1.0 - smoothstep(0.0, 0.115 + abs(lipScallop), distFrontZ)) * 0.98;
     float crestFoam = smoothstep(0.024, 0.042, vWaveHeight) * isTopFace * 0.76;
 
@@ -177,7 +183,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float shoreRingWave = sin(distEdgeX * 34.0 - uTime * 4.8 + sin(vWorldPos.z * 5.0) * 0.8);
     float shoreRipples = smoothstep(0.74, 0.93, shoreRingWave) * (1.0 - smoothstep(0.06, 0.36, distEdgeX)) * isTopFace * 0.46;
 
-    float foamMask = clamp(max(max(wallFoam, crestFoam), max(max(max(frontLine, frontCollar), topFrontRim), shoreRipples)), 0.0, 1.0);
+    float foamMask = clamp(max(max(wallFoam, crestFoam), max(max(max(frontLine, max(frontCollar, lipStreaks)), topFrontRim), shoreRipples)), 0.0, 1.0);
     vec3 foamTint = mix(uFoamColor, vec3(0.95, 0.93, 1.0), wonder * 0.45);
     waterCol = mix(waterCol, foamTint, foamMask * 0.96);
 
@@ -299,9 +305,10 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     float riverHalfW = 1.85 + 0.40 * sin(wx * 0.17 + 0.6);
     float distMainRiver = abs(wz - riverCenterZ) / riverHalfW;
 
-    // 2. Feeder waterfall streams & animated foamy plunge pools connecting EVERY gap into the river
+    // 2. Feeder waterfall streams & animated foamy plunge pools + caustic rings connecting EVERY gap into the river
     float feederMask = 0.0;
     float plungePoolRing = 0.0;
+    float plungeCausticMask = 0.0;
     for (int i = 0; i < 8; i++) {
       if (i >= uGapCount) break;
       float gx = uGapXs[i];
@@ -311,12 +318,13 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
       float stream = (1.0 - smoothstep(0.32, 0.72, dx)) * inCorridor;
       feederMask = max(feederMask, stream);
 
-      // Concentric expanding plunge-pool foam ripples where each waterfall hits the canyon floor
+      // Concentric expanding plunge-pool foam ripples & glowing caustic filaments where each waterfall lands
       float plungeDist = length(vec2(wx - gx, (wz + 1.35) * 0.85));
       float ringWave = sin(plungeDist * 14.0 - uTime * 5.2 + float(i) * 1.3);
       float rings = smoothstep(0.55, 0.92, ringWave) * (1.0 - smoothstep(0.25, 1.55, plungeDist));
       float coreBoil = (1.0 - smoothstep(0.18, 0.68, plungeDist)) * 0.82;
       plungePoolRing = max(plungePoolRing, max(rings * 0.68, coreBoil));
+      plungeCausticMask = max(plungeCausticMask, 1.0 - smoothstep(0.45, 2.35, plungeDist));
     }
 
     float mainWater = 1.0 - smoothstep(0.74, 1.06, distMainRiver);
@@ -346,6 +354,14 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     vec3 deepCol = mix(uRiverDeep, vec3(0.20, 0.14, 0.56), wonder * 0.78);
     vec3 waterCol = mix(shallowCol, deepCol, deepFactor * 0.62);
     waterCol += mix(vec3(0.08, 0.36, 0.46), vec3(0.32, 0.68, 1.0), wonder * 0.7) * pow(ripVal, 3.0) * 0.58;
+
+    // Soft animated caustic shimmer bands dancing along river flow & waterfall plunge pools
+    float cBandA = 1.0 - abs(sin(flowX * 2.8 + wz * 2.2 + sin(wz * 2.6 - uTime * 1.8) * 0.75));
+    float cBandB = 1.0 - abs(sin(flowX * 1.9 - wz * 3.1 + cos(wx * 1.4 + uTime * 2.1) * 0.65));
+    float riverCaustic = smoothstep(0.52, 0.92, cBandA * cBandB);
+    float causticBoost = 0.36 + 0.52 * plungeCausticMask;
+    vec3 riverCausticCol = mix(vec3(0.18, 0.72, 0.86), vec3(0.46, 0.86, 1.0), wonder * 0.75);
+    waterCol += riverCausticCol * riverCaustic * causticBoost;
 
     // Grazing Fresnel sky sheen & iridescent cyan-violet aurora reflection across river bends
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
@@ -441,11 +457,15 @@ export function updateWaterTime(meshes: THREE.Object3D[] | null | undefined, t: 
     if (!item) continue;
     const mat = item.material;
     if (mat && mat.uniforms && mat.uniforms.uTime) {
-      mat.uniforms.uTime.value = time;
+      if (Math.abs(mat.uniforms.uTime.value - time) > 1e-6) {
+        mat.uniforms.uTime.value = time;
+      }
     } else if (typeof item.traverse === 'function') {
       item.traverse((child: any) => {
         if (child.isMesh && child.material?.uniforms?.uTime) {
-          child.material.uniforms.uTime.value = time;
+          if (Math.abs(child.material.uniforms.uTime.value - time) > 1e-6) {
+            child.material.uniforms.uTime.value = time;
+          }
         }
       });
     }

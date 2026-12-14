@@ -8,7 +8,7 @@ const RIPPLE_POOL_SIZE = 16;
 const WOOD_POOL_SIZE = 32;
 const SHOCKWAVE_POOL_SIZE = 10;
 const POPUP_POOL_SIZE = 12;
-const POLLEN_COUNT = 56;
+const POLLEN_COUNT = 64;
 
 const _dummyPos = new THREE.Vector3();
 const _dummyQuat = new THREE.Quaternion();
@@ -122,11 +122,21 @@ export function createStarGlintTexture() {
   };
 
   for (let i = 0; i < 4; i++) {
-    drawRay((i * Math.PI) / 2, size * 0.49, 6.4, 1.0);
+    drawRay((i * Math.PI) / 2, size * 0.49, 5.6, 1.0);
   }
   for (let i = 0; i < 4; i++) {
-    drawRay((i * Math.PI) / 2 + Math.PI / 4, size * 0.18, 2.2, 0.45);
+    drawRay((i * Math.PI) / 2 + Math.PI / 4, size * 0.22, 2.5, 0.58);
   }
+
+  // Crisp inner pinpoint diamond gleam for extra jewel-like collectible sparkle
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - size * 0.10);
+  ctx.lineTo(cx + size * 0.10, cy);
+  ctx.lineTo(cx, cy + size * 0.10);
+  ctx.lineTo(cx - size * 0.10, cy);
+  ctx.closePath();
+  ctx.fill();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -188,9 +198,10 @@ function createInstancedBillboardMaterial(map, { additive = false } = {}) {
 }
 
 /**
- * Procedural instanced billboard shader for ambient floating golden sun-motes &
- * tumbling dandelion petals in daylight that morph smoothly into glowing starlight
- * fireflies during Whimsy Mode — 1 GPU draw call, zero textures, zero allocations!
+ * Procedural instanced billboard shader for ambient floating golden sun-motes,
+ * tumbling dandelion petals, and fluttering pastel meadow butterflies in daylight —
+ * morphing smoothly into glowing starlight fireflies & drifting starlight wisps in
+ * Whimsy Mode — 1 GPU draw call, zero textures, zero allocations!
  */
 function createAmbientMoteMaterial() {
   return new THREE.ShaderMaterial({
@@ -200,23 +211,25 @@ function createAmbientMoteMaterial() {
     vertexShader: /* glsl */ `
       attribute vec4 aPosScale;
       attribute vec4 aColAlpha;
-      attribute vec2 aRotKind;
+      attribute vec3 aRotKindFlap;
       varying vec2 vUv;
       varying vec4 vColAlpha;
       varying float vKind;
+      varying float vFlap;
 
       void main() {
         vUv = uv;
         vColAlpha = aColAlpha;
-        vKind = aRotKind.y;
+        vKind = aRotKindFlap.y;
+        vFlap = aRotKindFlap.z;
         float sc = aPosScale.w;
         if (sc <= 0.0001 || aColAlpha.a <= 0.001) {
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           return;
         }
         vec4 mvCenter = modelViewMatrix * vec4(aPosScale.xyz, 1.0);
-        float c = cos(aRotKind.x);
-        float s = sin(aRotKind.x);
+        float c = cos(aRotKindFlap.x);
+        float s = sin(aRotKindFlap.x);
         vec2 quad = vec2(
           position.x * c - position.y * s,
           position.x * s + position.y * c
@@ -230,38 +243,67 @@ function createAmbientMoteMaterial() {
       varying vec2 vUv;
       varying vec4 vColAlpha;
       varying float vKind;
+      varying float vFlap;
 
       void main() {
         vec2 p = vUv * 2.0 - 1.0;
         float r = length(p);
-        if (r > 1.0) discard;
+        if (r > 1.05) discard;
 
-        // 1. Daylight golden sun-mote soft glowing bokeh orb
+        // 1. Daylight golden sun-mote soft glowing bokeh orb (vKind ~ 0)
         float moteOrb = smoothstep(1.0, 0.08, r);
         float moteCore = smoothstep(0.45, 0.0, r);
         float sunMoteAlpha = moteOrb * 0.65 + moteCore * 0.45;
 
-        // 2. Daylight tumbling dandelion petal / meadow fluff wisp
+        // 2. Daylight tumbling dandelion petal / meadow fluff wisp (vKind ~ 1)
         vec2 dp = vec2(p.x * 1.65, p.y * 0.92 + sin(p.x * 3.0) * 0.14);
         float petalDist = length(dp);
         float petalShape = smoothstep(0.76, 0.28, petalDist);
         float petalHighlight = smoothstep(0.42, 0.0, length(dp - vec2(-0.12, 0.16)));
 
-        // 3. Whimsy Mode glowing starlight firefly (bright pinpoint core + diamond glint + soft halo)
+        // 3. Daylight fluttering pastel meadow butterfly (vKind ~ 2)
+        float flapW = max(0.28, vFlap);
+        vec2 bp = vec2(abs(p.x) / flapW, p.y);
+        float upperWing = smoothstep(0.44, 0.24, length((bp - vec2(0.44, 0.26)) * vec2(1.05, 1.18)));
+        float lowerWing = smoothstep(0.35, 0.18, length((bp - vec2(0.32, -0.24)) * vec2(1.15, 1.12)));
+        float wings = max(upperWing, lowerWing);
+        float wingSpot = smoothstep(0.20, 0.04, length(bp - vec2(0.48, 0.29))) * wings;
+        float body = smoothstep(0.11, 0.04, abs(p.x)) * smoothstep(0.42, 0.16, abs(p.y));
+        float butterflyAlpha = clamp(max(wings, body), 0.0, 1.0);
+
+        // 4. Whimsy Mode glowing starlight firefly & drifting starlight wisp
         float ffHalo = pow(max(0.0, 1.0 - r), 2.1);
         float ffCore = smoothstep(0.36, 0.0, r);
         float ffCross = smoothstep(0.82, 0.0, abs(p.x) * 1.15 + abs(p.y) * 3.4)
                       + smoothstep(0.82, 0.0, abs(p.y) * 1.15 + abs(p.x) * 3.4);
         float fireflyAlpha = clamp(ffHalo * 0.72 + ffCore * 0.95 + ffCross * 0.35, 0.0, 1.0);
 
-        float dayAlpha = mix(sunMoteAlpha, petalShape, step(0.5, vKind));
-        float shapeAlpha = mix(dayAlpha, fireflyAlpha, uWonderMix);
+        // Starlight wisp for transformed butterflies: luminous comet head + trailing curved starlight tail
+        float wispHead = smoothstep(0.42, 0.0, length(p - vec2(0.24, 0.06)));
+        float wispStar = smoothstep(0.65, 0.0, abs(p.x - 0.24) * 1.3 + abs(p.y - 0.06) * 3.8)
+                       + smoothstep(0.65, 0.0, abs(p.y - 0.06) * 1.3 + abs(p.x - 0.24) * 3.8);
+        float tailCurve = p.y - 0.06 - sin((p.x + 0.4) * 3.4) * 0.16;
+        float wispTail = smoothstep(0.28, 0.0, abs(tailCurve))
+                       * smoothstep(-0.92, 0.22, p.x) * (1.0 - smoothstep(0.18, 0.42, p.x));
+        float wispAlpha = clamp(wispHead * 0.96 + wispStar * 0.52 + wispTail * 0.68, 0.0, 1.0);
+
+        float isPetal = step(0.5, vKind) * (1.0 - step(1.5, vKind));
+        float isButterfly = step(1.5, vKind);
+
+        float dayAlpha = mix(sunMoteAlpha, petalShape, isPetal);
+        dayAlpha = mix(dayAlpha, butterflyAlpha, isButterfly);
+        float whimsyAlpha = mix(fireflyAlpha, wispAlpha, isButterfly);
+        float shapeAlpha = mix(dayAlpha, whimsyAlpha, uWonderMix);
         float alpha = shapeAlpha * vColAlpha.a;
         if (alpha < 0.005) discard;
 
-        vec3 dayCol = mix(vColAlpha.rgb, mix(vColAlpha.rgb, vec3(1.0, 0.99, 0.94), petalHighlight * 0.55), step(0.5, vKind));
-        vec3 fireflyCol = mix(vColAlpha.rgb, vec3(1.0, 1.0, 0.96), clamp(ffCore * 0.85, 0.0, 1.0));
-        vec3 finalCol = mix(dayCol, fireflyCol, uWonderMix);
+        vec3 dayCol = mix(vColAlpha.rgb, mix(vColAlpha.rgb, vec3(1.0, 0.99, 0.94), petalHighlight * 0.55), isPetal);
+        vec3 bflyCol = mix(vColAlpha.rgb, vec3(1.0, 0.98, 0.92), wingSpot * 0.55);
+        bflyCol = mix(bflyCol, vec3(0.32, 0.22, 0.18), body * 0.78);
+        dayCol = mix(dayCol, bflyCol, isButterfly);
+
+        vec3 whimsyCol = mix(vColAlpha.rgb, vec3(1.0, 1.0, 0.96), clamp(mix(ffCore, wispHead, isButterfly) * 0.85, 0.0, 1.0));
+        vec3 finalCol = mix(dayCol, whimsyCol, uWonderMix);
         gl_FragColor = vec4(finalCol, alpha);
       }
     `,
@@ -359,6 +401,12 @@ export class ParticleSystem {
   _woodCursor: number;
   _shockCursor: number;
   _popupCursor: number;
+  _dustHasActive: boolean;
+  _glintHasActive: boolean;
+  _sparkleHasActive: boolean;
+  _splashHasActive: boolean;
+  _woodHasActive: boolean;
+  _lastPollenWonderMix: number;
 
   constructor(scene: THREE.Scene) {
     this._scene = scene;
@@ -479,6 +527,12 @@ export class ParticleSystem {
     this._woodCursor = 0;
     this._shockCursor = 0;
     this._popupCursor = 0;
+    this._dustHasActive = false;
+    this._glintHasActive = false;
+    this._sparkleHasActive = false;
+    this._splashHasActive = false;
+    this._woodHasActive = false;
+    this._lastPollenWonderMix = -1;
 
     this.clearDynamic();
   }
@@ -517,20 +571,20 @@ export class ParticleSystem {
 
     const posScale = new Float32Array(count * 4);
     const colAlpha = new Float32Array(count * 4);
-    const rotKind = new Float32Array(count * 2);
+    const rotKindFlap = new Float32Array(count * 3);
 
     const posScaleAttr = new THREE.InstancedBufferAttribute(posScale, 4);
     const colAlphaAttr = new THREE.InstancedBufferAttribute(colAlpha, 4);
-    const rotKindAttr = new THREE.InstancedBufferAttribute(rotKind, 2);
+    const rotKindFlapAttr = new THREE.InstancedBufferAttribute(rotKindFlap, 3);
     posScaleAttr.setUsage(THREE.DynamicDrawUsage);
     colAlphaAttr.setUsage(THREE.DynamicDrawUsage);
-    rotKindAttr.setUsage(THREE.DynamicDrawUsage);
+    rotKindFlapAttr.setUsage(THREE.DynamicDrawUsage);
 
     geo.setAttribute('aPosScale', posScaleAttr);
     geo.setAttribute('aColAlpha', colAlphaAttr);
-    geo.setAttribute('aRotKind', rotKindAttr);
+    geo.setAttribute('aRotKindFlap', rotKindFlapAttr);
 
-    return { geo, posScale, colAlpha, rotKind, posScaleAttr, colAlphaAttr, rotKindAttr };
+    return { geo, posScale, colAlpha, rotKindFlap, posScaleAttr, colAlphaAttr, rotKindFlapAttr };
   }
 
   _rand() {
@@ -789,12 +843,18 @@ export class ParticleSystem {
     const motes = new Array(POLLEN_COUNT);
     const daySunPalette = [0xffe484, 0xffd268, 0xfff4bd];
     const dayPetalPalette = [0xfffbf0, 0xfff2c2, 0xffe4b8];
+    const butterflyPalette = [0xffe46b, 0xffa4c8, 0x7ce6ff, 0xd4a8ff, 0xfff0be];
     const fireflyPalette = [0x68f6ff, 0xffe66b, 0xf696ff, 0x7effcf];
     for (let i = 0; i < POLLEN_COUNT; i++) {
-      const isPetal = i % 5 === 0 || i % 5 === 3;
-      const dayHex = isPetal
-        ? dayPetalPalette[i % dayPetalPalette.length]
-        : daySunPalette[i % daySunPalette.length];
+      // 10 living pastel meadow butterflies (indices 0..9), 22 dandelion petals, 32 golden sun-motes
+      const isButterfly = i < 10;
+      const isPetal = !isButterfly && (i % 5 === 0 || i % 5 === 3);
+      const kind = isButterfly ? 2.0 : isPetal ? 1.0 : 0.0;
+      const dayHex = isButterfly
+        ? butterflyPalette[i % butterflyPalette.length]
+        : isPetal
+          ? dayPetalPalette[i % dayPetalPalette.length]
+          : daySunPalette[i % daySunPalette.length];
       const ffHex = fireflyPalette[i % fireflyPalette.length];
       _tmpColor.setHex(dayHex);
       const dr = _tmpColor.r;
@@ -807,16 +867,33 @@ export class ParticleSystem {
 
       motes[i] = {
         offsetX: this._randRange(-8.5, 8.5),
-        baseY: this._randRange(0.95, 4.15),
-        baseZ: this._randRange(-0.9, 1.32),
-        speedX: isPetal ? this._randRange(0.14, 0.30) : this._randRange(0.06, 0.18),
-        bobFreq: this._randRange(0.75, 1.75),
-        bobAmp: isPetal ? this._randRange(0.10, 0.22) : this._randRange(0.06, 0.15),
+        baseY: isButterfly ? this._randRange(1.55, 3.85) : this._randRange(0.95, 4.15),
+        baseZ: isButterfly ? this._randRange(-0.55, 1.05) : this._randRange(-0.9, 1.32),
+        speedX: isButterfly
+          ? (i % 2 === 0 ? 1 : -1) * this._randRange(0.28, 0.52)
+          : isPetal
+            ? this._randRange(0.14, 0.30)
+            : this._randRange(0.06, 0.18),
+        bobFreq: isButterfly ? this._randRange(1.6, 2.6) : this._randRange(0.75, 1.75),
+        bobAmp: isButterfly
+          ? this._randRange(0.18, 0.34)
+          : isPetal
+            ? this._randRange(0.10, 0.22)
+            : this._randRange(0.06, 0.15),
         phase: this._randRange(0, Math.PI * 2),
-        spinSpeed: isPetal ? this._randRange(-1.8, 1.8) : this._randRange(-0.4, 0.4),
-        baseScale: isPetal ? this._randRange(0.075, 0.125) : this._randRange(0.065, 0.115),
-        dayOpacity: isPetal ? this._randRange(0.54, 0.76) : this._randRange(0.42, 0.66),
-        isPetal: isPetal ? 1.0 : 0.0,
+        spinSpeed: isButterfly ? 0.0 : isPetal ? this._randRange(-1.8, 1.8) : this._randRange(-0.4, 0.4),
+        flapFreq: isButterfly ? this._randRange(9.5, 13.5) : 0.0,
+        baseScale: isButterfly
+          ? this._randRange(0.15, 0.21)
+          : isPetal
+            ? this._randRange(0.075, 0.125)
+            : this._randRange(0.065, 0.115),
+        dayOpacity: isButterfly
+          ? this._randRange(0.86, 0.96)
+          : isPetal
+            ? this._randRange(0.54, 0.76)
+            : this._randRange(0.42, 0.66),
+        kind,
         dr,
         dg,
         db,
@@ -829,6 +906,12 @@ export class ParticleSystem {
   }
 
   _acquire(pool, cursorProp, size) {
+    if (cursorProp === '_dustCursor') this._dustHasActive = true;
+    else if (cursorProp === '_glintCursor') this._glintHasActive = true;
+    else if (cursorProp === '_sparkleCursor') this._sparkleHasActive = true;
+    else if (cursorProp === '_splashCursor') this._splashHasActive = true;
+    else if (cursorProp === '_woodCursor') this._woodHasActive = true;
+
     const cur = this[cursorProp];
     for (let i = 0; i < size; i++) {
       const idx = (cur + i) % size;
@@ -1089,6 +1172,7 @@ export class ParticleSystem {
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
     }
+    this.emitGlint(x3, y3 + 0.04, z3 + 0.16, 0xffffff, 0.34);
     this.emitSparkle(x3, y3, z3, 6, color);
   }
 
@@ -1606,222 +1690,252 @@ export class ParticleSystem {
       this._popupPool[i].active = false;
       this._popupPool[i].sprite.visible = false;
     }
+    this._dustHasActive = false;
+    this._glintHasActive = false;
+    this._sparkleHasActive = false;
+    this._splashHasActive = false;
+    this._woodHasActive = false;
   }
 
   update(dt, camFocusX = 4.0) {
     this._time += dt;
 
-    // 1. Instanced Clay Dust Puffs
-    const dPos = this._dustGeo.posScale;
-    const dCol = this._dustGeo.colAlpha;
-    const dRot = this._dustGeo.rot;
-    for (let i = 0; i < DUST_POOL_SIZE; i++) {
-      const p = this._dustPool[i];
-      const o = i * 4;
-      if (!p.active) {
-        dPos[o + 3] = 0;
-        dCol[o + 3] = 0;
-        continue;
-      }
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        dPos[o + 3] = 0;
-        dCol[o + 3] = 0;
-        continue;
-      }
-      const damp = Math.max(0, 1 - p.drag * dt);
-      p.vx *= damp;
-      p.vz *= damp;
-      p.vy = p.vy * damp + p.buoyancy * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      p.rot += p.spin * dt;
-
-      const t = p.age / p.life;
-      // Snappy Wonder toon puff pop-in overshoot (0.44 -> 1.16) + breezy shrink-out;
-      // gentle continuous billow for waterfall mist puffs!
-      const expand = p.isMist
-        ? 0.68 + 0.78 * Math.sqrt(t)
-        : t < 0.16
-          ? 0.44 + 0.72 * (t / 0.16)
-          : 1.16 - 0.56 * ((t - 0.16) / 0.84);
-      const fadeIn = p.isMist ? (t < 0.24 ? t / 0.24 : 1.0) : t < 0.08 ? t / 0.08 : 1.0;
-      const fadeOut = p.isMist ? (1 - t) * (1 - t) : t > 0.58 ? 1 - (t - 0.58) / 0.42 : 1.0;
-      dPos[o] = p.x;
-      dPos[o + 1] = p.y;
-      dPos[o + 2] = p.z;
-      dPos[o + 3] = p.size * expand;
-      dCol[o] = p.r;
-      dCol[o + 1] = p.g;
-      dCol[o + 2] = p.b;
-      dCol[o + 3] = p.maxOpacity * fadeIn * Math.max(0, fadeOut);
-      dRot[i] = p.rot;
-    }
-    this._dustGeo.posScaleAttr.needsUpdate = true;
-    this._dustGeo.colAlphaAttr.needsUpdate = true;
-    this._dustGeo.rotAttr.needsUpdate = true;
-
-    // 2. Instanced 4-Point Additive Star-Glints
-    const gPos = this._glintGeo.posScale;
-    const gCol = this._glintGeo.colAlpha;
-    const gRot = this._glintGeo.rot;
-    for (let i = 0; i < GLINT_POOL_SIZE; i++) {
-      const p = this._glintPool[i];
-      const o = i * 4;
-      if (!p.active) {
-        gPos[o + 3] = 0;
-        gCol[o + 3] = 0;
-        continue;
-      }
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        gPos[o + 3] = 0;
-        gCol[o + 3] = 0;
-        continue;
-      }
-      const damp = Math.max(0, 1 - p.drag * dt);
-      p.vx = (p.vx + (p.ax || 0) * dt) * damp;
-      p.vy = (p.vy + (p.ay || 0) * dt) * damp;
-      p.vz *= damp;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      p.rot += p.spin * dt;
-
-      const t = p.age / p.life;
-      const pop = t < 0.22 ? 0.45 + 0.75 * (t / 0.22) : 1.2 - 0.85 * ((t - 0.22) / 0.78);
-      const twinkle = 0.86 + 0.24 * Math.sin(t * Math.PI * 4.0);
-      const alpha = t < 0.16 ? t / 0.16 : (1 - t) * (1 - t);
-      gPos[o] = p.x;
-      gPos[o + 1] = p.y;
-      gPos[o + 2] = p.z;
-      gPos[o + 3] = Math.max(0.01, p.size * pop * twinkle);
-      gCol[o] = p.r;
-      gCol[o + 1] = p.g;
-      gCol[o + 2] = p.b;
-      gCol[o + 3] = p.maxOpacity * alpha;
-      gRot[i] = p.rot;
-    }
-    this._glintGeo.posScaleAttr.needsUpdate = true;
-    this._glintGeo.colAlphaAttr.needsUpdate = true;
-    this._glintGeo.rotAttr.needsUpdate = true;
-
-    // 3. Instanced Golden Sparkles & Festive Confetti
-    for (let i = 0; i < SPARKLE_POOL_SIZE; i++) {
-      const p = this._sparklePool[i];
-      if (!p.active) {
-        this._sparkleMesh.setMatrixAt(i, _zeroMat);
-        continue;
-      }
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        this._sparkleMesh.setMatrixAt(i, _zeroMat);
-        continue;
-      }
-      if (p.drag > 0) {
+    // 1. Instanced Clay Dust Puffs (skip loop & GPU upload when pool is completely idle!)
+    if (this._dustHasActive) {
+      let anyDust = false;
+      const dPos = this._dustGeo.posScale;
+      const dCol = this._dustGeo.colAlpha;
+      const dRot = this._dustGeo.rot;
+      for (let i = 0; i < DUST_POOL_SIZE; i++) {
+        const p = this._dustPool[i];
+        const o = i * 4;
+        if (!p.active) {
+          dPos[o + 3] = 0;
+          dCol[o + 3] = 0;
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          dPos[o + 3] = 0;
+          dCol[o + 3] = 0;
+          continue;
+        }
+        anyDust = true;
         const damp = Math.max(0, 1 - p.drag * dt);
         p.vx *= damp;
         p.vz *= damp;
-      }
-      p.vy -= p.gravity * dt;
-      const curlVx = p.curlAmp > 0 ? Math.sin(this._time * p.curlFreq + p.phase) * p.curlAmp : 0;
-      p.x += (p.vx + curlVx) * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      p.rotX += p.rx * dt;
-      p.rotY += p.ry * dt;
+        p.vy = p.vy * damp + p.buoyancy * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.rot += p.spin * dt;
 
-      const t = p.age / p.life;
-      const twinkle = 1 + 0.34 * Math.sin(t * Math.PI * 3.5);
-      const s = Math.max(0.002, p.size * (1 - t * t) * twinkle);
-      _dummyPos.set(p.x, p.y, p.z);
-      _dummyEuler.set(p.rotX, p.rotY, 0);
-      _dummyQuat.setFromEuler(_dummyEuler);
-      if (p.isConfetti) {
-        _dummyScale.set(s * 1.38, s * 0.44, s * 0.94);
-      } else {
-        _dummyScale.set(s * 0.82, s * 1.28, s * 0.82);
+        const t = p.age / p.life;
+        // Snappy storybook toon puff pop-in overshoot (0.44 -> 1.16) + breezy shrink-out;
+        // gentle continuous billow for waterfall mist puffs!
+        const expand = p.isMist
+          ? 0.68 + 0.78 * Math.sqrt(t)
+          : t < 0.16
+            ? 0.44 + 0.72 * (t / 0.16)
+            : 1.16 - 0.56 * ((t - 0.16) / 0.84);
+        const fadeIn = p.isMist ? (t < 0.24 ? t / 0.24 : 1.0) : t < 0.08 ? t / 0.08 : 1.0;
+        const fadeOut = p.isMist ? (1 - t) * (1 - t) : t > 0.58 ? 1 - (t - 0.58) / 0.42 : 1.0;
+        dPos[o] = p.x;
+        dPos[o + 1] = p.y;
+        dPos[o + 2] = p.z;
+        dPos[o + 3] = p.size * expand;
+        dCol[o] = p.r;
+        dCol[o + 1] = p.g;
+        dCol[o + 2] = p.b;
+        dCol[o + 3] = p.maxOpacity * fadeIn * Math.max(0, fadeOut);
+        dRot[i] = p.rot;
       }
-      _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-      this._sparkleMesh.setMatrixAt(i, _dummyMat);
+      this._dustGeo.posScaleAttr.needsUpdate = true;
+      this._dustGeo.colAlphaAttr.needsUpdate = true;
+      this._dustGeo.rotAttr.needsUpdate = true;
+      this._dustHasActive = anyDust;
     }
-    this._sparkleMesh.instanceMatrix.needsUpdate = true;
+
+    // 2. Instanced 4-Point Additive Star-Glints
+    if (this._glintHasActive) {
+      let anyGlint = false;
+      const gPos = this._glintGeo.posScale;
+      const gCol = this._glintGeo.colAlpha;
+      const gRot = this._glintGeo.rot;
+      for (let i = 0; i < GLINT_POOL_SIZE; i++) {
+        const p = this._glintPool[i];
+        const o = i * 4;
+        if (!p.active) {
+          gPos[o + 3] = 0;
+          gCol[o + 3] = 0;
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          gPos[o + 3] = 0;
+          gCol[o + 3] = 0;
+          continue;
+        }
+        anyGlint = true;
+        const damp = Math.max(0, 1 - p.drag * dt);
+        p.vx = (p.vx + (p.ax || 0) * dt) * damp;
+        p.vy = (p.vy + (p.ay || 0) * dt) * damp;
+        p.vz *= damp;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.rot += p.spin * dt;
+
+        const t = p.age / p.life;
+        const pop = t < 0.22 ? 0.45 + 0.75 * (t / 0.22) : 1.2 - 0.85 * ((t - 0.22) / 0.78);
+        const twinkle = 0.86 + 0.24 * Math.sin(t * Math.PI * 4.0);
+        const alpha = t < 0.16 ? t / 0.16 : (1 - t) * (1 - t);
+        gPos[o] = p.x;
+        gPos[o + 1] = p.y;
+        gPos[o + 2] = p.z;
+        gPos[o + 3] = Math.max(0.01, p.size * pop * twinkle);
+        gCol[o] = p.r;
+        gCol[o + 1] = p.g;
+        gCol[o + 2] = p.b;
+        gCol[o + 3] = p.maxOpacity * alpha;
+        gRot[i] = p.rot;
+      }
+      this._glintGeo.posScaleAttr.needsUpdate = true;
+      this._glintGeo.colAlphaAttr.needsUpdate = true;
+      this._glintGeo.rotAttr.needsUpdate = true;
+      this._glintHasActive = anyGlint;
+    }
+
+    // 3. Instanced Golden Sparkles & Festive Confetti
+    if (this._sparkleHasActive) {
+      let anySparkle = false;
+      for (let i = 0; i < SPARKLE_POOL_SIZE; i++) {
+        const p = this._sparklePool[i];
+        if (!p.active) {
+          this._sparkleMesh.setMatrixAt(i, _zeroMat);
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          this._sparkleMesh.setMatrixAt(i, _zeroMat);
+          continue;
+        }
+        anySparkle = true;
+        if (p.drag > 0) {
+          const damp = Math.max(0, 1 - p.drag * dt);
+          p.vx *= damp;
+          p.vz *= damp;
+        }
+        p.vy -= p.gravity * dt;
+        const curlVx = p.curlAmp > 0 ? Math.sin(this._time * p.curlFreq + p.phase) * p.curlAmp : 0;
+        p.x += (p.vx + curlVx) * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.rotX += p.rx * dt;
+        p.rotY += p.ry * dt;
+
+        const t = p.age / p.life;
+        const twinkle = 1 + 0.34 * Math.sin(t * Math.PI * 3.5);
+        const s = Math.max(0.002, p.size * (1 - t * t) * twinkle);
+        _dummyPos.set(p.x, p.y, p.z);
+        _dummyEuler.set(p.rotX, p.rotY, 0);
+        _dummyQuat.setFromEuler(_dummyEuler);
+        if (p.isConfetti) {
+          _dummyScale.set(s * 1.38, s * 0.44, s * 0.94);
+        } else {
+          _dummyScale.set(s * 0.82, s * 1.28, s * 0.82);
+        }
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        this._sparkleMesh.setMatrixAt(i, _dummyMat);
+      }
+      this._sparkleMesh.instanceMatrix.needsUpdate = true;
+      this._sparkleHasActive = anySparkle;
+    }
 
     // 4. Instanced Water Splash Droplets & Rising Telegraph Bubbles
-    for (let i = 0; i < SPLASH_POOL_SIZE; i++) {
-      const p = this._splashPool[i];
-      if (!p.active) {
-        this._splashMesh.setMatrixAt(i, _zeroMat);
-        continue;
-      }
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        this._splashMesh.setMatrixAt(i, _zeroMat);
-        continue;
-      }
-      p.vy -= p.gravity * dt;
-      if (p.isBubble) {
-        // Gentle buoyant bubble wobble as fish telegraphs beneath the waterfall
-        p.x += (p.vx + Math.sin(this._time * 14.0 + i * 2.1) * 0.18) * dt;
-      } else {
-        p.x += p.vx * dt;
-      }
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
+    if (this._splashHasActive) {
+      let anySplash = false;
+      for (let i = 0; i < SPLASH_POOL_SIZE; i++) {
+        const p = this._splashPool[i];
+        if (!p.active) {
+          this._splashMesh.setMatrixAt(i, _zeroMat);
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          this._splashMesh.setMatrixAt(i, _zeroMat);
+          continue;
+        }
+        anySplash = true;
+        p.vy -= p.gravity * dt;
+        if (p.isBubble) {
+          // Gentle buoyant bubble wobble as fish telegraphs beneath the waterfall
+          p.x += (p.vx + Math.sin(this._time * 14.0 + i * 2.1) * 0.18) * dt;
+        } else {
+          p.x += p.vx * dt;
+        }
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
 
-      const t = p.age / p.life;
-      const bubblePop = t > 0.82 ? Math.max(0.05, (1 - t) / 0.18) : 0.72 + 0.48 * t;
-      const s = Math.max(0.002, p.size * (p.isBubble ? bubblePop : 1 - t * 0.78));
-      const stretch = p.isBubble ? 1.0 : 1 + Math.min(0.85, Math.abs(p.vy) * 0.28);
-      _dummyPos.set(p.x, p.y, p.z);
-      if (p.isBubble) {
-        _dummyQuat.identity();
-      } else {
-        // Tilt glossy droplet cleanly along its ballistic splash arc (zero allocs)
-        _dummyEuler.set(0, 0, Math.atan2(-p.vx, Math.max(0.25, Math.abs(p.vy))) * (p.vy >= 0 ? 1 : -1));
-        _dummyQuat.setFromEuler(_dummyEuler);
+        const t = p.age / p.life;
+        const bubblePop = t > 0.82 ? Math.max(0.05, (1 - t) / 0.18) : 0.72 + 0.48 * t;
+        const s = Math.max(0.002, p.size * (p.isBubble ? bubblePop : 1 - t * 0.78));
+        const stretch = p.isBubble ? 1.0 : 1 + Math.min(0.85, Math.abs(p.vy) * 0.28);
+        _dummyPos.set(p.x, p.y, p.z);
+        if (p.isBubble) {
+          _dummyQuat.identity();
+        } else {
+          // Tilt glossy droplet cleanly along its ballistic splash arc (zero allocs)
+          _dummyEuler.set(0, 0, Math.atan2(-p.vx, Math.max(0.25, Math.abs(p.vy))) * (p.vy >= 0 ? 1 : -1));
+          _dummyQuat.setFromEuler(_dummyEuler);
+        }
+        _dummyScale.set(s * 0.82, s * stretch, s * 0.82);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        this._splashMesh.setMatrixAt(i, _dummyMat);
       }
-      _dummyScale.set(s * 0.82, s * stretch, s * 0.82);
-      _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-      this._splashMesh.setMatrixAt(i, _dummyMat);
+      this._splashMesh.instanceMatrix.needsUpdate = true;
+      this._splashHasActive = anySplash;
     }
-    this._splashMesh.instanceMatrix.needsUpdate = true;
 
     // 5. Instanced Cedar Wood-Dust Chips
-    for (let i = 0; i < WOOD_POOL_SIZE; i++) {
-      const p = this._woodPool[i];
-      if (!p.active) {
-        this._woodMesh.setMatrixAt(i, _zeroMat);
-        continue;
+    if (this._woodHasActive) {
+      let anyWood = false;
+      for (let i = 0; i < WOOD_POOL_SIZE; i++) {
+        const p = this._woodPool[i];
+        if (!p.active) {
+          this._woodMesh.setMatrixAt(i, _zeroMat);
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          this._woodMesh.setMatrixAt(i, _zeroMat);
+          continue;
+        }
+        anyWood = true;
+        p.vy -= p.gravity * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.rotX += p.rx * dt;
+        p.rotY += p.ry * dt;
+        p.rotZ += p.rz * dt;
+        const t = p.age / p.life;
+        const s = Math.max(0.002, p.size * (1 - t * 0.85));
+        _dummyPos.set(p.x, p.y, p.z);
+        _dummyEuler.set(p.rotX, p.rotY, p.rotZ);
+        _dummyQuat.setFromEuler(_dummyEuler);
+        _dummyScale.set(s, s, s);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        this._woodMesh.setMatrixAt(i, _dummyMat);
       }
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        this._woodMesh.setMatrixAt(i, _zeroMat);
-        continue;
-      }
-      p.vy -= p.gravity * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      p.rotX += p.rx * dt;
-      p.rotY += p.ry * dt;
-      p.rotZ += p.rz * dt;
-      const t = p.age / p.life;
-      const s = Math.max(0.002, p.size * (1 - t * 0.85));
-      _dummyPos.set(p.x, p.y, p.z);
-      _dummyEuler.set(p.rotX, p.rotY, p.rotZ);
-      _dummyQuat.setFromEuler(_dummyEuler);
-      _dummyScale.set(s, s, s);
-      _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-      this._woodMesh.setMatrixAt(i, _dummyMat);
+      this._woodMesh.instanceMatrix.needsUpdate = true;
+      this._woodHasActive = anyWood;
     }
-    this._woodMesh.instanceMatrix.needsUpdate = true;
 
     // 6. Expanding Turquoise Water Surface Ripple Rings
     for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
@@ -1884,38 +1998,48 @@ export class ParticleSystem {
       p.mat.opacity = t > 0.62 ? Math.max(0, 1 - (t - 0.62) / 0.38) : 1.0;
     }
 
-    // 9. Instanced Sunlit Floating Golden Sun-Motes & Dandelion Petals -> Glowing Starlight Fireflies in Whimsy Mode
+    // 9. Instanced Sunlit Golden Sun-Motes, Dandelion Petals & Fluttering Pastel Meadow Butterflies
+    //    -> Morphing smoothly into Glowing Starlight Fireflies & Drifting Starlight Wisps in Whimsy Mode (1 draw call!)
     const wonderW = typeof this._scene?.userData?.getWonderMode === 'function'
       ? Math.max(0, Math.min(1, Number(this._scene.userData.getWonderMode()) || 0))
       : 0;
-    this._pollenMat.uniforms.uWonderMix.value = wonderW;
+    if (Math.abs(wonderW - this._lastPollenWonderMix) > 0.0004) {
+      this._lastPollenWonderMix = wonderW;
+      this._pollenMat.uniforms.uWonderMix.value = wonderW;
+    }
     const pPos = this._pollenGeo.posScale;
     const pCol = this._pollenGeo.colAlpha;
-    const pRK = this._pollenGeo.rotKind;
+    const pRKF = this._pollenGeo.rotKindFlap;
     const wrapHalf = 8.6;
     for (let i = 0; i < POLLEN_COUNT; i++) {
       const m = this._pollen[i];
       const o = i * 4;
-      const rko = i * 2;
-      const speedScale = 1.0 - 0.35 * wonderW;
+      const rkfo = i * 3;
+      const isButterfly = m.kind > 1.5;
+      const speedScale = isButterfly ? (1.0 - 0.15 * wonderW) : (1.0 - 0.35 * wonderW);
       m.offsetX += m.speedX * speedScale * dt;
       if (m.offsetX > wrapHalf) m.offsetX -= wrapHalf * 2;
       else if (m.offsetX < -wrapHalf) m.offsetX += wrapHalf * 2;
 
-      const spiral = wonderW * Math.sin(this._time * (m.bobFreq * 1.45) + m.phase * 1.7) * 0.22;
+      const spiral = isButterfly
+        ? Math.sin(this._time * (m.bobFreq * 0.7) + m.phase) * 0.28
+        : wonderW * Math.sin(this._time * (m.bobFreq * 1.45) + m.phase * 1.7) * 0.22;
       const x = camFocusX + m.offsetX + spiral;
-      const y = m.baseY + Math.sin(this._time * (m.bobFreq * (1.0 + 0.35 * wonderW)) + m.phase) * (m.bobAmp * (1.0 + 0.55 * wonderW));
+      const yWave = isButterfly
+        ? Math.sin(this._time * m.bobFreq + m.phase) * m.bobAmp + Math.cos(this._time * m.bobFreq * 0.45 + m.phase * 1.3) * 0.12
+        : Math.sin(this._time * (m.bobFreq * (1.0 + 0.35 * wonderW)) + m.phase) * (m.bobAmp * (1.0 + 0.55 * wonderW));
+      const y = m.baseY + yWave;
       const z = m.baseZ + Math.cos(this._time * m.bobFreq * 0.72 + m.phase) * 0.16;
 
-      // Gentle sun-shimmer pulse in daylight; vibrant rhythmic firefly glow pulse in Whimsy Mode
-      const dayPulse = 0.78 + 0.28 * Math.sin(this._time * 2.0 + m.phase);
-      const fireflyTwinkle = 0.55 + 0.75 * (0.5 + 0.5 * Math.sin(this._time * (3.6 + m.bobFreq) + m.phase * 2.3));
+      // Butterflies keep steady scale with crisp wing-flap; motes shimmer gently in sun & pulse in Whimsy Mode
+      const dayPulse = isButterfly ? 1.0 : (0.78 + 0.28 * Math.sin(this._time * 2.0 + m.phase));
+      const fireflyTwinkle = 0.58 + 0.68 * (0.5 + 0.5 * Math.sin(this._time * (3.6 + m.bobFreq) + m.phase * 2.3));
       const pulse = dayPulse * (1.0 - wonderW) + fireflyTwinkle * wonderW;
-      const s = m.baseScale * (1.0 + 0.42 * wonderW) * pulse;
+      const s = m.baseScale * (1.0 + (isButterfly ? 0.22 : 0.42) * wonderW) * pulse;
 
-      // Edge-fade near horizontal wrap boundary so motes never pop in/out abruptly
+      // Edge-fade near horizontal wrap boundary so motes/butterflies never pop in/out abruptly
       const edgeFade = Math.min(1.0, (wrapHalf - Math.abs(m.offsetX)) * 0.75);
-      const baseAlpha = m.dayOpacity * (1.0 - wonderW) + (0.68 + 0.30 * fireflyTwinkle) * wonderW;
+      const baseAlpha = m.dayOpacity * (1.0 - wonderW) + (0.72 + 0.26 * fireflyTwinkle) * wonderW;
 
       pPos[o] = x;
       pPos[o + 1] = y;
@@ -1925,12 +2049,22 @@ export class ParticleSystem {
       pCol[o + 1] = m.dg + (m.fg - m.dg) * wonderW;
       pCol[o + 2] = m.db + (m.fb - m.db) * wonderW;
       pCol[o + 3] = Math.max(0, Math.min(1, baseAlpha * edgeFade));
-      pRK[rko] = this._time * m.spinSpeed + m.phase;
-      pRK[rko + 1] = m.isPetal;
+      if (isButterfly) {
+        // Gentle banking tilt following vertical flutter & facing direction in daylight / wisp flight
+        const dirSign = m.speedX >= 0 ? 1 : -1;
+        const slopeTilt = Math.cos(this._time * m.bobFreq + m.phase) * 0.24 * dirSign;
+        pRKF[rkfo] = slopeTilt + (dirSign < 0 ? Math.PI * wonderW : 0);
+        pRKF[rkfo + 1] = m.kind;
+        pRKF[rkfo + 2] = 0.30 + 0.70 * Math.abs(Math.sin(this._time * m.flapFreq + m.phase));
+      } else {
+        pRKF[rkfo] = this._time * m.spinSpeed + m.phase;
+        pRKF[rkfo + 1] = m.kind;
+        pRKF[rkfo + 2] = 1.0;
+      }
     }
     this._pollenGeo.posScaleAttr.needsUpdate = true;
     this._pollenGeo.colAlphaAttr.needsUpdate = true;
-    this._pollenGeo.rotKindAttr.needsUpdate = true;
+    this._pollenGeo.rotKindFlapAttr.needsUpdate = true;
   }
 
   dispose() {

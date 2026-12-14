@@ -240,7 +240,8 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  vec3 wWarmCol = mix( uWonderWarmRim, uWonderMoodWarmRim, 0.42 );',
             '  vec3 wRimCol = mix( uWonderCoolRim, wWarmCol, wSunMask );',
             '  float wUpBias = smoothstep( -0.45, 0.35, wNdotUp );',
-            '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * ( 0.44 + 0.56 * wUpBias );',
+            '  float wRimBoost = 1.0 + 0.14 * wSunMask;',
+            '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * wRimBoost * ( 0.44 + 0.56 * wUpBias );',
             '  float wDownMask = smoothstep( 0.18, -0.82, wNdotUp );',
             '  vec3 wBounceCol = mix( uWonderBounceColor, uWonderGroundBounce, 0.32 );',
             '  outgoingLight += diffuseColor.rgb * wBounceCol * wDownMask * ( uWonderBounceStrength * 1.18 );',
@@ -711,6 +712,16 @@ function createSkyDome(
         float sunCore = pow(sunDot, 22.0) * uSunGlowStrength * 0.85;
         col += uSunGlowColor * (sunHalo + sunCore);
 
+        // Subtle diagonal sunlit sky-shafts slanting softly across the alpine valley (0 extra draw calls)
+        float rayDiag = d.x * 0.82 - d.y * 0.56;
+        float shaftA = pow(0.5 + 0.5 * sin(rayDiag * 22.0 + uTime * 0.14), 3.0);
+        float shaftB = pow(0.5 + 0.5 * sin(rayDiag * 13.0 - uTime * 0.09 + 1.15), 2.5);
+        float shaftElev = smoothstep(-0.32, -0.08, h) * (1.0 - smoothstep(0.04, 0.32, h));
+        float shaftSunBias = 0.25 + 0.75 * pow(sunDot, 1.5);
+        float shaftIntensity = (shaftA * 0.62 + shaftB * 0.38) * shaftElev * shaftSunBias * (1.0 - uWonderMix * 0.88);
+        vec3 shaftTint = mix(uSunGlowColor, vec3(1.0, 0.94, 0.76), 0.5);
+        col += shaftTint * shaftIntensity * (0.045 + uSunGlowStrength * 0.55);
+
         // Whimsy Mode: Velvety twilight indigo-magenta sky, sweeping aurora ribbons & twinkling storybook stars!
         if (uWonderMix > 0.002) {
           float az = atan(d.x, -d.z);
@@ -982,12 +993,17 @@ export function createDioramaScene(
     return refs;
   };
 
-  // Hide foreground bokeh ferns in 3/4 oblique Photo Mode, Balanced quality, or compact mobile viewports
+  // Hide foreground bokeh ferns in 3/4 oblique camera, Balanced quality, or compact mobile viewports
+  let lastFgVisible: boolean | null = null;
+  let lastFgCount = -1;
   const syncForegroundFramingVisibility = (): void => {
     const refs = refreshSceneFxRefs();
     if (refs.fgFraming.length === 0) return;
     const isObliquePhotoAngle = Math.abs(camera.rotation.y) > 0.12;
     const showFg = activeQuality !== 'balanced' && lastW > 640 && !isObliquePhotoAngle;
+    if (showFg === lastFgVisible && refs.fgFraming.length === lastFgCount) return;
+    lastFgVisible = showFg;
+    lastFgCount = refs.fgFraming.length;
     for (let i = 0; i < refs.fgFraming.length; i++) {
       refs.fgFraming[i].visible = showFg;
     }
@@ -1204,6 +1220,8 @@ export function createDioramaScene(
     });
 
     cachedSceneFxRefs = null;
+    lastFgVisible = null;
+    lastFgCount = -1;
     updateShadowFocus(lastFocusX, lastFocusY);
     getWonderMode(true);
     return p;
@@ -1272,6 +1290,8 @@ export function createDioramaScene(
       canvas.removeEventListener('webglcontextlost', handleContextLost, false);
       canvas.removeEventListener('webglcontextrestored', handleContextRestored, false);
     }
+    cachedSceneFxRefs = null;
+    lastFgVisible = null;
     skyDome.geometry.dispose();
     skyDome.material.dispose();
     if (sunLight.shadow?.map) {

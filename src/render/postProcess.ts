@@ -266,7 +266,7 @@ const DioramaBokehShader = {
     }
 
     // Two-layer storybook aerial perspective: warm golden sunlit valley mist hugging the lower
-    // horizon + crisp cool pastel-azure distance fade on far alpine peaks (0 foreground muddiness!).
+    // horizon (with soft upper-left sunbeam bias) + crisp cool pastel-azure distance fade on far peaks.
     vec3 applyValleyAerialHaze(vec3 col, float rawDepth, float zEye, vec2 uv) {
       if (rawDepth >= 0.9999) {
         return col;
@@ -279,9 +279,10 @@ const DioramaBokehShader = {
       float distCurve = pow(t, 0.72);
       float valleyBoost = mix(1.30, 0.16, smoothstep(0.08, 0.76, uv.y));
       float hazeAmt = clamp(distCurve * valleyBoost * uHazeStrength, 0.0, 0.56);
-      float horizonWarmBand = smoothstep(0.06, 0.34, uv.y) * (1.0 - smoothstep(0.36, 0.68, uv.y));
-      float warmMix = horizonWarmBand * (0.48 - 0.18 * t);
-      vec3 layeredHaze = mix(uHazeColor, uHorizonGlowColor, clamp(warmMix, 0.0, 0.48));
+      float horizonWarmBand = smoothstep(0.06, 0.34, uv.y) * (1.0 - smoothstep(0.36, 0.70, uv.y));
+      float sunDiagBias = 0.78 + 0.34 * smoothstep(0.10, 0.92, (1.0 - uv.x) * 0.56 + uv.y * 0.44);
+      float warmMix = horizonWarmBand * sunDiagBias * (0.50 - 0.16 * t);
+      vec3 layeredHaze = mix(uHazeColor, uHorizonGlowColor, clamp(warmMix, 0.0, 0.54));
       return mix(col, layeredHaze, hazeAmt);
     }
 
@@ -461,6 +462,15 @@ const FusedOutputGradeShader = {
       if (uBloomStrength > 0.001) {
         hdr += texture2D(tBloom, vUv).rgb * uBloomStrength;
       }
+      // Chromatic highlight shoulder roll-off: preserves pastel cyan/gold hue in bright glowing cores
+      // (Whimsy Flower, Goal Star, coins) instead of clipping harshly to flat pure white!
+      float peakC = max(hdr.r, max(hdr.g, hdr.b));
+      if (peakC > 1.25) {
+        float softPeak = 1.25 + (peakC - 1.25) / (1.0 + (peakC - 1.25) * 0.52);
+        vec3 rolled = hdr * (softPeak / peakC);
+        float rolledLuma = dot(rolled, vec3(0.2126, 0.7152, 0.0722));
+        hdr = mix(vec3(rolledLuma), rolled, 1.12);
+      }
       vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(hdr, uExposure + rush * 0.085 + wonder * 0.01));
 
       // Gentle filmic S-curve micro-contrast
@@ -602,6 +612,10 @@ class DioramaBokehPass extends ShaderPass {
   private _camera: THREE.PerspectiveCamera;
   private _scenePass: DioramaScenePass;
   private _scene: THREE.Scene;
+  private _lastPresetId = '';
+  private _lastWonderW = -1;
+  private _lastNear = -1;
+  private _lastFar = -1;
 
   constructor(camera: THREE.PerspectiveCamera, scenePass: DioramaScenePass, scene: THREE.Scene) {
     super(DioramaBokehShader);
@@ -620,25 +634,37 @@ class DioramaBokehPass extends ShaderPass {
   ): void {
     // ALWAYS read scenePass.depthTexture (dedicated non-aliased RT -> zero feedback loop!)
     this.uniforms.tDepth.value = this._scenePass.depthTexture;
-    this.uniforms.uCameraNear.value = this._camera.near;
-    this.uniforms.uCameraFar.value = this._camera.far;
+    if (this._camera.near !== this._lastNear) {
+      this._lastNear = this._camera.near;
+      this.uniforms.uCameraNear.value = this._camera.near;
+    }
+    if (this._camera.far !== this._lastFar) {
+      this._lastFar = this._camera.far;
+      this.uniforms.uCameraFar.value = this._camera.far;
+    }
 
     const preset = this._scene?.userData?.lightingPreset;
+    const presetId = String(preset?.id || '');
     const wonderW = typeof this._scene?.userData?.getWonderMode === 'function'
       ? Number(this._scene.userData.getWonderMode()) || 0
       : 0;
-    if (preset?.hazeColor) {
-      this.uniforms.uHazeColor.value.set(preset.hazeColor);
-      if (wonderW > 0.001) {
-        _wonderHazeCol.set('#A876F0');
-        this.uniforms.uHazeColor.value.lerp(_wonderHazeCol, wonderW);
+    // Cache preset + wonderW so we skip redundant CSS hex string parses on steady-state frames!
+    if (presetId !== this._lastPresetId || Math.abs(wonderW - this._lastWonderW) > 0.0004) {
+      this._lastPresetId = presetId;
+      this._lastWonderW = wonderW;
+      if (preset?.hazeColor) {
+        this.uniforms.uHazeColor.value.set(preset.hazeColor);
+        if (wonderW > 0.001) {
+          _wonderHazeCol.set('#A876F0');
+          this.uniforms.uHazeColor.value.lerp(_wonderHazeCol, wonderW);
+        }
       }
-    }
-    const baseGlow = preset?.horizonGlow || preset?.hazeColor || '#FFE8BD';
-    this.uniforms.uHorizonGlowColor.value.set(baseGlow);
-    if (wonderW > 0.001) {
-      _wonderHorizonGlowCol.set('#DC8CE8');
-      this.uniforms.uHorizonGlowColor.value.lerp(_wonderHorizonGlowCol, wonderW);
+      const baseGlow = preset?.horizonGlow || preset?.hazeColor || '#FFE8BD';
+      this.uniforms.uHorizonGlowColor.value.set(baseGlow);
+      if (wonderW > 0.001) {
+        _wonderHorizonGlowCol.set('#DC8CE8');
+        this.uniforms.uHorizonGlowColor.value.lerp(_wonderHorizonGlowCol, wonderW);
+      }
     }
 
     // Zero-copy fast path: read scenePass.sceneRT directly when GTAO is skipped!
@@ -708,8 +734,12 @@ class FastQuarterBloomPass extends Pass {
             texture2D(tDiffuse, vUv + vec2( d.x,  d.y)).rgb
           ) * 0.25;
           float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-          float soft = smoothstep(uThreshold - 0.08, uThreshold + 0.14, luma);
-          gl_FragColor = vec4(c * soft, 1.0);
+          float soft = smoothstep(uThreshold - 0.08, uThreshold + 0.18, luma);
+          // Chromatic soft-knee highlight shoulder: rich pastel cyan/gold glow without harsh white clipping
+          vec3 comp = c / (1.0 + luma * 0.44);
+          float compLuma = dot(comp, vec3(0.2126, 0.7152, 0.0722));
+          vec3 vivid = mix(vec3(compLuma), comp, 1.24);
+          gl_FragColor = vec4(vivid * soft, 1.0);
         }
       `,
       depthTest: false,
@@ -814,6 +844,7 @@ class FastQuarterBloomPass extends Pass {
 class FusedOutputGradePass extends ShaderPass {
   private _scene: THREE.Scene;
   private _fastBloom: FastQuarterBloomPass | null;
+  private _lastGradePresetId = '';
 
   constructor(scene: THREE.Scene, fastBloom: FastQuarterBloomPass | null = null) {
     super(FusedOutputGradeShader);
@@ -841,15 +872,18 @@ class FusedOutputGradePass extends ShaderPass {
     this.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
     if (this._fastBloom && this._fastBloom.enabled) {
       this.uniforms.tBloom.value = this._fastBloom.outputTexture;
-      this.uniforms.uBloomStrength.value = this._fastBloom.strength * 1.15;
+      this.uniforms.uBloomStrength.value = this._fastBloom.strength * 1.18;
     } else {
       this.uniforms.uBloomStrength.value = 0.0;
     }
-    const grade = this._scene?.userData?.lightingPreset?.grade;
-    if (grade) {
-      this.uniforms.uShadowTint.value.set(...grade.shadowTint);
-      this.uniforms.uHighlightTint.value.set(...grade.highlightTint);
-      this.uniforms.uSaturation.value = grade.saturation;
+    const preset = this._scene?.userData?.lightingPreset;
+    const presetId = String(preset?.id || '');
+    if (preset?.grade && presetId !== this._lastGradePresetId) {
+      this._lastGradePresetId = presetId;
+      const g = preset.grade;
+      this.uniforms.uShadowTint.value.set(g.shadowTint[0], g.shadowTint[1], g.shadowTint[2]);
+      this.uniforms.uHighlightTint.value.set(g.highlightTint[0], g.highlightTint[1], g.highlightTint[2]);
+      this.uniforms.uSaturation.value = g.saturation;
     }
     super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
   }
@@ -937,8 +971,8 @@ export function createDioramaComposer(
   composer.addPass(bokehPass);
 
   // Pass 4a: Selective warm sunlit highlight bloom (full 5-mip UnrealBloom on Ultra, 3-pass quarter-res fused bloom on High, off on Balanced)
-  const BASE_BLOOM_STRENGTH = 0.24;
-  const BASE_BLOOM_THRESHOLD = 0.86;
+  const BASE_BLOOM_STRENGTH = 0.22;
+  const BASE_BLOOM_THRESHOLD = 0.89;
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(
       Math.max(1, Math.floor(lastW * dpr * qCfg.bloomScale)),
@@ -1052,8 +1086,8 @@ export function createDioramaComposer(
     const wonderVal = typeof scene?.userData?.getWonderMode === 'function'
       ? Number(scene.userData.getWonderMode()) || 0
       : 0;
-    const bloomStr = BASE_BLOOM_STRENGTH + wonderVal * 0.14 + rushVal * 0.16;
-    const bloomThresh = BASE_BLOOM_THRESHOLD - wonderVal * 0.06;
+    const bloomStr = BASE_BLOOM_STRENGTH + wonderVal * 0.11 + rushVal * 0.14;
+    const bloomThresh = BASE_BLOOM_THRESHOLD - wonderVal * 0.05;
     bloomPass.strength = bloomStr;
     bloomPass.threshold = bloomThresh;
     fastBloomPass.strength = bloomStr;
@@ -1068,6 +1102,7 @@ export function createDioramaComposer(
     bloomPass.dispose();
     fastBloomPass.dispose();
     outputGradePass.dispose();
+    renderTarget.dispose();
     composer.dispose();
   }
 
