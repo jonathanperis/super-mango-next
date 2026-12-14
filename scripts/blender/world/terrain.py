@@ -485,154 +485,120 @@ def _build_sculpted_clay_block(
 
 
 def build_dirt_zigzag_block() -> Dict[str, object]:
-    """Lean sculpted terracotta chevron brick A (4,608 tris vs 15,552 prior -> -70% tris, crisp +Z relief + Draco!)."""
-    def zigzag_relief(u: float, v: float, _tag: str) -> Tuple[float, float]:
-        du = 2.0 * u - 1.0
-        tri_v = math.sqrt(du * du + 0.005) / math.sqrt(1.005)
-        s = v + 0.28 * tri_v
-
-        def band(center: float, half_w: float, edge_s: float = 0.036) -> float:
-            return 1.0 - smoothstep(half_w - edge_s, half_w + edge_s, abs(s - center))
-
-        pocket_top = band(0.42, 0.115, 0.042)
-        groove_mid = band(0.77, 0.060, 0.036)
-        groove_bot = band(1.08, 0.055, 0.036)
-        rib_upper = band(0.625, 0.088, 0.040)
-        rib_lower = band(0.935, 0.082, 0.040)
-        wobble = 0.004 * math.sin(u * 9.5 + v * 6.2) * math.cos(v * 8.0)
-
-        edge_taper = smoothstep(0.04, 0.15, u) * smoothstep(0.04, 0.15, 1.0 - u) * smoothstep(0.04, 0.14, 1.0 - v)
-        recess = (0.060 * pocket_top + 0.066 * groove_mid + 0.052 * groove_bot) * edge_taper
-        ridge = (0.016 * rib_upper + 0.014 * rib_lower) * edge_taper
-        disp = ridge - recess + wobble * edge_taper - 0.004
-        carve_ao = min(1.0, (0.94 * (pocket_top ** 1.35) + 1.00 * (groove_mid ** 1.25) + 0.88 * (groove_bot ** 1.35)) * edge_taper)
-        return disp, carve_ao
+    """Art Pass 5.2 smooth hand-molded artisan terracotta block A (clean pillowed face for crisp brick PBR + Draco!)."""
+    def artisan_clay_relief_a(u: float, v: float, _tag: str) -> Tuple[float, float]:
+        # Gentle hand-molded clay undulation only (zero harsh V-gouge cutting across terracotta bricks!)
+        edge_taper = smoothstep(0.05, 0.18, u) * smoothstep(0.05, 0.18, 1.0 - u) * smoothstep(0.05, 0.18, v) * smoothstep(0.05, 0.18, 1.0 - v)
+        pillow_wave = (
+            0.0045 * math.sin(u * math.pi) * math.sin(v * math.pi)
+            + 0.0022 * math.sin(u * 6.4 + v * 4.2) * math.cos(v * 5.6)
+        ) * edge_taper
+        subtle_ao = 0.06 * (0.5 - 0.5 * math.cos(v * math.pi * 2.0)) * edge_taper
+        return pillow_wave, subtle_ao
 
     return _build_sculpted_clay_block(
         name="DirtZigzagBlock",
         filename="dirt_zigzag_block.glb",
         base_hex="#DF9356",
         roughness=0.72,
-        bevel_r=0.080,
-        relief_fn=zigzag_relief,
-        ao_dark_rgb=(0.28, 0.16, 0.09),
-        top_overhang_ao=0.22,
+        bevel_r=0.074,
+        relief_fn=artisan_clay_relief_a,
+        ao_dark_rgb=(0.50, 0.34, 0.24),
+        top_overhang_ao=0.28,
         nx=18, ny=18, nz=6,
-        seam_strength=0.92,
-        seam_width=0.058,
-        pillow=0.010,
-        pillow_width=0.16,
-        vertical_grad=0.10,
+        seam_strength=0.58,
+        seam_width=0.052,
+        pillow=0.011,
+        pillow_width=0.18,
+        vertical_grad=0.08,
         ripple_seed=0.0,
-        edge_cluster_xy=0.18,
+        edge_cluster_xy=0.22,
     )
 
 
 def build_dirt_zigzag_block_b() -> Dict[str, object]:
-    """Lean sculpted terracotta chevron brick B (off-center hand-carved V-apex + upper-right wear notch!)."""
-    def zigzag_relief_b(u: float, v: float, _tag: str) -> Tuple[float, float]:
-        du = (u - 0.455) / 0.545
-        tri_v = math.sqrt(du * du + 0.007) / math.sqrt(1.007)
-        s = v + 0.265 * tri_v + 0.025
-
-        def band(center: float, half_w: float, edge_s: float = 0.036) -> float:
-            return 1.0 - smoothstep(half_w - edge_s, half_w + edge_s, abs(s - center))
-
-        pocket_top = band(0.41, 0.108, 0.042)
-        groove_mid = band(0.75, 0.056, 0.036)
-        groove_bot = band(1.07, 0.052, 0.036)
-        rib_upper = band(0.605, 0.084, 0.040)
-        rib_lower = band(0.925, 0.092, 0.042)
-        wear = 0.014 * (1.0 - smoothstep(0.0, 0.14, math.hypot(u - 0.78, v - 0.22)))
-        wobble = 0.005 * math.cos(u * 8.2 - v * 5.8 + 1.1) * math.sin(v * 7.4 + 0.5)
-
-        edge_taper = smoothstep(0.04, 0.15, u) * smoothstep(0.04, 0.15, 1.0 - u) * smoothstep(0.04, 0.14, 1.0 - v)
-        recess = (0.056 * pocket_top + 0.064 * groove_mid + 0.048 * groove_bot + wear) * edge_taper
-        ridge = (0.016 * rib_upper + 0.015 * rib_lower) * edge_taper
-        disp = ridge - recess + wobble * edge_taper - 0.004
-        carve_ao = min(1.0, (0.92 * (pocket_top ** 1.35) + 1.00 * (groove_mid ** 1.25) + 0.85 * (groove_bot ** 1.35) + wear * 20.0) * edge_taper)
-        return disp, carve_ao
+    """Art Pass 5.2 smooth hand-molded artisan terracotta block B (clean warm clay variance + gentle edge bevel!)."""
+    def artisan_clay_relief_b(u: float, v: float, _tag: str) -> Tuple[float, float]:
+        edge_taper = smoothstep(0.05, 0.18, u) * smoothstep(0.05, 0.18, 1.0 - u) * smoothstep(0.05, 0.18, v) * smoothstep(0.05, 0.18, 1.0 - v)
+        pillow_wave = (
+            0.0048 * math.sin(u * math.pi) * math.sin(v * math.pi)
+            + 0.0024 * math.cos(u * 5.8 - v * 4.6 + 0.9) * math.sin(v * 5.2 + 0.4)
+        ) * edge_taper
+        subtle_ao = 0.07 * (0.5 - 0.5 * math.sin(u * math.pi * 2.0 + 0.6)) * edge_taper
+        return pillow_wave, subtle_ao
 
     return _build_sculpted_clay_block(
         name="DirtZigzagBlockB",
         filename="dirt_zigzag_block_b.glb",
         base_hex="#DC8E52",
         roughness=0.73,
-        bevel_r=0.078,
-        relief_fn=zigzag_relief_b,
-        ao_dark_rgb=(0.28, 0.16, 0.09),
-        top_overhang_ao=0.22,
+        bevel_r=0.072,
+        relief_fn=artisan_clay_relief_b,
+        ao_dark_rgb=(0.50, 0.34, 0.24),
+        top_overhang_ao=0.28,
         nx=18, ny=18, nz=6,
-        seam_strength=0.92,
-        seam_width=0.058,
-        pillow=0.011,
-        pillow_width=0.16,
-        vertical_grad=0.11,
+        seam_strength=0.58,
+        seam_width=0.052,
+        pillow=0.012,
+        pillow_width=0.18,
+        vertical_grad=0.09,
         ripple_seed=2.4,
-        edge_cluster_xy=0.18,
+        edge_cluster_xy=0.22,
     )
 
 
 def build_dirt_deep_block() -> Dict[str, object]:
-    """Lean chiseled foundation clay brick (2,304 tris vs 11,280 prior -> -80% tris!)."""
+    """Art Pass 5.2 clean sculpted foundation clay brick (soft warm bevel AO so artisan brick PBR stays crisp!)."""
     def deep_clay_relief(u: float, v: float, tag: str) -> Tuple[float, float]:
         phase = {"+Z": 0.0, "-Z": 2.3, "+X": 1.1, "-X": 3.4}.get(tag, 0.0)
-        p1 = abs((u - 0.48) * 0.85 + (v - 0.52) * 0.55 + 0.10 * math.sin(phase))
-        p2 = abs((u - 0.55) * 0.60 - (v - 0.45) * 0.80 + 0.08 * math.cos(phase))
-        planes = -0.0090 * min(1.0, p1 / 0.44) - 0.0048 * min(1.0, p2 / 0.48)
-        undulate = -0.0032 * math.sin(2.4 * u + phase) * math.cos(1.9 * v - 0.6 * phase)
-        nick = 0.013 * (1.0 - smoothstep(0.0, 0.12, math.hypot(u - 0.64, v - 0.07)))
-        return planes + undulate - nick + 0.0055, min(0.42, nick * 26.0)
+        undulate = -0.0024 * math.sin(2.4 * u + phase) * math.cos(1.9 * v - 0.6 * phase)
+        return undulate + 0.0035, 0.04
 
     return _build_sculpted_clay_block(
         name="DirtDeepBlock",
         filename="dirt_deep_block.glb",
         base_hex="#D0844E",
         roughness=0.74,
-        bevel_r=0.086,
+        bevel_r=0.076,
         relief_fn=deep_clay_relief,
-        ao_dark_rgb=(0.30, 0.18, 0.11),
+        ao_dark_rgb=(0.48, 0.32, 0.22),
         top_overhang_ao=0.14,
         nx=12, ny=12, nz=6,
-        seam_strength=0.96,
-        seam_width=0.082,
-        pillow=0.015,
-        pillow_width=0.22,
-        vertical_grad=0.24,
+        seam_strength=0.60,
+        seam_width=0.068,
+        pillow=0.012,
+        pillow_width=0.20,
+        vertical_grad=0.16,
         ripple_seed=1.1,
-        edge_cluster_xy=0.45,
+        edge_cluster_xy=0.42,
     )
 
 
 def build_dirt_slab_wide() -> Dict[str, object]:
-    """Lean double-width row-2 clay masonry slab (3,552 tris vs 17,232 prior -> -79% tris!)."""
+    """Art Pass 5.2 clean double-width clay masonry slab (soft warm bevel AO for seamless world-space bricks!)."""
     def slab_relief(u: float, v: float, tag: str) -> Tuple[float, float]:
         phase = {"+Z": 0.7, "-Z": 2.9, "+X": 1.6, "-X": 4.0}.get(tag, 0.0)
-        crease_a = abs((u - 0.27) * 1.25 + (v - 0.5) * 0.45 + 0.05 * math.sin(phase))
-        crease_b = abs((u - 0.74) * 1.25 - (v - 0.5) * 0.40 + 0.05 * math.cos(phase))
-        planes = -0.0090 * min(1.0, min(crease_a, crease_b) / 0.30)
-        undulate = -0.0034 * math.sin(3.3 * u + phase) * math.cos(1.7 * v - 0.5 * phase)
-        nick = 0.012 * (1.0 - smoothstep(0.0, 0.09, math.hypot(u - 0.42, v - 0.08)))
-        return planes + undulate - nick + 0.0055, min(0.40, nick * 26.0)
+        undulate = -0.0024 * math.sin(3.3 * u + phase) * math.cos(1.7 * v - 0.5 * phase)
+        return undulate + 0.0035, 0.04
 
     return _build_sculpted_clay_block(
         name="DirtSlabWide",
         filename="dirt_slab_wide.glb",
         base_hex="#D28650",
         roughness=0.74,
-        bevel_r=0.086,
+        bevel_r=0.076,
         relief_fn=slab_relief,
-        ao_dark_rgb=(0.30, 0.18, 0.11),
+        ao_dark_rgb=(0.48, 0.32, 0.22),
         top_overhang_ao=0.14,
         nx=18, ny=12, nz=6,
-        seam_strength=0.96,
-        seam_width=0.082,
-        pillow=0.015,
-        pillow_width=0.22,
+        seam_strength=0.60,
+        seam_width=0.068,
+        pillow=0.012,
+        pillow_width=0.20,
         half_x=1.0,
-        vertical_grad=0.24,
+        vertical_grad=0.16,
         ripple_seed=3.3,
-        edge_cluster_xy=0.42,
+        edge_cluster_xy=0.40,
         uv_repeat_x=4.0,
     )
 
