@@ -822,8 +822,18 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     });
     if (!isFallback) {
       slab.scale.set(w3, 1.0, 1.0);
-      slab.traverse((obj) => {
-        if (obj.isMesh && obj.material) {
+      // Cast directional shadow ONLY from the primary slab mesh (flush rune/trim inlays share the exact silhouette -> -2 shadow calls!)
+      let primaryShadowMesh: THREE.Mesh | null = null;
+      let maxVerts = -1;
+      slab.traverse((obj: any) => {
+        if (!obj.isMesh) return;
+        obj.castShadow = false;
+        const vCount = obj.geometry?.attributes?.position?.count ?? 0;
+        if (vCount > maxVerts) {
+          maxVerts = vCount;
+          primaryShadowMesh = obj;
+        }
+        if (obj.material) {
           const mname = String(obj.material.name || '').toLowerCase();
           if (mname.includes('sand') || mname.includes('paver') || mname.includes('top')) {
             const cloned = obj.material.clone();
@@ -838,6 +848,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
           }
         }
       });
+      if (primaryShadowMesh) (primaryShadowMesh as THREE.Mesh).castShadow = true;
     }
     const wonderMats: Array<{
       mat: THREE.MeshStandardMaterial;

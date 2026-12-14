@@ -353,7 +353,8 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
       }
       continue;
     }
-    // Lively bob + subtle glint sway on ALL coins (both GLB spin-clip and fallback!)
+    if (!c.node.visible) continue;
+    // Lively bob + subtle glint sway on visible coins (both GLB spin-clip and fallback!)
     const bob = 0.048 * (0.5 + 0.5 * Math.sin(ctx._time * 3.3 + c.phase));
     c.node.position.set(c.basePos.x, c.basePos.y + bob, c.basePos.z);
     if (!c.hasSpinClip) {

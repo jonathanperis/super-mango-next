@@ -770,12 +770,12 @@ export class SandboxEntities {
     updateFish(this, this._fish, false, dt);
     updateFish(this, this._fasterFish, true, dt);
 
-    updateSpikeBlocks(this, dt, camRevealX);
+    if (this._spikeBlocks.length) updateSpikeBlocks(this, dt, camRevealX);
     updateFloatPlatforms(this, dt, player);
     updateBridges(this, dt, player);
-    updateAxeTraps(this, dt);
-    updateCircularSaws(this, dt);
-    updateFlames(this, dt);
+    if (this._axeTraps.length) updateAxeTraps(this, dt);
+    if (this._circularSaws.length) updateCircularSaws(this, dt);
+    if (this._flames.length) updateFlames(this, dt);
     updateBouncepads(this, dt, player);
     updateCheckpoints(this, dt);
     updateCollectiblesVisuals(this, dt);

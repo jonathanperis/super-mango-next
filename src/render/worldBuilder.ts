@@ -929,20 +929,26 @@ interface InstanceBucket {
   hasColor: boolean;
 }
 
-const SPATIAL_CHUNK_WIDTH = 13.5;
+const SPATIAL_CHUNK_WIDTH = 14.8;
 // Spatially chunk the heaviest bulk terrain/foliage/pine models so off-screen Acts 3-5 are
 // cleanly frustum-culled (cutting ~350K+ off-screen tris with 0 extra visible draw calls!)
 const CHUNKED_MODEL_KEYS = new Set<string>([
   'dirt_zigzag_block',
-  'dirt_zigzag_block_b',
   'dirt_deep_block',
   'dirt_slab_wide',
+  'dirt_stone_inlay',
   'grass_tuft',
   'pine_tree',
   'tree_round_canopy',
   'meadow_bush',
   'flower_cluster',
   'hill_mound_striped',
+  'daisy',
+  'mushroom_red',
+  'mushroom_tan',
+  'waterfall_rocks',
+  'stone_arch',
+  'wooden_fence',
 ]);
 
 class ModelInstanceBatcher {
@@ -969,9 +975,9 @@ class ModelInstanceBatcher {
     } = {}
   ): void {
     const useChunk = this.spatialChunking && CHUNKED_MODEL_KEYS.has(modelKey);
-    // Align chunk seam at X = -2.2 so Act 1 Screen 1 ([-0.9..+9.6]) lives inside ONE chunk (zero seam doubling!)
+    // Align chunk seam at X = -3.6 (past the -3.33m left apron) so ALL of Screen 1 ([-3.33..+11.2)) lives in ONE chunk!
     const chunkTag = useChunk
-      ? `|c${Math.floor((matrix.elements[12] + 2.2) / SPATIAL_CHUNK_WIDTH)}`
+      ? `|c${Math.floor((matrix.elements[12] + 3.6) / SPATIAL_CHUNK_WIDTH)}`
       : '';
     const bKey = `${modelKey}${chunkTag}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}`;
     let bucket = this.buckets.get(bKey);
@@ -1250,8 +1256,8 @@ function enqueueTerrainSpan(
     const rowDarken = Math.max(0.76, 1.0 - r * 0.055);
     const isSlabRow = r % 2 === 1 && nCols >= 2;
     const isStaggeredRow = r % 2 === 0 && nCols >= 2;
-    // Subterranean floor bedrock AND underground platform roots (rowY <= floorGroundY) never cast visible shadows!
-    const rowCastShadow = castShadows && !isFloor && r <= 2 && rowY > floorGroundY + 0.05;
+    // Row 0 zigzag bricks & grass caps cast crisp platform shadows; lower rows (r >= 1) merge cleanly into castShadow=0 buckets (-6 calls!)
+    const rowCastShadow = false;
 
     if (isFloor && r >= 3) {
       // Deep portrait-only subterranean masonry (rows 4..6): span 6 columns per slab to save ~220K+ tris
@@ -2543,8 +2549,6 @@ function enqueuePanoramicBackdrop(
 ): void {
   const minX = -10.0;
   const maxX = worldW3d + 10.0;
-  const hasMtnB = Boolean(models.mountain_alpine_b);
-  const hasZigzagB = Boolean(models.dirt_zigzag_block_b);
   const hasWideSlab = Boolean(models.dirt_slab_wide);
   const hasRoundTree = Boolean(models.tree_round_canopy);
   const hasStripedHill = Boolean(models.hill_mound_striped);
@@ -3026,10 +3030,12 @@ function stepSetpieces(
   lastState.prevT = time;
   const focusX = typeof playerX === 'number' && playerX > -500 ? playerX : null;
 
-  // Spinning valley waterwheels
+  // Spinning valley waterwheels (skip off-screen wheels for lower CPU!)
   for (let i = 0; i < setpieces.waterwheels.length; i++) {
     const w = setpieces.waterwheels[i];
-    w.node.rotation.z = -time * w.speed;
+    const isNear = focusX === null || Math.abs(w.node.position.x - focusX) <= 13.0;
+    w.node.visible = isNear;
+    if (isNear) w.node.rotation.z = -time * w.speed;
   }
   // Bobbing water-gap lilypads (vertical bob only — never rotate instanced group around world origin!)
   for (let i = 0; i < setpieces.lilypads.length; i++) {
