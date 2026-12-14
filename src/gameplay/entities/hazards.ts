@@ -366,8 +366,6 @@ function _styleFlameNode(node, isFire) {
 }
 
 export function spawnFlames(ctx, flamesRaw, isFire) {
-  const glowHex = isFire ? 0xff8822 : 0x18c8ff;
-
   for (let i = 0; i < flamesRaw.length; i++) {
     const fItem = flamesRaw[i];
     const gapX = Number(fItem.x ?? 0);
@@ -384,10 +382,6 @@ export function spawnFlames(ctx, flamesRaw, isFire) {
       flickerAct.setLoop(THREE.LoopRepeat, Infinity);
       flickerAct.play();
     }
-
-    const light = new THREE.PointLight(glowHex, 0, 3.6, 1.8);
-    light.position.set(0, 0.12, 0.25);
-    node.add(light);
 
     const pos3 = to3D(fx + FLAME_DISPLAY_W * 0.5, startY + FLAME_DISPLAY_H * 0.5, WATER_ACTOR_Z);
     node.position.copy(pos3);
@@ -410,7 +404,6 @@ export function spawnFlames(ctx, flamesRaw, isFire) {
       prevPos3: pos3.clone(),
       currPos3: pos3.clone(),
       node,
-      light,
       hasFlickerClip: Boolean(flickerAct),
     });
   }
@@ -498,7 +491,6 @@ export function updateFlames(ctx, dt) {
 
     const visible = f.state !== 0 && (!ctx._cullingEnabled || Math.abs((f.x + FLAME_DISPLAY_W * 0.5) / TILE_SIZE - ctx._camFocusX) <= 15.0);
     f.node.visible = visible;
-    f.light.intensity = visible ? (f.isFire ? 2.4 : 2.0) : 0;
     if (visible) {
       to3DInto(f.x + FLAME_DISPLAY_W * 0.5, f.y + FLAME_DISPLAY_H * 0.5, WATER_ACTOR_Z, f.currPos3);
       f.node.position.copy(f.currPos3);
@@ -553,7 +545,6 @@ export function resetHazardsInPlace(ctx) {
     f.state = 0;
     f.timer = f.initTimer;
     f.node.visible = false;
-    f.light.intensity = 0;
   }
 }
 

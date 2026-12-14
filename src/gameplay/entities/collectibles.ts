@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TILE_SIZE, platformTopY } from '../../level/coordinates';
+import { GAME_H, TILE_SIZE, platformTopY } from '../../level/coordinates';
 import { isTerracePlatform } from '../../physics/physicsWorld';
 import { ACTOR_Z, PILLAR_TOP_Z, FLOAT_Z } from '../player';
 import { to3D, rectsIntersect, posMod, cloneMaterialsUnique, findAction } from './platforms';
@@ -8,6 +8,9 @@ export const COIN_W = 16;
 export const COIN_H = 16;
 export const STAR_W = 16;
 export const STAR_H = 16;
+// Centered 1:1 with star.glb visual radius (~0.24m = 11.5px) + 4px generous touch margin
+export const STAR_PICKUP_HALF_W = 16;
+export const STAR_PICKUP_HALF_H = 16;
 export const LAST_STAR_W = 24;
 export const LAST_STAR_H = 24;
 export const MAX_HEARTS = 3;
@@ -312,10 +315,7 @@ export function spawnLastStar(ctx, lsRaw) {
   node.position.copy(basePos);
   ctx.group.add(node);
 
-  const glow = new THREE.PointLight(0xffe066, 1.35, 4.2, 1.6);
-  glow.position.set(0, 0.05, 0.35);
-  node.add(glow);
-
+  // Zero-recompile radiant halo via GoalStarSunburst + haloStars + shimmerMats (no dynamic THREE.PointLight!)
   const haloGroup = new THREE.Group();
   haloGroup.name = 'LastStarGlintHalo';
   haloGroup.userData.excludeFromAO = true;
@@ -564,28 +564,35 @@ export function checkCollectibleCollisions(ctx, phit, playerHearts) {
   }
 
   let curHearts = playerHearts;
-  if (curHearts < MAX_HEARTS) {
-    for (let i = 0; i < ctx._healthStars.length; i++) {
-      const st = ctx._healthStars[i];
-      if (!st.active) continue;
-      _tmpCollectRect.x = st.x;
-      _tmpCollectRect.y = st.y;
-      _tmpCollectRect.w = STAR_W;
-      _tmpCollectRect.h = STAR_H;
-      if (rectsIntersect(phit, _tmpCollectRect)) {
-        st.active = false;
-        st.popTimer = 0.14;
-        st.node.visible = true;
-        st.node.scale.setScalar(1.38);
+  for (let i = 0; i < ctx._healthStars.length; i++) {
+    const st = ctx._healthStars[i];
+    if (!st.active) continue;
+    // Align pickup rect 1:1 with the star's exact rendered 3D center + full visual radius (+4px margin)
+    const starCx = (st.node?.position?.x ?? st.basePos.x) * TILE_SIZE;
+    const starCy = GAME_H - (st.node?.position?.y ?? st.basePos.y) * TILE_SIZE;
+    _tmpCollectRect.x = starCx - STAR_PICKUP_HALF_W;
+    _tmpCollectRect.y = starCy - STAR_PICKUP_HALF_H;
+    _tmpCollectRect.w = STAR_PICKUP_HALF_W * 2;
+    _tmpCollectRect.h = STAR_PICKUP_HALF_H * 2;
+    if (rectsIntersect(phit, _tmpCollectRect)) {
+      st.active = false;
+      st.popTimer = 0.14;
+      st.node.visible = true;
+      st.node.scale.setScalar(1.38);
+      const pos = st.node.position;
+      const wasFullHealth = curHearts >= MAX_HEARTS;
+      if (wasFullHealth) {
+        ctx.particles?.emitSparkle(pos.x, pos.y, pos.z, 16, 0xffe866);
+        ctx.particles?.emitStarBurstGlints(pos.x, pos.y, pos.z, 8, 0xfff09a, 1.02);
+        ctx.particles?.emitPopup(pos.x, pos.y + 0.16, pos.z, '+300 BONUS!', '#ffe866', 1.08);
+      } else {
         curHearts++;
-        const pos = st.node.position;
         ctx.particles?.emitSparkle(pos.x, pos.y, pos.z, 14, st.colorHex);
         ctx.particles?.emitStarBurstGlints(pos.x, pos.y, pos.z, 6, st.colorHex, 0.92);
         ctx.particles?.emitPopup(pos.x, pos.y + 0.16, pos.z, 'HEAL!', '#6eff9a', 1.08);
-        ctx.audio?.playStar(ctx._audioPan(pos.x));
-        ctx.callbacks.onHealthStarCollected?.(pos);
-        if (curHearts >= MAX_HEARTS) break;
       }
+      ctx.audio?.playStar(ctx._audioPan(pos.x));
+      ctx.callbacks.onHealthStarCollected?.(pos, wasFullHealth);
     }
   }
 

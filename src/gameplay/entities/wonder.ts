@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { FLOOR_Y } from '../../level/coordinates';
+import { FLOOR_Y, GAME_H, TILE_SIZE } from '../../level/coordinates';
+import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
+import { PLAYER_FOOT_HALF_W } from '../../physics/physicsWorld';
 import { ACTOR_Z } from '../player';
 import { resolveCollectibleZ } from './collectibles';
 import { cloneMaterialsUnique, findAction, rectsIntersect, to3D } from './platforms';
@@ -91,6 +93,22 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
     node.position.copy(basePos);
     ctx.group.add(node);
 
+    // Register a permanent solid Rapier body collider sized tightly to wonder_bud.glb (0.32m wide x 0.52m tall)
+    // spanning Z = [-0.80 .. +0.80] so Mango NEVER walks through a Whimsy Bud before OR after blooming!
+    const colliderHx = 0.16;
+    const colliderHy = 0.26;
+    const colliderId = `wonder_bud_${i}`;
+    ctx.physics?.registerKinematicBox(
+      colliderId,
+      basePos.x,
+      basePos.y + colliderHy,
+      0.0,
+      colliderHx,
+      colliderHy,
+      0.80,
+      LAYER_PLATFORM_SOLID
+    );
+
     const idleAct = findAction(inst.actions, 'idle');
     const bloomAct = findAction(inst.actions, 'bloom') || findAction(inst.actions, 'open');
     if (idleAct) {
@@ -111,6 +129,11 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
       phase: i * 1.4,
       wigglePhase: i * 1.4,
       proxBlend: 0,
+      reBounceCooldown: 0,
+      bouncePopTimer: 0,
+      colliderId,
+      colliderHx,
+      colliderHy,
       basePos,
       node,
       idleAction: idleAct,
@@ -136,20 +159,20 @@ export function spawnWonderFlower(ctx, raw) {
     for (const m of mats) {
       const mn = String(m.name || '').toLowerCase();
       if (mn.includes('halo')) {
-        m.emissiveIntensity = 0.44;
+        m.emissiveIntensity = 0.48;
         if ('clearcoat' in m) m.clearcoat = 0.40;
         m.roughness = Math.max(0.22, m.roughness ?? 0.22);
-        glowMats.push({ mat: m, base: 0.44 });
+        glowMats.push({ mat: m, base: 0.48 });
       } else if (mn.includes('petal')) {
-        m.emissiveIntensity = 0.50;
+        m.emissiveIntensity = 0.54;
         if ('clearcoat' in m) m.clearcoat = 0.45;
         m.roughness = Math.max(0.24, m.roughness ?? 0.24);
-        glowMats.push({ mat: m, base: 0.50 });
+        glowMats.push({ mat: m, base: 0.54 });
       } else if (mn.includes('center')) {
-        m.emissiveIntensity = 0.42;
+        m.emissiveIntensity = 0.46;
         if ('clearcoat' in m) m.clearcoat = 0.32;
         m.roughness = Math.max(0.26, m.roughness ?? 0.26);
-        glowMats.push({ mat: m, base: 0.42 });
+        glowMats.push({ mat: m, base: 0.46 });
       } else if (mn.includes('eyecatch')) {
         m.emissiveIntensity = 0.42;
       } else if (m.emissiveIntensity > 0.65) {
@@ -169,11 +192,7 @@ export function spawnWonderFlower(ctx, raw) {
     floatAct.play();
   }
 
-  // Soft pastel cyan-gold rim glow offset cleanly in front (never scorching the flower's glossy face!)
-  const glow = new THREE.PointLight(0x64e8ff, 0.72, 4.4, 1.5);
-  glow.position.set(0, 0.14, 0.58);
-  node.add(glow);
-
+  // Zero-recompile radiant emissive glow (no dynamic THREE.PointLight so NUM_POINT_LIGHTS stays 0!)
   ctx._wonderFlower = {
     x,
     y,
@@ -181,7 +200,6 @@ export function spawnWonderFlower(ctx, raw) {
     popTimer: 0,
     basePos,
     node,
-    light: glow,
     glowMats,
     hasClip: Boolean(floatAct),
     glintTimer: 0.25,
@@ -303,10 +321,7 @@ export function spawnWonderSeed(ctx, raw) {
     floatAct.play();
   }
 
-  const glow = new THREE.PointLight(0x52ffde, 1.85, 4.4, 1.6);
-  glow.position.set(0, 0.06, 0.28);
-  node.add(glow);
-
+  // Zero-recompile Fresnel crystal rim + halo ring radiance (no dynamic THREE.PointLight!)
   ctx._wonderSeed = {
     x,
     y,
@@ -314,7 +329,6 @@ export function spawnWonderSeed(ctx, raw) {
     popTimer: 0,
     basePos,
     node,
-    light: glow,
     haloRing,
     haloGeo,
     haloMat,
@@ -646,6 +660,9 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
   // 2. Pop-Up Whimsy Buds (phase-continuous gentle proximity anticipation -> single clean bloom -> calm steady glow!)
   for (let i = 0; i < ctx._wonderBuds.length; i++) {
     const bud = ctx._wonderBuds[i];
+    if (dt > 0 && (bud.reBounceCooldown ?? 0) > 0) {
+      bud.reBounceCooldown = Math.max(0, bud.reBounceCooldown - dt);
+    }
     if (!bud.bloomed) {
       // Smooth grounded + horizontal proximity (ignores Mango jumping high overhead; phase-integrated -> zero jitter!)
       const dx = Math.abs(bud.basePos.x - px3);
@@ -688,10 +705,19 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
         crown.rotation.y = p * Math.PI * 1.75;
       }
     } else if (bud.bloomed) {
-      // Calm, serene post-bloom breath (completely immune to player jumps or re-wiggling!)
-      const calmPulse = 1.0 + Math.sin(t * 2.4 + bud.phase) * 0.025;
-      bud.node.scale.setScalar(calmPulse);
-      bud.node.rotation.z = 0;
+      if ((bud.bouncePopTimer ?? 0) > 0 && dt > 0) {
+        bud.bouncePopTimer = Math.max(0, bud.bouncePopTimer - dt);
+        const p = 1 - bud.bouncePopTimer / 0.28;
+        const spring = 1 + Math.sin(p * Math.PI * 2.5) * 0.26 * (1 - p);
+        const sxz = 1 / Math.sqrt(Math.max(0.7, spring));
+        bud.node.scale.set(sxz, spring, sxz);
+        bud.node.rotation.z = 0;
+      } else {
+        // Calm, serene post-bloom breath (completely immune to player jumps or re-wiggling!)
+        const calmPulse = 1.0 + Math.sin(t * 2.4 + bud.phase) * 0.025;
+        bud.node.scale.setScalar(calmPulse);
+        bud.node.rotation.z = 0;
+      }
     }
   }
 
@@ -713,9 +739,6 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
         for (let mi = 0; mi < wf.glowMats.length; mi++) {
           wf.glowMats[mi].mat.emissiveIntensity = wf.glowMats[mi].base * lumPulse;
         }
-      }
-      if (wf.light) {
-        wf.light.intensity = 0.62 + 0.18 * (0.5 + 0.5 * Math.sin(t * 3.4));
       }
       if (dt > 0 && wf.node.visible) {
         wf.glintTimer -= dt;
@@ -742,7 +765,6 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       const sc = 1 + p * 0.9;
       wf.node.scale.setScalar(Math.max(0, sc * (1 - p)));
       wf.node.rotation.y += dt * 20;
-      if (wf.light) wf.light.intensity = 2.4 * (1 - p);
       if (wf.popTimer === 0) wf.node.visible = false;
     }
   }
@@ -768,7 +790,6 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
         ws.haloRing.scale.setScalar(ringPulse);
         ws.haloMat.opacity = (ctx._wonderActive ? 0.86 : 0.68) + 0.12 * Math.sin(t * 4.2);
       }
-      if (ws.light) ws.light.intensity = ctx._wonderActive ? 2.4 : 1.55;
       if (dt > 0 && ws.node.visible) {
         ws.glintTimer -= dt;
         if (ws.glintTimer <= 0) {
@@ -793,7 +814,6 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       const p = 1 - ws.popTimer / 0.26;
       ws.node.scale.setScalar(Math.max(0, (1 + p * 0.9) * (1 - p)));
       ws.node.rotation.y += dt * 18;
-      if (ws.light) ws.light.intensity = 2.8 * (1 - p);
       if (ws.popTimer === 0) ws.node.visible = false;
     }
   }
@@ -858,48 +878,88 @@ export function checkWonderCollisions(ctx, player, phit) {
     }
   }
 
-  // 2. Pop-Up Whimsy Buds
+  // 2. Pop-Up Whimsy Buds (permanent solid Rapier collider — bump side cleanly, jump on top to bloom/hop!)
+  const playerCx = player ? player.getCenterX() : phit.x + phit.w * 0.5;
+  const playerFeetY = player ? player.getFeetY() : phit.y + phit.h;
+  const playerVy = player ? player.vy : 0;
   for (let i = 0; i < ctx._wonderBuds.length; i++) {
     const bud = ctx._wonderBuds[i];
-    if (bud.bloomed) continue;
-    _tmpWonderRect.x = bud.x - 4;
-    _tmpWonderRect.y = bud.y - 6;
-    _tmpWonderRect.w = WONDER_BUD_W + 8;
-    _tmpWonderRect.h = WONDER_BUD_H + 8;
-    if (rectsIntersect(phit, _tmpWonderRect)) {
-      bud.bloomed = true;
-      bud.bloomProgress = 0.01;
-      if (bud.bloomAction) {
-        bud.idleAction?.stop?.();
-        bud.bloomAction.reset().play();
-      }
-      const pos = bud.node.position;
-      ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y + 0.24, pos.z, 16);
-      ctx.particles?.emitSparkle?.(pos.x, pos.y + 0.24, pos.z, 12, 0xff9ef0);
-      ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y + 0.26, pos.z, 6, 0xffe878, 0.95);
+    const budCx = bud.basePos.x * TILE_SIZE;
+    const budHalfWPx = (bud.colliderHx ?? 0.16) * TILE_SIZE;
+    const budTopY = GAME_H - (bud.basePos.y + (bud.colliderHy ?? 0.26) * 2) * TILE_SIZE;
+    const onTop =
+      Math.abs(playerCx - budCx) <= budHalfWPx + PLAYER_FOOT_HALF_W * TILE_SIZE + 2.5 &&
+      playerFeetY >= budTopY - 6 &&
+      playerFeetY <= budTopY + 12 &&
+      playerVy >= -20;
 
-      if (bud.reward === 'coins') {
-        for (let k = 0; k < 5; k++) {
-          ctx.particles?.emitSparkle?.(pos.x + (k - 2) * 0.18, pos.y + 0.35 + (k % 2) * 0.14, pos.z, 4, 0xffd848);
+    if (!bud.bloomed) {
+      // Tightly matches rendered bulb/stem so bumping the solid side stops Mango cleanly without triggering walk-through,
+      // while jumping onto the top (or direct overlap) blooms and pops joyfully!
+      _tmpWonderRect.x = budCx - 11;
+      _tmpWonderRect.y = budTopY - 4;
+      _tmpWonderRect.w = 22;
+      _tmpWonderRect.h = FLOOR_Y - (budTopY - 4) + 2;
+      if (onTop || rectsIntersect(phit, _tmpWonderRect)) {
+        bud.bloomed = true;
+        bud.bloomProgress = 0.01;
+        if (bud.bloomAction) {
+          bud.idleAction?.stop?.();
+          bud.bloomAction.reset().play();
         }
-        ctx.particles?.emitPopup?.(pos.x, pos.y + 0.45, pos.z, '+500 BLOSSOM!', '#ffe866', 1.08);
-        ctx.audio?.playCoin?.(4, ctx._audioPan(pos.x));
-      } else if (bud.reward === 'bounce') {
-        if (player) {
-          player.vy = -425;
-          player.onGround = false;
-          player.onVine = false;
-          player._jumpTrailBoost = true;
-          player._jumpTrailColor = 0x7affeb;
+        const pos = bud.node.position;
+        ctx.particles?.emitWonderPetalBurst?.(pos.x, pos.y + 0.24, pos.z, 16);
+        ctx.particles?.emitSparkle?.(pos.x, pos.y + 0.24, pos.z, 12, 0xff9ef0);
+        ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y + 0.26, pos.z, 6, 0xffe878, 0.95);
+
+        if (bud.reward === 'coins') {
+          for (let k = 0; k < 5; k++) {
+            ctx.particles?.emitSparkle?.(pos.x + (k - 2) * 0.18, pos.y + 0.35 + (k % 2) * 0.14, pos.z, 4, 0xffd848);
+          }
+          if (player && onTop) {
+            player.vy = -215;
+            player.onGround = false;
+            player.onVine = false;
+          }
+          ctx.particles?.emitPopup?.(pos.x, pos.y + 0.45, pos.z, '+500 BLOSSOM!', '#ffe866', 1.08);
+          ctx.audio?.playCoin?.(4, ctx._audioPan(pos.x));
+        } else if (bud.reward === 'bounce') {
+          if (player) {
+            player.vy = -425;
+            player.onGround = false;
+            player.onVine = false;
+            player._jumpTrailBoost = true;
+            player._jumpTrailColor = 0x7affeb;
+          }
+          bud.reBounceCooldown = 0.25;
+          ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, 'BLOOM HOP!', '#78ffdf', 1.08);
+          ctx.audio?.playBounce?.('medium', ctx._audioPan(pos.x));
+        } else {
+          if (player && onTop) {
+            player.vy = -215;
+            player.onGround = false;
+            player.onVine = false;
+          }
+          ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y + 0.3, pos.z);
+          ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, '+300 SPARKLE!', '#ff9cf6', 1.08);
+          ctx.audio?.playStar?.(ctx._audioPan(pos.x));
         }
-        ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, 'BLOOM HOP!', '#78ffdf', 1.08);
-        ctx.audio?.playBounce?.('medium', ctx._audioPan(pos.x));
-      } else {
-        ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y + 0.3, pos.z);
-        ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, '+300 SPARKLE!', '#ff9cf6', 1.08);
-        ctx.audio?.playStar?.(ctx._audioPan(pos.x));
+        ctx.callbacks.onWonderBudTriggered?.(bud.reward, pos);
       }
-      ctx.callbacks.onWonderBudTriggered?.(bud.reward, pos);
+    } else if (onTop && bud.reward === 'bounce' && (bud.reBounceCooldown ?? 0) <= 0 && player) {
+      // Keep bloomed 'bounce' buds playfully springy on subsequent top jumps (never pass through!)
+      player.vy = -425;
+      player.onGround = false;
+      player.onVine = false;
+      player._jumpTrailBoost = true;
+      player._jumpTrailColor = 0x7affeb;
+      bud.reBounceCooldown = 0.25;
+      bud.bouncePopTimer = 0.28;
+      const pos = bud.node.position;
+      ctx.particles?.emitSparkle?.(pos.x, pos.y + 0.32, pos.z, 10, 0x7affeb);
+      ctx.particles?.emitStarBurstGlints?.(pos.x, pos.y + 0.34, pos.z, 5, 0x7affeb, 0.85);
+      ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, 'BLOOM HOP!', '#78ffdf', 1.04);
+      ctx.audio?.playBounce?.('medium', ctx._audioPan(pos.x));
     }
   }
 
@@ -953,7 +1013,6 @@ export function resetWonderInPlace(ctx) {
     ctx._wonderFlower.popTimer = 0;
     ctx._wonderFlower.node.visible = true;
     ctx._wonderFlower.node.scale.setScalar(1);
-    if (ctx._wonderFlower.light) ctx._wonderFlower.light.intensity = 0.72;
   }
   const buds = ctx._wonderBuds || [];
   for (let i = 0; i < buds.length; i++) {
@@ -961,9 +1020,15 @@ export function resetWonderInPlace(ctx) {
     bud.bloomed = false;
     bud.bloomProgress = 0;
     bud.proxBlend = 0;
+    bud.reBounceCooldown = 0;
+    bud.bouncePopTimer = 0;
     bud.node.visible = true;
     bud.node.scale.set(1, 1, 1);
     bud.node.rotation.z = 0;
+    if (bud.colliderId) {
+      ctx.physics?.setColliderEnabled?.(bud.colliderId, true);
+      ctx.physics?.setKinematicPlayerSolid?.(bud.colliderId, true);
+    }
     const crown = bud.node.getObjectByName('WonderBudCrown');
     if (crown) {
       crown.scale.setScalar(0.68);

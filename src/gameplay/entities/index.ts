@@ -657,7 +657,10 @@ export class SandboxEntities {
     }
     for (const st of this._healthStars) this._disposeClonedMaterials(st.node);
     if (this._lastStar) this._disposeClonedMaterials(this._lastStar.node);
-    for (const wb of this._wonderBuds) this._disposeClonedMaterials(wb.node);
+    for (const wb of this._wonderBuds) {
+      if (wb.colliderId) this.physics?.setColliderEnabled?.(wb.colliderId, false);
+      this._disposeClonedMaterials(wb.node);
+    }
     if (this._wonderFlower) this._disposeClonedMaterials(this._wonderFlower.node);
     if (this._wonderSeed) {
       this._disposeClonedMaterials(this._wonderSeed.node);

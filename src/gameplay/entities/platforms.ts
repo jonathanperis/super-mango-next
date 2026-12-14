@@ -456,7 +456,8 @@ export function spawnBridges(ctx, bridgesRaw) {
     const bricks = [];
     const bridgeIdx = ctx._bridges.length;
     const plankHx = (BRIDGE_TILE_W * 0.5) / TILE_SIZE;
-    const plankHy = 0.055;
+    const PLANK_MESH_THICKNESS = 0.12;
+    const plankVisualHy = PLANK_MESH_THICKNESS * 0.5;
     for (let k = 0; k < bcount; k++) {
       const u = (k + 0.5) / bcount;
       const sagY = -Math.sin(u * Math.PI) * sagDepth;
@@ -467,22 +468,26 @@ export function spawnBridges(ctx, bridgesRaw) {
       plank.position.set(px3, baseY3, PILLAR_TOP_Z);
       plank.rotation.set(0, 0, slopeTilt);
 
+      // Span collider flush from walkable bridge top (yTop3) down to visual sagged plank bottom (baseY3 - 0.12m)
+      // across full Z depth [-0.80 .. +0.80] so both front-lane and recessed-pillar jumps bonk cleanly!
+      const plankColliderHy = (PLANK_MESH_THICKNESS - sagY) * 0.5;
       const colliderId = `bridge_${bridgeIdx}_plank_${k}`;
       ctx.physics?.registerKinematicBox(
         colliderId,
         px3,
-        yTop3 - plankHy,
-        PILLAR_TOP_Z,
+        yTop3 - plankColliderHy,
+        0.0,
         plankHx,
-        plankHy,
-        0.72,
+        plankColliderHy,
+        0.80,
         LAYER_PLATFORM_SOLID
       );
 
       bricks.push({
         colliderId,
         plankHx,
-        plankHy,
+        plankHy: plankVisualHy,
+        plankColliderHy,
         debrisBody: null,
         splashedInWater: false,
         yOffset: 0,
@@ -566,35 +571,31 @@ function _detachBridgePlankToDebris(ctx, br, k, extraDownVy = 0) {
   }
 }
 
-export function syncBridgePassThrough(ctx, playerFeetY, playerVy) {
+export function syncBridgePassThrough(ctx, _playerFeetY, _playerVy) {
   if (!ctx.physics) return;
   for (let bi = 0; bi < ctx._bridges.length; bi++) {
     const b = ctx._bridges[bi];
-    // Strict one-way solid-top: never enable collider while Mango's feet are already below the plank top
-    // (prevents Rapier KCC penetration TOI=0 horizontal freeze!).
-    const allowPassUp = playerVy < -10 || playerFeetY > b.baseY + 0.5;
     for (let k = 0; k < b.bricks.length; k++) {
       const br = b.bricks[k];
       const intact = br.active && !br.falling;
       ctx.physics.setColliderEnabled(br.colliderId, intact);
       if (intact) {
-        ctx.physics.setKinematicPlayerSolid(br.colliderId, !allowPassUp);
+        // 100% solid from top, bottom, and sides while intact — zero underside/side pass-through!
+        ctx.physics.setKinematicPlayerSolid(br.colliderId, true);
       }
     }
   }
 }
 
-export function syncFloatPassThrough(ctx, playerFeetY, playerVy) {
+export function syncFloatPassThrough(ctx, _playerFeetY, _playerVy) {
   if (!ctx.physics) return;
   for (let i = 0; i < ctx._floatPlatforms.length; i++) {
     const fp = ctx._floatPlatforms[i];
     const intact = fp.active && !fp.falling;
     ctx.physics.setColliderEnabled(fp.colliderId, intact);
     if (intact) {
-      // Strict one-way solid-top: only enable when Mango is cleanly on/above the slab top
-      // so Rapier KCC never starts embedded inside the cuboid and locks horizontal motion!
-      const playerSolid = playerFeetY <= fp.y + 0.5 && playerVy >= -10;
-      ctx.physics.setKinematicPlayerSolid(fp.colliderId, playerSolid);
+      // 100% solid from top, bottom, and sides ALWAYS while intact — zero upward or downward pass-through!
+      ctx.physics.setKinematicPlayerSolid(fp.colliderId, true);
     }
   }
 }
@@ -1013,19 +1014,21 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
 
     const fpIdx = ctx._floatPlatforms.length;
     const colliderId = `fp_${fpIdx}`;
+    const fpColliderHy = Math.max(h3 * 0.5, 0.18);
     ctx.physics?.registerKinematicBox(
       colliderId,
       initPos3.x,
-      initPos3.y - h3 * 0.5,
-      FLOAT_Z,
+      initPos3.y - fpColliderHy,
+      0.0,
       w3 * 0.5,
-      h3 * 0.5,
-      0.54,
+      fpColliderHy,
+      0.80,
       LAYER_PLATFORM_SOLID
     );
 
     ctx._floatPlatforms.push({
       colliderId,
+      colliderHy: fpColliderHy,
       debrisBody: null,
       splashedInWater: false,
       mode,
@@ -1095,7 +1098,8 @@ export function resetFloatPlatformsInPlace(ctx) {
     const pos3 = to3D(fp.x + fp.w * 0.5, fp.y, FLOAT_Z);
     fp.node.position.copy(pos3);
     fp.node.rotation.set(0, 0, 0);
-    ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
+    const fpHy = fp.colliderHy ?? (fp.h / TILE_SIZE) * 0.5;
+    ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - fpHy, 0.0);
     ctx.physics?.setColliderEnabled(fp.colliderId, true);
     ctx.physics?.setKinematicPlayerSolid?.(fp.colliderId, true);
   }
@@ -1127,7 +1131,8 @@ export function updateFloatPlatforms(ctx, dt, player) {
           fp.node.position.copy(pos3);
           fp.prevPos3?.copy(pos3);
           fp.currPos3?.copy(pos3);
-          ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
+          const fpHy = fp.colliderHy ?? (fp.h / TILE_SIZE) * 0.5;
+          ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - fpHy, 0.0);
           ctx.physics?.setColliderEnabled(fp.colliderId, true);
           ctx.physics?.setKinematicPlayerSolid?.(fp.colliderId, true);
           if (ctx._isNearCamera(pos3.x, 10.5)) {
@@ -1375,7 +1380,8 @@ export function updateFloatPlatforms(ctx, dt, player) {
       fp.node.rotation.z = shakeRotZ;
     }
     if ((fp.mode === 'RAIL' || fp.mode === 'WONDER_WAVE') && ctx.physics) {
-      ctx.physics.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - (fp.h / TILE_SIZE) * 0.5, FLOAT_Z);
+      const fpHy = fp.colliderHy ?? (fp.h / TILE_SIZE) * 0.5;
+      ctx.physics.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - fpHy, 0.0);
     }
   }
 }
