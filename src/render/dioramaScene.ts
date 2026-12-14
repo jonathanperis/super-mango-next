@@ -265,8 +265,10 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  float wWrap = clamp( ( wNdotL + uWonderWrap ) / ( 1.0 + uWonderWrap ), 0.0, 1.0 );',
             '  float wTerminator = max( 0.0, wWrap - max( wNdotL, 0.0 ) );',
             '  float wShade = smoothstep( 0.25, -0.65, wNdotL );',
+            '  // Soft penumbra shadow tinting: subtle warm terracotta-cream terminator kiss + luminous sky fill',
             '  vec3 wShadowCol = mix( uWonderShadowTint, uWonderMoodShadowTint, 0.48 );',
-            '  outgoingLight += diffuseColor.rgb * wShadowCol * ( wTerminator * 0.44 + wShade * uWonderShadowStrength );',
+            '  vec3 wPenumbraCol = mix( wShadowCol, mix( uWonderSunColor, uWonderGroundBounce, 0.52 ), 0.34 * ( 1.0 - uWonderMode * 0.7 ) );',
+            '  outgoingLight += diffuseColor.rgb * ( wPenumbraCol * wTerminator * 0.46 + wShadowCol * wShade * uWonderShadowStrength );',
             '  float wOneMinusNV = max( 0.0, 1.0 - max( dot( wN, wV ), 0.0 ) );',
             '  float wFresnel = pow( wOneMinusNV, uWonderRimPower );',
             '  float wSunMask = smoothstep( -0.35, 0.55, wNdotL );',
@@ -274,8 +276,14 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  float wRimSunFactor = wSunMask * wLitGate;',
             '  vec3 wRimCol = mix( uWonderCoolRim, wWarmCol, wRimSunFactor );',
             '  float wUpBias = smoothstep( -0.45, 0.35, wNdotUp );',
-            '  float wRimBoost = 1.0 + 0.14 * wRimSunFactor;',
+            '  float wRimBoost = 1.0 + 0.16 * wRimSunFactor;',
             '  outgoingLight += wRimCol * wFresnel * uWonderRimStrength * wRimBoost * ( 0.44 + 0.56 * wUpBias ) * mix( 0.72, 1.0, wLitGate );',
+            '  // Tactile sunlit brick/clay top-bevel micro-sparkle (catches grazing keylight on sculpted ledges)',
+            '  float wBevelBand = smoothstep( 0.38, 0.78, wNdotUp ) * ( 1.0 - smoothstep( 0.88, 0.99, wNdotUp ) );',
+            '  vec3 wHalfVec = normalize( vWonderSunDirView + wV );',
+            '  float wBevelSpec = pow( max( dot( wN, wHalfVec ), 0.0 ), 14.0 );',
+            '  vec3 wBevelCol = mix( mix( vec3( 1.0, 0.96, 0.84 ), uWonderSunColor, 0.55 ), vec3( 0.52, 0.96, 1.0 ), uWonderMode * 0.65 );',
+            '  outgoingLight += wBevelCol * ( wBevelBand * ( 0.065 * wFresnel + 0.11 * wBevelSpec ) * wRimSunFactor );',
             '  // Mood-reactive backlit cloud silver-lining halo (cloud_puff uses wrap >= 0.40)',
             '  float wCloudMask = smoothstep( 0.38, 0.41, uWonderWrap );',
             '  if ( wCloudMask > 0.01 ) {',
@@ -327,8 +335,9 @@ export function applyWonderStylizedShading<T extends THREE.Material>(
             '  vec3 wPeakGlowCol = mix( wWarmCol, uWonderHorizonGlow, 0.36 );',
             '  outgoingLight += wPeakGlowCol * wFarPeakRim * ( 0.24 + 0.14 * wSunMask );',
             '  if ( uWonderMode > 0.002 || uWonderPulse > 0.002 ) {',
-            '    vec3 wAuroraRim = mix( vec3( 0.40, 0.96, 1.0 ), vec3( 1.0, 0.54, 0.92 ), 0.5 + 0.5 * sin( vWonderWorldPos.x * 0.42 + uWonderTime * 1.25 ) );',
-            '    outgoingLight += wAuroraRim * wFresnel * ( ( uWonderMode * 0.13 + uWonderPulse * 0.26 ) * ( 0.45 + 0.55 * wUpBias ) );',
+            '    float wAuroraPhase = 0.5 + 0.5 * sin( vWonderWorldPos.x * 0.45 + uWonderTime * 1.15 );',
+            '    vec3 wAuroraRim = mix( vec3( 0.26, 0.98, 0.84 ), vec3( 0.92, 0.42, 1.0 ), wAuroraPhase );',
+            '    outgoingLight += wAuroraRim * wFresnel * ( ( uWonderMode * 0.18 + uWonderPulse * 0.28 ) * ( 0.42 + 0.58 * wUpBias ) );',
             '  }',
             '  // 3D world-space radial Whimsy shockwave sweeping outward across clay diorama geometry',
             '  if ( uWonderWaveRadius >= 0.0 && uWonderPulse > 0.002 ) {',
@@ -403,9 +412,9 @@ export interface DioramaSceneHandle {
 }
 
 export const QUALITY_PROFILES: Record<QualityTier, QualityProfile> = {
-  ultra: { shadowSize: 2048, shadowRadius: 2.4, dprCap: 1.5, hiResDprCap: 1.5, shotDprCap: 2.0 },
-  high: { shadowSize: 1024, shadowRadius: 2.4, dprCap: 1.25, hiResDprCap: 1.0, shotDprCap: 1.5 },
-  balanced: { shadowSize: 1024, shadowRadius: 2.6, dprCap: 1.0, hiResDprCap: 1.0, shotDprCap: 1.0 },
+  ultra: { shadowSize: 2048, shadowRadius: 3.4, dprCap: 1.5, hiResDprCap: 1.5, shotDprCap: 2.0 },
+  high: { shadowSize: 1024, shadowRadius: 3.0, dprCap: 1.25, hiResDprCap: 1.0, shotDprCap: 1.5 },
+  balanced: { shadowSize: 1024, shadowRadius: 2.8, dprCap: 1.0, hiResDprCap: 1.0, shotDprCap: 1.0 },
 };
 
 export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
@@ -444,7 +453,7 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
     mistNear: '#C8ECFF',
     mistFar: '#B2E2FF',
     sunShaftColor: '#FFF4CE',
-    sunShaftOpacity: 0.105,
+    sunShaftOpacity: 0.12,
     grade: { shadowTint: [0.955, 0.988, 1.072], highlightTint: [1.05, 1.016, 0.948], saturation: 1.10 },
   },
   golden_hour: {
@@ -482,7 +491,7 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
     mistNear: '#FFE1B8',
     mistFar: '#FFC794',
     sunShaftColor: '#FFD88E',
-    sunShaftOpacity: 0.13,
+    sunShaftOpacity: 0.17,
     grade: { shadowTint: [0.93, 0.95, 1.08], highlightTint: [1.08, 1.015, 0.895], saturation: 1.09 },
   },
   alpenglow_sunset: {
@@ -520,7 +529,7 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
     mistNear: '#FFC4B4',
     mistFar: '#EE9CA4',
     sunShaftColor: '#FFB698',
-    sunShaftOpacity: 0.12,
+    sunShaftOpacity: 0.145,
     grade: { shadowTint: [0.925, 0.93, 1.095], highlightTint: [1.072, 0.982, 0.938], saturation: 1.10 },
   },
   misty_dawn: {
@@ -558,7 +567,7 @@ export const LIGHTING_PRESETS: Record<LightingPreset, LightingPresetConfig> = {
     mistNear: '#E0F5FF',
     mistFar: '#CAECFF',
     sunShaftColor: '#FFF6E6',
-    sunShaftOpacity: 0.10,
+    sunShaftOpacity: 0.125,
     grade: { shadowTint: [0.952, 0.99, 1.064], highlightTint: [1.038, 1.015, 0.962], saturation: 1.05 },
   },
 };
@@ -768,23 +777,60 @@ function createSkyDome(
         if (rnd < threshold) return 0.0;
         vec2 offs = vec2(skyHash21(id + 17.3) - 0.5, skyHash21(id + 31.7) - 0.5) * 0.56;
         vec2 d = gv - offs;
-        // Crisp 4-point storybook star diamond + cross-flare pinpoint
-        float core = smoothstep(0.11, 0.0, length(d));
-        float crossH = smoothstep(0.22, 0.0, abs(d.x)) * smoothstep(0.055, 0.0, abs(d.y));
-        float crossV = smoothstep(0.22, 0.0, abs(d.y)) * smoothstep(0.055, 0.0, abs(d.x));
+        float dist = length(d);
+        // Crisp 4-point storybook star diamond + cross-flare pinpoint + dreamy soft starry bloom halo
+        float core = smoothstep(0.11, 0.0, dist);
+        float halo = exp(-dist * 7.2) * 0.36;
+        float crossH = smoothstep(0.24, 0.0, abs(d.x)) * smoothstep(0.052, 0.0, abs(d.y));
+        float crossV = smoothstep(0.24, 0.0, abs(d.y)) * smoothstep(0.052, 0.0, abs(d.x));
         float diamond = smoothstep(0.16, 0.0, abs(d.x) * 1.4 + abs(d.y) * 1.4);
-        float twinkle = 0.55 + 0.45 * sin(t * (2.8 + rnd * 4.6) + rnd * 37.0);
-        float starShape = max(core, max(diamond * 0.78, max(crossH, crossV) * 0.68));
+        float twinkle = 0.58 + 0.42 * sin(t * (2.6 + rnd * 4.4) + rnd * 37.0);
+        float starShape = max(core, max(diamond * 0.80, max(crossH, crossV) * 0.72)) + halo;
         return starShape * twinkle * smoothstep(threshold, 0.99, rnd);
+      }
+
+      // Vertical silk aurora curtain band with crisp fluted striations & emerald->cyan->orchid spectral rise
+      vec3 evalSilkAuroraCurtain(float az, float h, float baseH, float freqA, float freqB, float timeScale, float heightDecay, float phase, float t) {
+        float wave = baseH
+          + 0.024 * sin(az * freqA + t * timeScale + phase)
+          + 0.011 * cos(az * freqB - t * (timeScale * 0.72) + phase * 1.7);
+        float dh = h - wave;
+        // Crisp luminous lower ribbon hem rising smoothly upward into feathered vertical silk curtains
+        float lowerEdge = smoothstep(-0.014, 0.006, dh);
+        float riseFade = exp(-max(0.0, dh) * heightDecay);
+        float hemCore = exp(-abs(dh) * 76.0);
+
+        // High-contrast fluted vertical silk ray striations (drifting gently along azimuth)
+        float warp = sin(az * 13.0 + t * 0.28 + phase) * 0.55;
+        float r1 = 0.5 + 0.5 * sin(az * 54.0 + warp * 2.2 + t * 0.72 + dh * 6.0);
+        float r2 = 0.5 + 0.5 * cos(az * 96.0 - warp * 1.8 - t * 0.55 + phase);
+        float r3 = 0.5 + 0.5 * sin(az * 144.0 + t * 0.88 + phase * 2.1);
+        float silkStriations = 0.14 + 0.52 * (r1 * r1 * r1) + 0.32 * (r2 * r2 * r2) + 0.14 * (r3 * r3);
+        // Sculpted ribbon fold swells so deep starry indigo breathes between dramatic aurora clusters!
+        float swellRaw = 0.5 + 0.5 * sin(az * 6.6 + t * 0.22 + phase);
+        float foldSwell = 0.18 + 0.82 * (swellRaw * swellRaw);
+
+        float curtainIntensity = lowerEdge * riseFade * silkStriations * foldSwell + hemCore * (0.28 + 0.72 * r1 * r1) * foldSwell * 0.85;
+
+        // Vertical aurora spectral gradient: bright emerald-mint hem -> luminous aqua-cyan -> orchid-violet upper silk!
+        float riseT = clamp(dh * 11.5, 0.0, 1.0);
+        float hueDrift = 0.5 + 0.5 * sin(az * 5.2 + t * 0.35 + phase);
+        vec3 hemCol = mix(vec3(0.18, 1.0, 0.66), vec3(0.18, 0.94, 1.0), hueDrift * 0.45);
+        vec3 midCol = mix(vec3(0.16, 0.86, 1.0), vec3(0.64, 0.38, 1.0), 0.34 + 0.34 * hueDrift);
+        vec3 topCol = mix(vec3(0.86, 0.26, 1.0), vec3(1.0, 0.36, 0.82), 0.5 + 0.5 * cos(az * 5.8 - t * 0.32 + phase));
+        vec3 spectral = mix(hemCol, midCol, smoothstep(0.0, 0.40, riseT));
+        spectral = mix(spectral, topCol, smoothstep(0.28, 0.90, riseT));
+        return spectral * curtainIntensity;
       }
 
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
 
-        float tLow = smoothstep(-0.38, -0.25, h);
-        float tMid = smoothstep(-0.25, -0.14, h);
-        float tTop = smoothstep(-0.14, -0.02, h);
+        // Calibrated viewport elevation stops: crisp alpine day sky & deeper velvety twilight in Whimsy Mode
+        float tLow = smoothstep(-0.34, -0.21, h);
+        float tMid = smoothstep(-0.22, -0.10, h);
+        float tTop = smoothstep(-0.13, -0.015, h);
 
         vec3 col = mix(uValleyColor, uHorizonColor, tLow);
         col = mix(col, uMidColor, tMid);
@@ -798,7 +844,7 @@ function createSkyDome(
         float sunDotSq = sunDot * sunDot;
         float sunAzBias = 0.48 + 0.52 * sunDotSq;
         vec3 warmHorizonCol = mix(uSunGlowColor, vec3(1.0, 0.92, 0.72), 0.45);
-        col = mix(col, warmHorizonCol, horizonGlowBand * sunAzBias * 0.24 * (1.0 - uWonderMix * 0.85));
+        col = mix(col, warmHorizonCol, horizonGlowBand * sunAzBias * 0.24 * (1.0 - uWonderMix * 0.92));
 
         // Soft painterly sunlit horizon cloud-bank mist band with luminous pastel rim-light ridge
         float bankWave = sin(d.x * 11.0 + uTime * 0.05) * 0.018 + cos(d.x * 23.0 - uTime * 0.03) * 0.010;
@@ -810,63 +856,61 @@ function createSkyDome(
         float cloudRimGlow = exp(-rimDist * rimDist) * (0.55 + 0.45 * sunDotSq);
         vec3 cloudBankCol = mix(uHorizonColor, vec3(0.96, 0.98, 1.0), 0.54);
         cloudBankCol = mix(cloudBankCol, mix(uSunGlowColor, vec3(1.0, 0.98, 0.92), 0.45), bankCrest * 0.48);
-        col = mix(col, cloudBankCol, bankBand * 0.36 * (1.0 - uWonderMix * 0.76));
+        col = mix(col, cloudBankCol, bankBand * 0.36 * (1.0 - uWonderMix * 0.88));
         vec3 dayRimGlow = mix(uSunGlowColor, mix(uHorizonColor, vec3(1.0, 0.98, 0.90), 0.5), 0.35);
-        vec3 rimGlowCol = mix(dayRimGlow, vec3(0.92, 0.78, 1.0), uWonderMix * 0.75);
-        col += rimGlowCol * cloudRimGlow * (0.15 * (1.0 - uWonderMix * 0.42));
+        vec3 rimGlowCol = mix(dayRimGlow, vec3(0.82, 0.58, 0.98), uWonderMix * 0.85);
+        col += rimGlowCol * cloudRimGlow * (0.14 * (1.0 - uWonderMix * 0.65));
 
-        // Fast multiply-chain sun halo & core (replaces 2 pow() calls per sky pixel!)
+        // Fast multiply-chain sun halo & core (faded cleanly out during Whimsy twilight!)
         float sunDot4 = sunDotSq * sunDotSq;
         float sunDot16 = sunDot4 * sunDot4;
         float sunHalo = sunDot4 * uSunGlowStrength;
         float sunCore = sunDot16 * sunDot4 * uSunGlowStrength * 0.85;
-        col += uSunGlowColor * (sunHalo + sunCore);
+        col += uSunGlowColor * (sunHalo + sunCore) * (1.0 - uWonderMix * 0.92);
 
-        // Subtle diagonal sunlit sky-shafts slanting softly across the alpine valley (0 extra draw calls)
-        float rayDiag = d.x * 0.82 - d.y * 0.56;
-        float sA = 0.5 + 0.5 * sin(rayDiag * 22.0 + uTime * 0.14);
-        float sB = 0.5 + 0.5 * sin(rayDiag * 13.0 - uTime * 0.09 + 1.15);
-        float shaftA = sA * sA * sA;
-        float shaftB = sB * sB * sqrt(sB);
-        float shaftElev = smoothstep(-0.32, -0.08, h) * (1.0 - smoothstep(0.04, 0.32, h));
-        float shaftSunBias = 0.25 + 0.75 * sunDot * sqrt(sunDot);
-        float shaftIntensity = (shaftA * 0.62 + shaftB * 0.38) * shaftElev * shaftSunBias * (1.0 - uWonderMix * 0.88);
-        vec3 shaftTint = mix(uSunGlowColor, vec3(1.0, 0.94, 0.76), 0.5);
-        col += shaftTint * shaftIntensity * (0.045 + uSunGlowStrength * 0.55);
+        // Volumetric diagonal sunlit god-ray shafts fanning gracefully from upper-left across the sky (0 extra draw calls)
+        float daySunGate = 1.0 - smoothstep(0.0, 0.82, uWonderMix);
+        if (daySunGate > 0.002) {
+          float azDay = atan(d.x, -d.z);
+          // Fan coordinates anchored just off upper-left viewport corner (az ~ -0.46, h ~ +0.08)
+          vec2 toSun = vec2(azDay + 0.46, h - 0.08);
+          float rayAngle = atan(toSun.y, toSun.x);
+          float rayDist = length(toSun);
+          float b1 = 0.5 + 0.5 * sin(rayAngle * 14.0 + uTime * 0.14);
+          float b2 = 0.5 + 0.5 * sin(rayAngle * 25.0 - uTime * 0.10 + 1.4);
+          float b3 = 0.5 + 0.5 * cos(rayAngle * 9.0 + uTime * 0.07 + 0.5);
+          float beamBundle = (b1 * b1) * 0.52 + (b2 * b2 * b2) * 0.32 + b3 * 0.16;
+          float radialFalloff = exp(-rayDist * 2.15) * smoothstep(-0.34, -0.14, h);
+          float upperLeftBias = smoothstep(0.32, -0.36, azDay);
+          float shaftIntensity = beamBundle * radialFalloff * (0.35 + 0.65 * upperLeftBias) * daySunGate;
+          vec3 shaftTint = mix(uSunGlowColor, vec3(1.0, 0.96, 0.82), 0.45);
+          col += shaftTint * shaftIntensity * (0.115 + uSunGlowStrength * 1.15);
+        }
 
-        // Whimsy Mode: Velvety twilight indigo-magenta sky, sweeping aurora ribbons & twinkling storybook stars!
+        // Whimsy Mode: Velvety starry indigo-violet twilight sky, multi-curtain silk aurora ribbons & blooming stars!
         if (uWonderMix > 0.002) {
           float az = atan(d.x, -d.z);
           float el = asin(clamp(d.y, -1.0, 1.0));
-          vec2 skyUv = vec2(az * 1.35, el * 2.2);
+          vec2 skyUv = vec2(az * 1.95, el * 3.1);
 
-          // 1. Three-layer shimmering iridescent aurora curtains across the velvety twilight dome
-          float waveA = -0.015 + 0.058 * sin(az * 3.1 + uTime * 0.46) + 0.028 * cos(az * 5.7 - uTime * 0.34);
-          float distA = abs(h - waveA);
-          float pleatA = 0.62 + 0.38 * sin(az * 18.0 + uTime * 1.45 + h * 14.0);
-          float ribbonA = exp(-distA * 15.5) * pleatA;
+          // Subtle luminous orchid-rose horizon band hugging the lower mountain ridge
+          float twilightRimH = (h + 0.185) * 16.0;
+          float twilightHorizon = exp(-twilightRimH * twilightRimH);
+          col += vec3(0.84, 0.38, 0.74) * twilightHorizon * 0.20 * uWonderMix;
 
-          float waveB = 0.068 + 0.048 * cos(az * 2.5 - uTime * 0.38) + 0.020 * sin(az * 6.4 + uTime * 0.28);
-          float distB = abs(h - waveB);
-          float pleatB = 0.60 + 0.40 * cos(az * 22.0 - uTime * 1.22 + h * 10.0);
-          float ribbonB = exp(-distB * 19.0) * pleatB;
+          // 1. Multi-curtain vertical silk aurora ribbons sweeping dramatically over deep starry midnight-indigo
+          vec3 curtain1 = evalSilkAuroraCurtain(az, h, -0.095, 7.6, 14.2, 0.36, 18.0, 0.35, uTime);
+          vec3 curtain2 = evalSilkAuroraCurtain(az, h, -0.044, 6.2, 11.8, -0.28, 20.5, 2.55, uTime);
+          vec3 curtain3 = evalSilkAuroraCurtain(az, h, -0.132, 9.2, 16.8, 0.22, 16.0, 4.35, uTime);
+          float auroraElevMask = smoothstep(-0.195, -0.105, h);
+          col += (curtain1 * 0.62 + curtain2 * 0.48 + curtain3 * 0.22) * auroraElevMask * uWonderMix;
 
-          // Subtle vertical aurora shimmer veil rising above ribbonA
-          float veilMask = smoothstep(waveA - 0.02, waveA + 0.03, h) * exp(-max(0.0, h - waveA) * 7.8);
-          float veilCurtain = veilMask * (0.52 + 0.48 * sin(az * 28.0 + uTime * 1.65 + sin(az * 7.0) * 1.6));
-
-          vec3 auroraColA = mix(vec3(0.22, 0.98, 1.0), vec3(1.0, 0.36, 0.86), 0.5 + 0.5 * sin(az * 2.3 + uTime * 0.52));
-          vec3 auroraColB = mix(vec3(1.0, 0.86, 0.38), vec3(0.32, 1.0, 0.82), 0.5 + 0.5 * cos(az * 3.0 - uTime * 0.42));
-          vec3 auroraVeil = mix(vec3(0.46, 0.34, 1.0), vec3(0.24, 0.94, 1.0), 0.5 + 0.5 * sin(az * 3.8 - uTime * 0.48));
-          float upperMask = smoothstep(-0.15, 0.01, h);
-          col += (auroraColA * ribbonA * 0.62 + auroraColB * ribbonB * 0.44 + auroraVeil * veilCurtain * 0.28) * upperMask * uWonderMix;
-
-          // 2. Brighter multi-tier twinkling storybook stars across the twilight dome
-          float starMask = smoothstep(-0.12, 0.08, h);
-          float heroStars = skyStarLayer(skyUv, 9.5, uTime, 0.80) * 1.65;
-          float midStars = skyStarLayer(skyUv + 0.37, 18.5, uTime * 1.25, 0.76) * 1.08;
-          float dustStars = skyStarLayer(skyUv + 0.71, 31.0, uTime * 1.55, 0.84) * 0.58;
-          vec3 starTint = mix(vec3(0.84, 0.97, 1.0), vec3(1.0, 0.94, 0.68), 0.5 + 0.5 * sin(az * 9.0 + el * 6.0));
+          // 2. Crisp multi-tier twinkling storybook stars + starry pinpoint bloom across the twilight dome
+          float starMask = smoothstep(-0.175, -0.045, h);
+          float heroStars = skyStarLayer(skyUv, 8.5, uTime, 0.78) * 1.85;
+          float midStars = skyStarLayer(skyUv + 0.37, 16.5, uTime * 1.22, 0.74) * 1.18;
+          float dustStars = skyStarLayer(skyUv + 0.71, 29.0, uTime * 1.50, 0.81) * 0.68;
+          vec3 starTint = mix(vec3(0.82, 0.96, 1.0), vec3(1.0, 0.93, 0.72), 0.5 + 0.5 * sin(az * 11.0 + el * 8.0));
           col += starTint * (heroStars + midStars + dustStars) * starMask * (uWonderMix + uWonderPulse * 0.45);
         }
 
@@ -983,8 +1027,8 @@ export function createDioramaScene(
   sunLight.shadow.camera.near = 4.0;
   sunLight.shadow.camera.far = 26.0;
   sunLight.shadow.camera.updateProjectionMatrix();
-  sunLight.shadow.bias = -0.00032;
-  sunLight.shadow.normalBias = 0.02;
+  sunLight.shadow.bias = -0.00028;
+  sunLight.shadow.normalBias = 0.018;
   sunLight.shadow.radius = initQ.shadowRadius;
   scene.add(sunLight);
   scene.add(sunLight.target);
@@ -1058,23 +1102,23 @@ export function createDioramaScene(
     durationMs: 800,
   };
   const wonderPalette = {
-    bg: new THREE.Color('#24105E'),
-    zenith: new THREE.Color('#0B083B'),
-    mid: new THREE.Color('#4C1788'),
-    horizon: new THREE.Color('#EE5EB4'),
-    valley: new THREE.Color('#FFC886'),
-    sunGlow: new THREE.Color('#FFE478'),
-    sunLight: new THREE.Color('#FFE2A8'),
-    hemiSky: new THREE.Color('#78E2FF'),
-    hemiGround: new THREE.Color('#A84EA8'),
-    rim: new THREE.Color('#4CF2FF'),
-    warmRim: new THREE.Color('#FFD452'),
-    haze: new THREE.Color('#A876F0'),
-    mistNear: new THREE.Color('#DDA8F8'),
-    mistFar: new THREE.Color('#B480F2'),
-    sunShaft: new THREE.Color('#FFE27E'),
-    moodShadow: new THREE.Color('#64D6FF'),
-    moodWarmRim: new THREE.Color('#FFDC62'),
+    bg: new THREE.Color('#0E0A36'),
+    zenith: new THREE.Color('#080628'),
+    mid: new THREE.Color('#191252'),
+    horizon: new THREE.Color('#9E56A6'),
+    valley: new THREE.Color('#D48CC8'),
+    sunGlow: new THREE.Color('#7C6AE6'),
+    sunLight: new THREE.Color('#DCEBFF'),
+    hemiSky: new THREE.Color('#64C8FF'),
+    hemiGround: new THREE.Color('#6E3E8C'),
+    rim: new THREE.Color('#42F2E8'),
+    warmRim: new THREE.Color('#FFD274'),
+    haze: new THREE.Color('#5A48A2'),
+    mistNear: new THREE.Color('#9676D8'),
+    mistFar: new THREE.Color('#6652B4'),
+    sunShaft: new THREE.Color('#7CE8FF'),
+    moodShadow: new THREE.Color('#4EA8F6'),
+    moodWarmRim: new THREE.Color('#E6A6FF'),
   };
   const _wBaseColor = new THREE.Color();
   const _wBaseColor2 = new THREE.Color();
@@ -1151,23 +1195,23 @@ export function createDioramaScene(
     su.uHorizonColor.value.set(p.sky.horizon).lerp(wonderPalette.horizon, w);
     su.uValleyColor.value.set(p.sky.valley).lerp(wonderPalette.valley, w);
     su.uSunGlowColor.value.set(p.sky.sunGlow).lerp(wonderPalette.sunGlow, w);
-    su.uSunGlowStrength.value = p.sky.sunGlowStrength + (0.24 - p.sky.sunGlowStrength) * w + pulse * 0.12;
+    su.uSunGlowStrength.value = p.sky.sunGlowStrength * (1.0 - w * 0.85) + pulse * 0.10;
     su.uWonderMix.value = w;
     su.uWonderPulse.value = pulse;
     su.uWonderPulseProgress.value = pulseProgress;
 
     sunLight.color.set(p.sun.color).lerp(wonderPalette.sunLight, w);
-    sunLight.intensity = p.sun.intensity - 0.18 * w;
+    sunLight.intensity = p.sun.intensity * (1.0 - 0.30 * w);
 
     hemiLight.color.set(p.hemi.sky).lerp(wonderPalette.hemiSky, w);
     hemiLight.groundColor.set(p.hemi.ground).lerp(wonderPalette.hemiGround, w);
-    hemiLight.intensity = p.hemi.intensity + 0.08 * w;
+    hemiLight.intensity = p.hemi.intensity + 0.04 * w;
 
     rimLight.color.set(p.rim.color).lerp(wonderPalette.rim, w);
-    rimLight.intensity = p.rim.intensity + 0.85 * w;
+    rimLight.intensity = p.rim.intensity + 0.72 * w;
 
     warmRimLight.color.set(p.warmRim.color).lerp(wonderPalette.warmRim, w);
-    warmRimLight.intensity = p.warmRim.intensity + 0.75 * w;
+    warmRimLight.intensity = p.warmRim.intensity + 0.38 * w;
 
     _wonderSharedUniforms.uWonderSunColor.value.set(p.sun.color).lerp(wonderPalette.sunLight, w);
     _wonderSharedUniforms.uWonderHorizonGlow.value
@@ -1186,7 +1230,8 @@ export function createDioramaScene(
     _wBaseColor.set(p.mistFar).lerp(wonderPalette.mistFar, w);
     for (let i = 0; i < refs.mistFar.length; i++) refs.mistFar[i].uniforms.uColor.value.copy(_wBaseColor);
     _wBaseColor.set(p.sunShaftColor).lerp(wonderPalette.sunShaft, w);
-    const shaftOp = p.sunShaftOpacity + 0.075 * w;
+    // Warm sunlit god-ray planes fade cleanly out as aurora curtains take over in Whimsy Mode
+    const shaftOp = p.sunShaftOpacity * (1.0 - w * 0.94);
     for (let i = 0; i < refs.sunShafts.length; i++) {
       refs.sunShafts[i].uniforms.uColor.value.copy(_wBaseColor);
       refs.sunShafts[i].uniforms.uOpacity.value = shaftOp;

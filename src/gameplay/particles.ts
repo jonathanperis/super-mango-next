@@ -308,14 +308,14 @@ function createAmbientMoteMaterial() {
                       + smoothstep(0.82, 0.0, abs(p.y) * 1.15 + abs(p.x) * 3.4);
         float fireflyAlpha = clamp(ffHalo * 0.72 + ffCore * 0.95 + ffCross * 0.35, 0.0, 1.0);
 
-        // Starlight wisp for transformed butterflies: luminous comet head + trailing curved starlight tail
+        // Starlight wisp for transformed butterflies: luminous golden-aurora comet head + trailing curved starlight tail
         float wispHead = smoothstep(0.42, 0.0, length(p - vec2(0.24, 0.06)));
-        float wispStar = smoothstep(0.65, 0.0, abs(p.x - 0.24) * 1.3 + abs(p.y - 0.06) * 3.8)
-                       + smoothstep(0.65, 0.0, abs(p.y - 0.06) * 1.3 + abs(p.x - 0.24) * 3.8);
-        float tailCurve = p.y - 0.06 - sin((p.x + 0.4) * 3.4) * 0.16;
-        float wispTail = smoothstep(0.28, 0.0, abs(tailCurve))
-                       * smoothstep(-0.92, 0.22, p.x) * (1.0 - smoothstep(0.18, 0.42, p.x));
-        float wispAlpha = clamp(wispHead * 0.96 + wispStar * 0.52 + wispTail * 0.68, 0.0, 1.0);
+        float wispStar = smoothstep(0.72, 0.0, abs(p.x - 0.24) * 1.25 + abs(p.y - 0.06) * 3.6)
+                       + smoothstep(0.72, 0.0, abs(p.y - 0.06) * 1.25 + abs(p.x - 0.24) * 3.6);
+        float tailCurve = p.y - 0.06 - sin((p.x + 0.4) * 3.6) * 0.17;
+        float wispTail = smoothstep(0.26, 0.0, abs(tailCurve))
+                       * smoothstep(-0.96, 0.22, p.x) * (1.0 - smoothstep(0.18, 0.44, p.x));
+        float wispAlpha = clamp(wispHead * 0.98 + wispStar * 0.62 + wispTail * 0.78, 0.0, 1.0);
 
         float isPetal = step(0.5, vKind) * (1.0 - step(1.5, vKind));
         float isButterfly = step(1.5, vKind);
@@ -1011,7 +1011,7 @@ export class ParticleSystem {
     const daySunPalette = [0xffe484, 0xffd268, 0xfff4bd];
     const dayPetalPalette = [0xfffbf0, 0xfff2c2, 0xffe4b8];
     const butterflyPalette = [0xffe46b, 0xffa4c8, 0x7ce6ff, 0xd4a8ff, 0xfff0be];
-    const fireflyPalette = [0x68f6ff, 0xffe66b, 0xf696ff, 0x7effcf];
+    const fireflyPalette = [0xffe878, 0x56ffd8, 0xffd268, 0xf28aff, 0x62f0ff];
     for (let i = 0; i < POLLEN_COUNT; i++) {
       // 10 living pastel meadow butterflies (indices 0..9), 22 dandelion petals, 32 golden sun-motes
       const isButterfly = i < 10;

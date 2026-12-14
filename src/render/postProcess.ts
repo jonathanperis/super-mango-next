@@ -70,7 +70,7 @@ const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
     gtaoSamples: 12,
     pdSamples: 10,
     bokehTaps: 12,
-    maxBlurPx: 4.2,
+    maxBlurPx: 5.2,
     bloomScale: 0.75,
     allowBloom: true,
   },
@@ -79,7 +79,7 @@ const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
     gtaoSamples: 8,
     pdSamples: 6,
     bokehTaps: 6,
-    maxBlurPx: 3.6,
+    maxBlurPx: 4.4,
     bloomScale: 0.35,
     allowBloom: true,
   },
@@ -88,7 +88,7 @@ const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
     gtaoSamples: 6,
     pdSamples: 6,
     bokehTaps: 4,
-    maxBlurPx: 2.8,
+    maxBlurPx: 3.3,
     bloomScale: 0.5,
     allowBloom: false,
   },
@@ -252,8 +252,8 @@ const DioramaBokehShader = {
     uNearDeadZone: { value: 1.9 },
     uNearMaxDist: { value: 6.2 },
     uNearBlurScale: { value: 0.78 },
-    uMaxBlurDist: { value: 24.0 },
-    uMaxBlurPx: { value: 3.8 },
+    uMaxBlurDist: { value: 20.0 },
+    uMaxBlurPx: { value: 4.4 },
     uTapCount: { value: 8 },
     uDofEnabled: { value: 1.0 },
     uMicroAO: { value: 1.0 },
@@ -262,6 +262,10 @@ const DioramaBokehShader = {
     uHazeStart: { value: 2.8 },
     uHazeRange: { value: 28.0 },
     uHazeStrength: { value: 0.38 },
+    uSunShaftColor: { value: new THREE.Color('#FFF4CE') },
+    uSunShaftStrength: { value: 0.12 },
+    uWonderMix: { value: 0.0 },
+    uTime: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -292,6 +296,10 @@ const DioramaBokehShader = {
     uniform float uHazeStart;
     uniform float uHazeRange;
     uniform float uHazeStrength;
+    uniform vec3 uSunShaftColor;
+    uniform float uSunShaftStrength;
+    uniform float uWonderMix;
+    uniform float uTime;
 
     varying vec2 vUv;
 
@@ -342,6 +350,33 @@ const DioramaBokehShader = {
       return mix(col, layeredHaze, hazeAmt);
     }
 
+    // Depth-aware volumetric diagonal sunbeam god-rays pouring gently from upper-left across mountains,
+    // stone arches & valley in daylight/golden moods (0 extra draw calls, fades smoothly out in Whimsy!)
+    vec3 applyVolumetricSunbeams(vec3 col, float rawDepth, float zEye, vec2 uv) {
+      float dayGate = uSunShaftStrength * (1.0 - smoothstep(0.0, 0.80, uWonderMix));
+      if (dayGate <= 0.001) {
+        return col;
+      }
+      vec2 origin = vec2(-0.14, 1.24);
+      vec2 rel = (uv - origin) * vec2(1.55, 1.0);
+      float dist = length(rel);
+      float ang = atan(rel.y, rel.x);
+
+      float r1 = 0.5 + 0.5 * sin(ang * 22.0 + uTime * 0.16);
+      float r2 = 0.5 + 0.5 * sin(ang * 37.0 - uTime * 0.11 + 1.3);
+      float r3 = 0.5 + 0.5 * cos(ang * 13.0 + uTime * 0.08 + 0.7);
+      float rays = (r1 * r1) * 0.50 + (r2 * r2 * r2) * 0.34 + (r3 * r3) * 0.16;
+
+      float radialDecay = exp(-dist * 0.98);
+      float verticalMask = smoothstep(0.06, 0.42, uv.y);
+      float depthWeight = rawDepth >= 0.9999
+        ? 0.72
+        : mix(0.16, 0.96, smoothstep(-0.6, 10.5, zEye - uFocusDist));
+
+      float scatter = rays * radialDecay * verticalMask * depthWeight * dayGate * 1.28;
+      return col + uSunShaftColor * scatter;
+    }
+
     // Ultra-fast 4-tap depth-edge crevice micro-AO (~0.15ms) when full GTAO is off
     float computeMicroAO(vec2 uv, float centerRaw, float centerZ) {
       if (uMicroAO < 0.5 || centerRaw >= 0.9995 || centerZ > uFocusDist + 4.5) {
@@ -369,9 +404,11 @@ const DioramaBokehShader = {
       vec4 centerSample = texture2D(tDiffuse, vUv);
       float centerRaw = texture2D(tDepth, vUv).r;
 
-      // Sky dome is analytic (and hosts crisp twinkling twilight stars) — skip bokeh taps!
+      // Sky dome is analytic (and hosts crisp twinkling twilight stars) — skip bokeh taps,
+      // but still apply cohesive volumetric upper-left sunbeam scatter across sky & peaks!
       if (centerRaw >= 0.9999) {
-        gl_FragColor = centerSample;
+        vec3 skyCol = applyVolumetricSunbeams(centerSample.rgb, centerRaw, uCameraFar, vUv);
+        gl_FragColor = vec4(skyCol, centerSample.a);
         return;
       }
 
@@ -381,7 +418,9 @@ const DioramaBokehShader = {
       vec3 centerColor = centerSample.rgb * computeMicroAO(vUv, centerRaw, centerZ);
 
       if (centerCoc <= 0.002) {
-        gl_FragColor = vec4(applyValleyAerialHaze(centerColor, centerRaw, centerZ, vUv), centerSample.a);
+        vec3 sharpCol = applyValleyAerialHaze(centerColor, centerRaw, centerZ, vUv);
+        sharpCol = applyVolumetricSunbeams(sharpCol, centerRaw, centerZ, vUv);
+        gl_FragColor = vec4(sharpCol, centerSample.a);
         return;
       }
 
@@ -437,6 +476,7 @@ const DioramaBokehShader = {
 
       vec3 finalColor = accum / max(totalWeight, 0.0001);
       finalColor = applyValleyAerialHaze(finalColor, centerRaw, centerZ, vUv);
+      finalColor = applyVolumetricSunbeams(finalColor, centerRaw, centerZ, vUv);
       gl_FragColor = vec4(finalColor, centerSample.a);
     }
   `,
@@ -679,26 +719,26 @@ const FusedOutputGradeShader = {
       }
       vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(hdr, uExposure + rush * 0.085 + wonder * 0.01));
 
-      // Gentle filmic S-curve micro-contrast
+      // Gentle filmic S-curve micro-contrast (enhances miniature clay & sculpted brick relief)
       vec3 sCurve = col * col * (3.0 - 2.0 * col);
-      col = mix(col, sCurve, 0.09);
+      col = mix(col, sCurve, 0.11);
 
       // Luminous Wonder pastel sky-lavender shadow lift + warm-gold highlight kiss
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
       float shadowMask = 1.0 - smoothstep(0.04, 0.44, luma);
-      vec3 wonderLift = mix(uShadowLift, vec3(0.024, 0.018, 0.052), wonder);
+      vec3 wonderLift = mix(uShadowLift, vec3(0.013, 0.012, 0.036), wonder);
       col += wonderLift * shadowMask;
-      vec3 wShadow = mix(uShadowTint, vec3(0.95, 0.94, 1.10), wonder * 0.65);
-      vec3 wHigh = mix(uHighlightTint, vec3(1.08, 1.02, 0.94), wonder * 0.55);
+      vec3 wShadow = mix(uShadowTint, vec3(0.94, 0.94, 1.09), wonder * 0.65);
+      vec3 wHigh = mix(uHighlightTint, vec3(1.06, 1.02, 0.96), wonder * 0.50);
       col *= mix(wShadow, wHigh, smoothstep(0.18, 0.82, luma));
 
       // Joyful iridescent Whimsy aurora edge shimmer + transformation pulse halo + Sparkle Rush golden highlight kiss
       if (wonder > 0.001 || pulse > 0.001) {
         float waveA = 0.5 + 0.5 * sin(vUv.x * 7.5 + uTime * 2.1 + sin(vUv.y * 4.8 - uTime * 1.4));
-        float edgeGlow = smoothstep(0.34, 0.94, length((vUv - 0.5) * vec2(1.15, 1.05)));
-        vec3 irid = mix(vec3(0.34, 0.94, 1.0), vec3(1.0, 0.52, 0.90), waveA);
-        col += irid * ((wonder * 0.062 + pulse * 0.125) * edgeGlow);
-        col += vec3(1.0, 0.93, 0.74) * ((wonder * 0.052 + pulse * 0.085) * smoothstep(0.54, 0.98, luma));
+        float edgeGlow = smoothstep(0.38, 0.96, length((vUv - 0.5) * vec2(1.15, 1.05)));
+        vec3 irid = mix(vec3(0.22, 0.96, 0.86), vec3(0.92, 0.42, 1.0), waveA);
+        col += irid * ((wonder * 0.044 + pulse * 0.125) * edgeGlow);
+        col += vec3(1.0, 0.93, 0.74) * ((wonder * 0.032 + pulse * 0.085) * smoothstep(0.56, 0.98, luma));
       }
       if (rush > 0.001) {
         float hiMask = smoothstep(0.32, 0.94, luma);
@@ -811,8 +851,8 @@ class DioramaGTAOPass extends GTAOPass {
   }
 }
 
-const _wonderHazeCol = new THREE.Color('#A876F0');
-const _wonderHorizonGlowCol = new THREE.Color('#DC8CE8');
+const _wonderHazeCol = new THREE.Color('#5A48A2');
+const _wonderHorizonGlowCol = new THREE.Color('#9E56A6');
 
 class DioramaBokehPass extends ShaderPass {
   private _camera: THREE.PerspectiveCamera;
@@ -854,22 +894,32 @@ class DioramaBokehPass extends ShaderPass {
     const wonderW = typeof this._scene?.userData?.getWonderMode === 'function'
       ? Number(this._scene.userData.getWonderMode()) || 0
       : 0;
+    const rawSec = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    this.uniforms.uTime.value = ((rawSec % POST_TIME_WRAP_SEC) + POST_TIME_WRAP_SEC) % POST_TIME_WRAP_SEC;
+
     // Cache preset + wonderW so we skip redundant CSS hex string parses on steady-state frames!
     if (presetId !== this._lastPresetId || Math.abs(wonderW - this._lastWonderW) > 0.0004) {
       this._lastPresetId = presetId;
       this._lastWonderW = wonderW;
+      this.uniforms.uWonderMix.value = wonderW;
       if (preset?.hazeColor) {
         this.uniforms.uHazeColor.value.set(preset.hazeColor);
         if (wonderW > 0.001) {
-          _wonderHazeCol.set('#A876F0');
+          _wonderHazeCol.set('#5A48A2');
           this.uniforms.uHazeColor.value.lerp(_wonderHazeCol, wonderW);
         }
       }
       const baseGlow = preset?.horizonGlow || preset?.hazeColor || '#FFE8BD';
       this.uniforms.uHorizonGlowColor.value.set(baseGlow);
       if (wonderW > 0.001) {
-        _wonderHorizonGlowCol.set('#DC8CE8');
+        _wonderHorizonGlowCol.set('#9E56A6');
         this.uniforms.uHorizonGlowColor.value.lerp(_wonderHorizonGlowCol, wonderW);
+      }
+      if (preset?.sunShaftColor) {
+        this.uniforms.uSunShaftColor.value.set(preset.sunShaftColor);
+      }
+      if (typeof preset?.sunShaftOpacity === 'number') {
+        this.uniforms.uSunShaftStrength.value = preset.sunShaftOpacity;
       }
     }
 
