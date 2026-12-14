@@ -257,13 +257,13 @@ const DioramaBokehShader = {
     uTapCount: { value: 8 },
     uDofEnabled: { value: 1.0 },
     uMicroAO: { value: 1.0 },
-    uHazeColor: { value: new THREE.Color('#9ED8FF') },
-    uHorizonGlowColor: { value: new THREE.Color('#FFE8BD') },
-    uHazeStart: { value: 2.8 },
-    uHazeRange: { value: 28.0 },
-    uHazeStrength: { value: 0.38 },
-    uSunShaftColor: { value: new THREE.Color('#FFF4CE') },
-    uSunShaftStrength: { value: 0.12 },
+    uHazeColor: { value: new THREE.Color('#ACD8F8') },
+    uHorizonGlowColor: { value: new THREE.Color('#FFF0CC') },
+    uHazeStart: { value: 3.6 },
+    uHazeRange: { value: 29.0 },
+    uHazeStrength: { value: 0.29 },
+    uSunShaftColor: { value: new THREE.Color('#FFF7DE') },
+    uSunShaftStrength: { value: 0.145 },
     uWonderMix: { value: 0.0 },
     uTime: { value: 0.0 },
   },
@@ -369,12 +369,12 @@ const DioramaBokehShader = {
       float rays = (r1 * r1 * r1) * 0.56 + (r2 * r2 * r2) * 0.32 + (r3 * r3) * 0.12;
 
       float radialDecay = exp(-dist * 0.96);
-      float verticalMask = smoothstep(0.06, 0.42, uv.y);
+      float verticalMask = smoothstep(0.06, 0.40, uv.y);
       float depthWeight = rawDepth >= 0.9999
-        ? 0.64
-        : mix(0.15, 0.98, smoothstep(-0.6, 10.5, zEye - uFocusDist));
+        ? 0.66
+        : mix(0.16, 0.98, smoothstep(-0.6, 10.5, zEye - uFocusDist));
 
-      float scatter = rays * radialDecay * verticalMask * depthWeight * dayGate * 1.46;
+      float scatter = rays * radialDecay * verticalMask * depthWeight * dayGate * 1.50;
       return col + uSunShaftColor * scatter;
     }
 
@@ -494,11 +494,11 @@ const FusedOutputGradeShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
     uFxaaEnabled: { value: 1.0 },
-    uExposure: { value: 1.04 },
-    uShadowTint: { value: new THREE.Vector3(0.96, 0.99, 1.065) },
-    uHighlightTint: { value: new THREE.Vector3(1.045, 1.015, 0.955) },
-    uShadowLift: { value: new THREE.Vector3(0.010, 0.015, 0.030) },
-    uSaturation: { value: 1.09 },
+    uExposure: { value: 1.03 },
+    uShadowTint: { value: new THREE.Vector3(0.955, 0.980, 1.045) },
+    uHighlightTint: { value: new THREE.Vector3(1.055, 1.022, 0.952) },
+    uShadowLift: { value: new THREE.Vector3(0.005, 0.007, 0.014) },
+    uSaturation: { value: 1.08 },
     uVignetteStrength: { value: 0.12 },
     uSparkleRush: { value: 0.0 },
     uWonderMode: { value: 0.0 },
@@ -720,26 +720,26 @@ const FusedOutputGradeShader = {
       }
       vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(hdr, uExposure + rush * 0.085 + wonder * 0.01));
 
-      // Gentle filmic S-curve micro-contrast (enhances miniature clay & sculpted brick relief)
+      // Gentle filmic S-curve micro-contrast (enhances miniature clay & sculpted brick relief without crushing darks)
       vec3 sCurve = col * col * (3.0 - 2.0 * col);
-      col = mix(col, sCurve, 0.11);
+      col = mix(col, sCurve, 0.14);
 
-      // Luminous Wonder pastel sky-lavender shadow lift + warm-gold highlight kiss
+      // Luminous pastel sky-lavender shadow lift + warm-gold highlight kiss
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float shadowMask = 1.0 - smoothstep(0.04, 0.44, luma);
-      vec3 wonderLift = mix(uShadowLift, vec3(0.008, 0.009, 0.026), wonder);
+      float shadowMask = 1.0 - smoothstep(0.04, 0.42, luma);
+      vec3 wonderLift = mix(uShadowLift, vec3(0.004, 0.004, 0.016), wonder);
       col += wonderLift * shadowMask;
-      vec3 wShadow = mix(uShadowTint, vec3(0.94, 0.94, 1.09), wonder * 0.65);
-      vec3 wHigh = mix(uHighlightTint, vec3(1.06, 1.02, 0.96), wonder * 0.50);
+      vec3 wShadow = mix(uShadowTint, vec3(0.94, 0.93, 1.07), wonder * 0.60);
+      vec3 wHigh = mix(uHighlightTint, vec3(1.04, 1.01, 0.97), wonder * 0.45);
       col *= mix(wShadow, wHigh, smoothstep(0.18, 0.82, luma));
 
       // Joyful iridescent Whimsy aurora edge shimmer + transformation pulse halo + Sparkle Rush golden highlight kiss
       if (wonder > 0.001 || pulse > 0.001) {
         float waveA = 0.5 + 0.5 * sin(vUv.x * 7.5 + uTime * 2.1 + sin(vUv.y * 4.8 - uTime * 1.4));
-        float edgeGlow = smoothstep(0.38, 0.96, length((vUv - 0.5) * vec2(1.15, 1.05)));
-        vec3 irid = mix(vec3(0.22, 0.96, 0.86), vec3(0.92, 0.42, 1.0), waveA);
-        col += irid * ((wonder * 0.044 + pulse * 0.125) * edgeGlow);
-        col += vec3(1.0, 0.93, 0.74) * ((wonder * 0.032 + pulse * 0.085) * smoothstep(0.56, 0.98, luma));
+        float edgeGlow = smoothstep(0.42, 0.98, length((vUv - 0.5) * vec2(1.15, 1.05)));
+        vec3 irid = mix(vec3(0.20, 0.94, 0.90), vec3(0.90, 0.36, 0.98), waveA);
+        col += irid * ((wonder * 0.028 + pulse * 0.120) * edgeGlow);
+        col += vec3(1.0, 0.93, 0.76) * ((wonder * 0.022 + pulse * 0.080) * smoothstep(0.58, 0.98, luma));
       }
       if (rush > 0.001) {
         float hiMask = smoothstep(0.32, 0.94, luma);
@@ -852,8 +852,8 @@ class DioramaGTAOPass extends GTAOPass {
   }
 }
 
-const _wonderHazeCol = new THREE.Color('#2B2466');
-const _wonderHorizonGlowCol = new THREE.Color('#683E88');
+const _wonderHazeCol = new THREE.Color('#262158');
+const _wonderHorizonGlowCol = new THREE.Color('#8D5488');
 
 class DioramaBokehPass extends ShaderPass {
   private _camera: THREE.PerspectiveCamera;
@@ -906,14 +906,14 @@ class DioramaBokehPass extends ShaderPass {
       if (preset?.hazeColor) {
         this.uniforms.uHazeColor.value.set(preset.hazeColor);
         if (wonderW > 0.001) {
-          _wonderHazeCol.set('#2B2466');
+          _wonderHazeCol.set('#262158');
           this.uniforms.uHazeColor.value.lerp(_wonderHazeCol, wonderW);
         }
       }
-      const baseGlow = preset?.horizonGlow || preset?.hazeColor || '#FFE8BD';
+      const baseGlow = preset?.horizonGlow || preset?.hazeColor || '#FFF0CC';
       this.uniforms.uHorizonGlowColor.value.set(baseGlow);
       if (wonderW > 0.001) {
-        _wonderHorizonGlowCol.set('#683E88');
+        _wonderHorizonGlowCol.set('#8D5488');
         this.uniforms.uHorizonGlowColor.value.lerp(_wonderHorizonGlowCol, wonderW);
       }
       if (preset?.sunShaftColor) {
