@@ -99,6 +99,11 @@ export default defineConfig(({ mode }) => {
     target: 'es2022',
     sourcemap: false,
     chunkSizeWarningLimit: 760,
+    modulePreload: {
+      resolveDependencies(_filename, deps) {
+        return deps.filter((d) => !d.includes('vendor-rapier'));
+      },
+    },
     rollupOptions: {
       output: {
         manualChunks(id: string) {

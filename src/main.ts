@@ -5,6 +5,7 @@ import type { GameSettings, LightingPreset, QualityTier, StageRecord } from './l
 import { createSharedGltfLoader, disposeSharedDracoLoader } from './core/assetLoader';
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
 import { InputController } from './core/input';
+import { CameraRig } from './core/cameraRig';
 import { PhysicsWorld } from './physics/physicsWorld';
 import { validateAndResolveWorldVolumes } from './physics/validator';
 import { AudioManager } from './audio/audioManager';
@@ -13,11 +14,7 @@ import { createDioramaComposer } from './render/postProcess';
 import { buildSandboxWorld, updateWorldClouds, updateWorldFoliage } from './render/worldBuilder';
 import { updateWaterTime } from './render/waterShader';
 import { ParticleSystem } from './gameplay/particles';
-import {
-  MangoPlayer,
-  ACTOR_Z,
-  PILLAR_TOP_Z,
-} from './gameplay/player';
+import { MangoPlayer, ACTOR_Z } from './gameplay/player';
 import { SandboxEntities } from './gameplay/entities/index';
 import { HudUI } from './ui/hud';
 
@@ -38,23 +35,7 @@ declare global {
 }
 
 const FIXED_DT = 1 / 60;
-const CAM_LOOKAHEAD_VX_FACTOR = 0.24;
-const CAM_LOOKAHEAD_MAX = 56.0;
-const CAM_LOOKAHEAD_DEADZONE_VX = 38.0;
-const CAM_RUN_COMMIT_DELAY = 0.14;
-const CAM_RUN_COMMIT_RAMP = 0.34;
-const CAM_SMOOTHING = 8.0;
-
-const BASE_CAM_OFFSET_Y = 2.88;
-const BASE_CAM_OFFSET_Z = 13.0;
-const BASE_TARGET_Y = 2.52;
-const DESKTOP_FOV = 28;
 const MAX_HEARTS = 3;
-
-const LIVE_CAM_YAW_DEG = 3.0;
-const LIVE_CAM_YAW_VX_DEG = 1.2;
-const CONCEPT_CAM_YAW_DEG = 4.5;
-const HERO_MANGO_YAW_RAD = -0.87;
 
 const SETTINGS_KEY = 'smw_settings_v2';
 const RECORD_KEY = 'smw_record_sunpetal_meadow_v2';
@@ -99,6 +80,7 @@ interface DioramaFxHandle {
 
 interface WorldExtrasHandle {
   waterGapAnchors?: readonly WaterGapAnchor[];
+  setViewportAspect?: (aspect: number) => void;
   updateFoliagePlayer?: (
     px: number,
     py: number,
@@ -112,6 +94,16 @@ interface WorldExtrasHandle {
 interface ParticlesFxHandle {
   emitWonderPetalBurst?: (x: number, y: number, z: number, count?: number) => void;
   emitWaterfallMist?: (x: number, y: number, z: number, width?: number, count?: number) => void;
+  handleContextRestored?: () => void;
+}
+
+interface GroundPoundImpact {
+  x?: number;
+  y?: number;
+  z?: number;
+  cx?: number;
+  cy?: number;
+  shockRadiusPx?: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -188,15 +180,9 @@ async function boot(): Promise<void> {
   const shotMode = (params.get('shot') || '').trim().toLowerCase() || null;
 
   if (shotMode) hideSplash(true);
-  else setSplashProgress(18, 'Loading Sunpetal Meadow…');
+  else setSplashProgress(14, 'Initializing 3D diorama studio…');
 
-  // 1. Native Typed Level Data + Rapier3D PhysicsWorld + Volume/Reachability Validation
-  const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
-  const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
-  const level = validated.level;
-  const worldWPx = worldWidthPx(level);
-
-  // 2. Restore User Settings & PB Record (strictly bypassed during deterministic ?shot= QA!)
+  // 1. Restore User Settings & PB Record (strictly bypassed during deterministic ?shot= QA!)
   const savedSettings = shotMode
     ? ({} as Partial<GameSettings>)
     : loadJsonStorage<Partial<GameSettings>>(SETTINGS_KEY, {});
@@ -235,8 +221,7 @@ async function boot(): Promise<void> {
     ? {}
     : loadJsonStorage<StageRecord>(RECORD_KEY, {});
 
-  // 3. Initialize Pixar/Nintendo Diorama Renderer, PMREM, Sky, Lights & Composer
-  setSplashProgress(32, 'Initializing 3D diorama studio…');
+  // 2. Initialize Diorama Renderer, PMREM, Sky, Lights, Composer, Loaders & Audio upfront
   let onCtxLostHandler: (() => void) | null = null;
   let onCtxRestoredHandler: (() => void) | null = null;
   const diorama = createDioramaScene(canvas, {
@@ -249,6 +234,7 @@ async function boot(): Promise<void> {
   const composer = createDioramaComposer(renderer, scene, camera, {
     quality: settings.quality,
   });
+  const dioramaFx = diorama as unknown as DioramaFxHandle;
 
   diorama.setLightingPreset?.(settings.lightingPreset);
   composer.setEffectToggles?.({
@@ -257,42 +243,31 @@ async function boot(): Promise<void> {
     bloom: settings.bloom,
   });
 
-  // 4. Shared Offline Draco GLTFLoader + TextureLoader
   const loadingManager = new THREE.LoadingManager();
   loadingManager.onProgress = (_url, loaded, total) => {
     if (!shotMode && total > 0) {
-      setSplashProgress(34 + Math.round((loaded / total) * 44), 'Loading sculpted clay models…');
+      setSplashProgress(18 + Math.round((loaded / total) * 64), 'Loading sculpted clay models…');
     }
   };
   const gltfLoader = createSharedGltfLoader(loadingManager);
   const texLoader = new THREE.TextureLoader(loadingManager);
 
-  const world = await buildSandboxWorld(scene, level, gltfLoader, texLoader);
-  const worldExtras = world as unknown as WorldExtrasHandle;
-  const dioramaFx = diorama as unknown as DioramaFxHandle;
-  const waterfallAnchors = worldExtras.waterGapAnchors ?? null;
-  const updateFoliagePlayerFn = worldExtras.updateFoliagePlayer ?? null;
-  // Pre-cached 3D X centers of the interior Waterfall Gaps for zero-alloc proximity ambience
-  const interiorWaterfallXs: number[] = (level.floor_gaps || [])
-    .filter((gx) => gx > 0)
-    .map((gx) => (gx + 16) / TILE_SIZE);
-
-  // 5. Audio (non-blocking raw ArrayBuffer prefetch during splash — 0 AudioContext autoplay warnings!),
-  // Input Controller, Instanced Particles, Entities, Player & Glass HUD
+  // Start non-blocking raw audio prefetch immediately (0 AudioContext autoplay warnings)
   const audio = new AudioManager({ muted: Boolean(shotMode) });
   if (!shotMode) {
     void audio.preloadRaw().catch(() => {});
   }
-  const inputCtrl = new InputController({
-    isPaused: () => state.paused,
-    onStartButton: () => setPaused(),
-    onGameplayActivity: () => {
-      ensureLiveMusicStarted();
-      hud?.dismissWelcome();
-    },
+
+  let level = CREATORS_PLAYGROUND;
+  let worldWPx = worldWidthPx(level);
+
+  const cameraRig = new CameraRig({
+    camera,
+    worldWidthPx: worldWPx,
+    goalStarPos: level.last_star ?? null,
+    updateShadowFocus: (x, y) => diorama.updateShadowFocus(x, y),
+    setFocusDistance: (dist) => composer.setFocusDistance(dist),
   });
-  const particles = new ParticleSystem(scene);
-  const particlesFx = particles as unknown as ParticlesFxHandle;
 
   const state = {
     hearts: Number(level.initial_hearts ?? 3) || 3,
@@ -315,30 +290,36 @@ async function boot(): Promise<void> {
     wonderCoinsTotal: (level.wonder_coins || []).length,
   };
 
-  const camFx = {
-    dipY: 0,
-    dipVel: 0,
-    punchZ: 0,
-    kineticZ: 0,
-    fovPunch: 0,
-    fovPunchVel: 0,
-    fovDirty: false,
-    shake: 0,
-    shakePhase: 0,
-  };
-  let baseFov = DESKTOP_FOV;
   let dampedPlayerVx = 0;
   let dampedPlayerVy = 0;
   let waterfallMistTimer = 0;
   let prevRollJumping = false;
   let prevVineMantled = false;
   let prevSideFlipping = false;
+  let prevBackflipping = false;
   let accumulator = 0;
 
   let entities!: SandboxEntities;
   let player!: MangoPlayer;
   let hud!: HudUI;
-  let mobileDistScale = 1.0;
+
+  const inputCtrl = new InputController({
+    isPaused: () => state.paused,
+    onStartButton: () => setPaused(),
+    onGameplayActivity: () => {
+      ensureLiveMusicStarted();
+      hud?.dismissWelcome();
+    },
+  });
+  const particles = new ParticleSystem(scene);
+  const particlesFx = particles as unknown as ParticlesFxHandle;
+
+  function ensureLiveMusicStarted(): void {
+    if (!shotMode && !state.musicStarted) {
+      state.musicStarted = true;
+      audio.startMusic?.();
+    }
+  }
 
   function syncHud(): void {
     hud.updateStats({
@@ -410,29 +391,6 @@ async function boot(): Promise<void> {
     state.hitstopTimer = Math.max(state.hitstopTimer, durationSec);
   }
 
-  function addCamImpulse(opts: {
-    dipVel?: number;
-    punchZ?: number;
-    fovPunch?: number;
-    shake?: number;
-  }): void {
-    const motionScale = settings.reducedShake ? 0.55 : 1.0;
-    if (opts.dipVel) {
-      camFx.dipVel = clamp(camFx.dipVel + opts.dipVel * motionScale, -1.6, 1.4);
-    }
-    if (opts.punchZ) {
-      camFx.punchZ = clamp(camFx.punchZ + opts.punchZ * motionScale, -0.35, 0.72);
-    }
-    if (opts.fovPunch) {
-      camFx.fovPunch = clamp(camFx.fovPunch + opts.fovPunch * motionScale, -0.6, 1.65);
-      camFx.fovDirty = true;
-    }
-    if (opts.shake) {
-      const scaledShake = settings.reducedShake ? opts.shake * 0.25 : opts.shake;
-      camFx.shake = Math.max(camFx.shake, scaledShake);
-    }
-  }
-
   function loseLife(): void {
     state.lives = Math.max(0, state.lives - 1);
     hud.pulseHurt();
@@ -442,6 +400,7 @@ async function boot(): Promise<void> {
     prevRollJumping = false;
     prevVineMantled = false;
     prevSideFlipping = false;
+    prevBackflipping = false;
     if (state.lives <= 0) {
       state.hearts = 0;
       state.phase = 'gameover';
@@ -460,15 +419,7 @@ async function boot(): Promise<void> {
     state.wonderActive = false;
     diorama.setWonderMode(false, 0, true);
     audio.setWonderTempo(false);
-    camFx.dipY = 0;
-    camFx.dipVel = 0;
-    camFx.punchZ = 0;
-    camFx.kineticZ = 0;
-    camFx.fovPunch = 0;
-    camFx.fovPunchVel = 0;
-    camFx.fovDirty = true;
-    camFx.shake = 0;
-    camFx.shakePhase = 0;
+    cameraRig.resetEffects();
     dampedPlayerVx = 0;
     dampedPlayerVy = 0;
     accumulator = 0;
@@ -477,8 +428,12 @@ async function boot(): Promise<void> {
     const cp = entities.getActiveCheckpointSpawn();
     player.resetToSpawn(cp);
     particles.clearDynamic();
-    snapCameraToPlayer();
-    hud.showToast(cp ? `Checkpoint Respawn · ×${state.lives}` : `Lives left: ×${state.lives}`, 1500, cp ? 'checkpoint' : 'default');
+    cameraRig.snapToPlayer(player);
+    hud.showToast(
+      cp ? `Checkpoint Respawn · ×${state.lives}` : `Lives left: ×${state.lives}`,
+      1500,
+      cp ? 'checkpoint' : 'default',
+    );
   }
 
   function restartGame(silent = false): void {
@@ -499,6 +454,7 @@ async function boot(): Promise<void> {
     prevRollJumping = false;
     prevVineMantled = false;
     prevSideFlipping = false;
+    prevBackflipping = false;
     dampedPlayerVx = 0;
     dampedPlayerVy = 0;
     waterfallMistTimer = 0;
@@ -506,15 +462,7 @@ async function boot(): Promise<void> {
     diorama.setWonderMode(false, 0, true);
     audio.resetPlaybackState();
     audio.setMusicIntensity(0.35);
-    camFx.dipY = 0;
-    camFx.dipVel = 0;
-    camFx.punchZ = 0;
-    camFx.kineticZ = 0;
-    camFx.fovPunch = 0;
-    camFx.fovPunchVel = 0;
-    camFx.fovDirty = true;
-    camFx.shake = 0;
-    camFx.shakePhase = 0;
+    cameraRig.resetEffects();
     inputCtrl.clearKeys();
     hud.resetForRestart();
     entities.resetFull();
@@ -522,7 +470,7 @@ async function boot(): Promise<void> {
     particles.clearDynamic();
     syncHud();
     hud.updateTimer(0);
-    snapCameraToPlayer();
+    cameraRig.snapToPlayer(player);
     if (!silent) hud.showToast('Sunpetal Meadow Reset', 1200);
   }
 
@@ -545,7 +493,7 @@ async function boot(): Promise<void> {
   hud.updatePersonalBest(pbRecord, level.par_time || 28);
 
   entities = new SandboxEntities(scene, {
-    physics,
+    physics: null,
     particles,
     audio,
     callbacks: {
@@ -566,12 +514,15 @@ async function boot(): Promise<void> {
       onEnemyStomped(combo: number, points: number) {
         state.score += points;
         triggerHitstop(Math.min(0.052, 0.034 + combo * 0.004));
-        addCamImpulse({
-          punchZ: 0.18,
-          dipVel: -(0.36 + Math.min(0.18, combo * 0.05)),
-          fovPunch: 0.32 + Math.min(0.35, combo * 0.08),
-          shake: 0.045,
-        });
+        cameraRig.addImpulse(
+          {
+            punchZ: 0.18,
+            dipVel: -(0.36 + Math.min(0.18, combo * 0.05)),
+            fovPunch: 0.32 + Math.min(0.35, combo * 0.08),
+            shake: 0.045,
+          },
+          settings.reducedShake,
+        );
         if (combo >= 2) {
           dioramaFx.triggerSparkleRush?.(Math.min(1.0, 0.45 + combo * 0.15));
         }
@@ -592,9 +543,10 @@ async function boot(): Promise<void> {
         hud.popScore();
       },
       onCheckpointReached() {
-        addCamImpulse({ dipVel: 0.16, fovPunch: 0.24 });
+        cameraRig.addImpulse({ dipVel: 0.16, fovPunch: 0.24 }, settings.reducedShake);
         dioramaFx.triggerSparkleRush?.(0.65);
         inputCtrl.triggerRumble(90, 0.4, 0.3);
+        (hud as { setCheckpointActive?: (active: boolean) => void }).setCheckpointActive?.(true);
         hud.showToast('Checkpoint Reached!', 1600, 'checkpoint');
       },
       onHealthStarCollected() {
@@ -607,7 +559,7 @@ async function boot(): Promise<void> {
         state.wonderCoinsCollected = collected;
         state.wonderCoinsTotal = total;
         triggerHitstop(0.03);
-        addCamImpulse({ punchZ: 0.16, dipVel: 0.2, fovPunch: 0.42 });
+        cameraRig.addImpulse({ punchZ: 0.16, dipVel: 0.2, fovPunch: 0.42 }, settings.reducedShake);
         audio.playWhimsyCoin(collected, total);
         dioramaFx.triggerSparkleRush?.(0.55);
         inputCtrl.triggerRumble(80, 0.35, 0.55);
@@ -625,14 +577,14 @@ async function boot(): Promise<void> {
         if (reward === 'coins') {
           state.score += 500;
           triggerHitstop(0.024);
-          addCamImpulse({ punchZ: 0.14, dipVel: 0.18, fovPunch: 0.3 });
+          cameraRig.addImpulse({ punchZ: 0.14, dipVel: 0.18, fovPunch: 0.3 }, settings.reducedShake);
         } else if (reward === 'sparkle') {
           state.score += 300;
           triggerHitstop(0.024);
-          addCamImpulse({ punchZ: 0.14, dipVel: 0.18, fovPunch: 0.3 });
+          cameraRig.addImpulse({ punchZ: 0.14, dipVel: 0.18, fovPunch: 0.3 }, settings.reducedShake);
         } else if (reward === 'bounce') {
           triggerHitstop(0.032);
-          addCamImpulse({ punchZ: 0.3, dipVel: 0.46, fovPunch: 0.48 });
+          cameraRig.addImpulse({ punchZ: 0.3, dipVel: 0.46, fovPunch: 0.48 }, settings.reducedShake);
         }
         dioramaFx.triggerSparkleRush?.(0.45);
         inputCtrl.triggerRumble(60, 0.3, 0.45);
@@ -648,7 +600,7 @@ async function boot(): Promise<void> {
       onWonderFlowerCollected() {
         state.wonderActive = true;
         triggerHitstop(0.052);
-        addCamImpulse({ punchZ: 0.32, dipVel: 0.26, fovPunch: 1.15, shake: 0.08 });
+        cameraRig.addImpulse({ punchZ: 0.32, dipVel: 0.26, fovPunch: 1.15, shake: 0.08 }, settings.reducedShake);
         diorama.setWonderMode(true, 1);
         dioramaFx.triggerSparkleRush?.(0.85);
         audio.setWonderTempo(true);
@@ -661,7 +613,7 @@ async function boot(): Promise<void> {
         state.wonderSeedCollected = true;
         state.score += 1000;
         triggerHitstop(0.046);
-        addCamImpulse({ punchZ: 0.22, dipVel: 0.24, fovPunch: 0.85 });
+        cameraRig.addImpulse({ punchZ: 0.22, dipVel: 0.24, fovPunch: 0.85 }, settings.reducedShake);
         diorama.setWonderMode(false, 0);
         dioramaFx.triggerSparkleRush?.(1.0);
         audio.setWonderTempo(false);
@@ -701,7 +653,9 @@ async function boot(): Promise<void> {
           parTime,
         };
 
-        const isNewPb = !Number.isFinite(pbRecord.bestTime) || state.elapsedPlaySec < (pbRecord.bestTime ?? Infinity);
+        const prevBestTimeSec = Number.isFinite(pbRecord.bestTime) ? pbRecord.bestTime : undefined;
+        const isNewPb =
+          prevBestTimeSec === undefined || state.elapsedPlaySec < prevBestTimeSec;
         pbRecord = {
           bestTime: isNewPb ? state.elapsedPlaySec : pbRecord.bestTime,
           bestScore: Math.max(pbRecord.bestScore || 0, state.score),
@@ -713,18 +667,20 @@ async function boot(): Promise<void> {
         hud.updatePersonalBest(pbRecord, parTime);
 
         syncHud();
-        hud.showStageClear({
+        const clearPayload = {
           score: state.score,
           coinsCollected,
           totalCoins,
           timeSec: state.elapsedPlaySec,
           bestTimeSec: pbRecord.bestTime,
+          prevBestTimeSec,
           wonderCoinsCollected,
           wonderCoinsTotal,
           hasWonderSeed,
           mastery,
           isNewPb,
-        });
+        };
+        hud.showStageClear(clearPayload as Parameters<HudUI['showStageClear']>[0]);
       },
       onPlayerDamaged(srcCx: number) {
         if (shotMode === 'anim_frame') return;
@@ -733,7 +689,7 @@ async function boot(): Promise<void> {
         state.hearts = Math.max(0, state.hearts - 1);
         state.hitstopTimer = 0.055;
         player.applyKnockbackAndHurt(srcCx, true);
-        camFx.shake = settings.reducedShake ? 0.06 : 0.24;
+        cameraRig.setShake(0.24, settings.reducedShake);
         inputCtrl.triggerRumble(130, 0.45, 0.78);
         syncHud();
         hud.pulseHurt();
@@ -745,17 +701,32 @@ async function boot(): Promise<void> {
   });
 
   player = new MangoPlayer(scene, {
-    physics,
+    physics: null,
     particles,
     audio,
     callbacks: {
       onLand(strength: number) {
-        camFx.dipVel -= 0.72 * strength;
+        cameraRig.addImpulse({ dipVel: -0.72 * strength }, settings.reducedShake);
       },
-      onGroundPound() {
+      onGroundPound(
+        feet?: GroundPoundImpact,
+        impactCx?: number,
+        impactCy?: number,
+        shockRadiusPx?: number,
+      ) {
         triggerHitstop(0.045);
-        addCamImpulse({ dipVel: -1.12, fovPunch: 1.05, shake: 0.16 });
+        cameraRig.addImpulse({ dipVel: -1.12, fovPunch: 1.05, shake: 0.16 }, settings.reducedShake);
         inputCtrl.triggerRumble(95, 0.4, 0.75);
+        const cx = typeof impactCx === 'number' ? impactCx : feet?.cx;
+        const cy = typeof impactCy === 'number' ? impactCy : feet?.cy;
+        const radius = typeof shockRadiusPx === 'number' ? shockRadiusPx : feet?.shockRadiusPx;
+        if (typeof radius === 'number' && radius > 0) {
+          dioramaFx.triggerSparkleRush?.(0.28);
+          if (typeof cx === 'number' && typeof cy === 'number') {
+            (entities as { onGroundPoundAoE?: (x: number, y: number, r: number) => void })
+              .onGroundPoundAoE?.(cx, cy, radius);
+          }
+        }
       },
       onBounce(padIndex: number, tier: string) {
         entities.triggerBouncepad(padIndex);
@@ -763,11 +734,14 @@ async function boot(): Promise<void> {
         const isMed = tier === 'medium';
         const isSuperBoost = Boolean((player as { lastBounceSuperBoosted?: boolean }).lastBounceSuperBoosted);
         triggerHitstop(isHigh ? 0.036 : isMed ? 0.028 : 0.02);
-        addCamImpulse({
-          punchZ: (isHigh ? 0.44 : isMed ? 0.3 : 0.18) + (isSuperBoost ? 0.08 : 0),
-          dipVel: (isHigh ? 0.66 : isMed ? 0.5 : 0.36) + (isSuperBoost ? 0.12 : 0),
-          fovPunch: (isHigh ? 0.95 : isMed ? 0.52 : 0.24) + (isSuperBoost ? 0.26 : 0),
-        });
+        cameraRig.addImpulse(
+          {
+            punchZ: (isHigh ? 0.44 : isMed ? 0.3 : 0.18) + (isSuperBoost ? 0.08 : 0),
+            dipVel: (isHigh ? 0.66 : isMed ? 0.5 : 0.36) + (isSuperBoost ? 0.12 : 0),
+            fovPunch: (isHigh ? 0.95 : isMed ? 0.52 : 0.24) + (isSuperBoost ? 0.26 : 0),
+          },
+          settings.reducedShake,
+        );
         if (isSuperBoost) {
           audio.playMoveFlourish('super_boost');
           dioramaFx.triggerSparkleRush?.(0.32);
@@ -775,7 +749,7 @@ async function boot(): Promise<void> {
         inputCtrl.triggerRumble(75, 0.3, isSuperBoost ? 0.68 : 0.55);
       },
       onSplashStart() {
-        camFx.shake = settings.reducedShake ? 0.05 : 0.18;
+        cameraRig.setShake(0.18, settings.reducedShake);
         audio.playHurt();
       },
       onFellInGap() {
@@ -786,125 +760,49 @@ async function boot(): Promise<void> {
     },
   });
 
-  await Promise.all([
-    entities.loadAssets(gltfLoader, texLoader),
+  // 3. Flattened parallel boot: Rapier3D WASM + World GLBs/WebPs + Entity GLBs + Mango GLB concurrently!
+  const [physics, world] = await Promise.all([
+    PhysicsWorld.create(CREATORS_PLAYGROUND),
+    buildSandboxWorld(scene, CREATORS_PLAYGROUND, gltfLoader, texLoader),
+    entities.loadAssets(gltfLoader, texLoader, CREATORS_PLAYGROUND),
     player.loadModel(gltfLoader, './models/characters/mango.glb'),
   ]);
 
+  const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+  level = validated.level;
+  worldWPx = worldWidthPx(level);
+  cameraRig.setWorldBounds(worldWPx, level.last_star ?? null);
+
+  entities.physics = physics;
+  player.physicsWorld = physics;
+
+  const worldExtras = world as unknown as WorldExtrasHandle;
+  const waterfallAnchors = worldExtras.waterGapAnchors ?? null;
+  const updateFoliagePlayerFn = worldExtras.updateFoliagePlayer ?? null;
+  // Pre-cached 3D X centers of the interior Waterfall Gaps for zero-alloc proximity ambience
+  const interiorWaterfallXs: number[] = (level.floor_gaps || [])
+    .filter((gx) => gx > 0)
+    .map((gx) => (gx + 16) / TILE_SIZE);
+
   entities.buildLevel(level);
-  // Keep all entities & chunks visible during compileAsync + 2 silent warmup frames!
   entities.setCullingEnabled(false);
   player.configureLevel(level);
   syncHud();
-
-  // 6. Camera State, Dynamic Mobile FOV & 120 Hz Interpolated Smooth Follow Helpers
-  const camTarget = new THREE.Vector3(4.35, BASE_TARGET_Y, 0);
-  const camPos = new THREE.Vector3(4.35, BASE_TARGET_Y + BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z);
-  const prevCamPos = camPos.clone();
-  const currCamPos = camPos.clone();
-  const prevCamTarget = camTarget.clone();
-  const currCamTarget = camTarget.clone();
-  const _interpCamTarget = new THREE.Vector3();
-  let camPx = 0;
-  let camLookaheadPx = 0;
-  let camRunCommitDir = 0;
-  let camRunCommitTime = 0;
-  let camVertAnchorY = 1.35;
-  let camVerticalLeadY = 0;
-  let camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
-
-  function computeFollowTargetPx(dt = 0): number {
-    const pcx = player.getCenterX();
-    if (dt <= 0) {
-      camLookaheadPx = clamp(player.vx * 0.2, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX);
-      return clamp(pcx + camLookaheadPx - GAME_W * 0.5, 0, Math.max(0, worldWPx - GAME_W));
-    }
-    // Committed-run horizontal lookahead: quick direction taps stay calm (no camera whip!),
-    // while sustained runs smoothly glide forward to reveal upcoming ledges & collectibles.
-    const dir = Math.abs(player.vx) > CAM_LOOKAHEAD_DEADZONE_VX ? Math.sign(player.vx) : 0;
-    if (dir !== 0) {
-      if (dir === camRunCommitDir) {
-        camRunCommitTime = Math.min(1.0, camRunCommitTime + dt);
-      } else {
-        camRunCommitDir = dir;
-        camRunCommitTime = 0;
-      }
-    } else {
-      camRunCommitTime = Math.max(0, camRunCommitTime - dt * 2.4);
-      if (camRunCommitTime <= 0.01) camRunCommitDir = 0;
-    }
-
-    const rawT = clamp((camRunCommitTime - CAM_RUN_COMMIT_DELAY) / CAM_RUN_COMMIT_RAMP, 0, 1);
-    const commitEase = rawT * rawT * (3 - 2 * rawT);
-    const commitScale = 0.16 + 0.84 * commitEase;
-    const desiredLookahead =
-      dir !== 0
-        ? clamp(player.vx * CAM_LOOKAHEAD_VX_FACTOR, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX) * commitScale
-        : 0;
-
-    // Asymmetric exponential glide: smoother advancing glide, gentle settle when slowing/reversing
-    const advancingSameSide =
-      dir !== 0 && Math.sign(desiredLookahead) === Math.sign(camLookaheadPx || desiredLookahead);
-    const lookRate = advancingSameSide ? 3.8 : 2.5;
-    camLookaheadPx += (desiredLookahead - camLookaheadPx) * (1 - Math.exp(-lookRate * dt));
-    return clamp(pcx + camLookaheadPx - GAME_W * 0.5, 0, Math.max(0, worldWPx - GAME_W));
-  }
-
-  function applyCameraPose(targetX: number, targetY: number, offsetY: number, offsetZ: number, yawDeg = 0): void {
-    const yaw = THREE.MathUtils.degToRad(yawDeg);
-    const scaledZ = offsetZ * mobileDistScale;
-    camTarget.set(targetX, targetY, 0);
-    camPos.set(
-      targetX + Math.sin(yaw) * scaledZ,
-      targetY + offsetY * (0.85 + 0.15 * mobileDistScale),
-      Math.cos(yaw) * scaledZ
-    );
-    prevCamPos.copy(camPos);
-    currCamPos.copy(camPos);
-    prevCamTarget.copy(camTarget);
-    currCamTarget.copy(camTarget);
-    camera.position.copy(camPos);
-    camera.lookAt(camTarget);
-    diorama.updateShadowFocus(targetX, 2.0);
-    composer.setFocusDistance(camPos.distanceTo(camTarget));
-  }
-
-  function snapCameraToPlayer(): void {
-    camLookaheadPx = 0;
-    camRunCommitDir = 0;
-    camRunCommitTime = 0;
-    camVertAnchorY = 1.35;
-    camVerticalLeadY = 0;
-    camPx = computeFollowTargetPx(0);
-    const tx = (camPx + GAME_W * 0.5) / TILE_SIZE;
-    camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
-    applyCameraPose(tx, BASE_TARGET_Y, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
-  }
 
   function handleResize(): void {
     const w = window.innerWidth || 1280;
     const h = window.innerHeight || 720;
     const aspect = w / Math.max(1, h);
 
-    if (aspect < 1.15) {
-      const t = clamp((1.15 - aspect) / 0.72, 0, 1);
-      baseFov = DESKTOP_FOV + t * 18;
-      mobileDistScale = 1.0 + t * 0.34;
-    } else {
-      baseFov = DESKTOP_FOV;
-      mobileDistScale = 1.0;
-    }
-    camera.fov = baseFov + camFx.fovPunch;
-    camera.aspect = aspect;
-    camera.updateProjectionMatrix();
-
+    cameraRig.applyViewportAspect(aspect);
+    worldExtras.setViewportAspect?.(aspect);
     diorama.resize?.(w, h);
     if (typeof composer.setSize === 'function') composer.setSize(w, h);
     else (composer as { resize?: (w: number, h: number) => void }).resize?.(w, h);
   }
   handleResize();
   window.addEventListener('resize', handleResize);
-  snapCameraToPlayer();
+  cameraRig.snapToPlayer(player);
 
   onCtxLostHandler = () => {
     if (!shotMode && state.phase === 'playing' && !state.paused) {
@@ -914,7 +812,7 @@ async function boot(): Promise<void> {
   };
   onCtxRestoredHandler = () => {
     (composer as { handleContextRestored?: () => void }).handleContextRestored?.();
-    (particles as { handleContextRestored?: () => void }).handleContextRestored?.();
+    particlesFx.handleContextRestored?.();
     handleResize();
     diorama.setLightingPreset?.(settings.lightingPreset);
     composer.setEffectToggles?.({
@@ -922,13 +820,13 @@ async function boot(): Promise<void> {
       dof: settings.dof,
       bloom: settings.bloom,
     });
-    diorama.updateShadowFocus(_interpCamTarget.x, 2.0);
+    diorama.updateShadowFocus(cameraRig.interpTarget.x, 2.0);
     composer.render();
     hud.showToast('Graphics restored!', 1600);
   };
 
-  // Pre-warm ALL shaders, particle pipelines & GPU upload buffers behind the loading splash
-  // with 2 silent composer.render() frames BEFORE enabling culling & fading out splash!
+  // 4. Pre-warm ALL shaders once against the exact runtime offscreen sceneRT & active light count
+  //    (avoids 3x duplicate shader compiles from renderTarget=null TONE_MAPPING + offscreen PointLights!)
   if (!shotMode) {
     setSplashProgress(86, 'Pre-warming miniature shaders…');
     particles.emitDust(4.35, -12, ACTOR_Z, 1, 0.8);
@@ -942,32 +840,58 @@ async function boot(): Promise<void> {
     particlesFx.emitWonderPetalBurst?.(4.35, -12, ACTOR_Z, 4);
     particlesFx.emitWaterfallMist?.(4.35, -12, ACTOR_Z, 1.0, 2);
     particles.update(FIXED_DT, 4.35);
+
+    entities.setCullingEnabled(true);
+    (entities as { _applyOffscreenCulling?: (camX: number) => void })._applyOffscreenCulling?.(
+      cameraRig.camTarget.x,
+    );
+
+    // Match Frame-0 runtime PointLight visibility during warmup so NUM_POINT_LIGHTS matches Frame 1
+    scene.updateMatrixWorld(true);
+    const savedPointLights: Array<{ light: THREE.PointLight; prevVisible: boolean }> = [];
+    const lightWorldPos = new THREE.Vector3();
+    scene.traverse((obj) => {
+      if ((obj as THREE.PointLight).isPointLight) {
+        const pl = obj as THREE.PointLight;
+        pl.getWorldPosition(lightWorldPos);
+        if (Math.abs(lightWorldPos.x - cameraRig.camTarget.x) > 8.5) {
+          savedPointLights.push({ light: pl, prevVisible: pl.visible });
+          pl.visible = false;
+        }
+      }
+    });
+
+    const composerWarmup = composer as {
+      getSceneRenderTarget?: () => THREE.WebGLRenderTarget | null;
+      renderPass?: { sceneRT?: THREE.WebGLRenderTarget | null };
+    };
+    const warmupRT =
+      composerWarmup.getSceneRenderTarget?.() ?? composerWarmup.renderPass?.sceneRT ?? null;
     try {
+      if (warmupRT) renderer.setRenderTarget(warmupRT);
       await renderer.compileAsync?.(scene, camera);
     } catch {
       // safe fallback
+    } finally {
+      renderer.setRenderTarget(null);
     }
-    scene.updateMatrixWorld(true);
+
     // Warm up Whimsy Bloom & normal daylight shader/bloom paths silently behind splash (zero mid-game stutter!)
     // Snap immediately to 1 -> render -> snap immediately back to 0 so frame 0 has zero purple twilight bleed!
     diorama.setWonderMode(true, 1, true);
     composer.render();
     diorama.setWonderMode(false, 0, true);
     composer.render();
+
+    for (let i = 0; i < savedPointLights.length; i++) {
+      savedPointLights[i].light.visible = savedPointLights[i].prevVisible;
+    }
     particles.clearDynamic();
-    entities.setCullingEnabled(true);
     setSplashProgress(100, 'Ready!');
     hideSplash(false);
   }
 
-  // 7. Shortcuts & Pause Controls
-  function ensureLiveMusicStarted(): void {
-    if (!shotMode && !state.musicStarted) {
-      state.musicStarted = true;
-      audio.startMusic?.();
-    }
-  }
-
+  // 5. Shortcuts & Pause Controls
   const onKeyDown = (e: KeyboardEvent): void => {
     ensureLiveMusicStarted();
     if (e.code === 'Escape' || (e.code === 'KeyP' && !e.repeat)) {
@@ -985,7 +909,6 @@ async function boot(): Promise<void> {
       e.preventDefault();
       restartGame(false);
     } else if (e.code === 'Enter' && state.phase !== 'playing') {
-      // Prevent default so focused Play Again button does not double-fire restartGame()
       e.preventDefault();
       restartGame(false);
     } else if (e.code === 'KeyM') {
@@ -1062,238 +985,33 @@ async function boot(): Promise<void> {
     },
   };
 
-  // 8. Deterministic URL Query QA Screenshot Mode (`?shot=...`)
+  // 6. Code-Split Deterministic URL Query QA Screenshot Mode (`?shot=...`)
   if (shotMode) {
-    let elapsedQa = 0;
-
-    if (shotMode === 'concept') {
-      hud.setHudVisible(false);
-      const railsObj = world.worldGroup.getObjectByName('SteelRails');
-      if (railsObj) railsObj.visible = false;
-      const climbObj = world.worldGroup.getObjectByName('Climbables');
-      if (climbObj) climbObj.visible = false;
-
-      entities.stageConceptShowcase();
-      player.setHeroPose({
-        wx: 1628,
-        wy: 112,
-        facingLeft: false,
-        animName: 'Jump',
-        animFraction: 0.25,
-        yawDeg: THREE.MathUtils.radToDeg(HERO_MANGO_YAW_RAD),
-        rollRad: -0.08,
-        z: PILLAR_TOP_Z + 0.02,
-        entities,
-      });
-
-      particles.clearDynamic();
-      particles.seed(20261213);
-      particles.emitDust(33.95, 2.74, PILLAR_TOP_Z, 5, 0.90);
-      for (let k = 0; k < 5; k++) particles.update(FIXED_DT, 35.15);
-
-      applyCameraPose(35.15, 2.74, 2.55, 11.6, CONCEPT_CAM_YAW_DEG);
-      elapsedQa = 1.25;
-      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
-      world.updateSetpieces?.(elapsedQa);
-      updateWaterTime(world.waterMeshes, elapsedQa);
-    } else if (shotMode === 'start') {
-      hud.setHudVisible(true);
-      for (let t = 0; t < 32; t++) {
-        elapsedQa += FIXED_DT;
-        entities.step(FIXED_DT, player, state.hearts, 460);
-        player.step(FIXED_DT, {}, entities);
-        particles.update(FIXED_DT, 4.35);
-      }
-      player.setHeroPose({
-        wx: player.wx,
-        wy: player.wy,
-        facingLeft: false,
-        animName: 'Idle',
-        animFraction: 0.25,
-        yawDeg: -50,
-        z: player._currentZ,
-        entities,
-      });
-      entities.stageStartShot();
-      particles.clearDynamic();
-      applyCameraPose(4.35, BASE_TARGET_Y, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
-      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
-      world.updateSetpieces?.(elapsedQa);
-      updateWaterTime(world.waterMeshes, elapsedQa);
-    } else if (shotMode === 'screen2') {
-      hud.setHudVisible(true);
-      for (let t = 0; t < 44; t++) {
-        elapsedQa += FIXED_DT;
-        entities.step(FIXED_DT, player, state.hearts, 960);
-        particles.update(FIXED_DT, 13.5);
-      }
-      entities.stageScreen2Shot();
-      // Frame Mango cleanly in open sunlit sightline on Vista Terrace approaching the golden star
-      player.setHeroPose({
-        wx: 738,
-        wy: 140,
-        facingLeft: false,
-        animName: 'Run',
-        animFraction: 0.22,
-        yawDeg: -50,
-        z: ACTOR_Z,
-        entities,
-      });
-      particles.emitStepDust(player.getFeet3D().x, player.getFeet3D().y, ACTOR_Z, 1);
-      for (let k = 0; k < 4; k++) particles.update(FIXED_DT, 13.5);
-
-      state.score = 200;
-      syncHud();
-      applyCameraPose(13.5, BASE_TARGET_Y, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
-      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
-      world.updateSetpieces?.(elapsedQa);
-      updateWaterTime(world.waterMeshes, elapsedQa);
-    } else if (shotMode === 'bridge' || shotMode === 'mood_golden') {
-      hud.setHudVisible(true);
-      for (let t = 0; t < 24; t++) {
-        elapsedQa += FIXED_DT;
-        entities.step(FIXED_DT, player, state.hearts, 2000);
-      }
-      entities.stageBridgeActionShot();
-      player.setHeroPose({
-        wx: 1656,
-        wy: 96,
-        facingLeft: false,
-        animName: 'Jump',
-        animFraction: 0.25,
-        yawDeg: THREE.MathUtils.radToDeg(HERO_MANGO_YAW_RAD),
-        rollRad: -0.075,
-        z: PILLAR_TOP_Z,
-        entities,
-      });
-
-      particles.clearDynamic();
-      particles.seed(404042);
-      particles.emitDust(34.8, 2.98, PILLAR_TOP_Z, 4, 0.64);
-      particles.emitJumpTrail(34.92, 3.24, PILLAR_TOP_Z + 0.04, 0xffe87a);
-      particles.emitJumpTrail(35.20, 3.56, PILLAR_TOP_Z + 0.04, 0xfff4b0);
-      particles.emitJumpTrail(35.48, 3.74, PILLAR_TOP_Z + 0.04, 0xffe87a);
-      for (let k = 0; k < 4; k++) particles.update(FIXED_DT, 36.2);
-
-      state.score = 400;
-      syncHud();
-      applyCameraPose(36.2, 2.62, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
-      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
-      world.updateSetpieces?.(elapsedQa);
-      updateWaterTime(world.waterMeshes, elapsedQa);
-    } else if (shotMode === 'wonder') {
-      hud.setHudVisible(true);
-      state.wonderActive = true;
-      entities.setWonderActive(true);
-      diorama.setWonderMode(true, 1, true);
-      for (let t = 0; t < 48; t++) {
-        elapsedQa += FIXED_DT;
-        physics.step(FIXED_DT);
-        entities.step(FIXED_DT, player, state.hearts, 1600, 25.8);
-        particles.update(FIXED_DT, 25.8);
-      }
-      player.setHeroPose({
-        wx: 1208,
-        wy: 108,
-        facingLeft: false,
-        animName: 'Jump',
-        animFraction: 0.25,
-        yawDeg: THREE.MathUtils.radToDeg(HERO_MANGO_YAW_RAD),
-        z: ACTOR_Z,
-        entities,
-      });
-      syncHud();
-      applyCameraPose(25.8, 2.65, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
-      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
-      world.updateSetpieces?.(elapsedQa);
-      updateWaterTime(world.waterMeshes, elapsedQa);
-    } else if (shotMode === 'anim_frame') {
-      const rawF = Number.parseInt(params.get('f') || '0', 10);
-      const frameIdx = clamp(Number.isFinite(rawF) ? rawF : 0, 0, 3);
-      const targetTicks = [8, 19, 25, 38][frameIdx];
-
-      hud.setHudVisible(true);
-      particles.clearDynamic();
-      particles.seed(909090);
-      entities.setupAnimStripActors();
-
-      player.clearHeroPoseOverride();
-      player.wx = 1594;
-      player.wy = 140;
-      player.vx = 215;
-      player.vy = 0;
-      player.onGround = true;
-      player.wasOnGround = true;
-      player.facingLeft = false;
-      player.hurtTimer = 0;
-
-      for (let t = 0; t < targetTicks; t++) {
-        elapsedQa += FIXED_DT;
-        if (t === 6 && entities.getBouncepads().length >= 3) {
-          entities.triggerBouncepad(2);
-        }
-        const jumpNow = t >= 13;
-        player.step(FIXED_DT, { right: true, run: true, jump: jumpNow }, entities, 35.6);
-        player.hurtTimer = 0;
-        physics.step(FIXED_DT);
-        entities.step(FIXED_DT, player, state.hearts, 2000, 35.6);
-        particles.update(FIXED_DT, 35.6);
-        updateWorldClouds(world.clouds, FIXED_DT, elapsedQa);
-      }
-
-      const feet = player.getFeet3D();
-      world.updateFoliagePlayer?.(feet.x, feet.y, feet.z, Math.abs(player.vx) / 250);
-      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
-      world.updateSetpieces?.(elapsedQa);
-      updateWaterTime(world.waterMeshes, elapsedQa);
-      state.score = 400;
-      syncHud();
-      applyCameraPose(35.6, 2.62, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
-    } else if (shotMode === 'motion') {
-      hud.setHudVisible(true);
-      for (let t = 0; t < 54; t++) {
-        elapsedQa += FIXED_DT;
-        player.step(FIXED_DT, { right: true, run: true }, entities);
-        entities.step(FIXED_DT, player, state.hearts, 650);
-        particles.update(FIXED_DT, player.getCenterX() / TILE_SIZE);
-        updateWorldClouds(world.clouds, FIXED_DT, elapsedQa);
-      }
-      snapCameraToPlayer();
-      world.updateFoliage?.(elapsedQa) ?? updateWorldFoliage(world, elapsedQa);
-      world.updateSetpieces?.(elapsedQa);
-      updateWaterTime(world.waterMeshes, elapsedQa);
-    } else {
-      snapCameraToPlayer();
-    }
-
-    let warmupFrames = 0;
-    function qaRenderLoop(): void {
-      scene.updateMatrixWorld(true);
-      composer.render();
-      warmupFrames++;
-      if (warmupFrames >= 15) {
-        window.__SANDBOX_INFO__ = {
-          shot: shotMode,
-          stageId: level.id,
-          quality: settings.quality,
-          lightingPreset: settings.lightingPreset,
-          mangoClips: player.clipNames,
-          mangoActiveClip: player.currentClipName,
-          entities: entities.getSummary(),
-          cameraPos: camera.position.toArray(),
-          focusDist: camPos.distanceTo(camTarget),
-          renderInfo: renderer.info?.render || null,
-        };
-        window.__SANDBOX_READY__ = true;
-        return;
-      }
-      requestAnimationFrame(qaRenderLoop);
-    }
-    requestAnimationFrame(qaRenderLoop);
+    const { runQaShotMode } = await import('./qa/shotRunner');
+    runQaShotMode({
+      shotMode,
+      params,
+      level,
+      settings,
+      state,
+      scene,
+      camera,
+      renderer,
+      diorama,
+      composer,
+      world,
+      physics,
+      entities,
+      player,
+      particles,
+      hud,
+      cameraRig,
+      syncHud,
+    });
     return;
   }
 
-  // 9. Live 60 Hz Fixed-Timestep Loop + Render-Alpha Interpolation + Adaptive FPS Governor
+  // 7. Live 60 Hz Fixed-Timestep Loop + Render-Alpha Interpolation + Adaptive FPS Governor
   let lastTs = performance.now();
   let elapsed = 0;
   let govFrames = 0;
@@ -1327,37 +1045,47 @@ async function boot(): Promise<void> {
           ensureLiveMusicStarted();
           hud.dismissWelcome();
         }
-        player.step(dt, inp, entities, camTarget.x);
+        player.step(dt, inp, entities, cameraRig.camTarget.x);
         physics.step(dt);
-        const camRevealX = camPx + GAME_W + 48;
-        entities.step(dt, player, state.hearts, camRevealX, camTarget.x);
+        const camRevealX = cameraRig.camPx + GAME_W + 48;
+        entities.step(dt, player, state.hearts, camRevealX, cameraRig.camTarget.x);
 
         // Edge-triggered subtle foley & micro-impulse for expressive movement moves (zero allocs)
         const pExt = player as unknown as {
           isRollJumping?: boolean;
           lastVineMantled?: boolean;
           isSideFlipping?: boolean;
+          isBackflipping?: boolean;
         };
         const curRollJump = Boolean(pExt.isRollJumping);
         if (curRollJump && !prevRollJumping) {
           audio.playMoveFlourish('roll_jump');
-          addCamImpulse({ fovPunch: 0.22, punchZ: 0.1 });
+          cameraRig.addImpulse({ fovPunch: 0.22, punchZ: 0.1 }, settings.reducedShake);
         }
         prevRollJumping = curRollJump;
 
         const curVineMantle = Boolean(pExt.lastVineMantled);
         if (curVineMantle && !prevVineMantled) {
           audio.playMoveFlourish('vine_mantle');
-          addCamImpulse({ dipVel: 0.18 });
+          cameraRig.addImpulse({ dipVel: 0.18 }, settings.reducedShake);
         }
         prevVineMantled = curVineMantle;
 
         const curSideFlip = Boolean(pExt.isSideFlipping);
         if (curSideFlip && !prevSideFlipping) {
           audio.playMoveFlourish('side_flip');
-          addCamImpulse({ dipVel: 0.22, fovPunch: 0.28 });
+          cameraRig.addImpulse({ dipVel: 0.22, fovPunch: 0.28 }, settings.reducedShake);
         }
         prevSideFlipping = curSideFlip;
+
+        const curBackflip = Boolean(pExt.isBackflipping);
+        if (curBackflip && !prevBackflipping) {
+          (audio as { playMoveFlourish?: (kind: string, pan?: number) => void }).playMoveFlourish?.(
+            'backflip',
+          );
+          cameraRig.addImpulse({ dipVel: 0.26, fovPunch: 0.34, punchZ: 0.12 }, settings.reducedShake);
+        }
+        prevBackflipping = curBackflip;
 
         // Zero-allocation proximity waterfall ambience modulation across the 4 interior Waterfall Gaps
         const playerX3 = player.getCenterX() / TILE_SIZE;
@@ -1391,118 +1119,7 @@ async function boot(): Promise<void> {
       }
     }
 
-    const dipAccel = -95 * camFx.dipY - 14 * camFx.dipVel;
-    camFx.dipVel += dipAccel * dt;
-    camFx.dipY = clamp(camFx.dipY + camFx.dipVel * dt, -0.22, 0.22);
-    camFx.punchZ *= Math.max(0, 1 - 6.5 * dt);
-    if (camFx.fovDirty || Math.abs(camFx.fovPunch) > 0.005 || Math.abs(camFx.fovPunchVel) > 0.01) {
-      const fovAccel = -68 * camFx.fovPunch - 12 * camFx.fovPunchVel;
-      camFx.fovPunchVel += fovAccel * dt;
-      camFx.fovPunch = clamp(camFx.fovPunch + camFx.fovPunchVel * dt, -0.6, 1.8);
-      if (Math.abs(camFx.fovPunch) < 0.005 && Math.abs(camFx.fovPunchVel) < 0.01) {
-        camFx.fovPunch = 0;
-        camFx.fovPunchVel = 0;
-        camFx.fovDirty = false;
-      }
-      camera.fov = baseFov + camFx.fovPunch;
-      camera.updateProjectionMatrix();
-    }
-    if (camFx.shake > 0) {
-      camFx.shake = Math.max(0, camFx.shake - dt * 0.92);
-      camFx.shakePhase += dt * 62;
-    }
-    const shakeMul = settings.reducedShake ? 0.25 : 1.0;
-    const shakeX = camFx.shake > 0 ? Math.sin(camFx.shakePhase * 1.15) * camFx.shake * 0.42 * shakeMul : 0;
-    const shakeY = camFx.shake > 0 ? Math.cos(camFx.shakePhase * 1.45) * camFx.shake * 0.34 * shakeMul : 0;
-
-    prevCamPos.copy(currCamPos);
-    prevCamTarget.copy(currCamTarget);
-
-    if (state.phase === 'clear') {
-      const hero3 = player.getCenter3D();
-      const desiredOffsetZ = 9.4 * mobileDistScale;
-      const desiredOffsetY = 2.05;
-      const alpha = 1 - Math.exp(-3.0 * dt);
-      camTarget.x += (hero3.x - camTarget.x) * alpha;
-      camTarget.y += (Math.max(2.1, hero3.y) - camTarget.y) * alpha;
-      const orbitYaw = THREE.MathUtils.degToRad(CONCEPT_CAM_YAW_DEG + Math.sin(state.clearTime * 0.65) * 9.5);
-      camYawRad += (orbitYaw - camYawRad) * alpha;
-      camPos.x = camTarget.x + Math.sin(camYawRad) * desiredOffsetZ;
-      camPos.y += (camTarget.y + desiredOffsetY - camPos.y) * alpha;
-      camPos.z += (Math.cos(camYawRad) * desiredOffsetZ - camPos.z) * alpha;
-      currCamPos.copy(camPos);
-      currCamTarget.copy(camTarget);
-    } else {
-      // Smooth exponential horizontal lookahead & follow damping (zero sudden direction snaps)
-      const targetCamPx = computeFollowTargetPx(dt);
-      const gap = targetCamPx - camPx;
-      const followAlphaX = 1 - Math.exp(-CAM_SMOOTHING * dt);
-      camPx = Math.abs(gap) < 0.25 ? targetCamPx : camPx + gap * followAlphaX;
-
-      const targetX3 = (camPx + GAME_W * 0.5) / TILE_SIZE;
-      const playerY3 = player.getFeet3D().y;
-      // Gentle vertical deadzone keeps small hops calm while tracking high routes & bouncepad launches early
-      const vertDeadzone = player.onVine ? 0.12 : 0.28;
-      const dyAnchor = playerY3 - camVertAnchorY;
-      const risingHigh = !player.onGround && (player.vy < -180 || playerY3 > 2.35);
-      if (Math.abs(dyAnchor) > vertDeadzone) {
-        const pullTarget = playerY3 - Math.sign(dyAnchor) * vertDeadzone;
-        const anchorRate = player.onVine ? 5.2 : player.onGround ? 5.6 : risingHigh ? 4.4 : 2.8;
-        camVertAnchorY += (pullTarget - camVertAnchorY) * (1 - Math.exp(-anchorRate * dt));
-      } else if (player.onGround && Math.abs(playerY3 - 1.35) < 0.35) {
-        camVertAnchorY += (1.35 - camVertAnchorY) * (1 - Math.exp(-2.8 * dt));
-      }
-
-      // Anticipatory vertical lead: lift gently on bouncepad launches & settle downward on high descents
-      let desiredVertLead = 0;
-      if (player.onVine) {
-        desiredVertLead = 0.14;
-      } else if (!player.onGround && player.vy < -150) {
-        desiredVertLead = clamp((-player.vy - 150) / 360, 0, 1) * 0.42;
-      } else if (!player.onGround && player.vy > 130 && playerY3 > 2.2) {
-        desiredVertLead = -clamp((player.vy - 130) / 360, 0, 1) * 0.16;
-      }
-      camVerticalLeadY += (desiredVertLead - camVerticalLeadY) * (1 - Math.exp(-4.2 * dt));
-
-      const climbWeight = player.onVine ? 0.30 : playerY3 > 2.25 ? 0.25 : 0.18;
-      const desiredTargetY =
-        BASE_TARGET_Y +
-        clamp((camVertAnchorY - 1.35) * climbWeight + camVerticalLeadY, -0.14, 1.15) +
-        Math.sin(elapsed * 1.1) * 0.012;
-
-      const alphaY = 1 - Math.exp(-4.8 * dt);
-      camTarget.x = targetX3 + shakeX;
-      camTarget.y += (desiredTargetY - camTarget.y) * alphaY;
-
-      const liveYaw = THREE.MathUtils.degToRad(
-        LIVE_CAM_YAW_DEG + clamp(player.vx / 250, -1, 1) * LIVE_CAM_YAW_VX_DEG
-      );
-      camYawRad += (liveYaw - camYawRad) * (1 - Math.exp(-3.0 * dt));
-
-      // Kinetic camera framing: gentle sprint / high-route / bouncepad pull-back & Goal Star zoom-in
-      const sprintPull = clamp((Math.abs(player.vx) - 165) / 85, 0, 1) * 0.55;
-      const highClimbPull = player.onVine ? clamp((playerY3 - 2.2) / 2.4, 0, 1) * 0.55 : 0;
-      const highAirPull = !player.onGround ? clamp((playerY3 - 2.35) / 2.2, 0, 1) * 0.62 : 0;
-      let desiredKineticZ = Math.max(sprintPull, highClimbPull, highAirPull);
-      if (level.last_star) {
-        const distGoalPx = Math.hypot(
-          player.getCenterX() - (level.last_star.x + 12),
-          player.getFeetY() - (level.last_star.y + 12)
-        );
-        if (distGoalPx < 190) {
-          desiredKineticZ -= 0.45 * clamp(1 - distGoalPx / 190, 0, 1);
-        }
-      }
-      camFx.kineticZ += (desiredKineticZ - camFx.kineticZ) * (1 - Math.exp(-3.4 * dt));
-
-      const effOffsetZ = (BASE_CAM_OFFSET_Z + camFx.punchZ + camFx.kineticZ) * mobileDistScale;
-      camPos.x = targetX3 + Math.sin(camYawRad) * effOffsetZ + shakeX;
-      camPos.y += (camTarget.y + BASE_CAM_OFFSET_Y + camFx.dipY - camPos.y) * (1 - Math.exp(-7.2 * dt));
-      camPos.y += shakeY * 0.35;
-      camPos.z += (Math.cos(camYawRad) * effOffsetZ - camPos.z) * (1 - Math.exp(-6.2 * dt));
-      currCamPos.copy(camPos);
-      currCamTarget.set(camTarget.x, camTarget.y + camFx.dipY * 0.5 + shakeY * 0.5, 0);
-    }
+    cameraRig.step(dt, elapsed, state.phase, state.clearTime, player, settings.reducedShake);
 
     const feet = player.getFeet3D();
     const speedNorm = clamp(Math.hypot(player.vx, player.vy) / 250, 0, 1.4);
@@ -1522,14 +1139,14 @@ async function boot(): Promise<void> {
       if (waterfallAnchors && waterfallAnchors.length > 0 && particlesFx.emitWaterfallMist) {
         for (let i = 0; i < waterfallAnchors.length; i++) {
           const a = waterfallAnchors[i];
-          if (Math.abs(a.x - camTarget.x) <= 13.5) {
+          if (Math.abs(a.x - cameraRig.camTarget.x) <= 13.5) {
             particlesFx.emitWaterfallMist(a.x, a.y + 0.06, a.z + 0.34, a.width, 2);
           }
         }
       }
     }
 
-    particles.update(dt, camTarget.x);
+    particles.update(dt, cameraRig.camTarget.x);
   }
 
   let rafId = 0;
@@ -1588,11 +1205,7 @@ async function boot(): Promise<void> {
         entities.applyRenderAlpha(alpha);
       }
       // Interpolate camera at full display refresh rate (120 Hz ProMotion) to eliminate 60 Hz scrolling stutter
-      camera.position.lerpVectors(prevCamPos, currCamPos, alpha);
-      _interpCamTarget.lerpVectors(prevCamTarget, currCamTarget, alpha);
-      camera.lookAt(_interpCamTarget);
-      diorama.updateShadowFocus(_interpCamTarget.x, 2.0);
-      composer.setFocusDistance(camera.position.distanceTo(_interpCamTarget));
+      cameraRig.applyRenderAlpha(alpha);
     }
 
     composer.render();

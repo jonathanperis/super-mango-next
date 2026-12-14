@@ -526,6 +526,7 @@ const report = {
   e2e: {},
   perf: {},
   mobile: {},
+  mobileLandscape: {},
   shots: {},
   failures: [],
 };
@@ -675,21 +676,32 @@ try {
     `({ paused: window.__SANDBOX_API__.getStats().paused, drawerVisible: !document.querySelector('.drawer-backdrop')?.classList.contains('hidden'), hasStagesTab: Boolean(document.querySelector('.drawer-tab[data-tab="stages"]')) })`
   );
 
-  // Switch to Settings tab & change lighting mood to golden_hour via DOM
+  // Switch to Settings tab & cycle through all 4 curated lighting moods cleanly
   const settingsMoodCheck = await evalJson(
     cdp,
     `(() => {
       document.querySelector('.drawer-tab[data-tab="settings"]')?.click();
       const sel = document.querySelector('select[data-setting="lightingPreset"]');
       const opts = sel ? [...sel.options].map(o => o.value) : [];
-      if (sel) { sel.value = 'golden_hour'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
-      return { preset: window.__SANDBOX_API__.getStats().lightingPreset, options: opts };
+      const cycle = ['sunny', 'alpenglow_sunset', 'misty_dawn', 'golden_hour'];
+      const applied = [];
+      for (const mood of cycle) {
+        if (sel) {
+          sel.value = mood;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        applied.push(window.__SANDBOX_API__.getStats().lightingPreset);
+      }
+      return { preset: window.__SANDBOX_API__.getStats().lightingPreset, options: opts, applied };
     })()`
   );
   await sleep(200);
   await evalJson(cdp, `window.__SANDBOX_API__.closeDrawer()`);
   await sleep(200);
   const resumedCheck = await evalJson(cdp, `({ paused: window.__SANDBOX_API__.getStats().paused })`);
+  console.log(
+    `  [Gate 2] 720p@1x: ${perf720.fpsMedian} FPS, calls=${perf720.perFrameDraw.totalCalls}, tris=${perf720.perFrameDraw.totalTris}, programs=${perf720.gpuResources.programs}, textures=${perf720.gpuResources.textures}`
+  );
 
   report.e2e = {
     bootMs,
@@ -728,6 +740,12 @@ try {
   assertCheck(failures, pauseCheck?.paused && pauseCheck?.drawerVisible, 'Pause drawer did not open on Escape');
   assertCheck(failures, !pauseCheck?.hasStagesTab, 'Unexpected multi-stage Stages tab still present in drawer');
   assertCheck(failures, settingsMoodCheck?.preset === 'golden_hour', `Lighting preset switch failed: ${JSON.stringify(settingsMoodCheck)}`);
+  assertCheck(
+    failures,
+    Array.isArray(settingsMoodCheck?.applied) &&
+      ['sunny', 'alpenglow_sunset', 'misty_dawn', 'golden_hour'].every((m, idx) => settingsMoodCheck.applied[idx] === m),
+    `All-4-moods cycle failed: ${JSON.stringify(settingsMoodCheck?.applied)}`,
+  );
   assertCheck(failures, !settingsMoodCheck?.options?.includes('volcanic'), 'Unexpected volcanic option still present in lighting preset dropdown');
   assertCheck(failures, resumedCheck?.paused === false, 'Drawer did not resume game');
   assertCheck(failures, perf720.perFrameDraw.totalCalls < 300, `Draw calls too high: ${perf720.perFrameDraw.totalCalls} (budget < 300)`);
@@ -764,6 +782,9 @@ try {
     await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
     await sleep(1800);
     report.perf['1920x1080_2x'] = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
+    console.log(
+      `  [Gate 3] 1080p@1x: ${report.perf['1920x1080_1x'].fpsMedian} FPS (programs=${report.perf['1920x1080_1x'].gpuResources.programs}), 1080p@2x: ${report.perf['1920x1080_2x'].fpsMedian} FPS`
+    );
     assertCheck(failures, errors.length === 0, `1080p perf errors: ${errors.join(' | ')}`);
     assertCheck(failures, report.perf['1920x1080_1x'].fpsMedian >= 52, `1920x1080@1x FPS below target: ${report.perf['1920x1080_1x'].fpsMedian} (budget >= 52 FPS)`);
     assertCheck(failures, report.perf['1920x1080_2x'].fpsMedian >= 48, `1920x1080@2x FPS below target: ${report.perf['1920x1080_2x'].fpsMedian} (budget >= 48 FPS)`);
@@ -821,6 +842,60 @@ try {
     fs.writeFileSync(outPath, Buffer.from(data, 'base64'));
     report.shots.mobile_portrait = outPath;
   }
+
+  // =========================================================================
+  // GATE 4b: Mobile Landscape (844x390 @ 2x) HUD & Pause Modal Overflow Check
+  // =========================================================================
+  console.log('[Gate 4b] Mobile landscape 844x390 responsive HUD & modal overflow check...');
+  resetTrackers();
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 844, height: 390, deviceScaleFactor: 2, mobile: true,
+  });
+  await cdp.send('Page.navigate', { url: BASE_URL });
+  await waitReady(cdp);
+  await sleep(500);
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  await sleep(250);
+
+  const mobileLandscapeCheck = await evalJson(
+    cdp,
+    `(() => {
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const pills = [...document.querySelectorAll('.hud-pill')].map((el) => {
+        const b = el.getBoundingClientRect();
+        return { x: +b.x.toFixed(1), y: +b.y.toFixed(1), right: +b.right.toFixed(1), bottom: +b.bottom.toFixed(1) };
+      });
+      const maxRightOverflow = pills.reduce((m, p) => Math.max(m, Math.max(0, +(p.right - vw).toFixed(1))), 0);
+      const pillsOverlap = pills.length >= 2 && pills[0].right > pills[1].x && pills[0].y < pills[1].bottom && pills[1].y < pills[0].bottom;
+      const drawerEl = document.querySelector('.glass-drawer, .drawer-card');
+      const drawerRect = drawerEl ? drawerEl.getBoundingClientRect() : null;
+      const drawerVisible = !document.querySelector('.drawer-backdrop')?.classList.contains('hidden');
+      const drawerOverflowY = drawerRect ? Math.max(0, +(drawerRect.bottom - vh).toFixed(1)) : 0;
+      const drawerOverflowX = drawerRect ? Math.max(0, +(drawerRect.right - vw).toFixed(1)) : 0;
+      const wonderStrip = document.querySelector('.hud-wonder-strip')?.getBoundingClientRect();
+      const barRight = document.querySelector('.hud-bar-right')?.getBoundingClientRect();
+      const wonderCollidesRight = Boolean(
+        wonderStrip && barRight && wonderStrip.width > 0 && barRight.width > 0 &&
+        wonderStrip.right > barRight.left && wonderStrip.left < barRight.right &&
+        wonderStrip.bottom > barRight.top && wonderStrip.top < barRight.bottom
+      );
+      return {
+        vw, vh, maxRightOverflow, pillsOverlap, drawerVisible,
+        drawerOverflowX, drawerOverflowY, wonderCollidesRight,
+      };
+    })()`
+  );
+  await evalJson(cdp, `window.__SANDBOX_API__?.closeDrawer?.()`);
+  report.mobileLandscape = mobileLandscapeCheck;
+  assertCheck(failures, mobileLandscapeCheck.maxRightOverflow === 0, `Mobile 844x390 HUD right overflow: +${mobileLandscapeCheck.maxRightOverflow}px`);
+  assertCheck(failures, !mobileLandscapeCheck.pillsOverlap, `Mobile 844x390 HUD pills overlap`);
+  assertCheck(failures, !mobileLandscapeCheck.wonderCollidesRight, `Mobile 844x390 Whimsy strip collides with right HUD bar`);
+  assertCheck(failures, mobileLandscapeCheck.drawerVisible, `Mobile 844x390 pause drawer failed to open`);
+  assertCheck(failures, mobileLandscapeCheck.drawerOverflowX <= 1, `Mobile 844x390 pause drawer horizontal overflow: +${mobileLandscapeCheck.drawerOverflowX}px`);
+  assertCheck(failures, mobileLandscapeCheck.drawerOverflowY <= 1, `Mobile 844x390 pause drawer vertical overflow: +${mobileLandscapeCheck.drawerOverflowY}px`);
+  assertCheck(failures, errors.length === 0, `Mobile landscape errors: ${errors.join(' | ')}`);
+  assertCheck(failures, badHttp.length === 0, `Mobile landscape badHttp: ${badHttp.join(' | ')}`);
 
   await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
 
