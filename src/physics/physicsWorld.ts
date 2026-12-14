@@ -37,6 +37,14 @@ export interface PlayerMoveResult {
   hitWallRight: boolean;
 }
 
+export interface CornerSlipResult {
+  slipped: boolean;
+  x3: number;
+  y3: number;
+  dir: number;
+  offset3: number;
+}
+
 export interface DebrisSpawnOptions {
   vx?: number;
   vy?: number;
@@ -121,6 +129,7 @@ export const LADDER_FRONT_Z = 0.54;
 
 export const PLAYER_WALL_HALF_W = 0.36;
 export const PLAYER_FOOT_HALF_W = 0.20;
+export const CORNER_SLIP_MAX_PX = 8;
 
 const GRAVITY_Y = -800 / TILE_SIZE; // -16.6667 m/s²
 const QUERY_SYNC_DT = 1e-6;
@@ -162,6 +171,7 @@ export class PhysicsWorld {
   private _scratchRayOrigin = { x: 0, y: 0, z: 0 };
   private _scratchRayDir = { x: 0, y: 0, z: 0 };
   private _scratchRay: RAPIER.Ray;
+  private _scratchCornerSlip: CornerSlipResult = { slipped: false, x3: 0, y3: 0, dir: 0, offset3: 0 };
 
   private constructor(level: LevelData) {
     this._world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
@@ -460,6 +470,139 @@ export class PhysicsWorld {
       hitWallLeft,
       hitWallRight,
     };
+  }
+
+  /**
+   * Upward head-bonk corner-slip (ledge nudging) probe.
+   * When Mango rises into the outer edge (~5-8px) of an overhead solid platform or ceiling corner
+   * and the neighboring horizontal + upward clearance is open, returns the minimal nudge past the corner.
+   */
+  tryCeilingCornerSlip(
+    curX3: number,
+    curY3: number,
+    dy3: number,
+    halfW3: number,
+    halfH3: number,
+    curZ3: number = FRONT_LANE_Z,
+    maxSlip3: number = CORNER_SLIP_MAX_PX / TILE_SIZE,
+    preferredDir: number = 0,
+  ): CornerSlipResult {
+    const out = this._scratchCornerSlip;
+    if (this._disposed || dy3 <= 1e-5 || maxSlip3 <= 1e-4) {
+      out.slipped = false;
+      out.x3 = curX3;
+      out.y3 = curY3;
+      out.dir = 0;
+      out.offset3 = 0;
+      return out;
+    }
+
+    const wallHalfW = Math.max(0.05, halfW3);
+    const footHalfW = Math.min(wallHalfW, PLAYER_FOOT_HALF_W);
+    const safeHalfH = Math.max(0.05, halfH3);
+    const filterGroups = makeCollisionGroups(LAYER_PLAYER, LAYER_TERRAIN_SOLID | LAYER_PLATFORM_SOLID);
+
+    this._flushQueries();
+
+    const firstDir = preferredDir > 0 ? 1 : -1;
+    const secondDir = -firstDir;
+    const steps = 8;
+
+    for (let s = 1; s <= steps; s++) {
+      const shift3 = (s / steps) * maxSlip3;
+      for (let dIdx = 0; dIdx < 2; dIdx++) {
+        const dir = dIdx === 0 ? firstDir : secondDir;
+
+        // 1. Verify horizontal nudge from (curX3, curY3) does NOT clip into any side wall
+        if (Math.abs(wallHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
+          this._playerHalfW = wallHalfW;
+          this._playerHalfH = safeHalfH;
+          this._playerCollider.setHalfExtents({
+            x: this._playerHalfW,
+            y: this._playerHalfH,
+            z: PLAYER_COLLIDER_HZ,
+          });
+        }
+        this._scratchPos.x = curX3;
+        this._scratchPos.y = curY3;
+        this._scratchPos.z = curZ3;
+        this._playerBody.setTranslation(this._scratchPos, true);
+        this._world.propagateModifiedBodyPositionsToColliders();
+
+        this._scratchDelta.x = dir * shift3;
+        this._scratchDelta.y = 0;
+        this._scratchDelta.z = 0;
+        this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
+        const corrX = this._kcc.computedMovement();
+        if (Math.abs(corrX.x) < shift3 - 1e-3) {
+          continue;
+        }
+        const testX3 = curX3 + corrX.x;
+
+        // 2. Verify full upward sweep dy3 from (testX3, curY3) clears the ceiling cleanly
+        if (Math.abs(footHalfW - this._playerHalfW) > 1e-4 || Math.abs(safeHalfH - this._playerHalfH) > 1e-4) {
+          this._playerHalfW = footHalfW;
+          this._playerHalfH = safeHalfH;
+          this._playerCollider.setHalfExtents({
+            x: this._playerHalfW,
+            y: this._playerHalfH,
+            z: PLAYER_COLLIDER_HZ,
+          });
+        }
+        this._scratchPos.x = testX3;
+        this._scratchPos.y = curY3;
+        this._scratchPos.z = curZ3;
+        this._playerBody.setTranslation(this._scratchPos, true);
+        this._world.propagateModifiedBodyPositionsToColliders();
+
+        this._scratchDelta.x = 0;
+        this._scratchDelta.y = dy3;
+        this._scratchDelta.z = 0;
+        this._kcc.computeColliderMovement(this._playerCollider, this._scratchDelta, undefined, filterGroups);
+        const corrY = this._kcc.computedMovement();
+
+        let blockedUp = corrY.y < dy3 - 1e-3;
+        if (!blockedUp) {
+          const countY = this._kcc.numComputedCollisions();
+          for (let i = 0; i < countY; i++) {
+            const col = this._kcc.computedCollision(i);
+            const n = col?.normal1;
+            if (n && n.y < -0.55) {
+              blockedUp = true;
+              break;
+            }
+          }
+        }
+
+        if (!blockedUp) {
+          const nextY3 = curY3 + corrY.y;
+          this._scratchPos.x = testX3;
+          this._scratchPos.y = nextY3;
+          this._scratchPos.z = curZ3;
+          this._playerBody.setTranslation(this._scratchPos, true);
+          this._world.propagateModifiedBodyPositionsToColliders();
+          out.slipped = true;
+          out.x3 = testX3;
+          out.y3 = nextY3;
+          out.dir = dir;
+          out.offset3 = Math.abs(corrX.x);
+          return out;
+        }
+      }
+    }
+
+    // Restore player body to pre-probe position
+    this._scratchPos.x = curX3;
+    this._scratchPos.y = curY3;
+    this._scratchPos.z = curZ3;
+    this._playerBody.setTranslation(this._scratchPos, true);
+    this._world.propagateModifiedBodyPositionsToColliders();
+    out.slipped = false;
+    out.x3 = curX3;
+    out.y3 = curY3;
+    out.dir = 0;
+    out.offset3 = 0;
+    return out;
   }
 
   registerKinematicBox(

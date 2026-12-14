@@ -20,14 +20,28 @@ const GAME_KEYS = new Set([
   'KeyW',
   'KeyS',
   'KeyZ',
+  'KeyX',
+  'KeyJ',
   'KeyK',
   'ShiftLeft',
   'ShiftRight',
 ]);
 
+const LEFT_KEYS = new Set(['ArrowLeft', 'KeyA']);
+const RIGHT_KEYS = new Set(['ArrowRight', 'KeyD']);
+
 export class InputController {
   private _keys = new Set<string>();
+  private _lastHorizKey: 'left' | 'right' | null = null;
   private _gpStartPrev = false;
+  private _scratchGpInput: PlayerInput = {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    jump: false,
+    run: false,
+  };
   private _isPaused: () => boolean;
   private _onStartButton: (() => void) | null;
   private _onGameplayActivity: (() => void) | null;
@@ -46,15 +60,25 @@ export class InputController {
         e.preventDefault();
         this._onGameplayActivity?.();
       }
+      if (!this._keys.has(e.code)) {
+        if (LEFT_KEYS.has(e.code)) this._lastHorizKey = 'left';
+        else if (RIGHT_KEYS.has(e.code)) this._lastHorizKey = 'right';
+      }
       this._keys.add(e.code);
     };
 
     this._onKeyUp = (e: KeyboardEvent) => {
       this._keys.delete(e.code);
+      const leftHeld = this._keys.has('ArrowLeft') || this._keys.has('KeyA');
+      const rightHeld = this._keys.has('ArrowRight') || this._keys.has('KeyD');
+      if (leftHeld && !rightHeld) this._lastHorizKey = 'left';
+      else if (rightHeld && !leftHeld) this._lastHorizKey = 'right';
+      else if (!leftHeld && !rightHeld) this._lastHorizKey = null;
     };
 
     this._onBlur = () => {
       this._keys.clear();
+      this._lastHorizKey = null;
     };
 
     if (typeof window !== 'undefined') {
@@ -70,6 +94,7 @@ export class InputController {
 
   clearKeys(): void {
     this._keys.clear();
+    this._lastHorizKey = null;
   }
 
   triggerRumble(durationMs = 70, weak = 0.25, strong = 0.45): void {
@@ -94,7 +119,13 @@ export class InputController {
   }
 
   private _readGamepad(): PlayerInput {
-    const out: PlayerInput = { left: false, right: false, up: false, down: false, jump: false, run: false };
+    const out = this._scratchGpInput;
+    out.left = false;
+    out.right = false;
+    out.up = false;
+    out.down = false;
+    out.jump = false;
+    out.run = false;
     if (typeof navigator === 'undefined') return out;
     try {
       const pads = navigator.getGamepads?.();
@@ -110,7 +141,7 @@ export class InputController {
         if (axY < -0.35 || btn(12)) out.up = true;
         if (axY > 0.45 || btn(13)) out.down = true;
         if (btn(0) || btn(1)) out.jump = true;
-        if (btn(2) || btn(5) || btn(7)) out.run = true;
+        if (btn(2) || btn(3) || btn(5) || btn(7)) out.run = true;
 
         const startPressed = btn(9);
         if (startPressed && !this._gpStartPrev) {
@@ -132,9 +163,14 @@ export class InputController {
   readInput(touchState?: Partial<PlayerInput> | null): PlayerInput {
     const gp = this._readGamepad();
     const touch = touchState ?? {};
+    const keyLeftRaw = this._keys.has('ArrowLeft') || this._keys.has('KeyA');
+    const keyRightRaw = this._keys.has('ArrowRight') || this._keys.has('KeyD');
+    // Last-pressed horizontal priority makes crisp turnaround skids effortless on keyboard!
+    const keyLeft = keyLeftRaw && !(keyRightRaw && this._lastHorizKey === 'right');
+    const keyRight = keyRightRaw && !(keyLeftRaw && this._lastHorizKey === 'left');
     return {
-      left: this._keys.has('ArrowLeft') || this._keys.has('KeyA') || gp.left || Boolean(touch.left),
-      right: this._keys.has('ArrowRight') || this._keys.has('KeyD') || gp.right || Boolean(touch.right),
+      left: keyLeft || gp.left || Boolean(touch.left),
+      right: keyRight || gp.right || Boolean(touch.right),
       up: this._keys.has('ArrowUp') || this._keys.has('KeyW') || gp.up || Boolean(touch.up),
       down: this._keys.has('ArrowDown') || this._keys.has('KeyS') || gp.down || Boolean(touch.down),
       jump:
@@ -143,12 +179,19 @@ export class InputController {
         this._keys.has('KeyK') ||
         gp.jump ||
         Boolean(touch.jump),
-      run: this._keys.has('ShiftLeft') || this._keys.has('ShiftRight') || gp.run || Boolean(touch.run),
+      run:
+        this._keys.has('ShiftLeft') ||
+        this._keys.has('ShiftRight') ||
+        this._keys.has('KeyX') ||
+        this._keys.has('KeyJ') ||
+        gp.run ||
+        Boolean(touch.run),
     };
   }
 
   dispose(): void {
     this._keys.clear();
+    this._lastHorizKey = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);

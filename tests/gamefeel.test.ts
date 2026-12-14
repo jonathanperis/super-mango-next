@@ -1,0 +1,583 @@
+import { describe, expect, test } from 'bun:test';
+import * as THREE from 'three';
+
+import { CREATORS_PLAYGROUND } from '../src/level/creatorsPlayground';
+import { FLOOR_Y, GAME_H, TILE_SIZE, platformTopY, wx, wy } from '../src/level/coordinates';
+import { InputController } from '../src/core/input';
+import { LAYER_PLATFORM_SOLID, LAYER_TERRAIN_SOLID } from '../src/physics/layers';
+import {
+  CORNER_SLIP_MAX_PX,
+  FRONT_LANE_Z,
+  PLAYER_WALL_HALF_W,
+  PhysicsWorld,
+} from '../src/physics/physicsWorld';
+import { validateAndResolveWorldVolumes } from '../src/physics/validator';
+import {
+  APEX_GRAVITY_MULT,
+  APEX_VY_THRESHOLD,
+  COYOTE_TIME,
+  GRAVITY,
+  JUMP_BUFFER_TIME,
+  MangoPlayer,
+  PLAYER_FLOOR_SINK,
+  PLAYER_FRAME_H,
+  PLAYER_FRAME_W,
+  PLAYER_PHYS_PAD_TOP,
+  ROLL_BURST_SPEED,
+} from '../src/gameplay/player';
+import { SandboxEntities } from '../src/gameplay/entities/index';
+
+const DT = 1 / 60;
+const EMPTY_INPUT = { left: false, right: false, up: false, down: false, jump: false, run: false };
+
+describe('Movement & Game-Feel Foundations', () => {
+  test('upward head-bonk corner-slip nudges Mango cleanly around outer left & right ceiling edges while preserving upward momentum', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // Register an overhead solid block in open meadow: x = 56..104px (width 48px), underside y = 216px, top y = 200px
+      // (clear of Gap 0 [0..32] on the left and Terrace 0 [144..288] on the right!)
+      physics.registerKinematicBox(
+        'overhead_solid',
+        wx(80),
+        wy(208),
+        FRONT_LANE_Z,
+        24 / TILE_SIZE,
+        8 / TILE_SIZE,
+        0.54,
+        LAYER_TERRAIN_SOLID,
+      );
+
+      // (a) Left corner graze (~5px overlap): Mango foot/head halfW = 9.6px, block left = 56px.
+      // Put Mango center at 51.5px -> right edge at 61.1px (~5.1px overlap <= CORNER_SLIP_MAX_PX=8px)
+      player.wx = 51.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.vy = 0;
+      player.onGround = true;
+
+      const startCenterX = player.getCenterX();
+      let slippedLeft = false;
+      let minFeetY = player.getFeetY();
+      let preservedUpwardVy = false;
+
+      // Press jump and hold for 16 frames
+      for (let i = 0; i < 16; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+        if (player.lastCornerSlipDir === -1) {
+          slippedLeft = true;
+          if (player.vy < -100) preservedUpwardVy = true;
+        }
+        minFeetY = Math.min(minFeetY, player.getFeetY());
+      }
+
+      expect(slippedLeft).toBe(true);
+      expect(preservedUpwardVy).toBe(true);
+      expect(player.getCenterX()).toBeLessThan(startCenterX - 3);
+      expect(player.getCenterX()).toBeGreaterThanOrEqual(startCenterX - CORNER_SLIP_MAX_PX - 2);
+      // Mango rises well past the overhead underside (216px -> head cleared 216, feet rose well above 210)
+      expect(minFeetY).toBeLessThan(202);
+
+      // (b) Right corner graze (~5px overlap): block right = 104px.
+      // Put Mango center at 108.5px -> left edge at 98.9px (~5.1px overlap), plenty of room before Terrace 0 (144px)!
+      player.resetToSpawn();
+      player.wx = 108.5 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = true;
+
+      const startRightCx = player.getCenterX();
+      let slippedRight = false;
+      let minFeetYRight = player.getFeetY();
+
+      for (let i = 0; i < 16; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+        if (player.lastCornerSlipDir === 1) slippedRight = true;
+        minFeetYRight = Math.min(minFeetYRight, player.getFeetY());
+      }
+
+      expect(slippedRight).toBe(true);
+      expect(player.getCenterX()).toBeGreaterThan(startRightCx + 3);
+      expect(minFeetYRight).toBeLessThan(202);
+
+      // (c) Center head-bonk (center at 80px, 24px from either edge > 8px): MUST dead-stop, zero slip!
+      player.resetToSpawn();
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = true;
+
+      let centerSlipped = false;
+      let hitDeadStop = false;
+      for (let i = 0; i < 14; i++) {
+        const prevVy = player.vy;
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+        if (player.lastCornerSlipDir !== 0) centerSlipped = true;
+        if (prevVy < -120 && player.vy === 0) hitDeadStop = true;
+      }
+
+      expect(centerSlipped).toBe(false);
+      expect(hitDeadStop).toBe(true);
+      // Head must stay cleanly at or below the underside y = 216px
+      expect(player.wy + PLAYER_PHYS_PAD_TOP).toBeGreaterThanOrEqual(215);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('corner-slip never nudges Mango into an adjacent solid wall', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // Overhead block left edge at x=104px, underside y=216px
+      physics.registerKinematicBox(
+        'overhead_walled',
+        wx(128),
+        wy(208),
+        FRONT_LANE_Z,
+        24 / TILE_SIZE,
+        8 / TILE_SIZE,
+        0.54,
+        LAYER_PLATFORM_SOLID,
+      );
+      // Solid vertical wall immediately on the left so Mango (wallHalfW = 0.36m = 17.28px) cannot shift left
+      // Mango center at 99px -> left wall edge at 99 - 17.28 = 81.72px -> put wall right face at 81px
+      physics.registerKinematicBox(
+        'left_blocker_wall',
+        wx(71),
+        wy(228),
+        FRONT_LANE_Z,
+        10 / TILE_SIZE,
+        24 / TILE_SIZE,
+        0.54,
+        LAYER_TERRAIN_SOLID,
+      );
+
+      player.wx = 99 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = true;
+
+      let slipped = false;
+      let minCenterX = player.getCenterX();
+      for (let i = 0; i < 12; i++) {
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+        if (player.lastCornerSlipDir !== 0) slipped = true;
+        minCenterX = Math.min(minCenterX, player.getCenterX());
+      }
+
+      expect(slipped).toBe(false);
+      // Never clips into the left blocker wall (right face 81px + wallHalfW 17.28px = 98.28px)
+      expect(minCenterX - PLAYER_WALL_HALF_W * TILE_SIZE).toBeGreaterThanOrEqual(80.0);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('expressive jump arc provides apex hang-time, sharper apex air control, snappy variable jump cut, coyote time, and jump buffering', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Held jump: measure apex gravity reduction and apex hang frames
+      let apexDeltaVySamples: number[] = [];
+      let heldApexFrames = 0;
+      let heldMinFeetY = FLOOR_Y;
+      for (let i = 0; i < 65; i++) {
+        const prevVy = player.vy;
+        const wasAirborne = !player.onGround;
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+        if (wasAirborne && Math.abs(prevVy) < APEX_VY_THRESHOLD && !player.onGround) {
+          heldApexFrames++;
+          apexDeltaVySamples.push((player.vy - prevVy) / DT);
+        }
+        heldMinFeetY = Math.min(heldMinFeetY, player.getFeetY());
+        if (i > 10 && player.onGround) break;
+      }
+
+      expect(heldApexFrames).toBeGreaterThanOrEqual(11);
+      expect(apexDeltaVySamples.length).toBeGreaterThan(0);
+      // Effective gravity near apex while holding jump matches GRAVITY * APEX_GRAVITY_MULT
+      const avgApexG = apexDeltaVySamples.reduce((a, b) => a + b, 0) / apexDeltaVySamples.length;
+      expect(avgApexG).toBeCloseTo(GRAVITY * APEX_GRAVITY_MULT, -1);
+
+      // (b) Early-release short hop: release jump after 3 frames -> crisp jump cut & much lower peak
+      player.resetToSpawn();
+      let shortMinFeetY = FLOOR_Y;
+      let vyBeforeCut = 0;
+      let vyAfterCut = 0;
+      for (let i = 0; i < 45; i++) {
+        if (i === 3) vyBeforeCut = player.vy;
+        player.step(DT, { ...EMPTY_INPUT, jump: i < 3 }, null);
+        if (i === 3) vyAfterCut = player.vy;
+        shortMinFeetY = Math.min(shortMinFeetY, player.getFeetY());
+        if (i > 5 && player.onGround) break;
+      }
+
+      expect(vyBeforeCut).toBeLessThan(-240);
+      expect(vyAfterCut).toBeGreaterThan(vyBeforeCut * 0.6); // cut sharply toward 0
+      const heldHeight = FLOOR_Y - heldMinFeetY;
+      const shortHeight = FLOOR_Y - shortMinFeetY;
+      expect(heldHeight).toBeGreaterThan(64);
+      expect(shortHeight).toBeLessThan(heldHeight * 0.55);
+
+      // (c) Apex air acceleration boost when holding jump vs mid-rise air acceleration
+      player.resetToSpawn();
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.jumpHeld = true;
+      player.vx = 0;
+      player.vy = -20; // right inside apex window
+      player.wy = 160;
+      player.step(DT, { ...EMPTY_INPUT, jump: true, right: true }, null);
+      const apexAirVx = player.vx;
+
+      player.resetToSpawn();
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.jumpHeld = true;
+      player.vx = 0;
+      player.vy = -220; // outside apex window
+      player.wy = 160;
+      player.step(DT, { ...EMPTY_INPUT, jump: true, right: true }, null);
+      const normalAirVx = player.vx;
+      expect(apexAirVx).toBeGreaterThan(normalAirVx * 1.15);
+
+      // (d) Coyote time: step off Terrace 0 right lip (x = 288 + 4.8px lip + 9.6px foot = 302.4px -> place at 306px),
+      // jump 4 frames after leaving ledge
+      player.resetToSpawn();
+      player.wx = 306 - PLAYER_FRAME_W * 0.5;
+      player.wy = platformTopY(1) - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = true;
+      player.coyoteTimer = COYOTE_TIME;
+      // Fall off ledge for 4 frames (~0.067s < COYOTE_TIME=0.10s)
+      for (let i = 0; i < 4; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+      }
+      expect(player.onGround).toBe(false);
+      expect(player.coyoteTimer).toBeGreaterThan(0);
+      // Now press Jump -> coyote jump fires!
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+      expect(player.vy).toBeLessThan(-280);
+
+      // (e) Jump buffering: press jump 4 frames (~0.067s < JUMP_BUFFER_TIME=0.12s) before touching ground
+      player.resetToSpawn();
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 14 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.coyoteTimer = 0;
+      player.vy = 210;
+      let bufferedJumpFired = false;
+      for (let i = 0; i < 10; i++) {
+        // Tap jump while still airborne (tick 0) and keep held
+        player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
+        if (player.vy < -280) {
+          bufferedJumpFired = true;
+          break;
+        }
+      }
+      expect(JUMP_BUFFER_TIME).toBeGreaterThanOrEqual(0.10);
+      expect(bufferedJumpFired).toBe(true);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('tactile ground turnaround skid triggers dust/SFX, faster braking than passive coasting, and symmetric lean', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    let skidDustCount = 0;
+    let skidSfxCount = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      particles: {
+        emitSkidDust: () => skidDustCount++,
+        emitStepDust: () => {},
+        emitDust: () => {},
+      },
+      audio: {
+        playSkid: () => skidSfxCount++,
+        playStep: () => {},
+      },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+      // Start at open meadow center x=340px (plenty of room from Terrace 0 wall at 310px and Gap 1 at 384px!)
+      player.wx = 340 - PLAYER_FRAME_W * 0.5;
+      player.vx = 240;
+      player.onGround = true;
+
+      // Measure passive coast deceleration over 6 frames
+      const coastStartVx = player.vx;
+      for (let i = 0; i < 6; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+      }
+      const coastDrop = coastStartVx - player.vx;
+
+      // Now measure turnaround skid deceleration over 6 frames (holding Left while moving Right)
+      player.wx = 340 - PLAYER_FRAME_W * 0.5;
+      player.vx = 240;
+      player._currentLean = 0;
+      player.onGround = true;
+      let sawSkid = false;
+      let peakSkidLeanRightToLeft = 0;
+      for (let i = 0; i < 6; i++) {
+        player.step(DT, { ...EMPTY_INPUT, left: true, run: true }, null);
+        if (player.isSkidding) sawSkid = true;
+        peakSkidLeanRightToLeft = Math.min(peakSkidLeanRightToLeft, player._currentLean);
+      }
+      const skidDrop = 240 - player.vx;
+
+      expect(sawSkid).toBe(true);
+      expect(skidDustCount).toBeGreaterThan(0);
+      expect(skidSfxCount).toBeGreaterThan(0);
+      expect(skidDrop).toBeGreaterThan(coastDrop * 2.0);
+      expect(Math.abs(peakSkidLeanRightToLeft)).toBeGreaterThan(0.08);
+
+      // Verify symmetric lean when skidding left -> right
+      player.wx = 340 - PLAYER_FRAME_W * 0.5;
+      player.vx = -240;
+      player._currentLean = 0;
+      player.onGround = true;
+      let sawReverseSkid = false;
+      let peakSkidLeanLeftToRight = 0;
+      for (let i = 0; i < 6; i++) {
+        player.step(DT, { ...EMPTY_INPUT, right: true, run: true }, null);
+        if (player.isSkidding) sawReverseSkid = true;
+        peakSkidLeanLeftToRight = Math.min(peakSkidLeanLeftToRight, player._currentLean);
+      }
+      expect(sawReverseSkid).toBe(true);
+      // Both directions tilt symmetrically in local lean space
+      expect(peakSkidLeanLeftToRight).toBeCloseTo(peakSkidLeanRightToLeft, 2);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('crouch-roll / tumble-dash delivers speed burst, curl & spin, respects Rapier3D walls & FLOOR_Y, supports roll-jump, and never hijacks ladders', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    let rollCallbacks = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      callbacks: { onRoll: () => rollCallbacks++ },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Trigger via Down + Run from standstill on open flat floor (x = 56px, plenty of room to x = 144 Terrace 0)
+      player.wx = 56 - PLAYER_FRAME_W * 0.5;
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true }, null);
+      expect(player.isRolling).toBe(true);
+      expect(rollCallbacks).toBe(1);
+      expect(Math.abs(player.vx)).toBeGreaterThanOrEqual(ROLL_BURST_SPEED - 5);
+
+      let maxVisualPivotLift = 0;
+      let minVisualScaleY = 1;
+      let sawSpin = false;
+      for (let i = 0; i < 10; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        // Zero floor sink on every tick of the roll!
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+        expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+        expect(player.visualPivot.position.y).toBeGreaterThanOrEqual(0);
+        maxVisualPivotLift = Math.max(maxVisualPivotLift, player.visualPivot.position.y);
+        minVisualScaleY = Math.min(minVisualScaleY, player.visualPivot.scale.y);
+        if (player.visualPivot.rotation.z < -0.5) sawSpin = true;
+      }
+      expect(maxVisualPivotLift).toBeGreaterThan(0.1);
+      expect(minVisualScaleY).toBeLessThan(0.9);
+      expect(sawSpin).toBe(true);
+
+      // (b) Trigger via tapping Down while moving + test Rapier3D wall collision against Terrace 0 (x = 144px)
+      player.resetToSpawn();
+      player.wx = 104 - PLAYER_FRAME_W * 0.5;
+      player.vx = 180;
+      player.onGround = true;
+      // Prime _downPrev = false, then tap Down while moving right
+      player.step(DT, { ...EMPTY_INPUT, right: true, down: true }, null);
+      expect(player.isRolling).toBe(true);
+
+      let rollCanceledAtWall = false;
+      for (let i = 0; i < 20; i++) {
+        player.step(DT, { ...EMPTY_INPUT, right: true }, null);
+        // Zero brick wall penetration! Visual edge (centerX + 0.36*48) must stop cleanly at Terrace 0 wall (144px)
+        expect(player.getCenterX() / TILE_SIZE + PLAYER_WALL_HALF_W).toBeLessThanOrEqual(wx(144) + 0.03);
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+        if (!player.isRolling && player.vx === 0) {
+          rollCanceledAtWall = true;
+          break;
+        }
+      }
+      expect(rollCanceledAtWall).toBe(true);
+
+      // (c) Roll-jump cancel: jumping mid-roll exits roll immediately and carries boosted horizontal speed
+      player.resetToSpawn();
+      player.wx = 64 - PLAYER_FRAME_W * 0.5;
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true }, null);
+      expect(player.isRolling).toBe(true);
+      player.step(DT, { ...EMPTY_INPUT, jump: true, right: true }, null);
+      expect(player.isRolling).toBe(false);
+      expect(player.onGround).toBe(false);
+      expect(player.vy).toBeLessThan(-280);
+      expect(player.vx).toBeGreaterThanOrEqual(240);
+      expect(player.visualPivot.position.y).toBe(0);
+
+      // (d) Ladder descent priority: pressing Down on top of a ladder grabs the ladder instead of rolling
+      const ladderLevel = {
+        ...CREATORS_PLAYGROUND,
+        ladders: [{ x: 200, y: platformTopY(1), tile_count: 6 }],
+      };
+      const ladPhysics = await PhysicsWorld.create(ladderLevel);
+      const ladPlayer = new MangoPlayer(scene, { physics: ladPhysics });
+      try {
+        ladPlayer.configureLevel(ladderLevel);
+        ladPlayer.wx = 200 + 8 - PLAYER_FRAME_W * 0.5;
+        ladPlayer.wy = platformTopY(1) - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+        ladPlayer.onGround = true;
+        ladPlayer.step(DT, { ...EMPTY_INPUT, down: true, run: true }, null);
+        expect(ladPlayer.onVine).toBe(true);
+        expect(ladPlayer.isRolling).toBe(false);
+      } finally {
+        ladPlayer.dispose();
+        ladPhysics.dispose();
+      }
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('cliff-edge teeter pose activates near waterfall gaps and terrace ledges with zero position drift', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+
+      // (a) Flat spawn meadow: NOT teetering
+      player.step(DT, EMPTY_INPUT, null);
+      expect(player.isTeetering).toBe(false);
+      expect(player.teeterDir).toBe(0);
+
+      // (b) Right edge before Waterfall Gap 1 (gap starts at x = 384px): place center at 378px
+      player.wx = 378 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.onGround = true;
+      // Let Rapier KCC settle exact skin offset on tick 0, then verify zero drift across 30 teeter ticks!
+      player.step(DT, EMPTY_INPUT, null);
+      const startWx = player.wx;
+      const startWy = player.wy;
+
+      const leans: number[] = [];
+      for (let i = 0; i < 30; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        leans.push(player._currentLean);
+      }
+
+      expect(player.isTeetering).toBe(true);
+      expect(player.teeterDir).toBe(1);
+      // Teeter wobbles visually while keeping horizontal position frozen & feet seated on FLOOR_Y
+      expect(Math.max(...leans) - Math.min(...leans)).toBeGreaterThan(0.05);
+      expect(Math.abs(player.wx - startWx)).toBeLessThan(0.001);
+      expect(player.onGround).toBe(true);
+      expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+      expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+
+      // (c) Left edge of Terrace 0 (x = 144..288, y = 220): place center at 148px
+      player.wx = 148 - PLAYER_FRAME_W * 0.5;
+      player.wy = platformTopY(1) - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vx = 0;
+      player.onGround = true;
+      player.step(DT, EMPTY_INPUT, null);
+      expect(player.isTeetering).toBe(true);
+      expect(player.teeterDir).toBe(-1);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('InputController preserves exact 6-key PlayerInput contract and supports X/J sprint keys + last-pressed turnaround priority', () => {
+    const ic = new InputController();
+    try {
+      // Exact 6-key backwards compatibility
+      expect(ic.readInput({ right: true, jump: true })).toEqual({
+        left: false,
+        right: true,
+        up: false,
+        down: false,
+        jump: true,
+        run: false,
+      });
+
+      // Simulate keydown/keyup handlers directly to verify X/J sprint & SOCD turnaround priority in headless Bun
+      const onKeyDown = (ic as any)._onKeyDown as (e: any) => void;
+      const onKeyUp = (ic as any)._onKeyUp as (e: any) => void;
+      const mkEvent = (code: string) => ({ code, preventDefault() {} });
+
+      onKeyDown(mkEvent('KeyX'));
+      expect(ic.readInput().run).toBe(true);
+      onKeyUp(mkEvent('KeyX'));
+      expect(ic.readInput().run).toBe(false);
+
+      onKeyDown(mkEvent('KeyJ'));
+      expect(ic.readInput().run).toBe(true);
+      onKeyUp(mkEvent('KeyJ'));
+
+      // Hold Right then press Left without releasing Right -> Left takes priority for instant skid!
+      onKeyDown(mkEvent('ArrowRight'));
+      expect(ic.readInput().right).toBe(true);
+      expect(ic.readInput().left).toBe(false);
+
+      onKeyDown(mkEvent('ArrowLeft'));
+      expect(ic.readInput().left).toBe(true);
+      expect(ic.readInput().right).toBe(false);
+
+      // Release Left -> cleanly falls back to still-held Right
+      onKeyUp(mkEvent('ArrowLeft'));
+      expect(ic.readInput().right).toBe(true);
+      expect(ic.readInput().left).toBe(false);
+    } finally {
+      ic.dispose();
+    }
+  });
+
+  test('600-tick idle stability regression guard with active moving entities remains 100% grounded', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+
+      for (let i = 0; i < 600; i++) {
+        player.step(DT, EMPTY_INPUT, entities, 4.35);
+        physics.step(DT);
+        entities.step(DT, player, 3, 460, 4.35);
+        expect(player.onGround).toBe(true);
+        expect(player.isRolling).toBe(false);
+        expect(player.isSkidding).toBe(false);
+        expect(player.isTeetering).toBe(false);
+        expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+        expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+      }
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+});
