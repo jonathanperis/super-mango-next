@@ -111,6 +111,9 @@ export const SPRING_HOLD_BOOST = 1.12;
 export const SPRING_FAST_FALL_BOOST = 1.08;
 export const SPRING_GROUND_POUND_BOOST = 1.22;
 export const VINE_MANTLE_VAULT_VY = -135;
+export const SIDE_FLIP_VY_MULT = 1.06;
+export const SIDE_FLIP_SPIN_DUR = 0.32;
+export const SIDE_FLIP_GRACE_WINDOW = 0.08;
 export const TEETER_EDGE_PROBE_PX = 11;
 
 export const HURT_TIME = 1.5;
@@ -138,6 +141,7 @@ const FAST_FALL_TUCK_VEC = new THREE.Vector3(0.88, 1.14, 0.88);
 const SKID_BRACE_VEC = new THREE.Vector3(1.08, 0.91, 1.08);
 const ROLL_CURL_VEC = new THREE.Vector3(1.16, 0.78, 1.12);
 const ROLL_JUMP_TUCK_VEC = new THREE.Vector3(1.08, 0.86, 1.08);
+const SIDE_FLIP_TUCK_VEC = new THREE.Vector3(0.94, 1.08, 0.94);
 const TEETER_SQUASH_VEC = new THREE.Vector3(1, 1, 1);
 const IDLE_BREATHE_VEC = new THREE.Vector3(1, 1, 1);
 const MORPH_KEYS = [
@@ -288,6 +292,10 @@ export class MangoPlayer {
   _apexFlutterTime: number;
   isSkidding: boolean;
   _wasSkidding: boolean;
+  _skidGraceTimer: number;
+  isSideFlipping: boolean;
+  _sideFlipTimer: number;
+  airChainCount: number;
   isRolling: boolean;
   rollDir: number;
   rollTimer: number;
@@ -450,6 +458,10 @@ export class MangoPlayer {
     this._apexFlutterTime = 0;
     this.isSkidding = false;
     this._wasSkidding = false;
+    this._skidGraceTimer = 0;
+    this.isSideFlipping = false;
+    this._sideFlipTimer = 0;
+    this.airChainCount = 0;
     this.isRolling = false;
     this.rollDir = 1;
     this.rollTimer = 0;
@@ -697,6 +709,10 @@ export class MangoPlayer {
     this._apexFlutterTime = 0;
     this.isSkidding = false;
     this._wasSkidding = false;
+    this._skidGraceTimer = 0;
+    this.isSideFlipping = false;
+    this._sideFlipTimer = 0;
+    this.airChainCount = 0;
     this.isRolling = false;
     this.rollDir = 1;
     this.rollTimer = 0;
@@ -712,7 +728,9 @@ export class MangoPlayer {
     this.teeterDir = 0;
     this._teeterTime = 0;
     this.lastCornerSlipDir = 0;
-    this.visualPivot.position.y = 0;
+    this.visualPivot.position.set(0, 0, 0);
+    this.visualPivot.rotation.set(0, RIGHT_YAW, 0);
+    this.visualPivot.scale.set(1, 1, 1);
     this.isDrowning = false;
     this._drownTimer = 0;
     this._victoryMode = false;
@@ -736,16 +754,28 @@ export class MangoPlayer {
     this.isFastFalling = false;
     this.isRollJumping = false;
     this._rollJumpFlourishTimer = 0;
+    this.isSideFlipping = false;
+    this._sideFlipTimer = 0;
     this._gpWindupTimer = 0;
+    this.airChainCount += 1;
+    const chainStretch = Math.min(0.14, (this.airChainCount - 1) * 0.035);
     this.vy = this.jumpHeld ? (wasFastFalling ? -385 : -365) : wasFastFalling ? -315 : -295;
     this.onGround = false;
     this.jumpCutArmed = true;
     this.coyoteTimer = 0;
-    this._squashScale.set(0.84, 1.26, 0.84);
-    this._squashVel.set(-0.7, 1.5, -0.7);
+    this._squashScale.set(
+      Math.max(0.68, 0.84 - chainStretch * 0.5),
+      Math.min(1.42, 1.26 + chainStretch),
+      Math.max(0.68, 0.84 - chainStretch * 0.5),
+    );
+    this._squashVel.set(-0.7 - chainStretch * 2.5, 1.5 + chainStretch * 6.0, -0.7 - chainStretch * 2.5);
     this._jumpTrailBoost = true;
-    this._jumpTrailColor = 0xffe86e;
+    this._jumpTrailColor = this.airChainCount >= 2 ? 0xffd24c : 0xffe86e;
     this._jumpTrailTimer = 0.015;
+    if (this.airChainCount >= 2) {
+      const feet = this.getFeet3D();
+      this.particles?.emitSparkle?.(feet.x, feet.y + 0.2, feet.z, Math.min(8, 3 + this.airChainCount), 0xffe478);
+    }
     this._morphTargets.EyeHappyArc = 0.55;
     this._morphTargets.MouthSmile = 0.9;
   }
@@ -763,6 +793,10 @@ export class MangoPlayer {
     this.isRollJumping = false;
     this._rollJumpFlourishTimer = 0;
     this._rollCoyoteTimer = 0;
+    this.isSideFlipping = false;
+    this._sideFlipTimer = 0;
+    this._skidGraceTimer = 0;
+    this.airChainCount = 0;
     this.isSkidding = false;
     this.isTeetering = false;
     this.teeterDir = 0;
@@ -914,6 +948,10 @@ export class MangoPlayer {
       this.isRollJumping = false;
       this._rollJumpFlourishTimer = 0;
       this._rollCoyoteTimer = 0;
+      this.isSideFlipping = false;
+      this._sideFlipTimer = 0;
+      this._skidGraceTimer = 0;
+      this.airChainCount = 0;
       this.isSkidding = false;
       this.isTeetering = false;
       this.teeterDir = 0;
@@ -980,8 +1018,12 @@ export class MangoPlayer {
     if (this._airDownTapTimer > 0) this._airDownTapTimer = Math.max(0, this._airDownTapTimer - dt);
     if (this.rollCooldown > 0) this.rollCooldown = Math.max(0, this.rollCooldown - dt);
     if (this._rollCoyoteTimer > 0) this._rollCoyoteTimer = Math.max(0, this._rollCoyoteTimer - dt);
+    if (this._skidGraceTimer > 0) this._skidGraceTimer = Math.max(0, this._skidGraceTimer - dt);
     if (this._rollJumpFlourishTimer > 0) {
       this._rollJumpFlourishTimer = Math.max(0, this._rollJumpFlourishTimer - dt);
+    }
+    if (this._sideFlipTimer > 0) {
+      this._sideFlipTimer = Math.max(0, this._sideFlipTimer - dt);
     }
     this.lastCornerSlipDir = 0;
     this.lastBounceSuperBoosted = false;
@@ -1310,6 +1352,9 @@ export class MangoPlayer {
       this._apexFlutterTime = 0;
       this.isRollJumping = false;
       this._rollJumpFlourishTimer = 0;
+      this.isSideFlipping = false;
+      this._sideFlipTimer = 0;
+      this.airChainCount = 0;
     }
 
     // Ground-Pound slam impact!
@@ -1401,6 +1446,7 @@ export class MangoPlayer {
         (this.moveDir < 0 && this.vx > SKID_SPEED_THRESHOLD));
     this.isSkidding = isSkidding;
     if (isSkidding) {
+      this._skidGraceTimer = SIDE_FLIP_GRACE_WINDOW;
       if (!this._wasSkidding) {
         this._skidDustTimer = 0;
         this._squashScale.set(1.08, 0.91, 1.08);
@@ -1561,6 +1607,10 @@ export class MangoPlayer {
     this.isFastFalling = false;
     this.isApexFluttering = false;
     this._apexFlutterTime = 0;
+    this.isSideFlipping = false;
+    this._sideFlipTimer = 0;
+    this._skidGraceTimer = 0;
+    this.airChainCount = 0;
     this.isSkidding = false;
     this.isTeetering = false;
     this.teeterDir = 0;
@@ -1745,6 +1795,10 @@ export class MangoPlayer {
       if (this.isFastFalling) {
         mt.BrowDetermined = 0.92;
         mt.BodyCheekSquash = 0.25;
+      } else if (this.isSideFlipping) {
+        mt.EyeHappyArc = 0.65;
+        mt.MouthSmile = 0.85;
+        mt.BrowRaised = 0.72;
       } else if (this.vy < -320) {
         mt.EyeHappyArc = 0.50;
         mt.MouthSmile = 0.75;
@@ -1844,21 +1898,28 @@ export class MangoPlayer {
     const dYaw = ((targetYaw - this._currentYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
     this._currentYaw += dYaw * yawLerp;
 
-    // Subtle sprint lean, turnaround skid back-lean, crouch-roll tumble, roll-jump tuck flourish,
-    // cliff-edge teeter, climb torso sway, or airborne arc poise
+    // Subtle sprint lean, turnaround skid back-lean, crouch-roll tumble, roll-jump / skid side-flip flourish,
+    // cliff-edge teeter, climb torso sway, or airborne arc poise (single trig pass per state!)
     let targetLean = 0;
     let activeSpinRad = 0;
+    let teeterWave = 0;
+    let flutterWave = 0;
     const isRollJumpSpinning = !this.onGround && this.isRollJumping && this._rollJumpFlourishTimer > 0;
+    const isSideFlipSpinning = !this.onGround && this.isSideFlipping && this._sideFlipTimer > 0;
     if (this.isRolling) {
       const rollProgress = 1 - Math.max(0, Math.min(1, this.rollTimer / ROLL_DURATION));
       this._rollSpinRad = -Math.PI * 2 * rollProgress;
       activeSpinRad = this._rollSpinRad;
       // Rotate cleanly around body center (r=0.26m) so the tucked mango kisses the ground without dipping below FLOOR_Y
-      this.visualPivot.position.y = 0.26 * (1 - Math.cos(this._rollSpinRad));
+      this.visualPivot.position.y = 0.26 * (1 - Math.cos(activeSpinRad));
     } else if (isRollJumpSpinning) {
       const flourishProgress = 1 - Math.max(0, Math.min(1, this._rollJumpFlourishTimer / ROLL_JUMP_FLOURISH_DUR));
       activeSpinRad = -Math.PI * 2 * flourishProgress;
       this.visualPivot.position.y = 0.24 * (1 - Math.cos(activeSpinRad));
+    } else if (isSideFlipSpinning) {
+      const flipProgress = 1 - Math.max(0, Math.min(1, this._sideFlipTimer / SIDE_FLIP_SPIN_DUR));
+      activeSpinRad = Math.PI * 2 * flipProgress;
+      this.visualPivot.position.y = 0.25 * (1 - Math.cos(activeSpinRad));
     } else {
       this._rollSpinRad = 0;
       this.visualPivot.position.y = 0;
@@ -1872,8 +1933,8 @@ export class MangoPlayer {
       } else if (this.isTeetering) {
         const facingSign = this.facingLeft ? -1 : 1;
         const towardEdgeSign = -this.teeterDir * facingSign;
-        const wobble = Math.sin(this._teeterTime * 9.5);
-        targetLean = towardEdgeSign * (0.11 + 0.085 * wobble);
+        teeterWave = Math.sin(this._teeterTime * 9.5);
+        targetLean = towardEdgeSign * (0.11 + 0.085 * teeterWave);
       } else if (this.onGround && Math.abs(this.vx) > 25) {
         const facingSign = this.facingLeft ? -1 : 1;
         const absVx = Math.abs(this.vx);
@@ -1884,30 +1945,33 @@ export class MangoPlayer {
         // Subtle airborne velocity tilt + light playful flutter kick near jump apex!
         const dirSign = this.facingLeft ? -1 : 1;
         const arcTilt = Math.max(-0.11, Math.min(0.11, (-this.vy / 460) * 0.095)) * dirSign;
-        const flutterTilt = this.isApexFluttering ? Math.sin(this._apexFlutterTime * 28) * 0.042 : 0;
-        targetLean = -(this.vx / this.physics.run_max_speed) * 0.075 + arcTilt + flutterTilt;
+        if (this.isApexFluttering) {
+          flutterWave = Math.sin(this._apexFlutterTime * 28);
+        }
+        targetLean = -(this.vx / this.physics.run_max_speed) * 0.075 + arcTilt + flutterWave * 0.042;
       }
       this._currentLean += (targetLean - this._currentLean) * Math.min(1, dt * 12);
     }
 
-    // Spring-damped Pixar squash-and-stretch with landing recovery, roll curl, roll-jump tuck,
+    // Spring-damped Pixar squash-and-stretch with landing recovery, roll curl, roll-jump / side-flip tuck,
     // skid brace, teeter balance, idle breathing, apex flutter poise & fast-fall tuck!
     let sqTarget = ONE_VEC;
     if (this.isRolling) {
       sqTarget = ROLL_CURL_VEC;
     } else if (isRollJumpSpinning) {
       sqTarget = ROLL_JUMP_TUCK_VEC;
+    } else if (isSideFlipSpinning) {
+      sqTarget = SIDE_FLIP_TUCK_VEC;
     } else if (this.isSkidding) {
       sqTarget = SKID_BRACE_VEC;
     } else if (this.isTeetering) {
-      const tw = Math.sin(this._teeterTime * 9.5);
-      TEETER_SQUASH_VEC.set(1 - 0.025 * tw, 1 + 0.035 * tw, 1 - 0.025 * tw);
+      TEETER_SQUASH_VEC.set(1 - 0.025 * teeterWave, 1 + 0.035 * teeterWave, 1 - 0.025 * teeterWave);
       sqTarget = TEETER_SQUASH_VEC;
     } else if (!this.onGround && !this.onVine) {
       if (this.isFastFalling) {
         sqTarget = FAST_FALL_TUCK_VEC;
       } else if (this.isApexFluttering) {
-        const fw = Math.sin(this._apexFlutterTime * 28) * 0.016;
+        const fw = flutterWave * 0.016;
         APEX_FLUTTER_VEC.set(1.045 + fw, 0.965 - fw, 1.045 + fw);
         sqTarget = APEX_FLUTTER_VEC;
       } else if (Math.abs(this.vy) < APEX_VY_THRESHOLD) {
@@ -1935,7 +1999,7 @@ export class MangoPlayer {
     this.visualPivot.rotation.set(
       0,
       this._currentYaw,
-      this.isRolling || isRollJumpSpinning ? activeSpinRad : this._currentLean,
+      this.isRolling || isRollJumpSpinning || isSideFlipSpinning ? activeSpinRad : this._currentLean,
     );
     this.visualPivot.scale.copy(this._squashScale);
 
@@ -2193,6 +2257,13 @@ export class MangoPlayer {
 
   _startJump() {
     let fromRoll = false;
+    let fromSkidFlip = false;
+    const reversingHard =
+      this.onGround &&
+      this.moveDir !== 0 &&
+      ((this.moveDir > 0 && this.vx < -SKID_SPEED_THRESHOLD) ||
+        (this.moveDir < 0 && this.vx > SKID_SPEED_THRESHOLD));
+
     if (this.isRolling || (this._rollCoyoteTimer > 0 && Math.abs(this.vx) >= this.physics.walk_max_speed)) {
       const carryDir = this.isRolling ? this.rollDir : Math.sign(this.vx) || this.rollDir;
       const boostSpeed = Math.min(
@@ -2208,13 +2279,31 @@ export class MangoPlayer {
       this._rollSpinRad = 0;
       this.isRollJumping = true;
       this._rollJumpFlourishTimer = ROLL_JUMP_FLOURISH_DUR;
+      this.isSideFlipping = false;
+      this._sideFlipTimer = 0;
       this.visualPivot.position.y = 0;
       fromRoll = true;
+    } else if (
+      this.moveDir !== 0 &&
+      (this.isSkidding || this._skidGraceTimer > 0 || reversingHard)
+    ) {
+      // Celebratory Skid Side-Flip: ~6% extra crisp vertical hop + 360 deg backflip flourish + dust/sparkle burst!
+      this.isSideFlipping = true;
+      this._sideFlipTimer = SIDE_FLIP_SPIN_DUR;
+      this._skidGraceTimer = 0;
+      this.isSkidding = false;
+      this.isRollJumping = false;
+      this._rollJumpFlourishTimer = 0;
+      const flipSpeed = Math.max(105, Math.min(this.physics.walk_max_speed * 0.78, Math.abs(this.vx) * 0.65));
+      this.vx = this.moveDir * flipSpeed;
+      fromSkidFlip = true;
     } else {
       this.isRollJumping = false;
       this._rollJumpFlourishTimer = 0;
+      this.isSideFlipping = false;
+      this._sideFlipTimer = 0;
     }
-    this.vy = JUMP_VY;
+    this.vy = fromSkidFlip ? JUMP_VY * SIDE_FLIP_VY_MULT : JUMP_VY;
     this.onGround = false;
     this.isFastFalling = false;
     this.isApexFluttering = false;
@@ -2223,16 +2312,21 @@ export class MangoPlayer {
     this.jumpCutArmed = true;
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
-    // Elastic Pixar takeoff stretch (1.24Y / 0.86XZ) + upward spring pop & motion-arc trail on running/roll leaps
-    this._squashScale.set(0.86, 1.24, 0.86);
-    this._squashVel.set(-0.6, 1.2, -0.6);
-    this._jumpTrailBoost = fromRoll || Math.abs(this.vx) > 110;
-    this._jumpTrailColor = fromRoll ? 0xffe478 : 0xfff09a;
+    // Elastic Pixar takeoff stretch + upward spring pop & motion-arc trail on running/roll/side-flip leaps
+    if (fromSkidFlip) {
+      this._squashScale.set(0.82, 1.28, 0.82);
+      this._squashVel.set(-0.8, 1.5, -0.8);
+    } else {
+      this._squashScale.set(0.86, 1.24, 0.86);
+      this._squashVel.set(-0.6, 1.2, -0.6);
+    }
+    this._jumpTrailBoost = fromRoll || fromSkidFlip || Math.abs(this.vx) > 110;
+    this._jumpTrailColor = fromSkidFlip ? 0xffd966 : fromRoll ? 0xffe478 : 0xfff09a;
     this._jumpTrailTimer = 0.02;
     const feet = this.getFeet3D();
-    this.particles?.emitDust(feet.x, feet.y, feet.z, 5, 0.82);
-    if (fromRoll) {
-      this.particles?.emitSparkle?.(feet.x, feet.y + 0.16, feet.z, 4, 0xffe478);
+    this.particles?.emitDust(feet.x, feet.y, feet.z, fromSkidFlip ? 7 : 5, fromSkidFlip ? 0.95 : 0.82);
+    if (fromRoll || fromSkidFlip) {
+      this.particles?.emitSparkle?.(feet.x, feet.y + 0.16, feet.z, fromSkidFlip ? 6 : 4, this._jumpTrailColor);
     }
     this.audio?.playJump(this._pan(feet.x));
     this.callbacks.onJump?.();
@@ -2687,17 +2781,29 @@ export class MangoPlayer {
         this.lastBounceSuperBoosted = this.isGroundPounding || holdJumpBoost;
         this.isGroundPounding = false;
         this.isFastFalling = false;
+        this.isSideFlipping = false;
+        this._sideFlipTimer = 0;
         this._gpWindupTimer = 0;
+        this.airChainCount += 1;
+        const chainStretch = Math.min(0.10, (this.airChainCount - 1) * 0.028);
         this.vy = bp.launchVy * boost;
         this.onGround = false;
         this._cancelJumpState();
         this.landedBouncepadIdx = i;
         if (this.lastBounceSuperBoosted) {
-          this._squashScale.set(0.72, 1.38, 0.72);
-          this._squashVel.set(-1.25, 2.5, -1.25);
+          this._squashScale.set(
+            Math.max(0.66, 0.72 - chainStretch * 0.4),
+            Math.min(1.44, 1.38 + chainStretch),
+            Math.max(0.66, 0.72 - chainStretch * 0.4),
+          );
+          this._squashVel.set(-1.25, 2.5 + chainStretch * 4.5, -1.25);
         } else {
-          this._squashScale.set(0.74, 1.34, 0.74);
-          this._squashVel.set(-1.1, 2.2, -1.1);
+          this._squashScale.set(
+            Math.max(0.68, 0.74 - chainStretch * 0.4),
+            Math.min(1.42, 1.34 + chainStretch),
+            Math.max(0.68, 0.74 - chainStretch * 0.4),
+          );
+          this._squashVel.set(-1.1, 2.2 + chainStretch * 4.5, -1.1);
         }
         this._jumpTrailBoost = true;
         this._jumpTrailColor =
@@ -2759,17 +2865,29 @@ export class MangoPlayer {
           this.lastBounceSuperBoosted = this.isGroundPounding || holdJumpBoost;
           this.isGroundPounding = false;
           this.isFastFalling = false;
+          this.isSideFlipping = false;
+          this._sideFlipTimer = 0;
           this._gpWindupTimer = 0;
+          this.airChainCount += 1;
+          const chainStretch = Math.min(0.10, (this.airChainCount - 1) * 0.028);
           this.vy = bp.launchVy * boost;
           this.onGround = false;
           this._cancelJumpState();
           this.landedBouncepadIdx = i;
           if (this.lastBounceSuperBoosted) {
-            this._squashScale.set(0.72, 1.38, 0.72);
-            this._squashVel.set(-1.25, 2.5, -1.25);
+            this._squashScale.set(
+              Math.max(0.66, 0.72 - chainStretch * 0.4),
+              Math.min(1.44, 1.38 + chainStretch),
+              Math.max(0.66, 0.72 - chainStretch * 0.4),
+            );
+            this._squashVel.set(-1.25, 2.5 + chainStretch * 4.5, -1.25);
           } else {
-            this._squashScale.set(0.74, 1.34, 0.74);
-            this._squashVel.set(-1.1, 2.2, -1.1);
+            this._squashScale.set(
+              Math.max(0.68, 0.74 - chainStretch * 0.4),
+              Math.min(1.42, 1.34 + chainStretch),
+              Math.max(0.68, 0.74 - chainStretch * 0.4),
+            );
+            this._squashVel.set(-1.1, 2.2 + chainStretch * 4.5, -1.1);
           }
           this._jumpTrailBoost = true;
           this._jumpTrailColor =
@@ -2862,6 +2980,9 @@ export class MangoPlayer {
           this.isFastFalling = false;
           this.isApexFluttering = false;
           this._apexFlutterTime = 0;
+          this.isSideFlipping = false;
+          this._sideFlipTimer = 0;
+          this.airChainCount = 0;
           this.isRolling = false;
           this.rollTimer = 0;
           this._rollSpinRad = 0;

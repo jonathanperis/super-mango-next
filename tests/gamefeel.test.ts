@@ -19,12 +19,14 @@ import {
   FAST_FALL_INIT_VY,
   GRAVITY,
   JUMP_BUFFER_TIME,
+  JUMP_VY,
   MangoPlayer,
   PLAYER_FLOOR_SINK,
   PLAYER_FRAME_H,
   PLAYER_FRAME_W,
   PLAYER_PHYS_PAD_TOP,
   ROLL_BURST_SPEED,
+  SIDE_FLIP_VY_MULT,
   SPRING_HOLD_BOOST,
 } from '../src/gameplay/player';
 import { SandboxEntities } from '../src/gameplay/entities/index';
@@ -1089,6 +1091,201 @@ describe('Movement & Game-Feel Foundations', () => {
         expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
       }
     } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('skid side-flip triggers ~6% extra hop, 360-deg arc spin, and sparkle/dust burst when jumping out of a turnaround skid', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    let dustCount = 0;
+    let sparkleCount = 0;
+    const player = new MangoPlayer(scene, {
+      physics,
+      particles: {
+        emitDust: () => dustCount++,
+        emitSparkle: () => sparkleCount++,
+        emitSkidDust: () => {},
+        emitJumpTrail: () => {},
+      },
+    });
+    try {
+      player.configureLevel(CREATORS_PLAYGROUND);
+      // Running right at full speed in open meadow (x = 340px), initiate skid left, then immediately jump!
+      player.wx = 340 - PLAYER_FRAME_W * 0.5;
+      player.vx = 240;
+      player.onGround = true;
+
+      player.step(DT, { ...EMPTY_INPUT, left: true, run: true }, null);
+      expect(player.isSkidding).toBe(true);
+
+      dustCount = 0;
+      sparkleCount = 0;
+      player.step(DT, { ...EMPTY_INPUT, left: true, jump: true, run: true }, null);
+      expect(player.isSideFlipping).toBe(true);
+      expect(player.onGround).toBe(false);
+      // ~6% higher crisp initial launch than standard JUMP_VY (-325 + GRAVITY*DT = -311.67 vs -344.5 + GRAVITY*DT = -331.17)
+      expect(player.vy).toBeCloseTo(JUMP_VY * SIDE_FLIP_VY_MULT + GRAVITY * DT, 1);
+      expect(player.vy).toBeLessThan(JUMP_VY + GRAVITY * DT - 15);
+      expect(player.vx).toBeLessThan(-90); // cleanly redirected left!
+      expect(dustCount).toBeGreaterThan(0);
+      expect(sparkleCount).toBeGreaterThan(0);
+
+      let sawBackflipSpin = false;
+      for (let i = 0; i < 16; i++) {
+        player.step(DT, { ...EMPTY_INPUT, left: true, jump: true }, null);
+        expect(player.visualPivot.position.y).toBeGreaterThanOrEqual(0);
+        if (player.visualPivot.rotation.z > 0.5) sawBackflipSpin = true;
+      }
+      expect(sawBackflipSpin).toBe(true);
+
+      // Landing clears isSideFlipping cleanly
+      for (let i = 0; i < 60; i++) {
+        player.step(DT, EMPTY_INPUT, null);
+        if (player.onGround) break;
+      }
+      expect(player.onGround).toBe(true);
+      expect(player.isSideFlipping).toBe(false);
+    } finally {
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('airChainCount escalates across consecutive stomps & bouncepads with livelier stretch and resets cleanly on ground/respawn', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(CREATORS_PLAYGROUND);
+      player.configureLevel(CREATORS_PLAYGROUND);
+      expect(player.airChainCount).toBe(0);
+
+      // 1st aerial stomp
+      player.onGround = false;
+      player.applyStompBounce();
+      expect(player.airChainCount).toBe(1);
+      const stretch1 = player._squashScale.y;
+
+      // 2nd consecutive stomp without touching ground -> livelier bounce stretch!
+      player.applyStompBounce();
+      expect(player.airChainCount).toBe(2);
+      const stretch2 = player._squashScale.y;
+      expect(stretch2).toBeGreaterThan(stretch1);
+
+      // 3rd consecutive chain via bouncepad launch without touching normal ground
+      const smallPad = CREATORS_PLAYGROUND.bouncepads_small[0];
+      player.wx = smallPad.x + 24 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 4 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.onGround = false;
+      player.vy = 120;
+      player.step(DT, EMPTY_INPUT, entities);
+      expect(player.airChainCount).toBe(3);
+      expect(player.onGround).toBe(false);
+
+      // Touching normal solid floor resets airChainCount to 0!
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.wy = FLOOR_Y - 4 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.vy = 150;
+      for (let i = 0; i < 10; i++) {
+        player.step(DT, EMPTY_INPUT, entities);
+        if (player.onGround) break;
+      }
+      expect(player.onGround).toBe(true);
+      expect(player.airChainCount).toBe(0);
+
+      // Respawn also resets airChainCount cleanly
+      player.applyStompBounce();
+      expect(player.airChainCount).toBe(1);
+      player.resetToSpawn();
+      expect(player.airChainCount).toBe(0);
+    } finally {
+      entities.dispose();
+      player.dispose();
+      physics.dispose();
+    }
+  });
+
+  test('InputController hardens blur/stuck-key clearing, captures rapid sub-frame micro-taps, and reuses scratch object with 0 allocs', () => {
+    const ic = new InputController();
+    try {
+      const onKeyDown = (ic as any)._onKeyDown as (e: any) => void;
+      const onKeyUp = (ic as any)._onKeyUp as (e: any) => void;
+      const onBlur = (ic as any)._onBlur as () => void;
+      const mkEvent = (code: string) => ({ code, preventDefault() {} });
+
+      // (a) Zero per-frame allocation: readInput() reuses its internal scratch object
+      const r1 = ic.readInput();
+      const r2 = ic.readInput({ jump: true });
+      expect(r1).toBe(r2);
+      expect(Object.keys(r2).sort()).toEqual(['down', 'jump', 'left', 'right', 'run', 'up']);
+
+      // (b) Rapid sub-frame micro-tap (keydown + keyup before readInput) is never dropped!
+      onKeyDown(mkEvent('ArrowLeft'));
+      onKeyUp(mkEvent('ArrowLeft'));
+      expect(ic.readInput().left).toBe(true);
+      // Consumed cleanly on the next tick (never sticks!)
+      expect(ic.readInput().left).toBe(false);
+
+      // (c) Window blur immediately clears held keys and any latched micro-tap
+      onKeyDown(mkEvent('ArrowRight'));
+      onKeyDown(mkEvent('Space'));
+      expect(ic.readInput().right).toBe(true);
+      onBlur();
+      const afterBlur = ic.readInput();
+      expect(afterBlur.left).toBe(false);
+      expect(afterBlur.right).toBe(false);
+      expect(afterBlur.jump).toBe(false);
+      expect(afterBlur.run).toBe(false);
+    } finally {
+      ic.dispose();
+    }
+  });
+
+  test('50-cycle rapid respawn/reset stability soak maintains zero drift and clean state across all moves', async () => {
+    const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
+    const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+    const scene = new THREE.Scene();
+    const entities = new SandboxEntities(scene, { physics });
+    const player = new MangoPlayer(scene, { physics });
+    try {
+      entities.buildLevel(validated.level);
+      player.configureLevel(validated.level);
+      const baseWx = player.wx;
+
+      for (let cycle = 0; cycle < 50; cycle++) {
+        // Drive varied expressive moves before each reset
+        player.step(DT, { ...EMPTY_INPUT, right: true, run: true, down: cycle % 2 === 0 }, entities);
+        player.step(DT, { ...EMPTY_INPUT, left: true, jump: true, run: true }, entities);
+        if (cycle % 3 === 0) player.applyStompBounce();
+        player.step(DT, { ...EMPTY_INPUT, down: true }, entities);
+
+        // Rapid respawn reset
+        player.resetToSpawn();
+        expect(player.wx).toBeCloseTo(baseWx, 5);
+        expect(player.vx).toBe(0);
+        expect(player.vy).toBe(0);
+        expect(player.onGround).toBe(true);
+        expect(player.airChainCount).toBe(0);
+        expect(player.isRolling).toBe(false);
+        expect(player.isRollJumping).toBe(false);
+        expect(player.isSideFlipping).toBe(false);
+        expect(player.isFastFalling).toBe(false);
+        expect(player.visualPivot.position.y).toBe(0);
+
+        // Step 2 idle ticks after respawn to verify rock-solid FLOOR_Y seating
+        for (let t = 0; t < 2; t++) {
+          player.step(DT, EMPTY_INPUT, entities);
+          physics.step(DT);
+          expect(player.onGround).toBe(true);
+          expect(player.getFeetY()).toBeLessThanOrEqual(FLOOR_Y + 0.05);
+          expect(player.getFeetY()).toBeGreaterThanOrEqual(FLOOR_Y - 1.0);
+        }
+      }
+    } finally {
+      entities.dispose();
       player.dispose();
       physics.dispose();
     }

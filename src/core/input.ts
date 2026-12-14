@@ -33,9 +33,18 @@ const RIGHT_KEYS = new Set(['ArrowRight', 'KeyD']);
 export class InputController {
   private _keys = new Set<string>();
   private _lastHorizKey: 'left' | 'right' | null = null;
+  private _pendingTapDir: 'left' | 'right' | null = null;
   private _gpStartPrev = false;
   private _disposed = false;
   private _scratchGpInput: PlayerInput = {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    jump: false,
+    run: false,
+  };
+  private _scratchReadInput: PlayerInput = {
     left: false,
     right: false,
     up: false,
@@ -49,6 +58,7 @@ export class InputController {
   private _onKeyDown: (e: KeyboardEvent) => void;
   private _onKeyUp: (e: KeyboardEvent) => void;
   private _onBlur: () => void;
+  private _onVisibilityChange: () => void;
 
   constructor(options: InputControllerOptions = {}) {
     this._isPaused = options.isPaused ?? (() => false);
@@ -62,8 +72,13 @@ export class InputController {
         this._onGameplayActivity?.();
       }
       if (!this._keys.has(e.code)) {
-        if (LEFT_KEYS.has(e.code)) this._lastHorizKey = 'left';
-        else if (RIGHT_KEYS.has(e.code)) this._lastHorizKey = 'right';
+        if (LEFT_KEYS.has(e.code)) {
+          this._lastHorizKey = 'left';
+          this._pendingTapDir = 'left';
+        } else if (RIGHT_KEYS.has(e.code)) {
+          this._lastHorizKey = 'right';
+          this._pendingTapDir = 'right';
+        }
       }
       this._keys.add(e.code);
     };
@@ -78,14 +93,22 @@ export class InputController {
     };
 
     this._onBlur = () => {
-      this._keys.clear();
-      this._lastHorizKey = null;
+      this.clearKeys();
+    };
+
+    this._onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.clearKeys();
+      }
     };
 
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('keyup', this._onKeyUp);
       window.addEventListener('blur', this._onBlur);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this._onVisibilityChange);
     }
   }
 
@@ -96,6 +119,7 @@ export class InputController {
   clearKeys(): void {
     this._keys.clear();
     this._lastHorizKey = null;
+    this._pendingTapDir = null;
   }
 
   triggerRumble(durationMs = 70, weak = 0.25, strong = 0.45): void {
@@ -177,45 +201,58 @@ export class InputController {
     const hasTouch = touchState != null;
     const keyLeftRaw = this._keys.has('ArrowLeft') || this._keys.has('KeyA');
     const keyRightRaw = this._keys.has('ArrowRight') || this._keys.has('KeyD');
-    // Last-pressed horizontal priority makes crisp turnaround skids effortless on keyboard!
-    const keyLeft = keyLeftRaw && !(keyRightRaw && this._lastHorizKey === 'right');
-    const keyRight = keyRightRaw && !(keyLeftRaw && this._lastHorizKey === 'left');
-    return {
-      left: keyLeft || gp.left || (hasTouch && Boolean(touchState.left)),
-      right: keyRight || gp.right || (hasTouch && Boolean(touchState.right)),
-      up: this._keys.has('ArrowUp') || this._keys.has('KeyW') || gp.up || (hasTouch && Boolean(touchState.up)),
-      down:
-        this._keys.has('ArrowDown') ||
-        this._keys.has('KeyS') ||
-        gp.down ||
-        (hasTouch && Boolean(touchState.down)),
-      jump:
-        this._keys.has('Space') ||
-        this._keys.has('KeyZ') ||
-        this._keys.has('KeyK') ||
-        gp.jump ||
-        (hasTouch && Boolean(touchState.jump)),
-      run:
-        this._keys.has('ShiftLeft') ||
-        this._keys.has('ShiftRight') ||
-        this._keys.has('KeyX') ||
-        this._keys.has('KeyJ') ||
-        gp.run ||
-        (hasTouch && Boolean(touchState.run)),
-    };
+    const pendingTap = this._pendingTapDir;
+    this._pendingTapDir = null;
+
+    // Last-pressed horizontal priority + 1-tick micro-tap latch so rapid left-right taps never drop a turn!
+    let keyLeft = keyLeftRaw && !(keyRightRaw && this._lastHorizKey === 'right');
+    let keyRight = keyRightRaw && !(keyLeftRaw && this._lastHorizKey === 'left');
+    if (pendingTap === 'left' && !keyLeft) {
+      keyLeft = true;
+      keyRight = false;
+    } else if (pendingTap === 'right' && !keyRight) {
+      keyRight = true;
+      keyLeft = false;
+    }
+
+    const out = this._scratchReadInput;
+    out.left = keyLeft || gp.left || (hasTouch && Boolean(touchState.left));
+    out.right = keyRight || gp.right || (hasTouch && Boolean(touchState.right));
+    out.up = this._keys.has('ArrowUp') || this._keys.has('KeyW') || gp.up || (hasTouch && Boolean(touchState.up));
+    out.down =
+      this._keys.has('ArrowDown') ||
+      this._keys.has('KeyS') ||
+      gp.down ||
+      (hasTouch && Boolean(touchState.down));
+    out.jump =
+      this._keys.has('Space') ||
+      this._keys.has('KeyZ') ||
+      this._keys.has('KeyK') ||
+      gp.jump ||
+      (hasTouch && Boolean(touchState.jump));
+    out.run =
+      this._keys.has('ShiftLeft') ||
+      this._keys.has('ShiftRight') ||
+      this._keys.has('KeyX') ||
+      this._keys.has('KeyJ') ||
+      gp.run ||
+      (hasTouch && Boolean(touchState.run));
+    return out;
   }
 
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
-    this._keys.clear();
-    this._lastHorizKey = null;
+    this.clearKeys();
     this._onStartButton = null;
     this._onGameplayActivity = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
       window.removeEventListener('blur', this._onBlur);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this._onVisibilityChange);
     }
   }
 }
