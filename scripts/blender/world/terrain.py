@@ -37,8 +37,8 @@ BRAIN_DIR = Path(
     "antigravity-acp/brain/25abdeaa-f28e-49ed-be3f-d28d959101f0"
 )
 NB3_DEPTH_SOURCES: Dict[str, str] = {
-    "river_boulders": "nb_river_boulders_depth_1797257717054.jpg",
-    "terracotta_clay": "nb_clay_bricks_depth_1797257713848.jpg",
+    "river_boulders": "nb_chunky_boulders_depth_1797260495989.jpg",
+    "terracotta_clay": "nb_mini_bricks_depth_1797260476330.jpg",
 }
 _HEIGHTMAP_CACHE: Dict[str, np.ndarray] = {}
 
@@ -983,12 +983,12 @@ def build_river_cliff_base() -> Dict[str, object]:
             v = bm.verts.new(g2b(gx, gy, gz))
             row.append(v)
 
-            # Crevice & bottom grounding AO in COLOR_0 from true NB3 depth (keeps wet boulder domes bright!)
+            # Crevice & bottom grounding AO in COLOR_0 from true NB3 depth (keeps warm sunlit boulder domes bright!)
             h_val = raw_h[iy][ix]
-            crevice_ao = 0.54 * (1.0 - smoothstep(0.08, 0.42, h_val))
-            edge_seam = 0.14 * (1.0 - smoothstep(0.0, 0.08, min(u, 1.0 - u, v_td, 1.0 - v_td)))
-            bot_grad = 0.16 * smoothstep(-0.35, -1.0, gy)
-            ao_map[v] = min(0.82, crevice_ao + edge_seam + bot_grad)
+            crevice_ao = 0.46 * (1.0 - smoothstep(0.06, 0.38, h_val))
+            edge_seam = 0.12 * (1.0 - smoothstep(0.0, 0.08, min(u, 1.0 - u, v_td, 1.0 - v_td)))
+            bot_grad = 0.14 * smoothstep(-0.35, -1.0, gy)
+            ao_map[v] = min(0.76, crevice_ao + edge_seam + bot_grad)
         front_grid.append(row)
 
     # Front (+Z) subdivided displaced boulder surface (22x22 quads = 968 tris, smooth shaded)
@@ -1051,7 +1051,7 @@ def build_river_cliff_base() -> Dict[str, object]:
     bm.normal_update()
 
     front_face_set = set(front_faces)
-    ao_dark = (0.36, 0.34, 0.32)
+    ao_dark = (0.42, 0.39, 0.36)
     for face in bm.faces:
         gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
         ax, ay, az = abs(gnx), abs(gny), abs(gnz)

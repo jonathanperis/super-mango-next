@@ -40,6 +40,55 @@ from .common import (
 )
 
 
+def _clamp01(x: float) -> float:
+    return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+
+
+def _apply_smooth_dome_uv(obj: bpy.types.Object, scale: float = 1.15) -> None:
+    """
+    Smooth, continuous, distortion-free azimuthal-equidistant dome UV0 map centered toward the
+    diorama camera (+Z), with mirrored back hemisphere for strictly back-facing faces so rounded
+    foliage puffs have ZERO triplanar cuts and uniform texel density for `felt_wool` binding!
+    """
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    uv_layer = bm.loops.layers.uv.verify()
+    bm.normal_update()
+
+    xs = [b2g(v.co)[0] for v in bm.verts]
+    ys = [b2g(v.co)[1] for v in bm.verts]
+    zs = [b2g(v.co)[2] for v in bm.verts]
+    cx = 0.5 * (min(xs) + max(xs))
+    cy = 0.5 * (min(ys) + max(ys))
+    cz = 0.5 * (min(zs) + max(zs))
+    rx = max(0.5 * (max(xs) - min(xs)), 1e-4)
+    ry = max(0.5 * (max(ys) - min(ys)), 1e-4)
+    rz = max(0.5 * (max(zs) - min(zs)), 1e-4)
+    avg_r = (rx + ry + rz) / 3.0
+
+    for face in bm.faces:
+        f_gnz = -face.normal.y
+        avg_gz = sum(b2g(loop.vert.co)[2] for loop in face.loops) / max(len(face.loops), 1)
+        use_back = (f_gnz < -0.55) and (avg_gz < cz - 0.15 * rz)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            dx = (gx - cx) / rx
+            dy = (gy - cy) / ry
+            dz = ((cz - gz) if use_back else (gz - cz)) / rz
+            mag = math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-8
+            nx, ny, nz = dx / mag, dy / mag, dz / mag
+            theta = math.acos(max(-1.0, min(1.0, nz)))
+            sin_t = math.sqrt(max(0.0, 1.0 - nz * nz))
+            k = (theta / sin_t) if sin_t > 1e-4 else 1.0
+            # Metric-preserving scale so ellipsoid proportions stay isotropic in wool fiber space
+            u_three = 0.5 + (nx * k * (rx / avg_r)) * (scale / math.pi)
+            v_three = 0.5 + (ny * k * (ry / avg_r)) * (scale / math.pi)
+            loop[uv_layer].uv = (u_three, 1.0 - v_three)
+
+    bm.to_mesh(obj.data)
+    bm.free()
+
+
 # ---------------------------------------------------------------------------
 # 1. Grass-Top Micro-Props (grass_tuft, daisy, mushroom_tan, mushroom_red, pebble)
 # ---------------------------------------------------------------------------
@@ -483,7 +532,30 @@ def build_rope_segment() -> Dict[str, object]:
         add_tube_along_points(bm, k_pts, k_rads, ring_segs=6, closed_loop=True, cap_ends=False, mat_idx=0)
 
     obj = link_mesh("RopeSegment", bm, material=mat_rope, smooth=True)
-    ensure_uv_box(obj, scale=2.0)
+    # Map all faces cleanly into BL Braided Hemp Rope quadrant (u[0.03..0.47], v[0.04..0.46])
+    # Note: BL rope strands run horizontally along u, so vertical hanging strands map gy -> u!
+    bm_uv = bmesh.new()
+    bm_uv.from_mesh(obj.data)
+    uv_layer = bm_uv.loops.layers.uv.verify()
+    bm_uv.normal_update()
+    for face in bm_uv.faces:
+        gnx, _gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        avg_gy = sum(b2g(lp.vert.co)[1] for lp in face.loops) / max(len(face.loops), 1)
+        avg_r = sum(math.hypot(b2g(lp.vert.co)[0], b2g(lp.vert.co)[2]) for lp in face.loops) / max(len(face.loops), 1)
+        is_collar = (avg_gy > 0.912) and (avg_r > 0.040)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if is_collar:
+                lat = gx if abs(gnz) >= abs(gnx) else gz
+                u_three = 0.03 + 0.44 * _clamp01(0.5 + lat / 0.128)
+                v_three = 0.04 + 0.42 * _clamp01((gy - 0.915) / 0.058)
+            else:
+                lat = gx if abs(gnz) >= abs(gnx) else gz
+                u_three = 0.03 + 0.44 * _clamp01(gy)
+                v_three = 0.04 + 0.42 * _clamp01(0.5 + lat / 0.104)
+            loop[uv_layer].uv = (u_three, 1.0 - v_three)
+    bm_uv.to_mesh(obj.data)
+    bm_uv.free()
 
     def rope_ao(gx, gy, gz, gnx, gny, gnz, _midx):
         r = math.hypot(gx, gz)
@@ -539,6 +611,27 @@ def build_signpost() -> Dict[str, object]:
         if gy < 0.0:
             v.co = g2b(gx, 0.0, gz)
     obj_post = link_mesh("SignPostBody", bm_post, materials=[mat_timber, mat_stone], smooth=True)
+    # Wooden post & base mapped cleanly into BR Cedar quadrant (u[0.54..0.96], v[0.04..0.46])
+    bm_p_uv = bmesh.new()
+    bm_p_uv.from_mesh(obj_post.data)
+    uv_p = bm_p_uv.loops.layers.uv.verify()
+    bm_p_uv.normal_update()
+    for face in bm_p_uv.faces:
+        gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if ay >= ax and ay >= az:
+                u_three = 0.54 + 0.42 * _clamp01((gx + 0.15) / 0.30)
+                v_three = 0.04 + 0.42 * _clamp01((gz + 0.15) / 0.30)
+            else:
+                lat = gx if az >= ax else gz
+                # Align horizontal BR cedar grain vertically along the wooden post height
+                u_three = 0.54 + 0.42 * _clamp01(gy / 0.785)
+                v_three = 0.04 + 0.42 * _clamp01((lat + 0.14) / 0.28)
+            loop[uv_p].uv = (u_three, 1.0 - v_three)
+    bm_p_uv.to_mesh(obj_post.data)
+    bm_p_uv.free()
     parts.append(obj_post)
 
     bm_board = bmesh.new()
@@ -564,22 +657,45 @@ def build_signpost() -> Dict[str, object]:
     bev.segments = 2
     apply_modifiers(obj_board)
     set_smooth(obj_board, True)
+    # Front-facing arrow board -> crisp planar TL Signpost Arrow quadrant (u[0.03..0.47], v[0.54..0.96])
+    # Back & beveled side faces -> BR Cedar quadrant (u[0.54..0.96], v[0.04..0.46])
+    bm_b_uv = bmesh.new()
+    bm_b_uv.from_mesh(obj_board.data)
+    uv_b = bm_b_uv.loops.layers.uv.verify()
+    bm_b_uv.normal_update()
+    for face in bm_b_uv.faces:
+        gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+        is_front_face = gnz > 0.45
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if is_front_face:
+                tx = _clamp01((gx - (-0.250)) / (0.365 - (-0.250)))
+                ty = _clamp01((gy - 0.432) / (0.648 - 0.432))
+                u_three = 0.03 + 0.44 * tx
+                v_three = 0.54 + 0.42 * ty
+            elif az >= ax and az >= ay:
+                tx = _clamp01((gx - (-0.250)) / (0.365 - (-0.250)))
+                ty = _clamp01((gy - 0.432) / (0.648 - 0.432))
+                u_three = 0.54 + 0.42 * tx
+                v_three = 0.04 + 0.42 * ty
+            elif ay >= ax:
+                tx = _clamp01((gx - (-0.250)) / (0.365 - (-0.250)))
+                tz = _clamp01((gz - z_back) / max(z_front - z_back, 1e-4))
+                u_three = 0.54 + 0.42 * tx
+                v_three = 0.04 + 0.42 * tz
+            else:
+                ty = _clamp01((gy - 0.432) / (0.648 - 0.432))
+                tz = _clamp01((gz - z_back) / max(z_front - z_back, 1e-4))
+                u_three = 0.54 + 0.42 * ty
+                v_three = 0.04 + 0.42 * tz
+            loop[uv_b].uv = (u_three, 1.0 - v_three)
+    bm_b_uv.to_mesh(obj_board.data)
+    bm_b_uv.free()
     parts.append(obj_board)
 
+    # Braided hemp X-lashing binding the arrow plaque to the cedar post (cleanly unobstructed front arrow!)
     bm_dec = bmesh.new()
-    chev_pts = [Vector((-0.145, 0.540, 0.096)), Vector((0.145, 0.540, 0.096))]
-    add_tube_along_points(bm_dec, chev_pts, [0.014, 0.014], ring_segs=6, cap_ends=True, mat_idx=0, scale_x_z=(1.0, 0.55))
-    for sy in (-1.0, 1.0):
-        add_tube_along_points(
-            bm_dec,
-            [Vector((0.065, 0.540 + sy * 0.056, 0.096)), Vector((0.168, 0.540, 0.096))],
-            [0.013, 0.013],
-            ring_segs=6,
-            cap_ends=True,
-            mat_idx=0,
-            scale_x_z=(1.0, 0.55),
-        )
-
     for sign_d in (-1.0, 1.0):
         pts_l, rads_l = [], []
         n_l = 20
@@ -594,10 +710,24 @@ def build_signpost() -> Dict[str, object]:
         add_tube_along_points(bm_dec, pts_l, rads_l, ring_segs=6, closed_loop=True, cap_ends=False, mat_idx=0)
 
     obj_dec = link_mesh("SignDetails", bm_dec, materials=[mat_timber, mat_stone], smooth=True)
+    # Rope lashing mapped cleanly into BL Braided Hemp Rope quadrant (u[0.03..0.47], v[0.04..0.46])
+    bm_d_uv = bmesh.new()
+    bm_d_uv.from_mesh(obj_dec.data)
+    uv_d = bm_d_uv.loops.layers.uv.verify()
+    bm_d_uv.normal_update()
+    for face in bm_d_uv.faces:
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            t_along = _clamp01((gy - 0.425) / 0.230)
+            t_across = _clamp01((gx + 0.090) / 0.180)
+            u_three = 0.03 + 0.44 * t_along
+            v_three = 0.04 + 0.42 * t_across
+            loop[uv_d].uv = (u_three, 1.0 - v_three)
+    bm_d_uv.to_mesh(obj_dec.data)
+    bm_d_uv.free()
     parts.append(obj_dec)
 
     obj = join_objects(parts, "Signpost")
-    ensure_uv_box(obj, scale=1.5)
 
     c_post_hi, c_post_lo = hex_to_linear("#9E5B34")[:3], hex_to_linear("#3E2110")[:3]
     c_brd_hi, c_brd_lo = hex_to_linear("#D88C4C")[:3], hex_to_linear("#683B1B")[:3]
@@ -1053,7 +1183,7 @@ def build_meadow_bush() -> Dict[str, object]:
             v.co = g2b(gx, 0.0, gz)
 
     obj = link_mesh("MeadowBush", bm, material=mat_bush, smooth=True)
-    ensure_uv_box(obj, scale=1.4)
+    _apply_smooth_dome_uv(obj, scale=1.15)
 
     c_bush_top = hex_to_linear("#78D844")[:3]
     c_bush_mid = hex_to_linear("#44AC3E")[:3]

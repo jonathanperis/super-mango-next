@@ -43,6 +43,10 @@ from .common import (
 )
 
 
+def _clamp01(x: float) -> float:
+    return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+
+
 # ---------------------------------------------------------------------------
 # 1. Suspension Bridge & Floating Platform (bridge_plank, bridge_post, float_platform)
 # ---------------------------------------------------------------------------
@@ -112,7 +116,39 @@ def build_bridge_plank() -> Dict[str, object]:
     bm3.to_mesh(obj.data)
     bm3.free()
     set_smooth(obj, True)
-    ensure_uv_box(obj, scale=1.2)
+    # Assign shared hero_props_atlas UVs BEFORE merging materials:
+    #   mat 0 (wood plank) -> BR Cedar quadrant (u[0.52..0.98], v[0.02..0.48])
+    #   mat 1 (rope lash)  -> BL Braided Hemp Rope quadrant (u[0.03..0.47], v[0.04..0.46])
+    bm_uv = bmesh.new()
+    bm_uv.from_mesh(obj.data)
+    uv_layer = bm_uv.loops.layers.uv.verify()
+    bm_uv.normal_update()
+    for face in bm_uv.faces:
+        gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+        is_rope = (face.material_index == 1)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if is_rope:
+                t_along = _clamp01((gx + 0.175) / 0.350)
+                t_across = _clamp01((gy + 0.120) / 0.120)
+                u_three = 0.03 + 0.44 * t_along
+                v_three = 0.04 + 0.42 * t_across
+            elif ay >= ax and ay >= az:
+                # Top/bottom slat faces: align horizontal cedar grain lengthwise along Z
+                u_three = 0.52 + 0.46 * _clamp01((gz + 0.495) / 0.990)
+                v_three = 0.02 + 0.46 * _clamp01((gx + 0.165) / 0.330)
+            elif ax >= az:
+                # Long sides (+/-X): lengthwise along Z, thickness along Y
+                u_three = 0.52 + 0.46 * _clamp01((gz + 0.495) / 0.990)
+                v_three = 0.02 + 0.46 * _clamp01((gy + 0.118) / 0.118)
+            else:
+                # End grain (+/-Z): width along X, thickness along Y
+                u_three = 0.52 + 0.46 * _clamp01((gx + 0.165) / 0.330)
+                v_three = 0.02 + 0.46 * _clamp01((gy + 0.118) / 0.118)
+            loop[uv_layer].uv = (u_three, 1.0 - v_three)
+    bm_uv.to_mesh(obj.data)
+    bm_uv.free()
 
     def plank_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 0:
@@ -170,7 +206,34 @@ def build_bridge_post() -> Dict[str, object]:
             add_tube_along_points(bm, pts, rads, ring_segs=6, closed_loop=True, cap_ends=False, mat_idx=1)
 
     obj = link_mesh("BridgePost", bm, materials=[mat_post, mat_rope], smooth=True)
-    ensure_uv_box(obj, scale=1.5)
+    # Assign shared hero_props_atlas UVs BEFORE merging materials:
+    #   mat 0 (wood post)    -> BR Cedar quadrant (u[0.53..0.97], v[0.03..0.47])
+    #   mat 1 (rope collars) -> BL Braided Hemp Rope quadrant (u[0.03..0.47], v[0.04..0.46])
+    bm_uv = bmesh.new()
+    bm_uv.from_mesh(obj.data)
+    uv_layer = bm_uv.loops.layers.uv.verify()
+    bm_uv.normal_update()
+    for face in bm_uv.faces:
+        gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+        is_rope = (face.material_index == 1)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if is_rope:
+                lat = gx if az >= ax else gz
+                u_three = 0.03 + 0.44 * _clamp01((lat + 0.125) / 0.250)
+                v_three = 0.04 + 0.42 * _clamp01((gy - 0.360) / 0.160)
+            elif ay >= ax and ay >= az:
+                u_three = 0.53 + 0.44 * _clamp01((gx + 0.095) / 0.190)
+                v_three = 0.03 + 0.44 * _clamp01((gz + 0.095) / 0.190)
+            else:
+                lat = gx if az >= ax else gz
+                # Align cedar grain vertically along post height
+                u_three = 0.53 + 0.44 * _clamp01(gy / 0.580)
+                v_three = 0.03 + 0.44 * _clamp01((lat + 0.095) / 0.190)
+            loop[uv_layer].uv = (u_three, 1.0 - v_three)
+    bm_uv.to_mesh(obj.data)
+    bm_uv.free()
 
     def post_ao(gx, gy, gz, gnx, gny, gnz, midx):
         ang = math.atan2(gz, gx)
@@ -365,7 +428,37 @@ def build_float_platform() -> Dict[str, object]:
         v.co = g2b(max(-0.5, min(0.5, gx)), max(-0.36, min(0.0, gy - max_y)), max(-0.54, min(0.54, gz)))
     bm_fix.to_mesh(obj.data)
     bm_fix.free()
-    ensure_uv_box(obj, scale=1.0)
+    # Assign shared hero_props_atlas UVs:
+    #   Top deck faces -> clean planar top-down TR Compass Deck quadrant (u[0.51..0.99], v[0.51..0.99])
+    #   Side/trim/underside plank faces -> BR Cedar quadrant (u[0.53..0.97], v[0.03..0.47])
+    bm_uv = bmesh.new()
+    bm_uv.from_mesh(obj.data)
+    uv_layer = bm_uv.loops.layers.uv.verify()
+    bm_uv.normal_update()
+    for face in bm_uv.faces:
+        gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+        avg_gy = sum(b2g(lp.vert.co)[1] for lp in face.loops) / max(len(face.loops), 1)
+        is_top_deck = (gny > 0.45) and (avg_gy > -0.10)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if is_top_deck:
+                tx = _clamp01((gx + 0.50) / 1.00)
+                tz = _clamp01((0.54 - gz) / 1.08)
+                u_three = 0.51 + 0.48 * tx
+                v_three = 0.51 + 0.48 * tz
+            elif az >= ax and az >= ay:
+                u_three = 0.53 + 0.44 * _clamp01((gx + 0.50) / 1.00)
+                v_three = 0.03 + 0.44 * _clamp01((gy + 0.36) / 0.36)
+            elif ax >= ay:
+                u_three = 0.53 + 0.44 * _clamp01((gz + 0.54) / 1.08)
+                v_three = 0.03 + 0.44 * _clamp01((gy + 0.36) / 0.36)
+            else:
+                u_three = 0.53 + 0.44 * _clamp01((gx + 0.50) / 1.00)
+                v_three = 0.03 + 0.44 * _clamp01((gz + 0.54) / 1.08)
+            loop[uv_layer].uv = (u_three, 1.0 - v_three)
+    bm_uv.to_mesh(obj.data)
+    bm_uv.free()
 
     c_stone_hi = hex_to_linear("#F6F0E2")[:3]
     c_stone_lo = hex_to_linear("#B8A890")[:3]

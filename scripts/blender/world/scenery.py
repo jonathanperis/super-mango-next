@@ -41,6 +41,108 @@ from .common import (
 )
 
 
+def _clamp01(x: float) -> float:
+    return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+
+
+def _apply_geodesic_dome_uv(obj: bpy.types.Object, scale: float = 1.2) -> None:
+    """
+    Smooth, continuous, 360-degree zero-seam geodesic-arc dome UV0 map from the summit (+Y).
+    Eliminates both triplanar face cuts AND polar apex pinching so seamless periodic maps
+    (`felt_wool_*`, `chiseled_mountain_normal.webp`) wrap cleanly across hills & alpine peaks!
+    """
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    uv_layer = bm.loops.layers.uv.verify()
+    bm.normal_update()
+
+    ys = [b2g(v.co)[1] for v in bm.verts]
+    y_max = max(ys)
+    xs = [b2g(v.co)[0] for v in bm.verts]
+    zs = [b2g(v.co)[2] for v in bm.verts]
+    cx = 0.5 * (min(xs) + max(xs))
+    cz = 0.5 * (min(zs) + max(zs))
+
+    for face in bm.faces:
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            dx = gx - cx
+            dz = gz - cz
+            r_xz = math.hypot(dx, dz)
+            h_drop = max(0.0, y_max - gy)
+            # Geodesic slope arc-distance from summit: zero pinching at apex, zero stretch on steep slopes!
+            s = math.hypot(r_xz, h_drop)
+            if r_xz > 1e-6:
+                u_three = 0.5 + (dx / r_xz) * s * scale
+                v_three = 0.5 - (dz / r_xz) * s * scale
+            else:
+                u_three = 0.5
+                v_three = 0.5
+            loop[uv_layer].uv = (u_three, 1.0 - v_three)
+
+    bm.to_mesh(obj.data)
+    bm.free()
+
+
+def _apply_smooth_dome_uv(
+    obj: bpy.types.Object,
+    scale: float = 1.25,
+    only_mat_idx: int | None = None,
+) -> None:
+    """
+    Smooth, continuous, distortion-free azimuthal-equidistant dome UV0 map centered toward the
+    diorama camera (+Z), with mirrored back hemisphere for strictly back-facing faces so clouds
+    and broadleaf canopies have ZERO triplanar seams and isotropic wool texel density!
+    """
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    uv_layer = bm.loops.layers.uv.verify()
+    bm.normal_update()
+
+    target_verts = []
+    for f in bm.faces:
+        if only_mat_idx is None or f.material_index == only_mat_idx:
+            for v in f.verts:
+                target_verts.append(v)
+    if not target_verts:
+        bm.free()
+        return
+
+    xs = [b2g(v.co)[0] for v in target_verts]
+    ys = [b2g(v.co)[1] for v in target_verts]
+    zs = [b2g(v.co)[2] for v in target_verts]
+    cx = 0.5 * (min(xs) + max(xs))
+    cy = 0.5 * (min(ys) + max(ys))
+    cz = 0.5 * (min(zs) + max(zs))
+    rx = max(0.5 * (max(xs) - min(xs)), 1e-4)
+    ry = max(0.5 * (max(ys) - min(ys)), 1e-4)
+    rz = max(0.5 * (max(zs) - min(zs)), 1e-4)
+    avg_r = (rx + ry + rz) / 3.0
+
+    for face in bm.faces:
+        if only_mat_idx is not None and face.material_index != only_mat_idx:
+            continue
+        f_gnz = -face.normal.y
+        avg_gz = sum(b2g(lp.vert.co)[2] for lp in face.loops) / max(len(face.loops), 1)
+        use_back = (f_gnz < -0.55) and (avg_gz < cz - 0.15 * rz)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            dx = (gx - cx) / rx
+            dy = (gy - cy) / ry
+            dz = ((cz - gz) if use_back else (gz - cz)) / rz
+            mag = math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-8
+            nx, ny, nz = dx / mag, dy / mag, dz / mag
+            theta = math.acos(max(-1.0, min(1.0, nz)))
+            sin_t = math.sqrt(max(0.0, 1.0 - nz * nz))
+            k = (theta / sin_t) if sin_t > 1e-4 else 1.0
+            u_three = 0.5 + (nx * k * (rx / avg_r)) * (scale / math.pi)
+            v_three = 0.5 + (ny * k * (ry / avg_r)) * (scale / math.pi)
+            loop[uv_layer].uv = (u_three, 1.0 - v_three)
+
+    bm.to_mesh(obj.data)
+    bm.free()
+
+
 # ---------------------------------------------------------------------------
 # 1. Painterly Storybook Sweeping Alpine Peaks (mountain_alpine & mountain_alpine_b)
 # ---------------------------------------------------------------------------
@@ -194,7 +296,7 @@ def _finalize_mountain(bm: bmesh.types.BMesh, name: str, filename: str, target_r
 
     obj = link_mesh(name, bm, materials=[mat_rock, mat_snow], smooth=True)
     set_smooth(obj, True)
-    ensure_uv_box(obj, scale=0.6)
+    _apply_geodesic_dome_uv(obj, scale=1.15)
 
     def mtn_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 1:
@@ -409,7 +511,7 @@ def _build_cloud_variant(
     bm2.to_mesh(obj.data)
     bm2.free()
     set_smooth(obj, True)
-    ensure_uv_box(obj, scale=0.5)
+    _apply_smooth_dome_uv(obj, scale=1.25)
 
     hy = dims[1] * 0.5
     def cloud_ao(gx, gy, gz, gnx, gny, gnz, _m):
@@ -526,7 +628,9 @@ def build_tree_round_canopy() -> Dict[str, object]:
         add_ellipsoid(bm, (cx, cy, cz), (rx, ry, rz), u_segs=10, v_rings=7, mat_idx=1)
 
     obj = link_mesh("TreeRoundCanopy", bm, materials=[mat_trunk, mat_canopy], smooth=True)
-    ensure_uv_box(obj, scale=0.9)
+    ensure_uv_box(obj, scale=1.1)
+    # Smooth continuous distortion-free UV0 across all canopy lobes for felt_wool binding!
+    _apply_smooth_dome_uv(obj, scale=1.35, only_mat_idx=1)
 
     def tree_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 0:
@@ -599,7 +703,7 @@ def build_hill_mound_striped() -> Dict[str, object]:
         f.smooth = False
 
     obj = link_mesh("HillMoundStriped", bm, material=mat_hill, smooth=True)
-    ensure_uv_box(obj, scale=0.6)
+    _apply_geodesic_dome_uv(obj, scale=1.35)
 
     c_mint = hex_to_linear("#96EE72")[:3]
     c_sage = hex_to_linear("#4BB458")[:3]
@@ -916,6 +1020,33 @@ def build_waterwheel() -> Dict[str, object]:
             add_tube_along_points(bm, pts, [0.040, 0.036], ring_segs=6, mat_idx=0)
 
     obj_frame = link_mesh("WheelFrame", bm, materials=[mat_wood, mat_iron], smooth=True)
+    # Map timber hub, rims & spokes (mat 0) cleanly into BR Cedar quadrant (u[0.53..0.97], v[0.03..0.47])
+    bm_f_uv = bmesh.new()
+    bm_f_uv.from_mesh(obj_frame.data)
+    uv_f = bm_f_uv.loops.layers.uv.verify()
+    bm_f_uv.normal_update()
+    for face in bm_f_uv.faces:
+        gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+        ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+        for loop in face.loops:
+            gx, gy, gz = b2g(loop.vert.co)
+            if face.material_index == 0:
+                if az >= ax and az >= ay:
+                    u_three = 0.53 + 0.44 * _clamp01((gx + 0.80) / 1.60)
+                    v_three = 0.03 + 0.44 * _clamp01((gy + 0.80) / 1.60)
+                elif ax >= ay:
+                    u_three = 0.53 + 0.44 * _clamp01((gy + 0.80) / 1.60)
+                    v_three = 0.03 + 0.44 * _clamp01((gz + 0.36) / 0.72)
+                else:
+                    u_three = 0.53 + 0.44 * _clamp01((gx + 0.80) / 1.60)
+                    v_three = 0.03 + 0.44 * _clamp01((gz + 0.36) / 0.72)
+                loop[uv_f].uv = (u_three, 1.0 - v_three)
+            else:
+                u_three = _clamp01((gx + 0.40) / 0.80)
+                v_three = _clamp01((gz + 0.40) / 0.80)
+                loop[uv_f].uv = (u_three, 1.0 - v_three)
+    bm_f_uv.to_mesh(obj_frame.data)
+    bm_f_uv.free()
     parts.append(obj_frame)
 
     for k in range(8):
@@ -928,6 +1059,30 @@ def build_waterwheel() -> Dict[str, object]:
         bev.segments = 2
         apply_modifiers(o_p)
         set_smooth(o_p, True)
+        # Assign local paddle-aligned BR Cedar quadrant UVs (u[0.53..0.97], v[0.03..0.47]) BEFORE rotating!
+        bm_p_uv = bmesh.new()
+        bm_p_uv.from_mesh(o_p.data)
+        uv_p = bm_p_uv.loops.layers.uv.verify()
+        bm_p_uv.normal_update()
+        for face in bm_p_uv.faces:
+            gnx, gny, gnz = face.normal.x, face.normal.z, -face.normal.y
+            ax, ay, az = abs(gnx), abs(gny), abs(gnz)
+            for loop in face.loops:
+                lx, ly, lz = b2g(loop.vert.co)
+                if ay >= ax and ay >= az:
+                    # Broad paddle face: align cedar planks along paddle span (Z in [-0.25..0.25])
+                    u_three = 0.53 + 0.44 * _clamp01((lz + 0.25) / 0.50)
+                    v_three = 0.03 + 0.44 * _clamp01((lx + 0.16) / 0.32)
+                elif ax >= az:
+                    u_three = 0.53 + 0.44 * _clamp01((lz + 0.25) / 0.50)
+                    v_three = 0.03 + 0.44 * _clamp01((ly + 0.04) / 0.08)
+                else:
+                    u_three = 0.53 + 0.44 * _clamp01((lx + 0.16) / 0.32)
+                    v_three = 0.03 + 0.44 * _clamp01((ly + 0.04) / 0.08)
+                loop[uv_p].uv = (u_three, 1.0 - v_three)
+        bm_p_uv.to_mesh(o_p.data)
+        bm_p_uv.free()
+
         c, s = math.cos(th), math.sin(th)
         o_p.location = g2b(0.74 * c, 0.74 * s, 0.0)
         o_p.rotation_euler = (0.0, -(th + 0.18), 0.0)
@@ -938,7 +1093,6 @@ def build_waterwheel() -> Dict[str, object]:
         parts.append(o_p)
 
     obj = join_objects(parts, "Waterwheel")
-    ensure_uv_box(obj, scale=0.9)
 
     def wheel_ao(gx, gy, gz, gnx, gny, gnz, midx):
         if midx == 1:
