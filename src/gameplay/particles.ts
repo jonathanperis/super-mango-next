@@ -5,7 +5,7 @@ const SPARKLE_POOL_SIZE = 120;
 const GLINT_POOL_SIZE = 64;
 const SPLASH_POOL_SIZE = 48;
 const RIPPLE_POOL_SIZE = 16;
-const WOOD_POOL_SIZE = 32;
+const WOOD_POOL_SIZE = 56;
 const SHOCKWAVE_POOL_SIZE = 10;
 const RING_POOL_SIZE = RIPPLE_POOL_SIZE + SHOCKWAVE_POOL_SIZE;
 const POPUP_POOL_SIZE = 12;
@@ -26,6 +26,10 @@ const _tmpColor2 = new THREE.Color();
 const _whiteColor = new THREE.Color(0xffffff);
 
 const PUFF_PALETTE = [0xfff7e6, 0xf7e6ca, 0xfff0d0];
+const MEADOW_PUFF_PALETTE = [0xfff7e6, 0xf2ebd2, 0xe8f5d4, 0xf6e2c2];
+const CLOVER_FLECK_PALETTE = [0x58c444, 0x7ce258, 0x46a235, 0x94ec68];
+const SOIL_CRUMBLE_PALETTE = [0xc87f46, 0xb26834, 0xde9e5c, 0x93532a, 0x5bb842];
+const WOOD_CHIP_PALETTE = [0xc27e46, 0xa86534, 0xd8995a];
 const WHIMSY_PETAL_PALETTE = [0x5cf2ff, 0xff78d4, 0xffe458, 0xb886ff, 0x72f6a8, 0xffffff];
 const CELEBRATION_PALETTE = [0xffe054, 0xffd23f, 0xff6b7a, 0x56df84, 0x55d4ff, 0xfff6d2];
 const CHECKPOINT_PALETTE = [0x4de680, 0xffe45e, 0x7ceeff, 0xffffff];
@@ -547,7 +551,7 @@ export class ParticleSystem {
   _quadGeo: THREE.PlaneGeometry;
   _sparkleGeo: THREE.OctahedronGeometry;
   _splashGeo: THREE.SphereGeometry;
-  _woodGeo: THREE.BoxGeometry;
+  _woodGeo: THREE.DodecahedronGeometry;
   _ringGeo: THREE.TorusGeometry;
   _ringColorAlpha: Float32Array;
   _ringColorAlphaAttr: THREE.InstancedBufferAttribute;
@@ -618,7 +622,7 @@ export class ParticleSystem {
     this._quadGeo = new THREE.PlaneGeometry(1, 1);
     this._sparkleGeo = new THREE.OctahedronGeometry(1, 0);
     this._splashGeo = new THREE.SphereGeometry(1, 8, 6);
-    this._woodGeo = new THREE.BoxGeometry(1, 0.55, 0.55);
+    this._woodGeo = new THREE.DodecahedronGeometry(0.56, 0);
     this._ringGeo = new THREE.TorusGeometry(0.84, 0.14, 6, 24);
     this._ringGeo.rotateX(-Math.PI / 2);
 
@@ -682,10 +686,10 @@ export class ParticleSystem {
     this.group.add(this._splashMesh);
     this._splashPool = this._createSplashPool();
 
-    // 5. Instanced Cedar Wood-Chip Pool (1 draw call, hidden when idle)
+    // 5. Instanced Matte Clay-Ochre Earth Crumbles, Moss Clods & Cedar Wood-Chip Pool (1 draw call, hidden when idle)
     this._woodMat = new THREE.MeshStandardMaterial({
-      color: 0xc27e46,
-      roughness: 0.78,
+      color: 0xffffff,
+      roughness: 0.84,
       metalness: 0.0,
     });
     this._woodMesh = new THREE.InstancedMesh(this._woodGeo, this._woodMat, WOOD_POOL_SIZE);
@@ -994,6 +998,7 @@ export class ParticleSystem {
     const pool = new Array(WOOD_POOL_SIZE);
     for (let i = 0; i < WOOD_POOL_SIZE; i++) {
       this._woodMesh.setMatrixAt(i, _zeroMat);
+      this._woodMesh.setColorAt(i, _tmpColor.setHex(0xc27e46));
       pool[i] = {
         active: false,
         x: 0,
@@ -1012,9 +1017,13 @@ export class ParticleSystem {
         life: 0.48,
         size: 0.045,
         gravity: 4.5,
+        scaleX: 1.0,
+        scaleY: 0.84,
+        scaleZ: 0.92,
       };
     }
     this._woodMesh.instanceMatrix.needsUpdate = true;
+    if (this._woodMesh.instanceColor) this._woodMesh.instanceColor.needsUpdate = true;
     return pool;
   }
 
@@ -1198,6 +1207,84 @@ export class ParticleSystem {
   }
 
   /**
+   * Emits mossy clover-green leaf flecks & warm clay-ochre soil crumble specks on turf,
+   * or warm cedar splinters on wooden bridges.
+   */
+  _emitSurfaceFlecks(
+    x3: number,
+    y3: number,
+    z3: number,
+    cloverCount: number,
+    crumbleCount: number,
+    intensity = 1.0,
+    dirBias = 0,
+    surface = 'grass'
+  ) {
+    if (surface === 'wood') {
+      if (crumbleCount > 0) this.emitWoodDust(x3, y3 + 0.03, z3, crumbleCount);
+      return;
+    }
+
+    if (cloverCount > 0) {
+      for (let i = 0; i < cloverCount; i++) {
+        const sIdx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
+        const sp = this._sparklePool[sIdx];
+        sp.active = true;
+        sp.age = 0;
+        sp.life = this._randRange(0.28, 0.48);
+        sp.size = this._randRange(0.026, 0.044) * Math.min(1.25, Math.max(0.7, intensity));
+        sp.gravity = 4.9;
+        sp.drag = 1.05;
+        sp.rx = this._randRange(-11, 11);
+        sp.ry = this._randRange(-11, 11);
+        sp.rotX = this._randRange(0, 3);
+        sp.rotY = this._randRange(0, 3);
+        sp.curlFreq = this._randRange(4.0, 6.5);
+        sp.curlAmp = this._randRange(0.14, 0.28);
+        sp.phase = this._randRange(0, Math.PI * 2);
+        sp.isConfetti = true;
+        sp.x = x3 + this._randRange(-0.14, 0.14);
+        sp.y = y3 + 0.04;
+        sp.z = z3 + this._randRange(-0.08, 0.12);
+        sp.vx = dirBias * this._randRange(0.7, 1.35) + this._randRange(-1.05, 1.05);
+        sp.vy = this._randRange(0.82, 1.65) * intensity;
+        sp.vz = this._randRange(-0.24, 0.34);
+        this._sparkleMesh.setColorAt(sIdx, _tmpColor.setHex(CLOVER_FLECK_PALETTE[i % CLOVER_FLECK_PALETTE.length]));
+      }
+      if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
+    }
+
+    if (crumbleCount > 0) {
+      for (let i = 0; i < crumbleCount; i++) {
+        const wIdx = this._acquire(this._woodPool, '_woodCursor', WOOD_POOL_SIZE);
+        const wp = this._woodPool[wIdx];
+        wp.active = true;
+        wp.age = 0;
+        wp.life = this._randRange(0.28, 0.48);
+        wp.size = this._randRange(0.024, 0.044) * Math.min(1.25, Math.max(0.7, intensity));
+        wp.gravity = 5.6;
+        wp.scaleX = this._randRange(0.85, 1.15);
+        wp.scaleY = this._randRange(0.72, 0.96);
+        wp.scaleZ = this._randRange(0.80, 1.05);
+        wp.x = x3 + this._randRange(-0.15, 0.15);
+        wp.y = y3 + 0.02;
+        wp.z = z3 + this._randRange(-0.10, 0.12);
+        wp.vx = dirBias * this._randRange(0.65, 1.30) + this._randRange(-0.92, 0.92);
+        wp.vy = this._randRange(0.62, 1.42) * intensity;
+        wp.vz = this._randRange(-0.26, 0.32);
+        wp.rotX = this._randRange(0, 3);
+        wp.rotY = this._randRange(0, 3);
+        wp.rotZ = this._randRange(0, 3);
+        wp.rx = this._randRange(-11, 11);
+        wp.ry = this._randRange(-11, 11);
+        wp.rz = this._randRange(-11, 11);
+        this._woodMesh.setColorAt(wIdx, _tmpColor.setHex(SOIL_CRUMBLE_PALETTE[i % SOIL_CRUMBLE_PALETTE.length]));
+      }
+      if (this._woodMesh.instanceColor) this._woodMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  /**
    * Soft warm-cream translucent clay puff clouds & tactile landing dust ring popping out from Mango's feet.
    */
   emitDust(x3, y3, z3, count = 5, intensity = 1.0, surface = 'grass') {
@@ -1227,39 +1314,22 @@ export class ParticleSystem {
       p.vy = this._randRange(0.14, 0.44) * clamped;
       p.vz = Math.sin(angle) * speed * 0.26 - 0.02;
       _tmpColor.setHex(
-        isWood && i % 2 === 1 ? 0xedd3b0 : !isWood && i % 3 === 1 ? 0xecf8dc : PUFF_PALETTE[i % PUFF_PALETTE.length]
+        isWood && i % 2 === 1
+          ? 0xedd3b0
+          : !isWood
+            ? MEADOW_PUFF_PALETTE[i % MEADOW_PUFF_PALETTE.length]
+            : PUFF_PALETTE[i % PUFF_PALETTE.length]
       );
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
       p.isMist = false;
     }
-    // Surface-tinted landing/roll flecks (grass blades on turf, cedar splinters on wood bridges)
+    // Surface-tinted landing/roll flecks (mossy clover & warm clay-ochre soil crumbles on turf, cedar splinters on wood bridges)
     if (isWood) {
-      if (n >= 4) this.emitWoodDust(x3, y3 + 0.03, z3, isHeavy ? 4 : 2);
-    } else if (n >= 4) {
-      const fleckCount = isHeavy ? 4 : 2;
-      for (let i = 0; i < fleckCount; i++) {
-        const sIdx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
-        const sp = this._sparklePool[sIdx];
-        sp.active = true;
-        sp.age = 0;
-        sp.life = this._randRange(0.28, 0.46);
-        sp.size = this._randRange(0.028, 0.046) * clamped;
-        sp.gravity = 5.4;
-        sp.spinX = this._randRange(-10, 10);
-        sp.spinY = this._randRange(-10, 10);
-        sp.rotX = this._randRange(0, 3);
-        sp.rotY = this._randRange(0, 3);
-        sp.x = x3 + this._randRange(-0.14, 0.14);
-        sp.y = y3 + 0.04;
-        sp.z = z3 + this._randRange(-0.08, 0.12);
-        sp.vx = this._randRange(-1.1, 1.1);
-        sp.vy = this._randRange(0.85, 1.75) * clamped;
-        sp.vz = this._randRange(-0.25, 0.35);
-        this._sparkleMesh.setColorAt(sIdx, _tmpColor.setHex(i % 2 === 0 ? 0x62cc4c : 0x94e866));
-      }
-      if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
+      if (n >= 4) this._emitSurfaceFlecks(x3, y3, z3, 0, isHeavy ? 4 : 2, clamped, 0, 'wood');
+    } else if (n >= 3) {
+      this._emitSurfaceFlecks(x3, y3, z3, isHeavy ? 4 : 2, isHeavy ? 5 : 3, clamped, 0, surface);
     }
     // Tactile golden landing/roll/fast-fall radial sparkle flecks on energetic footfalls
     if (clamped >= 0.85 && n >= 5) {
@@ -1364,7 +1434,7 @@ export class ParticleSystem {
   }
 
   /**
-   * Single sprint-footstep translucent cream puff trailing behind Mango.
+   * Single sprint-footstep translucent cream puff + tactile mossy clover & soil crumble fleck trailing behind Mango.
    */
   emitStepDust(x3, y3, z3, moveDir = 1, surface = 'grass') {
     const idx = this._acquire(this._dustPool, '_dustCursor', DUST_POOL_SIZE);
@@ -1385,15 +1455,18 @@ export class ParticleSystem {
     p.vx = back * this._randRange(0.34, 0.62);
     p.vy = this._randRange(0.16, 0.32);
     p.vz = this._randRange(-0.10, 0.10);
-    _tmpColor.setHex(surface === 'wood' ? 0xf6dfb8 : 0xf4fce4);
+    _tmpColor.setHex(surface === 'wood' ? 0xf6dfb8 : this._rand() < 0.42 ? 0xf4e3c4 : 0xf4fce4);
     p.r = _tmpColor.r;
     p.g = _tmpColor.g;
     p.b = _tmpColor.b;
     p.isMist = false;
+    if (surface !== 'wood') {
+      this._emitSurfaceFlecks(x3 + back * 0.11, y3 + 0.02, z3, this._rand() < 0.55 ? 1 : 0, 1, 0.72, back * 0.52, surface);
+    }
   }
 
   /**
-   * Turnaround brake-skid dust burst kicking forward from Mango's sliding feet.
+   * Turnaround brake-skid dust burst kicking forward mossy clover & warm clay-ochre soil flecks from Mango's sliding feet.
    */
   emitSkidDust(x3, y3, z3, slideDir = 1, surface = 'grass') {
     const sign = slideDir >= 0 ? 1 : -1;
@@ -1417,38 +1490,14 @@ export class ParticleSystem {
       p.vy = this._randRange(0.20, 0.46);
       p.vz = this._randRange(-0.12, 0.12);
       _tmpColor.setHex(
-        isWood ? (i % 2 === 0 ? 0xffeccf : 0xe9cb9c) : i % 2 === 0 ? 0xf6fce8 : 0xe6f2c8
+        isWood ? (i % 2 === 0 ? 0xffeccf : 0xe9cb9c) : i % 3 === 0 ? 0xf6fce8 : i % 3 === 1 ? 0xe6f2c8 : 0xf4dec0
       );
       p.r = _tmpColor.r;
       p.g = _tmpColor.g;
       p.b = _tmpColor.b;
       p.isMist = false;
     }
-    if (isWood) {
-      this.emitWoodDust(x3 + sign * 0.10, y3 + 0.03, z3, 3);
-    } else {
-      for (let i = 0; i < 3; i++) {
-        const sIdx = this._acquire(this._sparklePool, '_sparkleCursor', SPARKLE_POOL_SIZE);
-        const sp = this._sparklePool[sIdx];
-        sp.active = true;
-        sp.age = 0;
-        sp.life = this._randRange(0.26, 0.42);
-        sp.size = this._randRange(0.026, 0.044);
-        sp.gravity = 5.2;
-        sp.spinX = this._randRange(-11, 11);
-        sp.spinY = this._randRange(-11, 11);
-        sp.rotX = this._randRange(0, 3);
-        sp.rotY = this._randRange(0, 3);
-        sp.x = x3 + sign * (0.08 + i * 0.05);
-        sp.y = y3 + 0.04;
-        sp.z = z3 + this._randRange(-0.06, 0.08);
-        sp.vx = sign * this._randRange(0.65, 1.35);
-        sp.vy = this._randRange(0.7, 1.45);
-        sp.vz = this._randRange(-0.22, 0.28);
-        this._sparkleMesh.setColorAt(sIdx, _tmpColor.setHex(i % 2 === 0 ? 0x62cc4c : 0x94e866));
-      }
-      if (this._sparkleMesh.instanceColor) this._sparkleMesh.instanceColor.needsUpdate = true;
-    }
+    this._emitSurfaceFlecks(x3 + sign * 0.09, y3 + 0.02, z3, isWood ? 0 : 3, isWood ? 3 : 4, 0.96, sign * 0.85, surface);
     this.emitGlint(x3 + sign * 0.16, y3 + 0.08, z3 + 0.06, 0xffe896, 0.17);
   }
 
@@ -1801,10 +1850,11 @@ export class ParticleSystem {
   }
 
   /**
-   * Heavy shockwave ring + dust plume + sparks on mid-air Ground Pound impact!
+   * Heavy shockwave ring + dust plume + mossy clover & clay-ochre soil crumbles + sparks on Ground Pound impact!
    */
   emitGroundPoundShock(x3, y3, z3) {
     this.emitDust(x3, y3, z3, 10, 1.28);
+    this._emitSurfaceFlecks(x3, y3 + 0.02, z3, 4, 6, 1.32, 0, 'grass');
     this.emitShockwave(x3, y3 - 0.18, z3, 0xffd966, 1.18, 0.12);
     this.emitStarBurstGlints(x3, y3 + 0.1, z3, 8, 0xfff0a0, 1.15);
   }
@@ -1889,6 +1939,9 @@ export class ParticleSystem {
       p.life = this._randRange(0.32, 0.55);
       p.size = this._randRange(0.032, 0.056);
       p.gravity = 4.6;
+      p.scaleX = 1.35;
+      p.scaleY = 0.62;
+      p.scaleZ = 0.62;
       p.x = x3 + this._randRange(-0.12, 0.12);
       p.y = y3 - 0.04;
       p.z = z3 + this._randRange(-0.22, 0.22);
@@ -1901,7 +1954,9 @@ export class ParticleSystem {
       p.rx = this._randRange(-9, 9);
       p.ry = this._randRange(-9, 9);
       p.rz = this._randRange(-9, 9);
+      this._woodMesh.setColorAt(idx, _tmpColor.setHex(WOOD_CHIP_PALETTE[i % WOOD_CHIP_PALETTE.length]));
     }
+    if (this._woodMesh.instanceColor) this._woodMesh.instanceColor.needsUpdate = true;
   }
 
   /**
@@ -2416,7 +2471,7 @@ export class ParticleSystem {
         _dummyPos.set(p.x, p.y, p.z);
         _dummyEuler.set(p.rotX, p.rotY, p.rotZ);
         _dummyQuat.setFromEuler(_dummyEuler);
-        _dummyScale.set(s, s, s);
+        _dummyScale.set(s * (p.scaleX ?? 1.0), s * (p.scaleY ?? 0.84), s * (p.scaleZ ?? 0.92));
         _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         this._woodMesh.setMatrixAt(i, _dummyMat);
       }
@@ -2602,6 +2657,7 @@ export class ParticleSystem {
     this._splashMesh.instanceMatrix.needsUpdate = true;
     if (this._splashMesh.instanceColor) this._splashMesh.instanceColor.needsUpdate = true;
     this._woodMesh.instanceMatrix.needsUpdate = true;
+    if (this._woodMesh.instanceColor) this._woodMesh.instanceColor.needsUpdate = true;
     this._ringMesh.instanceMatrix.needsUpdate = true;
     this._ringColorAlphaAttr.needsUpdate = true;
 

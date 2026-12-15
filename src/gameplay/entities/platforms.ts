@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   TILE_SIZE,
   GAME_H,
@@ -399,6 +400,604 @@ const _tmpBridgeZero = new THREE.Matrix4().makeScale(0, 0, 0);
 const _tmpBridgeQuat = new THREE.Quaternion();
 const _tmpBridgePos = new THREE.Vector3();
 const _tmpBridgeScale = new THREE.Vector3(1, 1, 1);
+const _yAxis = new THREE.Vector3(0, 1, 0);
+
+export interface SculptPartSpec {
+  geo: THREE.BufferGeometry;
+  color: THREE.ColorRepresentation;
+  bottomShade?: number;
+  topLift?: number;
+  strataColorLow?: THREE.ColorRepresentation;
+  strataColorMid?: THREE.ColorRepresentation;
+}
+
+export function trackEntityDisposable(ctx: any, item: { dispose?: () => void } | null | undefined): void {
+  if (!item?.dispose) return;
+  if (!ctx._levelDisposables) ctx._levelDisposables = [];
+  ctx._levelDisposables.push(item);
+}
+
+/**
+ * Normalizes attributes, bakes smooth vertical + normal clay AO shading (plus optional
+ * world-like horizontal strata bands) into vertex `color`, and merges parts into 1 draw call.
+ */
+export function mergeSculptedParts(parts: SculptPartSpec[]): THREE.BufferGeometry {
+  const ready: THREE.BufferGeometry[] = [];
+  const baseCol = new THREE.Color();
+  const darkCol = new THREE.Color();
+  const hiCol = new THREE.Color();
+  const lowStrata = new THREE.Color();
+  const midStrata = new THREE.Color();
+  const strataMix = new THREE.Color();
+  const outCol = new THREE.Color();
+
+  for (let pi = 0; pi < parts.length; pi++) {
+    const spec = parts[pi];
+    const g = spec.geo.index ? spec.geo.toNonIndexed() : spec.geo.clone();
+    spec.geo.dispose();
+    for (const attrName of Object.keys(g.attributes)) {
+      if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+        g.deleteAttribute(attrName);
+      }
+    }
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const pos = g.attributes.position;
+    const norm = g.attributes.normal;
+    const count = pos.count;
+    if (!g.attributes.uv) {
+      const uvs = new Float32Array(count * 2);
+      for (let i = 0; i < count; i++) {
+        const nx = Math.abs(norm.getX(i));
+        const ny = Math.abs(norm.getY(i));
+        const nz = Math.abs(norm.getZ(i));
+        if (ny >= nx && ny >= nz) {
+          uvs[i * 2] = pos.getX(i) * 0.5 + 0.5;
+          uvs[i * 2 + 1] = pos.getZ(i) * 0.5 + 0.5;
+        } else if (nx >= nz) {
+          uvs[i * 2] = pos.getZ(i) * 0.5 + 0.5;
+          uvs[i * 2 + 1] = pos.getY(i) * 0.5 + 0.5;
+        } else {
+          uvs[i * 2] = pos.getX(i) * 0.5 + 0.5;
+          uvs[i * 2 + 1] = pos.getY(i) * 0.5 + 0.5;
+        }
+      }
+      g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    }
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const y = pos.getY(i);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const spanY = Math.max(0.04, maxY - minY);
+    baseCol.set(spec.color);
+    const hasStrata = spec.strataColorLow !== undefined && spec.strataColorMid !== undefined;
+    if (hasStrata) {
+      lowStrata.set(spec.strataColorLow!);
+      midStrata.set(spec.strataColorMid!);
+    }
+    const botShade = spec.bottomShade ?? 0.28;
+    const topLift = spec.topLift ?? 0.08;
+
+    const cols = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const px = pos.getX(i);
+      const py = pos.getY(i);
+      const pz = pos.getZ(i);
+      const tY = Math.max(0, Math.min(1, (py - minY) / spanY));
+      const ny = norm ? norm.getY(i) : 0;
+      const shadeT = Math.max(0, Math.min(1, tY * 0.65 + (ny * 0.5 + 0.5) * 0.35));
+
+      if (hasStrata) {
+        const wave = 0.09 * Math.sin(px * 4.2 + pz * 2.8) + 0.04 * Math.cos(px * 8.1 - pz * 5.2);
+        const sT = Math.max(0, Math.min(1, tY + wave));
+        if (sT < 0.48) {
+          strataMix.copy(lowStrata).lerp(midStrata, sT / 0.48);
+        } else {
+          strataMix.copy(midStrata).lerp(baseCol, (sT - 0.48) / 0.52);
+        }
+      } else {
+        strataMix.copy(baseCol);
+      }
+
+      darkCol.copy(strataMix).multiplyScalar(1.0 - botShade);
+      hiCol.copy(strataMix).multiplyScalar(1.0 + topLift);
+      if (shadeT < 0.55) {
+        outCol.copy(darkCol).lerp(strataMix, shadeT / 0.55);
+      } else {
+        outCol.copy(strataMix).lerp(hiCol, (shadeT - 0.55) / 0.45);
+      }
+      cols[i * 3] = outCol.r;
+      cols[i * 3 + 1] = outCol.g;
+      cols[i * 3 + 2] = outCol.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    ready.push(g);
+  }
+
+  const merged = ready.length === 1 ? ready[0] : mergeGeometries(ready, false);
+  if (ready.length > 1) {
+    for (const g of ready) g.dispose();
+  }
+  if (!merged) {
+    const fb = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+    const cnt = fb.attributes.position.count;
+    fb.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cnt * 3).fill(1), 3));
+    return fb;
+  }
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+export function makeSculptedBoulderGeometry(
+  rx: number,
+  ry: number,
+  rz: number,
+  x = 0,
+  y = 0,
+  z = 0,
+  seed = 0,
+  detail = 1
+): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(1.0, detail);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i);
+    const disp =
+      1.0 +
+      0.13 * Math.sin(px * 3.1 + seed) * Math.cos(pz * 2.7 - seed * 0.6) +
+      0.08 * Math.sin(py * 4.2 + seed * 1.4);
+    pos.setXYZ(i, px * disp * rx + x, py * disp * ry + y, pz * disp * rz + z);
+  }
+  pos.needsUpdate = true;
+  g.computeVertexNormals();
+  return g;
+}
+
+export function makeSculptedMossCushionGeometry(
+  rx: number,
+  ry: number,
+  rz: number,
+  x = 0,
+  y = 0,
+  z = 0,
+  seed = 0
+): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(1.0, 1);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    let py = pos.getY(i);
+    const pz = pos.getZ(i);
+    const ang = Math.atan2(pz, px);
+    if (py < 0.05) {
+      const lobe = 0.5 + 0.5 * Math.sin(ang * 4.0 + seed);
+      py = py * 0.78 - lobe * 0.22;
+    } else {
+      py *= 0.86 + 0.12 * Math.cos(ang * 3.0 - seed);
+    }
+    pos.setXYZ(i, px * rx + x, py * ry + y, pz * rz + z);
+  }
+  pos.needsUpdate = true;
+  g.computeVertexNormals();
+  return g;
+}
+
+export function makeSculptedLogGeometry(
+  radius: number,
+  length: number,
+  x = 0,
+  y = 0,
+  z = 0,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+  seed = 0
+): THREE.BufferGeometry {
+  const g = new THREE.CylinderGeometry(radius * 0.96, radius * 1.04, length, 10, 3);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i);
+    const bulge = 1.0 + 0.045 * Math.sin(py * 6.5 + seed);
+    pos.setXYZ(i, px * bulge, py, pz * bulge);
+  }
+  pos.needsUpdate = true;
+  if (rx) g.rotateX(rx);
+  if (ry) g.rotateY(ry);
+  if (rz) g.rotateZ(rz);
+  g.translate(x, y, z);
+  g.computeVertexNormals();
+  return g;
+}
+
+export function makeBeveledSlabGeo(
+  w: number,
+  h: number,
+  d: number,
+  x = 0,
+  y = 0,
+  z = 0,
+  bevel = 0.022
+): THREE.BufferGeometry {
+  const b = Math.min(bevel, w * 0.28, h * 0.28, d * 0.28);
+  const hw = Math.max(0.015, w * 0.5 - b);
+  const hh = Math.max(0.015, h * 0.5 - b);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -hh);
+  shape.lineTo(hw, -hh);
+  shape.lineTo(hw, hh);
+  shape.lineTo(-hw, hh);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: Math.max(0.02, d - b * 2),
+    bevelEnabled: true,
+    bevelThickness: b,
+    bevelSize: b,
+    bevelSegments: 2,
+    curveSegments: 1,
+  });
+  geo.center();
+  if (x || y || z) geo.translate(x, y, z);
+  return geo;
+}
+
+/**
+ * Hand-sculpted rounded earthen floating island bowl with organic squircle profile,
+ * gentle belly bulge beneath turf lip, and tapered rounded keel (zero boxy underside!).
+ */
+function makeSculptedIslandBowlGeometry(
+  width: number,
+  depth: number,
+  topY: number,
+  botY: number,
+  seed = 0
+): THREE.BufferGeometry {
+  const segs = 18;
+  const rings = 5;
+  const hx = width * 0.5;
+  const hz = depth * 0.5;
+  const ringPts: THREE.Vector3[][] = [];
+
+  for (let r = 0; r < rings; r++) {
+    const t = r / (rings - 1); // 0 at topY -> 1 near bottom keel
+    const y = topY + (botY - topY) * Math.pow(t, 0.88);
+    // Subtle belly swell near t=0.22, smooth inward bowl taper toward keel
+    const belly = t < 0.35 ? 1.0 + 0.055 * Math.sin((t / 0.35) * Math.PI) : 1.0;
+    const taper = (1.0 - 0.58 * Math.pow(t, 1.55)) * belly;
+    const row: THREE.Vector3[] = [];
+    for (let s = 0; s < segs; s++) {
+      const ang = (s / segs) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      // Rounded squircle footprint so corners curve softly
+      const sqX = Math.sign(ca) * Math.pow(Math.abs(ca), 0.78);
+      const sqZ = Math.sign(sa) * Math.pow(Math.abs(sa), 0.78);
+      const pinch =
+        1.0 +
+        0.048 * Math.sin(ang * 3.0 + seed) +
+        0.026 * Math.cos(ang * 5.0 - t * 4.2 + seed * 0.7);
+      const vx = Math.max(-hx, Math.min(hx, sqX * hx * taper * pinch));
+      const vz = Math.max(-hz, Math.min(hz, sqZ * hz * taper * pinch));
+      row.push(new THREE.Vector3(vx, y, vz));
+    }
+    ringPts.push(row);
+  }
+
+  const positions: number[] = [];
+  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  };
+
+  // Top cap (+Y outward)
+  const topCenter = new THREE.Vector3(0, topY, 0);
+  for (let s = 0; s < segs; s++) {
+    const ns = (s + 1) % segs;
+    pushTri(topCenter, ringPts[0][ns], ringPts[0][s]);
+  }
+  // Side rings (outward normals)
+  for (let r = 0; r < rings - 1; r++) {
+    for (let s = 0; s < segs; s++) {
+      const ns = (s + 1) % segs;
+      const v00 = ringPts[r][s];
+      const v01 = ringPts[r][ns];
+      const v10 = ringPts[r + 1][s];
+      const v11 = ringPts[r + 1][ns];
+      pushTri(v00, v01, v10);
+      pushTri(v01, v11, v10);
+    }
+  }
+  // Rounded keel bottom cap (-Y outward)
+  const botCenter = new THREE.Vector3(0, botY - 0.012, 0);
+  const lastRow = ringPts[rings - 1];
+  for (let s = 0; s < segs; s++) {
+    const ns = (s + 1) % segs;
+    pushTri(botCenter, lastRow[s], lastRow[ns]);
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+function makeBridgePostCollarGeometry(): THREE.BufferGeometry {
+  const parts: SculptPartSpec[] = [];
+
+  // Beveled octagonal stone plinth hugging cedar post shaft (x in [-0.14..+0.11], y in [-0.17..+0.055])
+  const plinth = new THREE.CylinderGeometry(0.125, 0.172, 0.225, 8);
+  plinth.rotateY(Math.PI / 8);
+  plinth.translate(0, -0.055, 0);
+  parts.push({ geo: plinth, color: 0x87919a, bottomShade: 0.34, topLift: 0.08 });
+
+  // Pillar-ward (-X) tapered stone corbel shoulder anchoring bridge end snugly into rounded pillar lip
+  const corbel = makeSculptedBoulderGeometry(0.115, 0.105, 0.145, -0.078, -0.075, 0.0, 1.3, 1);
+  parts.push({ geo: corbel, color: 0x79848e, bottomShade: 0.34, topLift: 0.06 });
+
+  // Ring of rounded river pebbles nestled around the collar perimeter (wide enough in Z to seat into pillar front face)
+  const pebbles: Array<[number, number, number, number, number, number, number, number]> = [
+    [-0.105, -0.025, 0.115, 0.068, 0.048, 0.064, 0.7, 0x939ea8],
+    [0.082, -0.035, 0.118, 0.056, 0.044, 0.058, 1.9, 0x74808a],
+    [-0.105, -0.030, -0.112, 0.068, 0.048, 0.068, 2.8, 0x8a959f],
+    [0.078, -0.038, -0.116, 0.054, 0.042, 0.056, 3.6, 0x6c7782],
+    [0.0, -0.065, -0.145, 0.075, 0.055, 0.065, 4.4, 0x7d8892],
+    [0.0, -0.068, 0.140, 0.070, 0.052, 0.058, 5.1, 0x87929c],
+  ];
+  for (const [px, py, pz, rx, ry, rz, seed, hex] of pebbles) {
+    parts.push({
+      geo: makeSculptedBoulderGeometry(rx, ry, rz, px, py, pz, seed, 1),
+      color: hex,
+      bottomShade: 0.30,
+      topLift: 0.10,
+    });
+  }
+
+  // Soft mossy turf cushions hugging the top shoulder of the stone collar
+  const mossPads: Array<[number, number, number, number, number, number, number, number]> = [
+    [-0.085, 0.032, 0.088, 0.078, 0.038, 0.072, 0.9, 0x5cb844],
+    [-0.085, 0.032, -0.088, 0.078, 0.038, 0.076, 2.1, 0x4ea639],
+    [0.062, 0.024, 0.086, 0.054, 0.032, 0.054, 3.4, 0x6ac850],
+    [0.062, 0.024, -0.086, 0.054, 0.032, 0.054, 4.7, 0x56b240],
+  ];
+  for (const [mx, my, mz, rx, ry, rz, seed, hex] of mossPads) {
+    parts.push({
+      geo: makeSculptedMossCushionGeometry(rx, ry, rz, mx, my, mz, seed),
+      color: hex,
+      bottomShade: 0.22,
+      topLift: 0.14,
+    });
+  }
+
+  return mergeSculptedParts(parts);
+}
+
+function buildFloatRailBogieGeometry(w3: number): THREE.BufferGeometry {
+  const parts: SculptPartSpec[] = [];
+  const hw = w3 * 0.5;
+  const deckSpanX = Math.max(0.45, w3 - 0.06);
+
+  // 1. Warm cedar minecart-style side plank rails & corner timber bumpers (strictly <= Y=0 & inside +/-hw)
+  for (const zSign of [-1, 1]) {
+    parts.push({
+      geo: makeBeveledSlabGeo(deckSpanX, 0.115, 0.072, 0, -0.075, zSign * 0.505, 0.016),
+      color: 0x9c6238,
+      bottomShade: 0.26,
+      topLift: 0.10,
+    });
+  }
+  for (const xSign of [-1, 1]) {
+    parts.push({
+      geo: makeBeveledSlabGeo(0.076, 0.115, 1.01, xSign * (hw - 0.042), -0.075, 0, 0.016),
+      color: 0x8a532d,
+      bottomShade: 0.26,
+      topLift: 0.08,
+    });
+  }
+
+  // 2. Heavy timber undercarriage cross-beams & central chassis spine
+  const axleX = Math.max(0.18, hw * 0.56);
+  parts.push({
+    geo: makeBeveledSlabGeo(axleX * 2 + 0.16, 0.082, 0.24, 0, -0.225, 0, 0.016),
+    color: 0x6f4122,
+    bottomShade: 0.30,
+    topLift: 0.06,
+  });
+  for (const xPos of [-axleX, axleX]) {
+    parts.push({
+      geo: makeBeveledSlabGeo(0.115, 0.105, 0.92, xPos, -0.225, 0, 0.016),
+      color: 0x7c4a28,
+      bottomShade: 0.30,
+      topLift: 0.06,
+    });
+    // Steel axle rod spanning front-to-rear trolley wheels
+    parts.push({
+      geo: makeSculptedLogGeometry(0.028, 0.88, xPos, -0.275, 0, Math.PI * 0.5, 0, 0, xPos * 3),
+      color: 0x4b5664,
+      bottomShade: 0.25,
+      topLift: 0.14,
+    });
+    // Flanged steel trolley wheels + burnished brass axle caps (bottom flush at y=-0.36!)
+    for (const zWheel of [-0.37, 0.37]) {
+      const wheel = new THREE.CylinderGeometry(0.082, 0.082, 0.054, 14);
+      wheel.rotateX(Math.PI * 0.5);
+      wheel.translate(xPos, -0.268, zWheel);
+      parts.push({ geo: wheel, color: 0x5c6878, bottomShade: 0.28, topLift: 0.16 });
+
+      const flange = new THREE.CylinderGeometry(0.090, 0.090, 0.018, 14);
+      flange.rotateX(Math.PI * 0.5);
+      flange.translate(xPos, -0.268, zWheel + (zWheel > 0 ? -0.026 : 0.026));
+      parts.push({ geo: flange, color: 0x353d49, bottomShade: 0.24, topLift: 0.12 });
+
+      const hub = new THREE.CylinderGeometry(0.036, 0.040, 0.068, 10);
+      hub.rotateX(Math.PI * 0.5);
+      hub.translate(xPos, -0.268, zWheel + (zWheel > 0 ? 0.008 : -0.008));
+      parts.push({ geo: hub, color: 0xd6a44e, bottomShade: 0.20, topLift: 0.18 });
+    }
+  }
+
+  // 3. Rear rail-clasping iron yoke & guide rollers anchoring onto brushed-chrome track (z ~ -0.54)
+  parts.push({
+    geo: makeBeveledSlabGeo(Math.min(0.68, w3 * 0.62), 0.11, 0.12, 0, -0.175, -0.495, 0.014),
+    color: 0x454f5c,
+    bottomShade: 0.28,
+    topLift: 0.12,
+  });
+  for (const xSign of [-1, 1]) {
+    const roller = new THREE.CylinderGeometry(0.052, 0.052, 0.058, 12);
+    roller.rotateX(Math.PI * 0.5);
+    roller.translate(xSign * Math.min(0.24, hw * 0.44), -0.172, -0.525);
+    parts.push({ geo: roller, color: 0xcfa04c, bottomShade: 0.22, topLift: 0.16 });
+  }
+
+  return mergeSculptedParts(parts);
+}
+
+function buildFloatIslandSkirtGeometry(w3: number, mode: string, seed = 0): THREE.BufferGeometry {
+  const parts: SculptPartSpec[] = [];
+  const isWonder = mode === 'WONDER_WAVE';
+  const hw = w3 * 0.5;
+  const bowlW = Math.max(0.46, w3 - 0.03);
+  const bowlD = 1.02;
+
+  // 1. Continuous hand-sculpted stratified earthen bowl tapering smoothly down to y=-0.352
+  const bowlTopY = isWonder ? -0.132 : -0.085;
+  const bowlBotY = -0.348;
+  parts.push({
+    geo: makeSculptedIslandBowlGeometry(bowlW, bowlD, bowlTopY, bowlBotY, seed),
+    color: isWonder ? 0xa38972 : 0xd28f58,
+    bottomShade: 0.34,
+    topLift: 0.06,
+    strataColorLow: isWonder ? 0x52455c : 0x6f4226,
+    strataColorMid: isWonder ? 0x7e6b62 : 0xb57242,
+  });
+
+  // 2. Plush scalloped mossy turf overhang lobes hugging upper lip (keep center rune frieze clear on WONDER_WAVE!)
+  if (!isWonder) {
+    const segX = Math.max(3, Math.round(w3 * 3.2));
+    for (let i = 0; i < segX; i++) {
+      const u = (i + 0.5) / segX - 0.5;
+      const lx = u * (w3 - 0.22);
+      for (const zSign of [-1, 1]) {
+        const rx = (w3 / segX) * 0.44;
+        const ry = 0.052 + 0.010 * Math.sin(i * 2.1 + seed);
+        const rz = 0.092;
+        parts.push({
+          geo: makeSculptedMossCushionGeometry(rx, ry, rz, lx, -0.078, zSign * 0.435, i * 1.3 + zSign + seed),
+          color: (i + (zSign > 0 ? 1 : 0)) % 2 === 0 ? 0x5ec246 : 0x4ca938,
+          bottomShade: 0.24,
+          topLift: 0.14,
+        });
+      }
+    }
+    for (const xSign of [-1, 1]) {
+      for (const zOff of [-0.24, 0.0, 0.24]) {
+        parts.push({
+          geo: makeSculptedMossCushionGeometry(
+            0.090,
+            0.050,
+            0.140,
+            xSign * (hw - 0.105),
+            -0.080,
+            zOff,
+            xSign * 2.1 + zOff * 5 + seed
+          ),
+          color: zOff === 0 ? 0x6ad052 : 0x54b63e,
+          bottomShade: 0.24,
+          topLift: 0.14,
+        });
+      }
+    }
+  } else {
+    // On WONDER_WAVE, nestle moss pads cleanly around corners & flanks without obscuring central glowing crystal frieze
+    for (const xSign of [-1, 1]) {
+      for (const zSign of [-1, 1]) {
+        parts.push({
+          geo: makeSculptedMossCushionGeometry(
+            0.140,
+            0.048,
+            0.105,
+            xSign * (hw - 0.165),
+            -0.135,
+            zSign * 0.415,
+            xSign * 1.7 + zSign + seed
+          ),
+          color: 0x47a462,
+          bottomShade: 0.26,
+          topLift: 0.14,
+        });
+      }
+    }
+  }
+
+  // 3. Rounded river cobblestones & boulder keel nodules embedded around lower bowl (flush within y >= -0.36!)
+  const rockSpecs: Array<[number, number, number, number, number, number, number, number]> = [
+    [0.0, -0.295, 0.0, Math.min(0.22, hw * 0.42), 0.048, 0.20, 0.4, isWonder ? 0x6f7484 : 0x7a8590],
+    [-hw * 0.42, -0.250, 0.21, 0.125, 0.072, 0.12, 1.5, isWonder ? 0x626778 : 0x89949e],
+    [hw * 0.42, -0.250, -0.19, 0.125, 0.072, 0.12, 2.6, isWonder ? 0x777d8e : 0x727d87],
+    [-hw * 0.36, -0.255, -0.23, 0.118, 0.068, 0.118, 3.8, isWonder ? 0x666b7b : 0x828d96],
+    [hw * 0.38, -0.250, 0.23, 0.118, 0.070, 0.118, 4.9, isWonder ? 0x7d8394 : 0x6c7782],
+    [0.0, -0.246, 0.30, 0.135, 0.066, 0.10, 5.7, isWonder ? 0x6e7384 : 0x8a959f],
+    [0.0, -0.246, -0.30, 0.135, 0.066, 0.10, 6.4, isWonder ? 0x646a7a : 0x76818b],
+  ];
+  for (const [bx, by, bz, rx, ry, rz, bSeed, hex] of rockSpecs) {
+    parts.push({
+      geo: makeSculptedBoulderGeometry(rx, ry, rz, bx, by, bz, bSeed + seed, 1),
+      color: hex,
+      bottomShade: 0.32,
+      topLift: 0.10,
+    });
+  }
+
+  // 4. Tiny organic exposed rootlets & mossy lower pockets hugging earthen bowl flanks
+  if (!isWonder) {
+    for (const rSign of [-1, 1]) {
+      const root = makeSculptedLogGeometry(
+        0.022,
+        0.16,
+        rSign * (hw * 0.44),
+        -0.175,
+        0.415,
+        0.22,
+        0,
+        rSign * 0.38,
+        rSign * 2.0 + seed
+      );
+      parts.push({ geo: root, color: 0x744628, bottomShade: 0.30, topLift: 0.08 });
+    }
+  }
+
+  return mergeSculptedParts(parts);
+}
+
+function buildCrumbleSeamGeometry(w3: number): THREE.BufferGeometry {
+  const parts: SculptPartSpec[] = [];
+  const hw = w3 * 0.5;
+  const offsets: Array<[number, number, number, number, number, number]> = [
+    [-hw * 0.58, -0.19, 0.42, 0.085, 0.032, 0.048],
+    [0.0, -0.20, 0.44, 0.115, 0.034, 0.052],
+    [hw * 0.58, -0.19, 0.42, 0.085, 0.032, 0.048],
+    [-hw * 0.52, -0.19, -0.42, 0.085, 0.032, 0.048],
+    [0.0, -0.20, -0.44, 0.115, 0.034, 0.052],
+    [hw * 0.52, -0.19, -0.42, 0.085, 0.032, 0.048],
+    [-hw * 0.84, -0.18, 0.0, 0.055, 0.032, 0.14],
+    [hw * 0.84, -0.18, 0.0, 0.055, 0.032, 0.14],
+  ];
+  for (let i = 0; i < offsets.length; i++) {
+    const [ox, oy, oz, rx, ry, rz] = offsets[i];
+    parts.push({
+      geo: makeSculptedBoulderGeometry(rx, ry, rz, ox, oy, oz, i * 1.4, 0),
+      color: 0xffbc58,
+      bottomShade: 0.15,
+      topLift: 0.12,
+    });
+  }
+  return mergeSculptedParts(parts);
+}
 
 function _extractSubMeshes(proto: THREE.Object3D) {
   enforceSolidFrontSide(proto);
@@ -532,6 +1131,25 @@ export function spawnBridges(ctx, bridgesRaw) {
     bindHeroAtlasToSubMeshes(plankSubs, heroAtlas?.albedo, heroAtlas?.normal);
   }
 
+  const collarGeo = makeBridgePostCollarGeometry();
+  const collarMat = new THREE.MeshLambertMaterial({
+    name: 'BridgePostCollarClay',
+    color: 0xffffff,
+    vertexColors: true,
+  });
+  applyStylizedClayShading(collarMat, {
+    ...CLAY_PRESET_HAZARD,
+    wrap: 0.42,
+    shadowTint: 0x3b2c3e,
+    shadowTintStrength: 0.22,
+    rimStrength: 0.26,
+    bottomBounceColor: 0x74ce52,
+    bottomBounceStrength: 0.16,
+    specStrength: 0.06,
+  });
+  trackEntityDisposable(ctx, collarGeo);
+  trackEntityDisposable(ctx, collarMat);
+
   for (const bItem of bridgesRaw) {
     const bx = Number(bItem.x ?? 0);
     const by = Number(bItem.y ?? 172);
@@ -558,12 +1176,14 @@ export function spawnBridges(ctx, bridgesRaw) {
     const sagDepth = Math.max(0.065, Math.min(0.15, spanW3 * 0.048));
 
     // Batch all 4 bridge end posts into 1 InstancedMesh per sub-mesh (8 meshes -> 2 instanced calls!)
+    // plus 1 batched InstancedMesh of sculpted mossy-stone collar bases anchoring posts onto scalloped corners!
     const endXs = [xLeft3 + 0.04, xRight3 - 0.04];
-    const zSides = [-0.46, 0.46];
-    const postPositions: Array<[number, number, number]> = [];
-    for (const endX of endXs) {
+    const zSides = [-0.45, 0.45];
+    const postPositions: Array<[number, number, number, number]> = [];
+    for (let ei = 0; ei < endXs.length; ei++) {
+      const endX = endXs[ei];
       for (const zSide of zSides) {
-        postPositions.push([endX, yTop3 - 0.06, PILLAR_TOP_Z + zSide]);
+        postPositions.push([endX, yTop3 - 0.06, PILLAR_TOP_Z + zSide, ei === 0 ? 0 : Math.PI]);
       }
     }
     _tmpBridgeQuat.identity();
@@ -586,6 +1206,23 @@ export function spawnBridges(ctx, bridgesRaw) {
       bridgeGroup.add(postInst);
       disposables.push(postInst);
     }
+
+    const collarInst = new THREE.InstancedMesh(collarGeo, collarMat, postPositions.length);
+    collarInst.name = `Inst_BridgePostCollars_${ctx._bridges.length}`;
+    collarInst.castShadow = false;
+    collarInst.receiveShadow = true;
+    for (let pi = 0; pi < postPositions.length; pi++) {
+      const [px, py, pz, rotY] = postPositions[pi];
+      _tmpBridgePos.set(px, py, pz);
+      _tmpBridgeQuat.setFromAxisAngle(_yAxis, rotY);
+      _tmpBridgeMat.compose(_tmpBridgePos, _tmpBridgeQuat, _tmpBridgeScale);
+      collarInst.setMatrixAt(pi, _tmpBridgeMat);
+    }
+    collarInst.instanceMatrix.needsUpdate = true;
+    collarInst.computeBoundingSphere();
+    bridgeGroup.add(collarInst);
+    disposables.push(collarInst);
+    _tmpBridgeQuat.identity();
 
     const ropeSamples = Math.max(10, bcount * 2);
     const ropeDeformers = [];
@@ -1049,14 +1686,26 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     ...(ctx._floatTopMaps.aoMap ? { aoMap: ctx._floatTopMaps.aoMap } : {}),
   });
 
-  const crumbleTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xeba94b,
-    roughness: 0.52,
-    metalness: 0.05,
+  const skirtClayMat = new THREE.MeshLambertMaterial({
+    name: 'FloatIslandSkirtClay',
+    color: 0xffffff,
+    vertexColors: true,
+  });
+  applyStylizedClayShading(skirtClayMat, {
+    ...CLAY_PRESET_HAZARD,
+    wrap: 0.42,
+    shadowTint: 0x3b2a3e,
+    shadowTintStrength: 0.22,
+    rimStrength: 0.26,
+    bottomBounceColor: 0x74ce52,
+    bottomBounceStrength: 0.16,
+    specStrength: 0.08,
   });
   let usedSandMat = false;
+  let usedSkirtMat = false;
 
-  for (const fpItem of fpsRaw) {
+  for (let fpLoopIdx = 0; fpLoopIdx < fpsRaw.length; fpLoopIdx++) {
+    const fpItem = fpsRaw[fpLoopIdx];
     const mode = String(fpItem.mode || 'STATIC').toUpperCase();
     const tileCount = Math.max(2, Math.floor(Number(fpItem.tile_count ?? 3)));
     const wPx = tileCount * FLOAT_PLATFORM_PIECE_W;
@@ -1190,15 +1839,43 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     }
     fpGroup.add(slab);
 
-    let crumbleTrimMatInst: THREE.MeshStandardMaterial | null = null;
+    // Sculpted organic under-skirt matching exact w3 scale & solid collider AABB 1:1:
+    // - RAIL: minecart timber plank bolsters + steel/brass bogie trolley wheels & rear rail yoke
+    // - STATIC / CRUMBLE / WONDER_WAVE: mossy earthen-and-rock floating island bowl under turf rim
+    const skirtGeo =
+      mode === 'RAIL'
+        ? buildFloatRailBogieGeometry(w3)
+        : buildFloatIslandSkirtGeometry(w3, mode, fpLoopIdx * 1.37);
+    const skirtMesh = new THREE.Mesh(skirtGeo, skirtClayMat);
+    skirtMesh.name = mode === 'RAIL' ? 'FloatRailBogie' : 'FloatIslandSkirt';
+    skirtMesh.castShadow = false;
+    skirtMesh.receiveShadow = true;
+    fpGroup.add(skirtMesh);
+    fpDisposables.push(skirtGeo);
+    if (!usedSkirtMat) {
+      usedSkirtMat = true;
+      trackEntityDisposable(ctx, skirtClayMat);
+    }
+
+    let crumbleTrimMatInst: THREE.MeshLambertMaterial | null = null;
     if (mode === 'CRUMBLE') {
-      const trimGeo = new THREE.BoxGeometry(w3 * 0.86, 0.036, 1.12);
-      crumbleTrimMatInst = crumbleTrimMat.clone();
-      crumbleTrimMatInst.emissive = new THREE.Color(0xff9c38);
-      crumbleTrimMatInst.emissiveIntensity = 0.0;
+      const trimGeo = buildCrumbleSeamGeometry(w3);
+      crumbleTrimMatInst = new THREE.MeshLambertMaterial({
+        name: 'FloatCrumbleSeamClay',
+        color: 0xffffff,
+        vertexColors: true,
+        emissive: new THREE.Color(0xff9c38),
+        emissiveIntensity: 0.0,
+      });
+      applyStylizedClayShading(crumbleTrimMatInst, {
+        ...CLAY_PRESET_HAZARD,
+        wrap: 0.44,
+        specStrength: 0.18,
+      });
       const trim = new THREE.Mesh(trimGeo, crumbleTrimMatInst);
-      trim.position.set(0, -h3 * 0.5, 0);
+      trim.name = 'FloatCrumbleSeams';
       trim.castShadow = false;
+      trim.receiveShadow = true;
       fpGroup.add(trim);
       fpDisposables.push(trimGeo, crumbleTrimMatInst);
     }
@@ -1264,7 +1941,7 @@ export function spawnFloatPlatforms(ctx, fpsRaw) {
     });
   }
   if (!usedSandMat) sandMat.dispose();
-  crumbleTrimMat.dispose();
+  if (!usedSkirtMat) skirtClayMat.dispose();
 }
 
 export function resetFloatPlatformsInPlace(ctx) {
@@ -2024,13 +2701,11 @@ export function makeFallbackPost() {
 export function makeFallbackFloatPlatform(w3, h3, topMat) {
   const g = new THREE.Group();
   const body = new THREE.Mesh(
-    new THREE.BoxGeometry(w3 - 0.04, h3 * 0.72, 1.06),
+    makeSculptedIslandBowlGeometry(w3 * 0.94, 1.02, -h3 * 0.34, -0.35),
     new THREE.MeshStandardMaterial({ color: 0xb87a4a, roughness: 0.78 })
   );
-  body.position.y = -h3 * 0.6;
   g.add(body);
-  const cap = new THREE.Mesh(new THREE.BoxGeometry(w3 + 0.04, h3 * 0.44, 1.14), topMat);
-  cap.position.y = -h3 * 0.22;
+  const cap = new THREE.Mesh(makeBeveledSlabGeo(w3, h3 * 0.44, 1.08, 0, -h3 * 0.22, 0, 0.024), topMat);
   g.add(cap);
   return g;
 }

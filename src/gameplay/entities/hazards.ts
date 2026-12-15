@@ -29,6 +29,12 @@ import {
   railWorldPos,
   convertHierarchyToClay,
   CLAY_PRESET_HAZARD,
+  mergeSculptedParts,
+  makeSculptedBoulderGeometry,
+  makeSculptedMossCushionGeometry,
+  makeSculptedLogGeometry,
+  makeBeveledSlabGeo,
+  type SculptPartSpec,
 } from './platforms';
 import { applyStylizedClayShading } from '../../render/dioramaScene';
 
@@ -62,25 +68,224 @@ function _createFlameCoronaTexture(): THREE.Texture {
   return tex;
 }
 
-function _makeBeveledSlabGeometry(w: number, h: number, d: number, bevel = 0.028): THREE.ExtrudeGeometry {
-  const hw = Math.max(0.02, w * 0.5 - bevel);
-  const hh = Math.max(0.02, h * 0.5 - bevel);
-  const shape = new THREE.Shape();
-  shape.moveTo(-hw, -hh);
-  shape.lineTo(hw, -hh);
-  shape.lineTo(hw, hh);
-  shape.lineTo(-hw, hh);
-  shape.closePath();
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: Math.max(0.04, d - bevel * 2),
+function _makeBeveledSlabGeometry(w: number, h: number, d: number, bevel = 0.028): THREE.BufferGeometry {
+  return makeBeveledSlabGeo(w, h, d, 0, 0, 0, bevel);
+}
+
+function _buildSpikeRockBedGeometry(rowW3: number): THREE.BufferGeometry {
+  const parts: SculptPartSpec[] = [];
+  const bedW = rowW3 + 0.14;
+  // Grounded carved stone cradle tucked -0.04m into turf beneath SpikeBase plates
+  parts.push({
+    geo: makeBeveledSlabGeo(bedW, 0.072, 0.34, 0, -0.008, 0, 0.022),
+    color: 0x76808b,
+    bottomShade: 0.34,
+    topLift: 0.08,
+  });
+
+  // Ring of organic rounded river pebbles framing front, back & ends of the spike strip
+  const cols = Math.max(3, Math.round(rowW3 * 3.0));
+  for (let i = 0; i < cols; i++) {
+    const u = cols === 1 ? 0 : i / (cols - 1) - 0.5;
+    const px = u * (bedW - 0.14);
+    for (const zSign of [-1, 1]) {
+      const pebble = makeSculptedBoulderGeometry(
+        0.075 + 0.018 * ((i + (zSign > 0 ? 1 : 0)) % 2),
+        0.046,
+        0.068,
+        px,
+        0.016,
+        zSign * 0.148,
+        i * 1.9 + zSign,
+        1
+      );
+      parts.push({
+        geo: pebble,
+        color: (i + (zSign > 0 ? 1 : 0)) % 2 === 0 ? 0x89949e : 0x6d7884,
+        bottomShade: 0.30,
+        topLift: 0.10,
+      });
+    }
+  }
+  for (const xSign of [-1, 1]) {
+    parts.push({
+      geo: makeSculptedBoulderGeometry(0.074, 0.052, 0.105, xSign * (bedW * 0.5 - 0.03), 0.016, 0, xSign * 2.3, 1),
+      color: 0x828d98,
+      bottomShade: 0.30,
+      topLift: 0.10,
+    });
+    parts.push({
+      geo: makeSculptedMossCushionGeometry(0.085, 0.038, 0.115, xSign * (bedW * 0.5 + 0.01), 0.008, 0.02, xSign * 3.1),
+      color: 0x58b842,
+      bottomShade: 0.24,
+      topLift: 0.14,
+    });
+  }
+  const mossCount = Math.max(2, Math.round(rowW3 * 1.8));
+  for (let m = 0; m < mossCount; m++) {
+    const u = mossCount === 1 ? 0 : m / (mossCount - 1) - 0.5;
+    const mx = u * (bedW - 0.18);
+    const zSign = m % 2 === 0 ? 1 : -1;
+    parts.push({
+      geo: makeSculptedMossCushionGeometry(0.095, 0.034, 0.065, mx, 0.012, zSign * 0.165, m * 2.4 + zSign),
+      color: m % 2 === 0 ? 0x64c44b : 0x4ca638,
+      bottomShade: 0.24,
+      topLift: 0.14,
+    });
+  }
+
+  return mergeSculptedParts(parts);
+}
+
+function _buildAxeCrestBracketGeometry(): THREE.BufferGeometry {
+  const parts: SculptPartSpec[] = [];
+
+  // 1. Carved arched stone crest plaque (matching Concept 2 right-spire bracket)
+  const bevel = 0.020;
+  const shieldShape = new THREE.Shape();
+  shieldShape.moveTo(-0.14, -0.14);
+  shieldShape.lineTo(0.14, -0.14);
+  shieldShape.quadraticCurveTo(0.22, -0.04, 0.21, 0.22);
+  shieldShape.quadraticCurveTo(0.20, 0.34, 0.0, 0.36);
+  shieldShape.quadraticCurveTo(-0.20, 0.34, -0.21, 0.22);
+  shieldShape.quadraticCurveTo(-0.22, -0.04, -0.14, -0.14);
+  shieldShape.closePath();
+  const shieldGeo = new THREE.ExtrudeGeometry(shieldShape, {
+    depth: 0.095,
     bevelEnabled: true,
     bevelThickness: bevel,
     bevelSize: bevel,
     bevelSegments: 2,
-    curveSegments: 1,
+    curveSegments: 6,
   });
-  geo.center();
-  return geo;
+  shieldGeo.translate(0, 0, -0.165);
+  parts.push({ geo: shieldGeo, color: 0x9b9282, bottomShade: 0.28, topLift: 0.10 });
+
+  // 2. Stepped carved stone cornice brow + 5 decorative stone studs across the crest top
+  parts.push({
+    geo: makeBeveledSlabGeo(0.50, 0.095, 0.15, 0, 0.33, -0.105, 0.018),
+    color: 0xb0a694,
+    bottomShade: 0.24,
+    topLift: 0.12,
+  });
+  for (let i = -2; i <= 2; i++) {
+    const stud = new THREE.CylinderGeometry(0.025, 0.030, 0.042, 10);
+    stud.rotateX(Math.PI * 0.5);
+    stud.translate(i * 0.088, 0.33, -0.025);
+    parts.push({ geo: stud, color: 0xc9bfa8, bottomShade: 0.20, topLift: 0.14 });
+  }
+
+  // 3. Warm weathered timber cross-beam, vertical crest post & cap behind plaque
+  parts.push({
+    geo: makeBeveledSlabGeo(0.56, 0.105, 0.115, 0, 0.18, -0.14, 0.016),
+    color: 0x8b5532,
+    bottomShade: 0.28,
+    topLift: 0.08,
+  });
+  parts.push({
+    geo: makeBeveledSlabGeo(0.14, 0.64, 0.115, 0, 0.27, -0.165, 0.016),
+    color: 0x764526,
+    bottomShade: 0.30,
+    topLift: 0.08,
+  });
+
+  // 4. Stepped stone & bronze pivot hub collar cradling the axe axle
+  const stoneRing = new THREE.CylinderGeometry(0.150, 0.162, 0.085, 16);
+  stoneRing.rotateX(Math.PI * 0.5);
+  stoneRing.translate(0, 0, -0.068);
+  parts.push({ geo: stoneRing, color: 0x7b7468, bottomShade: 0.26, topLift: 0.10 });
+
+  const brassCollar = new THREE.CylinderGeometry(0.112, 0.130, 0.125, 16);
+  brassCollar.rotateX(Math.PI * 0.5);
+  brassCollar.translate(0, 0, -0.042);
+  parts.push({ geo: brassCollar, color: 0xc99642, bottomShade: 0.22, topLift: 0.16 });
+
+  // 5. Subtle mossy stone shoulders atop crest corners
+  for (const xSign of [-1, 1]) {
+    parts.push({
+      geo: makeSculptedMossCushionGeometry(0.085, 0.036, 0.072, xSign * 0.19, 0.39, -0.105, xSign * 1.7),
+      color: 0x5bb842,
+      bottomShade: 0.24,
+      topLift: 0.14,
+    });
+  }
+
+  return mergeSculptedParts(parts);
+}
+
+function _buildSawTimberBedGeometry(spanW: number): THREE.BufferGeometry {
+  const parts: SculptPartSpec[] = [];
+  const halfSpan = spanW * 0.5;
+  const pierX = Math.max(0.16, halfSpan - 0.10);
+  const logLen = Math.max(0.28, spanW - 0.04);
+
+  // 1. Carved mossy stone foundation piers anchoring left & right ends onto the terrace turf
+  for (const xSign of [-1, 1]) {
+    const px = xSign * pierX;
+    parts.push({
+      geo: makeBeveledSlabGeo(0.22, 0.23, 0.30, px, 0.09, -0.045, 0.020),
+      color: 0x858d94,
+      bottomShade: 0.32,
+      topLift: 0.08,
+    });
+    // Rounded river cobbles & moss cushions around stone pier base
+    parts.push({
+      geo: makeSculptedBoulderGeometry(0.085, 0.062, 0.095, px + xSign * 0.06, 0.018, 0.065, xSign * 1.4, 1),
+      color: 0x747e88,
+      bottomShade: 0.30,
+      topLift: 0.10,
+    });
+    parts.push({
+      geo: makeSculptedMossCushionGeometry(0.092, 0.040, 0.095, px + xSign * 0.04, 0.025, -0.135, xSign * 2.2),
+      color: 0x58b842,
+      bottomShade: 0.24,
+      topLift: 0.14,
+    });
+    // Burnished brass track end stopper & axle bumper bolt atop each pier
+    const stopBolt = new THREE.CylinderGeometry(0.056, 0.064, 0.115, 12);
+    stopBolt.rotateX(Math.PI * 0.5);
+    stopBolt.translate(px, 0.235, -0.055);
+    parts.push({ geo: stopBolt, color: 0xd09e48, bottomShade: 0.20, topLift: 0.16 });
+  }
+
+  // 2. Twin warm cedar saw-bed cradle logs + golden heartwood end-grain caps (matching Concept 2 left saw bed!)
+  parts.push({
+    geo: makeSculptedLogGeometry(0.078, logLen, 0, 0.105, -0.105, 0, 0, Math.PI * 0.5, 0.6),
+    color: 0x8e5732,
+    bottomShade: 0.28,
+    topLift: 0.10,
+  });
+  parts.push({
+    geo: makeSculptedLogGeometry(0.048, Math.max(0.24, spanW - 0.12), 0, 0.036, 0.075, 0, 0, Math.PI * 0.5, 1.9),
+    color: 0x99603a,
+    bottomShade: 0.26,
+    topLift: 0.10,
+  });
+  // Warm heartwood log ends poking crisply out of pier cheeks
+  for (const xSign of [-1, 1]) {
+    const endGrain = new THREE.CylinderGeometry(0.068, 0.068, 0.024, 10);
+    endGrain.rotateZ(Math.PI * 0.5);
+    endGrain.translate(xSign * (logLen * 0.5 + 0.006), 0.105, -0.105);
+    parts.push({ geo: endGrain, color: 0xcfa068, bottomShade: 0.18, topLift: 0.10 });
+  }
+
+  // 3. Rear cedar backing rail supporting saw blade center height + dark recessed iron saw slot
+  parts.push({
+    geo: makeBeveledSlabGeo(Math.max(0.26, spanW - 0.10), 0.105, 0.095, 0, 0.235, -0.135, 0.016),
+    color: 0x7b4929,
+    bottomShade: 0.28,
+    topLift: 0.08,
+  });
+  const slotGeo = new THREE.BoxGeometry(Math.max(0.24, spanW - 0.22), 0.056, 0.058);
+  slotGeo.translate(0, 0.056, -0.018);
+  parts.push({
+    geo: slotGeo,
+    color: 0x161b22,
+    bottomShade: 0.15,
+    topLift: 0.05,
+  });
+
+  return mergeSculptedParts(parts);
 }
 
 export const AXE_DISPLAY_H = 64;
@@ -106,6 +311,21 @@ export const FLAME_FLIP_DURATION = 0.12;
 export const FLAME_WAIT_DURATION = 1.5;
 
 export function spawnSpikeRows(ctx, rowsRaw) {
+  if (!Array.isArray(rowsRaw) || rowsRaw.length === 0) return;
+  const spikeBedMat = new THREE.MeshLambertMaterial({
+    name: 'SpikeRockBedClay',
+    color: 0xffffff,
+    vertexColors: true,
+  });
+  applyStylizedClayShading(spikeBedMat, {
+    ...CLAY_PRESET_HAZARD,
+    wrap: 0.40,
+    specStrength: 0.08,
+    bottomBounceColor: 0x74ce52,
+    bottomBounceStrength: 0.14,
+  });
+  _trackHazardDisposable(ctx, spikeBedMat);
+
   for (const rItem of rowsRaw) {
     const rx = Number(rItem.x ?? 0);
     const rcount = Math.max(1, Math.floor(Number(rItem.tile_count ?? rItem.count ?? 1)));
@@ -113,6 +333,18 @@ export function spawnSpikeRows(ctx, rowsRaw) {
     const rowGroup = new THREE.Group();
     rowGroup.name = 'SpikeRow';
     ctx.group.add(rowGroup);
+
+    // Organic mossy pebble & river-stone rim pad beneath ground spike strip
+    const rowW3 = (rcount * SPIKE_TILE_W) / TILE_SIZE;
+    const bedGeo = _buildSpikeRockBedGeometry(rowW3);
+    _trackHazardDisposable(ctx, bedGeo);
+    const bedMesh = new THREE.Mesh(bedGeo, spikeBedMat);
+    bedMesh.name = 'SpikeRockBed';
+    bedMesh.position.copy(to3D(rx + rcount * SPIKE_TILE_W * 0.5, FLOOR_Y, ACTOR_Z));
+    bedMesh.castShadow = false;
+    bedMesh.receiveShadow = true;
+    rowGroup.add(bedMesh);
+
     for (let t = 0; t < rcount; t++) {
       const { node } = ctx._instantiateAsset('spike', () => makeFallbackSpike());
       node.position.copy(to3D(rx + (t + 0.5) * SPIKE_TILE_W, FLOOR_Y, ACTOR_Z));
@@ -371,26 +603,23 @@ export function updateSpikeBlocks(ctx, dt, revealX) {
 
 export function spawnAxeTraps(ctx, axesRaw) {
   if (!Array.isArray(axesRaw) || axesRaw.length === 0) return;
-  const bracketMat = new THREE.MeshLambertMaterial({
-    name: 'AxeBracketClay',
-    color: 0x3b424d,
+  const crestMat = new THREE.MeshLambertMaterial({
+    name: 'AxeCrestMountClay',
+    color: 0xffffff,
+    vertexColors: true,
   });
-  const collarMat = new THREE.MeshLambertMaterial({
-    name: 'AxeCollarBrassClay',
-    color: 0xc99642,
+  applyStylizedClayShading(crestMat, {
+    ...CLAY_PRESET_HAZARD,
+    wrap: 0.40,
+    specStrength: 0.24,
+    bevelSpec: 0.12,
+    bottomBounceColor: 0x74ce52,
+    bottomBounceStrength: 0.12,
   });
-  applyStylizedClayShading(bracketMat, CLAY_PRESET_HAZARD);
-  applyStylizedClayShading(collarMat, { ...CLAY_PRESET_HAZARD, specStrength: 0.44 });
-  const plateGeo = _makeBeveledSlabGeometry(0.28, 0.28, 0.14, 0.02);
-  const strutGeo = new THREE.CylinderGeometry(0.045, 0.055, 0.62, 10);
-  const collarGeo = new THREE.CylinderGeometry(0.115, 0.135, 0.16, 14);
-  collarGeo.rotateX(Math.PI * 0.5);
+  const crestGeo = _buildAxeCrestBracketGeometry();
   const smearGeo = new THREE.RingGeometry(0.74, 1.18, 22, 1, -Math.PI * 0.5 - 0.55, 0.55);
-  _trackHazardDisposable(ctx, bracketMat);
-  _trackHazardDisposable(ctx, collarMat);
-  _trackHazardDisposable(ctx, plateGeo);
-  _trackHazardDisposable(ctx, strutGeo);
-  _trackHazardDisposable(ctx, collarGeo);
+  _trackHazardDisposable(ctx, crestMat);
+  _trackHazardDisposable(ctx, crestGeo);
   _trackHazardDisposable(ctx, smearGeo);
 
   for (const aItem of axesRaw) {
@@ -426,22 +655,12 @@ export function spawnAxeTraps(ctx, axesRaw) {
     node.position.copy(pivotPos);
     ctx.group.add(node);
 
-    // Grounded mounting bracket/post anchored behind pivot
-    const bracket = new THREE.Group();
+    // Carved stone-and-timber arched mounting crest & bronze axle collar behind pivot
+    const bracket = new THREE.Mesh(crestGeo, crestMat);
     bracket.name = 'AxeMountingBracket';
-    const plate = new THREE.Mesh(plateGeo, bracketMat);
-    plate.position.set(pivotPos.x, pivotPos.y, pivotPos.z - 0.11);
-    plate.castShadow = true;
-    plate.receiveShadow = true;
-    bracket.add(plate);
-    const strut = new THREE.Mesh(strutGeo, bracketMat);
-    strut.position.set(pivotPos.x, pivotPos.y + 0.34, pivotPos.z - 0.11);
-    strut.castShadow = true;
-    bracket.add(strut);
-    const collar = new THREE.Mesh(collarGeo, collarMat);
-    collar.position.set(pivotPos.x, pivotPos.y, pivotPos.z - 0.04);
-    collar.castShadow = true;
-    bracket.add(collar);
+    bracket.position.copy(pivotPos);
+    bracket.castShadow = true;
+    bracket.receiveShadow = true;
     ctx.group.add(bracket);
 
     // Additive velocity-scaled crescent swing smear attached to blade pivot
@@ -520,29 +739,22 @@ export function updateAxeTraps(ctx, dt) {
 
 export function spawnCircularSaws(ctx, sawsRaw) {
   if (!Array.isArray(sawsRaw) || sawsRaw.length === 0) return;
-  const trackOuterMat = new THREE.MeshLambertMaterial({
-    name: 'SawTrackFrameClay',
-    color: 0x2e3540,
-  });
-  const trackSlotMat = new THREE.MeshLambertMaterial({
-    name: 'SawTrackRecessClay',
-    color: 0x10141b,
-  });
-  const endCapMat = new THREE.MeshLambertMaterial({
-    name: 'SawTrackStopClay',
-    color: 0xd09e48,
+  const sawBedMat = new THREE.MeshLambertMaterial({
+    name: 'SawTimberBedClay',
+    color: 0xffffff,
+    vertexColors: true,
   });
   const sawHaloGeo = new THREE.RingGeometry(0.24, 0.41, 24);
-  const endCapGeo = new THREE.CylinderGeometry(0.062, 0.068, 0.14, 12);
-  endCapGeo.rotateX(Math.PI * 0.5);
-  applyStylizedClayShading(trackOuterMat, CLAY_PRESET_HAZARD);
-  applyStylizedClayShading(trackSlotMat, { ...CLAY_PRESET_HAZARD, rimStrength: 0.12, specStrength: 0.08 });
-  applyStylizedClayShading(endCapMat, { ...CLAY_PRESET_HAZARD, specStrength: 0.46 });
-  _trackHazardDisposable(ctx, trackOuterMat);
-  _trackHazardDisposable(ctx, trackSlotMat);
-  _trackHazardDisposable(ctx, endCapMat);
+  applyStylizedClayShading(sawBedMat, {
+    ...CLAY_PRESET_HAZARD,
+    wrap: 0.40,
+    specStrength: 0.20,
+    bevelSpec: 0.08,
+    bottomBounceColor: 0x74ce52,
+    bottomBounceStrength: 0.14,
+  });
+  _trackHazardDisposable(ctx, sawBedMat);
   _trackHazardDisposable(ctx, sawHaloGeo);
-  _trackHazardDisposable(ctx, endCapGeo);
 
   for (const sItem of sawsRaw) {
     const sx = Number(sItem.x ?? 0);
@@ -567,31 +779,20 @@ export function spawnCircularSaws(ctx, sawsRaw) {
     node.position.copy(pos3);
     ctx.group.add(node);
 
-    // Recessed dark steel patrol track slot + brass stoppers anchored behind saw span
-    const trackMinX = (Math.min(p0, p1) + SAW_DISPLAY_W * 0.5) / TILE_SIZE - 0.14;
-    const trackMaxX = (Math.max(p0, p1) + SAW_DISPLAY_W * 0.5) / TILE_SIZE + 0.14;
-    const trackSpanW = Math.max(0.32, trackMaxX - trackMinX);
+    // Warm timber-and-stone saw bed housing grounded on terrace top beneath saw patrol span
+    const trackMinX = (Math.min(p0, p1) + SAW_DISPLAY_W * 0.5) / TILE_SIZE - 0.18;
+    const trackMaxX = (Math.max(p0, p1) + SAW_DISPLAY_W * 0.5) / TILE_SIZE + 0.18;
+    const trackSpanW = Math.max(0.46, trackMaxX - trackMinX);
     const trackMidX = (trackMinX + trackMaxX) * 0.5;
-    const trackGroup = new THREE.Group();
-    trackGroup.name = 'SawTrackSlot';
-    const frameGeo = _makeBeveledSlabGeometry(trackSpanW, 0.20, 0.11, 0.015);
-    const grooveGeo = new THREE.BoxGeometry(Math.max(0.24, trackSpanW - 0.12), 0.082, 0.055);
-    _trackHazardDisposable(ctx, frameGeo);
-    _trackHazardDisposable(ctx, grooveGeo);
-    const frameMesh = new THREE.Mesh(frameGeo, trackOuterMat);
-    frameMesh.position.set(trackMidX, pos3.y, SAW_Z - 0.11);
-    frameMesh.castShadow = true;
-    frameMesh.receiveShadow = true;
-    trackGroup.add(frameMesh);
-    const grooveMesh = new THREE.Mesh(grooveGeo, trackSlotMat);
-    grooveMesh.position.set(trackMidX, pos3.y, SAW_Z - 0.068);
-    trackGroup.add(grooveMesh);
-    for (const endX of [trackMinX + 0.08, trackMaxX - 0.08]) {
-      const cap = new THREE.Mesh(endCapGeo, endCapMat);
-      cap.position.set(endX, pos3.y, SAW_Z - 0.065);
-      trackGroup.add(cap);
-    }
-    ctx.group.add(trackGroup);
+    const groundY = pos3.y - (SAW_DISPLAY_H * 0.5) / TILE_SIZE;
+    const bedGeo = _buildSawTimberBedGeometry(trackSpanW);
+    _trackHazardDisposable(ctx, bedGeo);
+    const sawBed = new THREE.Mesh(bedGeo, sawBedMat);
+    sawBed.name = 'SawTrackSlot';
+    sawBed.position.set(trackMidX, groundY, SAW_Z);
+    sawBed.castShadow = true;
+    sawBed.receiveShadow = true;
+    ctx.group.add(sawBed);
 
     // Additive radial speed-blur halo
     const haloMat = new THREE.MeshBasicMaterial({
