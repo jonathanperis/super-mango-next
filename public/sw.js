@@ -5,11 +5,13 @@ const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
+  './fonts/fredoka-latin.woff2',
+  './ui/icon_heart.svg',
   './draco/draco_decoder.wasm',
   './draco/draco_wasm_wrapper.js',
 ];
 
-const CACHEABLE_EXT = /\.(glb|webp|png|jpg|ogg|mp3|json|wasm|js|css|svg)$/i;
+const CACHEABLE_EXT = /\.(glb|webp|png|jpg|ogg|mp3|json|wasm|js|css|svg|woff2)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

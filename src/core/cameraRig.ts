@@ -1,20 +1,26 @@
 import * as THREE from 'three';
 import { GAME_W, TILE_SIZE } from '../level/coordinates';
 
-export const BASE_CAM_OFFSET_Y = 2.88;
+export const BASE_CAM_OFFSET_Y = 3.20;
 export const BASE_CAM_OFFSET_Z = 13.0;
-export const BASE_TARGET_Y = 2.52;
+export const BASE_TARGET_Y = 2.40;
 export const DESKTOP_FOV = 28;
 export const LIVE_CAM_YAW_DEG = 3.0;
 export const LIVE_CAM_YAW_VX_DEG = 1.2;
 export const CONCEPT_CAM_YAW_DEG = 4.5;
+export const DEFAULT_ACTOR_FOCUS_Z = 0.52;
 
-const CAM_LOOKAHEAD_VX_FACTOR = 0.24;
-const CAM_LOOKAHEAD_MAX = 56.0;
+const DEFAULT_CAM_LOOKAHEAD_VX_FACTOR = 0.36;
+const DEFAULT_CAM_LOOKAHEAD_MAX = 92.0;
 const CAM_LOOKAHEAD_DEADZONE_VX = 38.0;
 const CAM_RUN_COMMIT_DELAY = 0.14;
 const CAM_RUN_COMMIT_RAMP = 0.34;
 const CAM_SMOOTHING = 8.0;
+
+export interface CameraLookaheadOverrides {
+  cam_lookahead_vx_factor?: number;
+  cam_lookahead_max?: number;
+}
 
 export interface CameraImpulseOptions {
   dipVel?: number;
@@ -38,6 +44,8 @@ export interface CameraRigDeps {
   camera: THREE.PerspectiveCamera;
   worldWidthPx: number;
   goalStarPos?: { x: number; y: number } | null;
+  focusZ?: number;
+  lookaheadOverrides?: CameraLookaheadOverrides | null;
   updateShadowFocus: (x: number, y: number) => void;
   setFocusDistance: (dist: number) => void;
 }
@@ -72,7 +80,13 @@ export class CameraRig {
   private _camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
 
   private _baseFov = DESKTOP_FOV;
+  private _aspect = 16 / 9;
   private _mobileDistScale = 1.0;
+  private _portraitFactor = 0;
+  private _portraitLookDir = 1;
+  private _focusZ = DEFAULT_ACTOR_FOCUS_Z;
+  private _lookaheadVxFactor = DEFAULT_CAM_LOOKAHEAD_VX_FACTOR;
+  private _lookaheadMax = DEFAULT_CAM_LOOKAHEAD_MAX;
 
   private readonly _fx = {
     dipY: 0,
@@ -90,17 +104,43 @@ export class CameraRig {
     this._camera = deps.camera;
     this._worldWidthPx = deps.worldWidthPx;
     this._goalStarPos = deps.goalStarPos ?? null;
+    if (typeof deps.focusZ === 'number' && Number.isFinite(deps.focusZ)) {
+      this._focusZ = deps.focusZ;
+    }
+    this._applyLookaheadOverrides(deps.lookaheadOverrides);
     this._updateShadowFocus = deps.updateShadowFocus;
     this._setFocusDistance = deps.setFocusDistance;
   }
 
-  setWorldBounds(worldWidthPx: number, goalStarPos?: { x: number; y: number } | null): void {
+  private _applyLookaheadOverrides(overrides?: CameraLookaheadOverrides | null): void {
+    const vxFac = Number(overrides?.cam_lookahead_vx_factor);
+    const maxPx = Number(overrides?.cam_lookahead_max);
+    this._lookaheadVxFactor =
+      Number.isFinite(vxFac) && vxFac >= 0 ? vxFac : DEFAULT_CAM_LOOKAHEAD_VX_FACTOR;
+    this._lookaheadMax =
+      Number.isFinite(maxPx) && maxPx >= 0 ? maxPx : DEFAULT_CAM_LOOKAHEAD_MAX;
+  }
+
+  setWorldBounds(
+    worldWidthPx: number,
+    goalStarPos?: { x: number; y: number } | null,
+    lookaheadOverrides?: CameraLookaheadOverrides | null
+  ): void {
     this._worldWidthPx = worldWidthPx;
     this._goalStarPos = goalStarPos ?? null;
+    if (lookaheadOverrides !== undefined) {
+      this._applyLookaheadOverrides(lookaheadOverrides);
+    }
+  }
+
+  private _computeFocusDistance(pos: THREE.Vector3, target: THREE.Vector3): number {
+    const dist = pos.distanceTo(target);
+    if (dist <= 0.001) return dist;
+    return Math.max(0.5, dist - (this._focusZ * (pos.z - target.z)) / dist);
   }
 
   getFocusDistance(): number {
-    return this.camPos.distanceTo(this.camTarget);
+    return this._computeFocusDistance(this.camPos, this.camTarget);
   }
 
   resetEffects(): void {
@@ -138,26 +178,36 @@ export class CameraRig {
   }
 
   applyViewportAspect(aspect: number): void {
-    if (aspect < 1.15) {
-      const t = clamp((1.15 - aspect) / 0.72, 0, 1);
-      this._baseFov = DESKTOP_FOV + t * 18;
-      this._mobileDistScale = 1.0 + t * 0.34;
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? Math.max(0.2, aspect) : 16 / 9;
+    this._aspect = safeAspect;
+    if (safeAspect < 1.0) {
+      const t = clamp((1.0 - safeAspect) / 0.52, 0, 1);
+      this._baseFov = DESKTOP_FOV + t * 7.0;
+      this._mobileDistScale = 1.0 + t * 0.58;
+      this._portraitFactor = t;
+    } else if (safeAspect < 1.15) {
+      const tNear = clamp((1.15 - safeAspect) / 0.15, 0, 1);
+      this._baseFov = DESKTOP_FOV;
+      this._mobileDistScale = 1.0 + tNear * 0.08;
+      this._portraitFactor = 0;
     } else {
       this._baseFov = DESKTOP_FOV;
       this._mobileDistScale = 1.0;
+      this._portraitFactor = 0;
     }
     this._camera.fov = this._baseFov + this._fx.fovPunch;
-    this._camera.aspect = aspect;
+    this._camera.aspect = safeAspect;
     this._camera.updateProjectionMatrix();
   }
 
   applyPose(targetX: number, targetY: number, offsetY: number, offsetZ: number, yawDeg = 0): void {
     const yaw = THREE.MathUtils.degToRad(yawDeg);
     const scaledZ = offsetZ * this._mobileDistScale;
+    const scaledY = offsetY * this._mobileDistScale;
     this.camTarget.set(targetX, targetY, 0);
     this.camPos.set(
       targetX + Math.sin(yaw) * scaledZ,
-      targetY + offsetY * (0.85 + 0.15 * this._mobileDistScale),
+      targetY + scaledY,
       Math.cos(yaw) * scaledZ,
     );
     this._prevCamPos.copy(this.camPos);
@@ -168,19 +218,27 @@ export class CameraRig {
     this._camera.position.copy(this.camPos);
     this._camera.lookAt(this.camTarget);
     this._updateShadowFocus(targetX, 2.0);
-    this._setFocusDistance(this.camPos.distanceTo(this.camTarget));
+    this._setFocusDistance(this._computeFocusDistance(this.camPos, this.camTarget));
   }
 
   snapToPlayer(player: CameraPlayerRef): void {
     this._camLookaheadPx = 0;
     this._camRunCommitDir = 0;
     this._camRunCommitTime = 0;
+    this._portraitLookDir = player.vx < -CAM_LOOKAHEAD_DEADZONE_VX ? -1 : 1;
     this._camVertAnchorY = 1.35;
     this._camVerticalLeadY = 0;
     this.camPx = this._computeFollowTargetPx(player, 0);
     const tx = (this.camPx + GAME_W * 0.5) / TILE_SIZE;
+    const portraitTargetOffsetY = this._portraitFactor * 1.1;
     this._camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
-    this.applyPose(tx, BASE_TARGET_Y, BASE_CAM_OFFSET_Y, BASE_CAM_OFFSET_Z, LIVE_CAM_YAW_DEG);
+    this.applyPose(
+      tx,
+      BASE_TARGET_Y + portraitTargetOffsetY,
+      BASE_CAM_OFFSET_Y,
+      BASE_CAM_OFFSET_Z,
+      LIVE_CAM_YAW_DEG,
+    );
   }
 
   step(
@@ -190,6 +248,7 @@ export class CameraRig {
     clearTime: number,
     player: CameraPlayerRef,
     reducedShake: boolean,
+    wonderActive = false,
   ): void {
     const fx = this._fx;
     const dipAccel = -95 * fx.dipY - 14 * fx.dipVel;
@@ -224,10 +283,10 @@ export class CameraRig {
     if (phase === 'clear') {
       const hero3 = player.getCenter3D();
       const desiredOffsetZ = 9.4 * this._mobileDistScale;
-      const desiredOffsetY = 2.05;
+      const desiredOffsetY = 2.05 * this._mobileDistScale;
       const alpha = 1 - Math.exp(-3.0 * dt);
       this.camTarget.x += (hero3.x - this.camTarget.x) * alpha;
-      this.camTarget.y += (Math.max(2.1, hero3.y) - this.camTarget.y) * alpha;
+      this.camTarget.y += (Math.max(2.1, hero3.y) + this._portraitFactor * 0.55 - this.camTarget.y) * alpha;
       const orbitYaw = THREE.MathUtils.degToRad(CONCEPT_CAM_YAW_DEG + Math.sin(clearTime * 0.65) * 9.5);
       this._camYawRad += (orbitYaw - this._camYawRad) * alpha;
       this.camPos.x = this.camTarget.x + Math.sin(this._camYawRad) * desiredOffsetZ;
@@ -259,34 +318,43 @@ export class CameraRig {
 
     let desiredVertLead = 0;
     if (player.onVine) {
-      desiredVertLead = 0.14;
+      desiredVertLead = 0.18;
     } else if (!player.onGround && player.vy < -150) {
-      desiredVertLead = clamp((-player.vy - 150) / 360, 0, 1) * 0.42;
+      desiredVertLead = clamp((-player.vy - 150) / 360, 0, 1) * 0.48;
     } else if (!player.onGround && player.vy > 130 && playerY3 > 2.2) {
       desiredVertLead = -clamp((player.vy - 130) / 360, 0, 1) * 0.16;
     }
     this._camVerticalLeadY += (desiredVertLead - this._camVerticalLeadY) * (1 - Math.exp(-4.2 * dt));
 
-    const climbWeight = player.onVine ? 0.3 : playerY3 > 2.25 ? 0.25 : 0.18;
+    const climbWeight = player.onVine ? 0.58 : playerY3 > 2.25 ? 0.44 : 0.25;
+    const swayScale = reducedShake ? 0.35 : 1.0;
+    const wonderSwayY = wonderActive ? Math.sin(elapsed * 1.45) * 0.04 * swayScale : 0;
+    const wonderSwayYawDeg = wonderActive ? Math.sin(elapsed * 0.9) * 0.9 * swayScale : 0;
+    const portraitTargetOffsetY = this._portraitFactor * 1.1;
     const desiredTargetY =
       BASE_TARGET_Y +
-      clamp((this._camVertAnchorY - 1.35) * climbWeight + this._camVerticalLeadY, -0.14, 1.15) +
-      Math.sin(elapsed * 1.1) * 0.012;
+      portraitTargetOffsetY +
+      clamp((this._camVertAnchorY - 1.35) * climbWeight + this._camVerticalLeadY, -0.14, 1.8) +
+      Math.sin(elapsed * 1.1) * 0.012 +
+      wonderSwayY;
 
     const alphaY = 1 - Math.exp(-4.8 * dt);
     this.camTarget.x = targetX3 + shakeX;
     this.camTarget.y += (desiredTargetY - this.camTarget.y) * alphaY;
 
     const liveYaw = THREE.MathUtils.degToRad(
-      LIVE_CAM_YAW_DEG + clamp(player.vx / 250, -1, 1) * LIVE_CAM_YAW_VX_DEG,
+      LIVE_CAM_YAW_DEG +
+        clamp(player.vx / 250, -1, 1) * LIVE_CAM_YAW_VX_DEG +
+        wonderSwayYawDeg,
     );
     this._camYawRad += (liveYaw - this._camYawRad) * (1 - Math.exp(-3.0 * dt));
 
-    // Kinetic camera framing: gentle sprint / high-route / bouncepad pull-back & Goal Star zoom-in
+    // Kinetic camera framing: gentle sprint / high-route / Whimsy pull-back & Goal Star zoom-in
     const sprintPull = clamp((Math.abs(player.vx) - 165) / 85, 0, 1) * 0.55;
-    const highClimbPull = player.onVine ? clamp((playerY3 - 2.2) / 2.4, 0, 1) * 0.55 : 0;
-    const highAirPull = !player.onGround ? clamp((playerY3 - 2.35) / 2.2, 0, 1) * 0.62 : 0;
-    let desiredKineticZ = Math.max(sprintPull, highClimbPull, highAirPull);
+    const highClimbPull = player.onVine ? clamp((playerY3 - 2.2) / 2.4, 0, 1) * 0.62 : 0;
+    const highAirPull = !player.onGround ? clamp((playerY3 - 2.35) / 2.2, 0, 1) * 0.72 : 0;
+    const wonderPull = wonderActive ? 0.44 : 0;
+    let desiredKineticZ = Math.max(sprintPull, highClimbPull, highAirPull) + wonderPull;
     if (this._goalStarPos) {
       const distGoalPx = Math.hypot(
         player.getCenterX() - (this._goalStarPos.x + 12),
@@ -299,8 +367,9 @@ export class CameraRig {
     fx.kineticZ += (desiredKineticZ - fx.kineticZ) * (1 - Math.exp(-3.4 * dt));
 
     const effOffsetZ = (BASE_CAM_OFFSET_Z + fx.punchZ + fx.kineticZ) * this._mobileDistScale;
+    const effOffsetY = BASE_CAM_OFFSET_Y * this._mobileDistScale + fx.dipY;
     this.camPos.x = targetX3 + Math.sin(this._camYawRad) * effOffsetZ + shakeX;
-    this.camPos.y += (this.camTarget.y + BASE_CAM_OFFSET_Y + fx.dipY - this.camPos.y) * (1 - Math.exp(-7.2 * dt));
+    this.camPos.y += (this.camTarget.y + effOffsetY - this.camPos.y) * (1 - Math.exp(-7.2 * dt));
     this.camPos.y += shakeY * 0.35;
     this.camPos.z += (Math.cos(this._camYawRad) * effOffsetZ - this.camPos.z) * (1 - Math.exp(-6.2 * dt));
     this._currCamPos.copy(this.camPos);
@@ -312,18 +381,35 @@ export class CameraRig {
     this.interpTarget.lerpVectors(this._prevCamTarget, this._currCamTarget, alpha);
     this._camera.lookAt(this.interpTarget);
     this._updateShadowFocus(this.interpTarget.x, 2.0);
-    this._setFocusDistance(this._camera.position.distanceTo(this.interpTarget));
+    this._setFocusDistance(this._computeFocusDistance(this._camera.position, this.interpTarget));
+  }
+
+  private _getVisibleHalfWidthPx(): number {
+    const dz = Math.max(2.0, BASE_CAM_OFFSET_Z * this._mobileDistScale - this._focusZ);
+    const halfH = dz * Math.tan(THREE.MathUtils.degToRad(this._baseFov * 0.5));
+    return halfH * this._aspect * TILE_SIZE;
   }
 
   private _computeFollowTargetPx(player: CameraPlayerRef, dt: number): number {
     const pcx = player.getCenterX();
+    const visibleHalfW = this._getVisibleHalfWidthPx();
+    const minTargetX =
+      visibleHalfW < GAME_W * 0.5
+        ? visibleHalfW
+        : Math.max(GAME_W * 0.5, visibleHalfW - 88);
+    const maxTargetX = Math.max(minTargetX, this._worldWidthPx - minTargetX);
+    const portraitBias = this._portraitFactor * 26.0 * this._portraitLookDir;
+
     if (dt <= 0) {
-      this._camLookaheadPx = clamp(player.vx * 0.2, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX);
-      return clamp(pcx + this._camLookaheadPx - GAME_W * 0.5, 0, Math.max(0, this._worldWidthPx - GAME_W));
+      this._camLookaheadPx =
+        clamp(player.vx * 0.24, -this._lookaheadMax, this._lookaheadMax) + portraitBias;
+      const clampedTarget = clamp(pcx + this._camLookaheadPx, minTargetX, maxTargetX);
+      return clampedTarget - GAME_W * 0.5;
     }
 
     const dir = Math.abs(player.vx) > CAM_LOOKAHEAD_DEADZONE_VX ? Math.sign(player.vx) : 0;
     if (dir !== 0) {
+      this._portraitLookDir = dir;
       if (dir === this._camRunCommitDir) {
         this._camRunCommitTime = Math.min(1.0, this._camRunCommitTime + dt);
       } else {
@@ -339,14 +425,16 @@ export class CameraRig {
     const commitEase = rawT * rawT * (3 - 2 * rawT);
     const commitScale = 0.16 + 0.84 * commitEase;
     const desiredLookahead =
-      dir !== 0
-        ? clamp(player.vx * CAM_LOOKAHEAD_VX_FACTOR, -CAM_LOOKAHEAD_MAX, CAM_LOOKAHEAD_MAX) * commitScale
-        : 0;
+      (dir !== 0
+        ? clamp(player.vx * this._lookaheadVxFactor, -this._lookaheadMax, this._lookaheadMax) *
+          commitScale
+        : 0) + portraitBias;
 
     const advancingSameSide =
       dir !== 0 && Math.sign(desiredLookahead) === Math.sign(this._camLookaheadPx || desiredLookahead);
     const lookRate = advancingSameSide ? 3.8 : 2.5;
     this._camLookaheadPx += (desiredLookahead - this._camLookaheadPx) * (1 - Math.exp(-lookRate * dt));
-    return clamp(pcx + this._camLookaheadPx - GAME_W * 0.5, 0, Math.max(0, this._worldWidthPx - GAME_W));
+    const clampedTarget = clamp(pcx + this._camLookaheadPx, minTargetX, maxTargetX);
+    return clampedTarget - GAME_W * 0.5;
   }
 }

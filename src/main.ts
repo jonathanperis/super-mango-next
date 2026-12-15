@@ -22,7 +22,7 @@ import { updateWaterTime } from './render/waterShader';
 import { ParticleSystem } from './gameplay/particles';
 import { MangoPlayer, ACTOR_Z } from './gameplay/player';
 import { SandboxEntities } from './gameplay/entities/index';
-import { HudUI, type DrawerTabId, type StageRank } from './ui/hud';
+import { HudUI, type DrawerTabId, type StageClearPayload, type StageRank } from './ui/hud';
 
 declare global {
   interface Window {
@@ -156,6 +156,7 @@ interface HudTrackCHandle {
 interface ParticlesFxHandle {
   emitWonderPetalBurst?: (x: number, y: number, z: number, count?: number) => void;
   emitWaterfallMist?: (x: number, y: number, z: number, width?: number, count?: number) => void;
+  prewarmWaterfallMist?: (anchors: readonly WaterGapAnchor[]) => void;
   handleContextRestored?: () => void;
 }
 
@@ -384,6 +385,8 @@ async function boot(): Promise<void> {
     camera,
     worldWidthPx: worldWPx,
     goalStarPos: level.last_star ?? null,
+    focusZ: ACTOR_Z,
+    lookaheadOverrides: level.physics,
     updateShadowFocus: (x, y) => diorama.updateShadowFocus(x, y),
     setFocusDistance: (dist) => composer.setFocusDistance(dist),
   });
@@ -409,6 +412,9 @@ async function boot(): Promise<void> {
     wonderCoinsTotal: (level.wonder_coins || []).length,
   };
 
+  const VICTORY_CELEBRATION_WINDOW_SEC = 1.35;
+  let pendingClearPayload: StageClearPayload | null = null;
+  let pendingClearShown = false;
   let dampedPlayerVx = 0;
   let dampedPlayerVy = 0;
   let waterfallMistTimer = 0;
@@ -562,6 +568,8 @@ async function boot(): Promise<void> {
     state.hearts = state.maxHearts;
     state.hitstopTimer = 0;
     state.wonderActive = false;
+    pendingClearPayload = null;
+    pendingClearShown = false;
     diorama.setWonderMode(false, 0, true);
     audio.setWonderTempo(false);
     cameraRig.resetEffects();
@@ -573,6 +581,7 @@ async function boot(): Promise<void> {
     const cp = entities.getActiveCheckpointSpawn();
     player.resetToSpawn(cp);
     particles.clearDynamic();
+    prewarmMistForPhase();
     cameraRig.snapToPlayer(player);
     hudTrackC.updateProgress?.(clamp(player.getCenterX() / Math.max(1, worldWPx), 0, 1), {
       checkpoint: Boolean(cp),
@@ -596,6 +605,8 @@ async function boot(): Promise<void> {
     state.phase = 'playing';
     state.paused = false;
     state.clearTime = 0;
+    pendingClearPayload = null;
+    pendingClearShown = false;
     state.hitstopTimer = 0;
     state.wonderActive = false;
     state.wonderSeedCollected = false;
@@ -621,6 +632,7 @@ async function boot(): Promise<void> {
     entities.resetFull();
     player.resetToSpawn();
     particles.clearDynamic();
+    prewarmMistForPhase();
     syncHud();
     hud.updateTimer(0);
     cameraRig.snapToPlayer(player);
@@ -647,6 +659,9 @@ async function boot(): Promise<void> {
         difficulty: p.difficulty || 5,
         parTime: p.par_time,
         screenCount: p.screen_count,
+        defaultLighting: p.defaultLighting,
+        wonderCoinsTotal: (p.wonder_coins || []).length,
+        hasWonderSeedGoal: Boolean(p.wonder_seed),
         record: world1Records[p.id] || null,
         active: p.id === level.id,
       })),
@@ -678,6 +693,7 @@ async function boot(): Promise<void> {
     onUiClick: () => audio.playUiClick?.(),
     suppressWelcome: Boolean(shotMode),
     isShotMode: Boolean(shotMode),
+    minimalHud: params.get('clean') === '1',
   });
   hudTrackC = hud as unknown as HudTrackCHandle;
   hudTrackC.setTouchMode?.(settings.touchMode ?? 'auto');
@@ -854,7 +870,7 @@ async function boot(): Promise<void> {
         inputCtrl.triggerRumble(140, 0.45, 0.72);
         hudTrackC.triggerHaptic?.('whimsy');
         syncHud();
-        hud.showToast('✨ WHIMSY BLOOM! Ride the Wave!', 2200, 'whimsy');
+        hud.showToast('WHIMSY BLOOM! Ride the Wave!', 2200, 'whimsy');
       },
       onWonderSeedCollected() {
         state.wonderActive = false;
@@ -877,7 +893,7 @@ async function boot(): Promise<void> {
         }
         syncHud();
         hud.popScore();
-        hud.showToast('✨ WHIMSY SEED! +1000', 2200, 'whimsy');
+        hud.showToast('WHIMSY SEED! +1000', 2200, 'whimsy');
       },
       onLastStarCollected() {
         if (shotMode === 'anim_frame') return;
@@ -971,7 +987,8 @@ async function boot(): Promise<void> {
           mastery,
           isNewPb,
         };
-        hud.showStageClear(clearPayload as Parameters<HudUI['showStageClear']>[0]);
+        pendingClearPayload = clearPayload as StageClearPayload;
+        pendingClearShown = false;
       },
       onPlayerDamaged(srcCx: number) {
         if (shotMode === 'anim_frame') return;
@@ -1048,7 +1065,7 @@ async function boot(): Promise<void> {
             syncHud();
             hud.popScore();
             hud.showToast(
-              popped > 1 ? `✨ ${popped} SECRET STASHES! +${bonus}` : `✨ SECRET STASH! +${bonus}`,
+              popped > 1 ? `${popped} SECRET STASHES! +${bonus}` : `SECRET STASH! +${bonus}`,
               2000,
               'whimsy',
             );
@@ -1098,7 +1115,7 @@ async function boot(): Promise<void> {
   const validated = validateAndResolveWorldVolumes(level, physics);
   level = validated.level;
   worldWPx = worldWidthPx(level);
-  cameraRig.setWorldBounds(worldWPx, level.last_star ?? null);
+  cameraRig.setWorldBounds(worldWPx, level.last_star ?? null, level.physics);
   hud.configureCourseMarkers({
     checkpoints: (level.checkpoints || []).map((c) => c.x / Math.max(1, worldWPx)),
     wonderFlower: level.wonder_flower ? level.wonder_flower.x / Math.max(1, worldWPx) : null,
@@ -1118,7 +1135,13 @@ async function boot(): Promise<void> {
     .filter((gx) => gx > 0)
     .map((gx) => (gx + 16) / TILE_SIZE);
 
+  function prewarmMistForPhase(): void {
+    if (!waterfallAnchors || waterfallAnchors.length === 0) return;
+    particlesFx.prewarmWaterfallMist?.(waterfallAnchors);
+  }
+
   entities.buildLevel(level);
+  prewarmMistForPhase();
   entities.setCullingEnabled(false);
   // Keep NUM_POINT_LIGHTS constant (0) across the entire course so offscreen culling or
   // collectible pickups can NEVER trigger mid-gameplay WebGL shader program recompiles!
@@ -1182,9 +1205,10 @@ async function boot(): Promise<void> {
     }
 
     entities.setCullingEnabled(false);
+    (scene.userData as { prewarmWhimsyShaders?: () => void }).prewarmWhimsyShaders?.();
     // Temporarily unhide ALL non-PointLight scene objects (WhimsyLightRibbons, GoalStarSunburst,
-    // submerged fish + FishWhimsyHalo, Act 2/3/4/5 entities, etc.) so compileAsync compiles 100%
-    // of materials upfront with zero mid-run shader compiles!
+    // submerged fish + FishWhimsyHalo, skinned+morph clay cast, Act 2/3/4/5 entities) so
+    // compileAsync compiles 100% of clay-diorama-v1 & standard variants upfront!
     const savedHiddenObjects: THREE.Object3D[] = [];
     scene.traverse((obj) => {
       if ((obj as THREE.PointLight).isPointLight) {
@@ -1259,6 +1283,7 @@ async function boot(): Promise<void> {
       }
     });
 
+    // Warm up Whimsy PMREM mood blend & normal daylight shader/bloom paths cleanly upfront.
     diorama.setWonderMode(true, 1, true);
     composer.render();
 
@@ -1274,17 +1299,16 @@ async function boot(): Promise<void> {
     shCam.updateProjectionMatrix();
     diorama.updateShadowFocus(cameraRig.camTarget.x, 2.0);
 
-    if (withParticles) {
-      diorama.setWonderMode(false, 0, true);
-      composer.render();
-    } else {
-      diorama.setWonderMode(false, 0, true);
-    }
+    diorama.setWonderMode(false, 0, true);
+    composer.render();
 
     for (let i = 0; i < savedHiddenObjects.length; i++) {
       savedHiddenObjects[i].visible = false;
     }
-    if (withParticles) particles.clearDynamic();
+    if (withParticles) {
+      particles.clearDynamic();
+      prewarmMistForPhase();
+    }
     entities.setCullingEnabled(true);
     (entities as { _applyOffscreenCulling?: (camX: number) => void })._applyOffscreenCulling?.(
       cameraRig.camTarget.x,
@@ -1298,6 +1322,7 @@ async function boot(): Promise<void> {
       return;
     }
     isSwitchingPhase = true;
+    if (!shotMode) hud.setPhaseTransition(true);
     try {
       inputCtrl.clearKeys();
       hud.clearTouchInput();
@@ -1338,7 +1363,7 @@ async function boot(): Promise<void> {
         .filter((gx) => gx > 0)
         .map((gx) => (gx + 16) / TILE_SIZE);
 
-      cameraRig.setWorldBounds(worldWPx, level.last_star ?? null);
+      cameraRig.setWorldBounds(worldWPx, level.last_star ?? null, level.physics);
       entities.buildLevel(level);
       entities.setCullingEnabled(false);
       scene.traverse((obj) => {
@@ -1358,6 +1383,8 @@ async function boot(): Promise<void> {
       state.phase = 'playing';
       state.paused = false;
       state.clearTime = 0;
+      pendingClearPayload = null;
+      pendingClearShown = false;
       state.hitstopTimer = 0;
       state.wonderActive = false;
       state.wonderSeedCollected = false;
@@ -1395,6 +1422,7 @@ async function boot(): Promise<void> {
       cameraRig.resetEffects();
       cameraRig.snapToPlayer(player);
       particles.clearDynamic();
+      prewarmMistForPhase();
       diorama.setWonderMode(false, 0, true);
 
       if (!shotMode) {
@@ -1416,6 +1444,7 @@ async function boot(): Promise<void> {
       }
     } finally {
       isSwitchingPhase = false;
+      hud.setPhaseTransition(false);
     }
   };
 
@@ -1447,6 +1476,11 @@ async function boot(): Promise<void> {
     } else if (e.code === 'Enter' && state.phase !== 'playing') {
       e.preventDefault();
       if (state.phase === 'clear') {
+        if (pendingClearPayload && !pendingClearShown) {
+          pendingClearShown = true;
+          hud.showStageClear(pendingClearPayload);
+          return;
+        }
         const nextPhase = getNextWorld1Phase(level.id);
         if (nextPhase && loadPhaseFn) {
           void loadPhaseFn(nextPhase);
@@ -1753,13 +1787,25 @@ async function boot(): Promise<void> {
         state.clearTime += dt;
         player.stepVictory(dt, entities);
         entities.advanceVisualsOnly(dt);
+        if (pendingClearPayload && !pendingClearShown && state.clearTime >= VICTORY_CELEBRATION_WINDOW_SEC) {
+          pendingClearShown = true;
+          hud.showStageClear(pendingClearPayload);
+        }
       } else {
         entities.advanceVisualsOnly(dt);
         if (player.mixer) player.mixer.update(dt);
       }
     }
 
-    cameraRig.step(dt, elapsed, state.phase, state.clearTime, player, settings.reducedShake);
+    cameraRig.step(
+      dt,
+      elapsed,
+      state.phase,
+      state.clearTime,
+      player,
+      settings.reducedShake,
+      state.wonderActive,
+    );
 
     const feet = player.getFeet3D();
     const speedNorm = clamp(Math.hypot(player.vx, player.vy) / 250, 0, 1.4);

@@ -31,6 +31,9 @@ export interface WorldPhaseCardInfo {
   difficulty: 1 | 2 | 3 | 4 | 5;
   parTime: number;
   screenCount: number;
+  defaultLighting?: LightingPreset;
+  wonderCoinsTotal?: number;
+  hasWonderSeedGoal?: boolean;
   record?: StageRecord | null;
   active?: boolean;
 }
@@ -46,6 +49,7 @@ export interface HudCallbacks {
   onUiClick?: () => void;
   suppressWelcome?: boolean;
   isShotMode?: boolean;
+  minimalHud?: boolean;
 }
 
 export interface HudStatsUpdate {
@@ -95,6 +99,76 @@ export interface TouchInputState {
 
 export type ToastVariant = 'default' | 'checkpoint' | 'whimsy' | 'life';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const HUD_ICON_SPRITE_MARKUP = `
+<defs>
+  <symbol id="ico-gear" viewBox="0 0 24 24">
+    <path d="M10.4 2.3h3.2l.6 2.1c.5.1.9.3 1.4.6l1.9-1.1 2.3 2.3-1.1 1.9c.3.4.5.9.6 1.4l2.1.6v3.2l-2.1.6c-.1.5-.3.9-.6 1.4l1.1 1.9-2.3 2.3-1.9-1.1c-.4.3-.9.5-1.4.6l-.6 2.1h-3.2l-.6-2.1c-.5-.1-.9-.3-1.4-.6l-1.9 1.1-2.3-2.3 1.1-1.9c-.3-.4-.5-.9-.6-1.4l-2.1-.6v-3.2l2.1-.6c.1-.5.3-.9.6-1.4L4.2 6.2l2.3-2.3 1.9 1.1c.4-.3.9-.5 1.4-.6l.6-2.1ZM12 8.4a3.6 3.6 0 1 0 0 7.2 3.6 3.6 0 0 0 0-7.2Z"/>
+  </symbol>
+  <symbol id="ico-star" viewBox="0 0 24 24">
+    <path d="M12 2.4l2.75 5.75 6.32.85c.65.09.91.89.44 1.35l-4.61 4.4 1.14 6.27c.12.65-.56 1.14-1.15.83L12 18.82l-5.61 3.03c-.59.31-1.27-.18-1.15-.83l1.14-6.27-4.61-4.4c-.47-.46-.21-1.26.44-1.35l6.32-.85L12 2.4Z"/>
+  </symbol>
+  <symbol id="ico-star-empty" viewBox="0 0 24 24">
+    <path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M12 3.3l2.5 5.22 5.74.77-4.18 4 1.03 5.68L12 16.22l-5.09 2.75 1.03-5.68-4.18-4 5.74-.77L12 3.3Z"/>
+  </symbol>
+  <symbol id="ico-whimsy-coin" viewBox="0 0 24 24">
+    <path d="M12 1.8A10.2 10.2 0 1 0 22.2 12 10.2 10.2 0 0 0 12 1.8Zm0 3.2 1.85 3.85 4.24.58-3.09 2.95.76 4.2L12 14.55l-3.76 2.03.76-4.2-3.09-2.95 4.24-.58L12 5Z"/>
+  </symbol>
+  <symbol id="ico-seed" viewBox="0 0 24 24">
+    <path d="M12 2.2c1.1 2.2 5.9 6.6 5.9 11.4A5.9 5.9 0 0 1 6.1 13.6C6.1 8.8 10.9 4.4 12 2.2Zm0 5.9c-1.4 1.7-2.6 3.5-2.6 5.4a2.6 2.6 0 0 0 5.2 0c0-1.9-1.2-3.7-2.6-5.4Z"/>
+  </symbol>
+  <symbol id="ico-flag" viewBox="0 0 24 24">
+    <path d="M6.2 3a1.3 1.3 0 0 0-1.3 1.3v16.4a1.3 1.3 0 0 0 2.6 0V14h11.1c.86 0 1.35-.98.82-1.66L17.1 9.4l2.32-2.94c.53-.68.04-1.66-.82-1.66H7.5V4.3A1.3 1.3 0 0 0 6.2 3Z"/>
+  </symbol>
+  <symbol id="ico-sparkle" viewBox="0 0 24 24">
+    <path d="M12.5 2.4c.42 4.35 1.95 6.08 6.4 6.5-4.45.42-5.98 2.15-6.4 6.5-.42-4.35-1.95-6.08-6.4-6.5 4.45-.42 5.98-2.15 6.4-6.5ZM5.7 14.8c.24 2.15 1 2.98 3.2 3.2-2.2.22-2.96 1.05-3.2 3.2-.24-2.15-1-2.98-3.2-3.2 2.2-.22 2.96-1.05 3.2-3.2Zm12.8.8c.18 1.5.7 2.08 2.2 2.25-1.5.17-2.02.75-2.2 2.25-.18-1.5-.7-2.08-2.2-2.25 1.5-.17 2.02-.75 2.2-2.25Z"/>
+  </symbol>
+  <symbol id="ico-arrow-left" viewBox="0 0 24 24">
+    <path d="M15.4 4.6a1.4 1.4 0 0 1 0 1.98L10 12l5.4 5.42a1.4 1.4 0 1 1-1.98 1.98l-6.4-6.41a1.4 1.4 0 0 1 0-1.98l6.4-6.41a1.4 1.4 0 0 1 1.98 0Z"/>
+  </symbol>
+  <symbol id="ico-arrow-right" viewBox="0 0 24 24">
+    <path d="M8.6 4.6a1.4 1.4 0 0 1 1.98 0l6.4 6.41a1.4 1.4 0 0 1 0 1.98l-6.4 6.41a1.4 1.4 0 1 1-1.98-1.98L14 12 8.6 6.58a1.4 1.4 0 0 1 0-1.98Z"/>
+  </symbol>
+  <symbol id="ico-arrow-up" viewBox="0 0 24 24">
+    <path d="M12 6.2a1.4 1.4 0 0 1 .99.41l6.41 6.4a1.4 1.4 0 1 1-1.98 1.98L12 9.57l-5.42 5.42a1.4 1.4 0 1 1-1.98-1.98l6.41-6.4a1.4 1.4 0 0 1 .99-.41Z"/>
+  </symbol>
+  <symbol id="ico-arrow-down" viewBox="0 0 24 24">
+    <path d="M12 17.8a1.4 1.4 0 0 1-.99-.41l-6.41-6.4a1.4 1.4 0 1 1 1.98-1.98L12 14.43l5.42-5.42a1.4 1.4 0 1 1 1.98 1.98l-6.41 6.4a1.4 1.4 0 0 1-.99.41Z"/>
+  </symbol>
+  <symbol id="ico-check" viewBox="0 0 24 24">
+    <path d="M20.3 6.3a1.4 1.4 0 0 1 0 1.98l-9.6 9.6a1.4 1.4 0 0 1-1.98 0l-4.6-4.6a1.4 1.4 0 1 1 1.98-1.98l3.61 3.61 8.61-8.61a1.4 1.4 0 0 1 1.98 0Z"/>
+  </symbol>
+  <symbol id="ico-close" viewBox="0 0 24 24">
+    <path d="M6.4 6.4a1.4 1.4 0 0 1 1.98 0L12 10.02l3.62-3.62a1.4 1.4 0 1 1 1.98 1.98L13.98 12l3.62 3.62a1.4 1.4 0 1 1-1.98 1.98L12 13.98 8.38 17.6a1.4 1.4 0 1 1-1.98-1.98L10.02 12 6.4 8.38a1.4 1.4 0 0 1 0-1.98Z"/>
+  </symbol>
+  <symbol id="ico-crown" viewBox="0 0 24 24">
+    <path d="M3.4 8.4a1.3 1.3 0 0 1 2.05-.65L9.2 10.6l2.15-4.7a1.3 1.3 0 0 1 2.36 0l2.14 4.7 3.75-2.85a1.3 1.3 0 0 1 2.05.65l-1.5 9.1A1.6 1.6 0 0 1 18.58 19H5.42a1.6 1.6 0 0 1-1.57-1.5L2.35 8.4h1.05Z"/>
+  </symbol>
+  <symbol id="ico-heart" viewBox="0 0 24 24">
+    <path d="M12 20.4S3.4 15.1 3.4 8.8c0-3.1 2.4-5.2 5.1-5.2 1.7 0 2.9.9 3.5 1.9.6-1 1.8-1.9 3.5-1.9 2.7 0 5.1 2.1 5.1 5.2 0 6.3-8.6 11.6-8.6 11.6Z"/>
+  </symbol>
+</defs>
+`;
+
+function createSvgIcon(symbolId: string, cls = 'hud-svg-ico'): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `#${symbolId}`);
+  svg.appendChild(use);
+  return svg;
+}
+
+const LIGHTING_MOOD_DEFS: Array<{ id: LightingPreset; label: string; shortLabel: string }> = [
+  { id: 'sunny', label: 'Sunny Meadow', shortLabel: 'Sunny' },
+  { id: 'golden_hour', label: 'Golden Hour', shortLabel: 'Golden' },
+  { id: 'alpenglow_sunset', label: 'Alpenglow Sunset', shortLabel: 'Alpenglow' },
+  { id: 'misty_dawn', label: 'Misty Dawn', shortLabel: 'Misty' },
+];
+
 /**
  * Handcrafted storybook clay-and-parchment HUD, Pause/Settings drawer,
  * 3-Star Mastery medals, and multi-touch mobile controls for Sunpetal Meadow.
@@ -115,6 +189,7 @@ export class HudUI {
   private _welcomeDismissed: boolean;
   private _hintFadeScheduled = false;
   private _isShotMode: boolean;
+  private _minimalHud: boolean;
   private _toastTimer: ReturnType<typeof setTimeout> | null = null;
   private _hintFadeTimer: ReturnType<typeof setTimeout> | null = null;
   private _scoreRafId: number | null = null;
@@ -185,6 +260,8 @@ export class HudUI {
   private _drawerBackdrop!: HTMLDivElement;
   private _resumeBtn!: HTMLButtonElement;
   private _pbSummaryEl!: HTMLSpanElement;
+  private _phaseWipeEl!: HTMLDivElement;
+  private _moodPillBtns: Partial<Record<LightingPreset, HTMLButtonElement>> = {};
   private _tabBtns: Record<string, HTMLButtonElement> = {};
   private _tabPanels: Record<string, HTMLDivElement> = {};
   private _controls: Record<string, HTMLSelectElement | HTMLInputElement> = {};
@@ -224,6 +301,7 @@ export class HudUI {
 
     this._welcomeDismissed = Boolean(opts.suppressWelcome);
     this._isShotMode = Boolean(opts.isShotMode);
+    this._minimalHud = Boolean(opts.minimalHud);
     this._handleDialogKeyDown = this._handleDialogKeyDown.bind(this);
     this._handleGlobalPointerEnd = this._onGlobalPointerEnd.bind(this);
 
@@ -307,6 +385,18 @@ export class HudUI {
   private _buildDom(): void {
     this.root.innerHTML = '';
 
+    // 0. Shared Inline SVG Icon Sprite (eliminates every Unicode tofu box across desktop & mobile!)
+    const spriteSvg = document.createElementNS(SVG_NS, 'svg');
+    spriteSvg.setAttribute('class', 'hud-icon-sprite');
+    spriteSvg.setAttribute('aria-hidden', 'true');
+    spriteSvg.setAttribute('focusable', 'false');
+    spriteSvg.style.position = 'absolute';
+    spriteSvg.style.width = '0';
+    spriteSvg.style.height = '0';
+    spriteSvg.style.overflow = 'hidden';
+    spriteSvg.innerHTML = HUD_ICON_SPRITE_MARKUP;
+    this.root.appendChild(spriteSvg);
+
     // 1. Top Bar (Left: Hearts + Lives, Right: Score + Coins + Timer + Menu button)
     const bar = document.createElement('div');
     bar.className = 'hud-bar';
@@ -321,7 +411,7 @@ export class HudUI {
     for (let i = 0; i < this._maxHearts; i++) {
       const img = document.createElement('img');
       img.className = 'hud-icon hud-heart';
-      img.src = './ui/icon_star.svg';
+      img.src = './ui/icon_heart.svg';
       img.alt = 'Heart';
       img.draggable = false;
       heartsGroup.appendChild(img);
@@ -356,14 +446,27 @@ export class HudUI {
     rightPill.className = 'hud-pill';
     this._rightPill = rightPill;
 
+    const scoreGroup = document.createElement('div');
+    scoreGroup.className = 'hud-group hud-score-group';
     const scoreLabel = document.createElement('span');
     scoreLabel.className = 'hud-label';
     scoreLabel.textContent = 'SCORE';
+    const scoreLabelMob = document.createElement('span');
+    scoreLabelMob.className = 'hud-label-mobile';
+    scoreLabelMob.textContent = 'PTS';
     const scoreVal = document.createElement('span');
     scoreVal.className = 'hud-value hud-score-value';
     scoreVal.textContent = '0';
     this._scoreVal = scoreVal;
+    scoreGroup.appendChild(scoreLabel);
+    scoreGroup.appendChild(scoreLabelMob);
+    scoreGroup.appendChild(scoreVal);
 
+    const rightDiv = document.createElement('div');
+    rightDiv.className = 'hud-divider hud-divider-score';
+
+    const coinGroup = document.createElement('div');
+    coinGroup.className = 'hud-group';
     const coinImg = document.createElement('img');
     coinImg.className = 'hud-icon hud-coin';
     coinImg.src = './ui/icon_coin.svg';
@@ -374,8 +477,10 @@ export class HudUI {
     const coinsCount = document.createElement('span');
     coinsCount.className = 'hud-coins-count';
     coinsCount.textContent = '0/14';
-    if (this._isShotMode) coinsCount.style.display = 'none';
+    if (this._minimalHud) coinsCount.style.display = 'none';
     this._coinsCount = coinsCount;
+    coinGroup.appendChild(coinImg);
+    coinGroup.appendChild(coinsCount);
 
     const timerEl = document.createElement('span');
     timerEl.className = 'hud-timer';
@@ -383,10 +488,9 @@ export class HudUI {
     timerEl.style.display = 'none';
     this._timerEl = timerEl;
 
-    rightPill.appendChild(scoreLabel);
-    rightPill.appendChild(scoreVal);
-    rightPill.appendChild(coinImg);
-    rightPill.appendChild(coinsCount);
+    rightPill.appendChild(scoreGroup);
+    rightPill.appendChild(rightDiv);
+    rightPill.appendChild(coinGroup);
     rightPill.appendChild(timerEl);
 
     const menuBtn = document.createElement('button');
@@ -394,8 +498,8 @@ export class HudUI {
     menuBtn.className = 'hud-action-btn';
     menuBtn.setAttribute('aria-label', 'Pause and Settings');
     menuBtn.title = 'Menu / Settings (Esc)';
-    menuBtn.textContent = '⚙';
-    if (this._isShotMode) menuBtn.style.display = 'none';
+    menuBtn.appendChild(createSvgIcon('ico-gear', 'hud-svg-ico hud-svg-gear'));
+    if (this._minimalHud) menuBtn.style.display = 'none';
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this._clickSfx();
@@ -421,7 +525,7 @@ export class HudUI {
     phaseNameEl.textContent = 'Sunpetal Outskirts';
     phasePillBtn.appendChild(phaseCodeEl);
     phasePillBtn.appendChild(phaseNameEl);
-    if (this._isShotMode) phasePillBtn.style.display = 'none';
+    if (this._minimalHud) phasePillBtn.style.display = 'none';
     phasePillBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this._clickSfx();
@@ -437,8 +541,7 @@ export class HudUI {
     bar.appendChild(barRight);
     this._topBar = bar;
 
-    // 1b. Whimsy Progress Strip (3 Whimsy Coins + Whimsy Seed + pulsing ✨ WHIMSY! badge)
-    // Visible from frame 1 on both desktop (centered cleanly in top bar) and mobile (sleek compact row)!
+    // 1b. Whimsy Progress Strip (3 Whimsy Coins + Whimsy Seed + pulsing WHIMSY! badge)
     const wonderStrip = document.createElement('div');
     wonderStrip.className = 'hud-wonder-strip';
 
@@ -452,7 +555,7 @@ export class HudUI {
       slot.className = 'wonder-slot wonder-coin-slot';
       slot.dataset.slot = String(i + 1);
       slot.setAttribute('aria-label', `Whimsy Coin ${i + 1} of 3`);
-      slot.textContent = '★';
+      slot.appendChild(createSvgIcon('ico-whimsy-coin', 'hud-svg-ico hud-svg-whimsy'));
       wonderPill.appendChild(slot);
       this._wonderCoinSlots.push(slot);
     }
@@ -464,20 +567,26 @@ export class HudUI {
     const seedSlot = document.createElement('span');
     seedSlot.className = 'wonder-slot wonder-seed-slot';
     seedSlot.setAttribute('aria-label', 'Whimsy Seed');
-    seedSlot.textContent = '✦';
+    seedSlot.appendChild(createSvgIcon('ico-seed', 'hud-svg-ico hud-svg-seed'));
     this._wonderSeedSlot = seedSlot;
     wonderPill.appendChild(seedSlot);
 
     const wonderBadge = document.createElement('span');
     wonderBadge.className = 'wonder-active-badge hidden';
-    wonderBadge.textContent = '✨ WHIMSY!';
+    wonderBadge.appendChild(createSvgIcon('ico-sparkle', 'hud-svg-ico'));
+    const wonderTxt = document.createElement('span');
+    wonderTxt.textContent = 'WHIMSY!';
+    wonderBadge.appendChild(wonderTxt);
     this._wonderActiveBadge = wonderBadge;
 
     const checkpointBadge = document.createElement('span');
     checkpointBadge.className = 'hud-checkpoint-badge hidden';
     checkpointBadge.setAttribute('aria-label', 'Checkpoint Reached');
     checkpointBadge.title = 'Checkpoint Active';
-    checkpointBadge.textContent = '⚑ CP';
+    checkpointBadge.appendChild(createSvgIcon('ico-flag', 'hud-svg-ico'));
+    const cpTxt = document.createElement('span');
+    cpTxt.textContent = 'CP';
+    checkpointBadge.appendChild(cpTxt);
     this._checkpointBadge = checkpointBadge;
 
     const wonderRow = document.createElement('div');
@@ -486,7 +595,7 @@ export class HudUI {
     wonderRow.appendChild(checkpointBadge);
     wonderRow.appendChild(wonderBadge);
 
-    // 1c. Sleek Mini Sunpetal Course Progress Ribbon (Start -> ⚑ Checkpoint -> ✦ Whimsy -> ★ Goal)
+    // 1c. Sleek Mini Sunpetal Course Progress Ribbon (Start -> Checkpoint -> Whimsy -> Goal)
     const progressRibbon = document.createElement('div');
     progressRibbon.className = 'hud-progress-ribbon';
     progressRibbon.setAttribute('aria-label', 'Sunpetal Meadow Course Progress');
@@ -502,21 +611,21 @@ export class HudUI {
     const cpMark = document.createElement('span');
     cpMark.className = 'hud-progress-mark hud-progress-mark--cp';
     cpMark.style.left = '45%';
-    cpMark.textContent = '⚑';
+    cpMark.appendChild(createSvgIcon('ico-flag', 'hud-svg-ico'));
     cpMark.setAttribute('aria-hidden', 'true');
     this._progressCpEl = cpMark;
 
     const whimsyMark = document.createElement('span');
     whimsyMark.className = 'hud-progress-mark hud-progress-mark--whimsy';
     whimsyMark.style.left = '54%';
-    whimsyMark.textContent = '✦';
+    whimsyMark.appendChild(createSvgIcon('ico-seed', 'hud-svg-ico'));
     whimsyMark.setAttribute('aria-hidden', 'true');
     this._progressWhimsyEl = whimsyMark;
 
     const goalMark = document.createElement('span');
     goalMark.className = 'hud-progress-mark hud-progress-mark--goal';
     goalMark.style.left = '96%';
-    goalMark.textContent = '★';
+    goalMark.appendChild(createSvgIcon('ico-star', 'hud-svg-ico'));
     goalMark.setAttribute('aria-hidden', 'true');
     this._progressGoalEl = goalMark;
 
@@ -524,6 +633,12 @@ export class HudUI {
     progressPip.className = 'hud-progress-pip';
     progressPip.style.left = '3%';
     progressPip.setAttribute('aria-hidden', 'true');
+    const pipImg = document.createElement('img');
+    pipImg.className = 'hud-progress-pip-img';
+    pipImg.src = './ui/icon_mango.svg';
+    pipImg.alt = '';
+    pipImg.draggable = false;
+    progressPip.appendChild(pipImg);
     this._progressPipEl = progressPip;
 
     progressTrack.appendChild(progressFill);
@@ -537,13 +652,16 @@ export class HudUI {
     wonderStrip.appendChild(progressRibbon);
     this._wonderStrip = wonderStrip;
 
-    // 2. Compact Sunlit Storybook Welcome Ribbon (auto-dismisses on first input)
+    // 2. Hero Storybook Boot Title (sculpted logo in open sky + parchment phase ribbon, instant dismiss)
     const welcome = document.createElement('div');
     welcome.className = 'title-badge';
     const welcomeLogo = document.createElement('img');
+    welcomeLogo.className = 'title-hero-logo';
     welcomeLogo.src = './ui/super_mango_whimsy_logo.webp';
     welcomeLogo.alt = 'Super Mango Whimsy';
     welcomeLogo.draggable = false;
+    const welcomePill = document.createElement('div');
+    welcomePill.className = 'title-badge-pill';
     const welcomeText = document.createElement('div');
     welcomeText.className = 'title-badge-text';
     const welcomeTitle = document.createElement('span');
@@ -554,20 +672,21 @@ export class HudUI {
     welcomeSub.textContent = 'World 1: Sunpetal Meadow · Move or Jump to Play';
     welcomeText.appendChild(welcomeTitle);
     welcomeText.appendChild(welcomeSub);
+    welcomePill.appendChild(welcomeText);
     welcome.appendChild(welcomeLogo);
-    welcome.appendChild(welcomeText);
+    welcome.appendChild(welcomePill);
     this._welcomeEl = welcome;
     this._welcomeTitleEl = welcomeTitle;
     this._welcomeSubEl = welcomeSub;
 
-    // 3. Bottom-Center Subtle Controls Hint Pill
+    // 3. Bottom-Center Subtle Controls Hint Pill (SVG Down arrow -> zero tofu!)
     const hint = document.createElement('div');
     hint.className = 'controls-hint';
     hint.innerHTML =
       '<kbd>Arrows</kbd>/<kbd>WASD</kbd> Move · ' +
       '<kbd>Space</kbd> Jump (Hold on Springs) · ' +
       '<kbd>Shift</kbd> Run · ' +
-      '<kbd>↓</kbd> Roll / Fast-Fall / Pound · ' +
+      '<kbd class="kbd-ico" aria-label="Down"><svg class="hud-svg-ico" aria-hidden="true" focusable="false"><use href="#ico-arrow-down"></use></svg></kbd> Roll / Fast-Fall / Pound · ' +
       '<kbd>Esc</kbd> Menu · ' +
       '<kbd>R</kbd> Restart · ' +
       '<kbd>M</kbd> Mute';
@@ -579,6 +698,18 @@ export class HudUI {
     toast.setAttribute('role', 'status');
     toast.setAttribute('aria-live', 'polite');
     this._toastEl = toast;
+
+    // 5b. Sleek 280ms CSS Storybook Curtain Wipe for Phase Transitions
+    const wipe = document.createElement('div');
+    wipe.className = 'phase-wipe-curtain';
+    wipe.setAttribute('aria-hidden', 'true');
+    const wipeEmblem = document.createElement('img');
+    wipeEmblem.className = 'phase-wipe-emblem';
+    wipeEmblem.src = './ui/icon_mango.svg';
+    wipeEmblem.alt = '';
+    wipeEmblem.draggable = false;
+    wipe.appendChild(wipeEmblem);
+    this._phaseWipeEl = wipe;
 
     // 6. Stage Clear / Game Over Glass Modal (3-Star Mastery Medals + Play Again)
     const modal = document.createElement('div');
@@ -658,6 +789,7 @@ export class HudUI {
     this.root.appendChild(modal);
     this.root.appendChild(this._drawerBackdrop);
     this.root.appendChild(this._touchRoot);
+    this.root.appendChild(this._phaseWipeEl);
   }
 
   private _buildDrawer(): HTMLDivElement {
@@ -688,7 +820,7 @@ export class HudUI {
     closeBtn.type = 'button';
     closeBtn.className = 'drawer-close';
     closeBtn.setAttribute('aria-label', 'Resume Game');
-    closeBtn.textContent = '✕';
+    closeBtn.appendChild(createSvgIcon('ico-close', 'hud-svg-ico'));
     closeBtn.addEventListener('click', () => {
       this._clickSfx();
       this._onTogglePause?.(false);
@@ -737,17 +869,25 @@ export class HudUI {
     pausePanel.appendChild(pbRow);
 
     const movesRow = document.createElement('div');
-    movesRow.className = 'setting-row';
+    movesRow.className = 'setting-row setting-row--stack';
     movesRow.innerHTML =
       '<span class="setting-label">Moves</span>' +
-      '<span class="stage-meta">Wall-Jump · Mid-Air Twirl (Shift in air) · Crouch / Backflip (↓ + Jump) · Crouch-Roll · Skid Side-Flip · ↓ Ground-Pound Secrets · Hold Jump on Springs</span>';
+      '<div class="moves-chips">' +
+      '<span class="move-chip"><kbd>Wall</kbd>+<kbd>Jump</kbd><span>Wall-Jump</span></span>' +
+      '<span class="move-chip"><kbd>Air</kbd>+<kbd>Shift</kbd><span>Twirl</span></span>' +
+      '<span class="move-chip"><kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd>+<kbd>Jump</kbd><span>Backflip</span></span>' +
+      '<span class="move-chip"><kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd>+<kbd>Move</kbd><span>Roll</span></span>' +
+      '<span class="move-chip"><kbd>Turn</kbd>+<kbd>Jump</kbd><span>Side-Flip</span></span>' +
+      '<span class="move-chip"><kbd>Air</kbd>+<kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd><span>Pound</span></span>' +
+      '<span class="move-chip"><kbd>Hold Jump</kbd><span>High Spring</span></span>' +
+      '</div>';
     pausePanel.appendChild(movesRow);
 
     const camRow = document.createElement('div');
     camRow.className = 'setting-row';
     camRow.innerHTML =
       '<span class="setting-label">Shortcuts</span>' +
-      '<span class="stage-meta">T Timer · R Restart · M Mute</span>';
+      '<span class="shortcuts-chips"><kbd>T</kbd> Timer · <kbd>R</kbd> Restart · <kbd>M</kbd> Mute · <kbd>Esc</kbd> Pause</span>';
     pausePanel.appendChild(camRow);
 
     const pauseBtnRow = document.createElement('div');
@@ -881,17 +1021,74 @@ export class HudUI {
       ],
       'high'
     );
-    addSelect(
-      'lightingPreset',
-      'Lighting Mood',
-      [
-        ['sunny', 'Sunny Meadow'],
-        ['golden_hour', 'Golden Hour'],
-        ['alpenglow_sunset', 'Alpenglow Sunset'],
-        ['misty_dawn', 'Misty Dawn'],
-      ],
-      'sunny'
-    );
+
+    // Lighting Mood: tactile clay pills + swatches kept 2-way synced with <select data-setting="lightingPreset">
+    {
+      const row = document.createElement('div');
+      row.className = 'setting-row setting-row--stack';
+      const head = document.createElement('div');
+      head.className = 'setting-row-head';
+      const lbl = document.createElement('span');
+      lbl.className = 'setting-label';
+      lbl.textContent = 'Lighting Mood';
+
+      const sel = document.createElement('select');
+      sel.className = 'setting-select setting-select--sr';
+      sel.dataset.setting = 'lightingPreset';
+      sel.setAttribute('aria-label', 'Lighting Mood');
+      sel.tabIndex = -1;
+      for (const m of LIGHTING_MOOD_DEFS) {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        opt.textContent = m.label;
+        if (m.id === 'sunny') opt.selected = true;
+        sel.appendChild(opt);
+      }
+
+      const pillsWrap = document.createElement('div');
+      pillsWrap.className = 'mood-pill-group';
+      pillsWrap.setAttribute('role', 'radiogroup');
+      pillsWrap.setAttribute('aria-label', 'Lighting Mood');
+      this._moodPillBtns = {};
+
+      for (const m of LIGHTING_MOOD_DEFS) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `mood-pill${m.id === 'sunny' ? ' active' : ''}`;
+        pill.dataset.mood = m.id;
+        pill.setAttribute('role', 'radio');
+        pill.setAttribute('aria-checked', m.id === 'sunny' ? 'true' : 'false');
+        const sw = document.createElement('span');
+        sw.className = `mood-swatch mood-swatch--${m.id}`;
+        sw.setAttribute('aria-hidden', 'true');
+        const txt = document.createElement('span');
+        txt.textContent = m.shortLabel;
+        pill.appendChild(sw);
+        pill.appendChild(txt);
+        pill.addEventListener('click', () => {
+          this._clickSfx();
+          sel.value = m.id;
+          this._syncMoodPills(m.id);
+          this._onSettingsChange?.('lightingPreset', m.id);
+        });
+        pillsWrap.appendChild(pill);
+        this._moodPillBtns[m.id] = pill;
+      }
+
+      sel.addEventListener('change', () => {
+        const nextPreset = sel.value as LightingPreset;
+        this._syncMoodPills(nextPreset);
+        this._clickSfx();
+        this._onSettingsChange?.('lightingPreset', nextPreset);
+      });
+
+      head.appendChild(lbl);
+      head.appendChild(sel);
+      row.appendChild(head);
+      row.appendChild(pillsWrap);
+      settingsPanel.appendChild(row);
+      this._controls.lightingPreset = sel;
+    }
     addToggle('gtao', 'Ambient Occlusion (GTAO)', false);
     addToggle('dof', 'Miniature Bokeh DoF', true);
     addToggle('bloom', 'Soft Bloom Glow', true);
@@ -982,15 +1179,15 @@ export class HudUI {
     this._touchPadEl = pad;
 
     const dirs: Array<['left' | 'right' | 'up' | 'down', string]> = [
-      ['left', '◀'],
-      ['right', '▶'],
-      ['up', '▲'],
-      ['down', '▼'],
+      ['left', 'ico-arrow-left'],
+      ['right', 'ico-arrow-right'],
+      ['up', 'ico-arrow-up'],
+      ['down', 'ico-arrow-down'],
     ];
-    for (const [dir, glyph] of dirs) {
+    for (const [dir, icoId] of dirs) {
       const sp = document.createElement('span');
       sp.className = `touch-pad-dir touch-pad-dir--${dir}`;
-      sp.textContent = glyph;
+      sp.appendChild(createSvgIcon(icoId, 'hud-svg-ico'));
       sp.setAttribute('aria-hidden', 'true');
       pad.appendChild(sp);
       this._touchPadDirs[dir] = sp;
@@ -1061,6 +1258,7 @@ export class HudUI {
 
     pad.addEventListener('pointerdown', (e) => {
       e.preventDefault();
+      this.dismissWelcome();
       if (this._padPointerId !== null && this._padPointerId !== e.pointerId) return;
       this._padPointerId = e.pointerId;
       pad.setPointerCapture?.(e.pointerId);
@@ -1142,6 +1340,7 @@ export class HudUI {
     };
 
     actions.addEventListener('pointerdown', (e) => {
+      this.dismissWelcome();
       const target = e.target as HTMLElement | null;
       const hit: 'run' | 'jump' | null =
         target === jumpBtn ? 'jump' : target === runBtn ? 'run' : hitTestAction(e.clientX, e.clientY);
@@ -1304,6 +1503,13 @@ export class HudUI {
       const topRow = document.createElement('div');
       topRow.className = 'phase-card-top';
 
+      const moodId: LightingPreset = p.defaultLighting || 'sunny';
+      const moodSwatch = document.createElement('span');
+      moodSwatch.className = `phase-mood-swatch mood-swatch--${moodId}`;
+      const moodInfo = LIGHTING_MOOD_DEFS.find((m) => m.id === moodId);
+      moodSwatch.title = moodInfo ? `${moodInfo.label} lighting` : moodId;
+      moodSwatch.setAttribute('aria-hidden', 'true');
+
       const codeEl = document.createElement('span');
       codeEl.className = 'phase-card-code';
       codeEl.textContent = p.phaseCode;
@@ -1315,11 +1521,72 @@ export class HudUI {
       const starsEl = document.createElement('span');
       starsEl.className = 'phase-stars';
       starsEl.setAttribute('aria-label', `Difficulty ${p.difficulty} of 5`);
-      starsEl.textContent = `${'★'.repeat(p.difficulty)}${'☆'.repeat(5 - p.difficulty)}`;
+      for (let s = 0; s < 5; s++) {
+        starsEl.appendChild(
+          createSvgIcon(
+            s < p.difficulty ? 'ico-star' : 'ico-star-empty',
+            `hud-svg-ico phase-star-ico${s < p.difficulty ? ' filled' : ' empty'}`
+          )
+        );
+      }
 
+      topRow.appendChild(moodSwatch);
       topRow.appendChild(codeEl);
       topRow.appendChild(nameEl);
       topRow.appendChild(starsEl);
+
+      // Middle collectible & mastery progress row (Whimsy Coins 0/3, Seed, Mastery/Rank)
+      const collectRow = document.createElement('div');
+      collectRow.className = 'phase-card-collect';
+
+      const wcTotal = Math.max(0, Math.min(3, p.wonderCoinsTotal ?? 3));
+      const wcEarned = Math.max(0, Math.min(wcTotal, p.record?.wonderCoins ?? 0));
+      const wcGroup = document.createElement('span');
+      wcGroup.className = 'phase-collect-group';
+      wcGroup.setAttribute('aria-label', `Whimsy Coins ${wcEarned} of ${wcTotal}`);
+      for (let wi = 0; wi < wcTotal; wi++) {
+        const pip = document.createElement('span');
+        pip.className = `phase-wcoin${wi < wcEarned ? ' earned' : ''}`;
+        pip.appendChild(createSvgIcon('ico-whimsy-coin', 'hud-svg-ico'));
+        wcGroup.appendChild(pip);
+      }
+      const wcLbl = document.createElement('span');
+      wcLbl.className = 'phase-collect-count';
+      wcLbl.textContent = `${wcEarned}/${wcTotal}`;
+      wcGroup.appendChild(wcLbl);
+      collectRow.appendChild(wcGroup);
+
+      if (p.hasWonderSeedGoal !== false) {
+        const seedBadge = document.createElement('span');
+        seedBadge.className = `phase-wseed${p.record?.hasWonderSeed ? ' earned' : ''}`;
+        seedBadge.appendChild(createSvgIcon('ico-seed', 'hud-svg-ico'));
+        const sTxt = document.createElement('span');
+        sTxt.textContent = 'Seed';
+        seedBadge.appendChild(sTxt);
+        collectRow.appendChild(seedBadge);
+      }
+
+      const masteryCount =
+        (p.record?.allCoins ? 1 : 0) + (p.record?.noDamage ? 1 : 0) + (p.record?.underPar ? 1 : 0);
+      if (p.record?.bestRank) {
+        const rBadge = document.createElement('span');
+        rBadge.className = `phase-rank-badge rank-${p.record.bestRank.toLowerCase()}`;
+        if (p.record.bestRank === 'S') {
+          rBadge.appendChild(createSvgIcon('ico-crown', 'hud-svg-ico'));
+        }
+        const rTxt = document.createElement('span');
+        rTxt.textContent = `RANK ${p.record.bestRank}`;
+        rBadge.appendChild(rTxt);
+        collectRow.appendChild(rBadge);
+      } else if (masteryCount > 0) {
+        const mBadge = document.createElement('span');
+        mBadge.className = 'phase-mastery-pill';
+        mBadge.appendChild(createSvgIcon('ico-star', 'hud-svg-ico'));
+        const mTxt = document.createElement('span');
+        mTxt.textContent = `${masteryCount}/3`;
+        mBadge.appendChild(mTxt);
+        collectRow.appendChild(mBadge);
+      }
 
       const botRow = document.createElement('div');
       botRow.className = 'phase-card-bot';
@@ -1337,15 +1604,22 @@ export class HudUI {
       if (p.active) {
         statusEl.textContent = 'PLAYING';
       } else if (p.record?.cleared) {
-        statusEl.textContent = p.record.bestRank ? `✓ RANK ${p.record.bestRank}` : '✓ CLEARED';
+        statusEl.appendChild(createSvgIcon('ico-check', 'hud-svg-ico'));
+        const stTxt = document.createElement('span');
+        stTxt.textContent = 'CLEARED';
+        statusEl.appendChild(stTxt);
       } else {
-        statusEl.textContent = 'PLAY →';
+        const stTxt = document.createElement('span');
+        stTxt.textContent = 'PLAY';
+        statusEl.appendChild(stTxt);
+        statusEl.appendChild(createSvgIcon('ico-arrow-right', 'hud-svg-ico'));
       }
 
       botRow.appendChild(metaEl);
       botRow.appendChild(statusEl);
 
       card.appendChild(topRow);
+      card.appendChild(collectRow);
       card.appendChild(botRow);
       card.addEventListener('click', () => {
         this._clickSfx();
@@ -1392,6 +1666,20 @@ export class HudUI {
     return this._drawerOpen;
   }
 
+  private _syncMoodPills(activeMood: LightingPreset): void {
+    for (const [id, btn] of Object.entries(this._moodPillBtns)) {
+      if (!btn) continue;
+      const on = id === activeMood;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+  }
+
+  setPhaseTransition(active: boolean): void {
+    if (!this._phaseWipeEl) return;
+    this._phaseWipeEl.classList.toggle('active', Boolean(active));
+  }
+
   syncSettingsUi(
     settings?: Partial<GameSettings> & { touchMode?: TouchMode },
     volumes?: { master?: number; music?: number; sfx?: number; ambience?: number }
@@ -1403,6 +1691,7 @@ export class HudUI {
       if (this._controls.lightingPreset && settings.lightingPreset) {
         (this._controls.lightingPreset as HTMLSelectElement).value =
           settings.lightingPreset as LightingPreset;
+        this._syncMoodPills(settings.lightingPreset as LightingPreset);
       }
       if (settings.touchMode) {
         this.setTouchMode(settings.touchMode);
@@ -1437,17 +1726,34 @@ export class HudUI {
 
   updatePersonalBest(rec?: StageRecord | null, parTime = 28): void {
     if (!this._pbSummaryEl) return;
-    let nextText: string;
     if (rec && Number.isFinite(rec.bestTime)) {
       const stars = (rec.allCoins ? 1 : 0) + (rec.noDamage ? 1 : 0) + (rec.underPar ? 1 : 0);
-      nextText =
-        `${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} · PB ${rec.bestTime.toFixed(1)}s · Best ${rec.bestScore || 0}`;
+      const nextKey = `${stars}|${rec.bestTime.toFixed(1)}|${rec.bestScore || 0}`;
+      if (nextKey !== this._lastPbText) {
+        this._lastPbText = nextKey;
+        this._pbSummaryEl.innerHTML = '';
+        const starsWrap = document.createElement('span');
+        starsWrap.className = 'pb-stars-inline';
+        starsWrap.setAttribute('aria-label', `${stars} of 3 mastery stars`);
+        for (let i = 0; i < 3; i++) {
+          starsWrap.appendChild(
+            createSvgIcon(
+              i < stars ? 'ico-star' : 'ico-star-empty',
+              `hud-svg-ico pb-star-ico${i < stars ? ' filled' : ''}`
+            )
+          );
+        }
+        const txt = document.createElement('span');
+        txt.textContent = ` · PB ${rec.bestTime.toFixed(1)}s · Best ${rec.bestScore || 0}`;
+        this._pbSummaryEl.appendChild(starsWrap);
+        this._pbSummaryEl.appendChild(txt);
+      }
     } else {
-      nextText = `Par ${parTime}s · Unplayed`;
-    }
-    if (nextText !== this._lastPbText) {
-      this._lastPbText = nextText;
-      this._pbSummaryEl.textContent = nextText;
+      const nextText = `Par ${parTime}s · Unplayed`;
+      if (nextText !== this._lastPbText) {
+        this._lastPbText = nextText;
+        this._pbSummaryEl.textContent = nextText;
+      }
     }
   }
 
@@ -1526,7 +1832,7 @@ export class HudUI {
         const mark = document.createElement('span');
         mark.className = 'hud-progress-mark hud-progress-mark--cp';
         mark.style.left = `${(cps[i] * 100).toFixed(1)}%`;
-        mark.textContent = '⚑';
+        mark.appendChild(createSvgIcon('ico-flag', 'hud-svg-ico'));
         mark.setAttribute('aria-hidden', 'true');
         this._progressTrackEl.insertBefore(mark, this._progressPipEl);
         this._extraProgressCpEls.push({ el: mark, normX: cps[i] });
@@ -1818,7 +2124,19 @@ export class HudUI {
   }
 
   showToast(message: string, durationMs = 1800, variant: ToastVariant = 'default'): void {
-    this._toastEl.textContent = message;
+    const cleanMsg = message.replace(/[\u2728\u2605\u2606\u2691\u2699\u2726]/g, '').trim();
+    this._toastEl.innerHTML = '';
+    if (variant === 'whimsy') {
+      this._toastEl.appendChild(createSvgIcon('ico-sparkle', 'hud-svg-ico toast-ico'));
+    } else if (variant === 'checkpoint') {
+      this._toastEl.appendChild(createSvgIcon('ico-flag', 'hud-svg-ico toast-ico'));
+    } else if (variant === 'life') {
+      this._toastEl.appendChild(createSvgIcon('ico-heart', 'hud-svg-ico toast-ico'));
+    }
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = cleanMsg;
+    this._toastEl.appendChild(msgSpan);
+
     this._toastEl.classList.remove(
       'hud-toast--default',
       'hud-toast--checkpoint',
@@ -1915,7 +2233,13 @@ export class HudUI {
     // Overall Stage Rank (S / A / B / C) synthesizing Mastery Stars + Whimsy Coins + Seed
     const rank = this._computeStageRank(mastery, wEarned, hasWonderSeed);
     this._modalRankBadge.className = `win-rank-badge rank-${rank.toLowerCase()}`;
-    this._modalRankBadge.textContent = `RANK ${rank}`;
+    this._modalRankBadge.innerHTML = '';
+    if (rank === 'S') {
+      this._modalRankBadge.appendChild(createSvgIcon('ico-crown', 'hud-svg-ico'));
+    }
+    const rankTxt = document.createElement('span');
+    rankTxt.textContent = `RANK ${rank}`;
+    this._modalRankBadge.appendChild(rankTxt);
     this._modalRankBadge.setAttribute('aria-label', `Stage Rank ${rank}`);
 
     this._modalWhimsyRow.innerHTML = '';
@@ -1926,7 +2250,7 @@ export class HudUI {
       m.className = `win-whimsy-medal${i < wEarned ? ' earned' : ''}`;
       m.style.setProperty('--badge-idx', String(i));
       m.setAttribute('aria-label', `Whimsy Coin ${i + 1} ${i < wEarned ? 'collected' : 'missed'}`);
-      m.textContent = '★';
+      m.appendChild(createSvgIcon('ico-whimsy-coin', 'hud-svg-ico'));
       medalsWrap.appendChild(m);
     }
     const wLbl = document.createElement('span');
@@ -1937,7 +2261,10 @@ export class HudUI {
     if (hasWonderSeed) {
       const seedBadge = document.createElement('span');
       seedBadge.className = 'win-seed-pill';
-      seedBadge.textContent = '✦ SEED';
+      seedBadge.appendChild(createSvgIcon('ico-seed', 'hud-svg-ico'));
+      const seedTxt = document.createElement('span');
+      seedTxt.textContent = 'SEED';
+      seedBadge.appendChild(seedTxt);
       this._modalWhimsyRow.appendChild(seedBadge);
     }
     this._modalWhimsyRow.classList.remove('hidden');
@@ -1970,15 +2297,18 @@ export class HudUI {
     this._masteryRow.innerHTML = '';
     const parVal = mastery?.parTime ?? 28;
     const badges: Array<[string, boolean]> = [
-      ['★ All Coins', Boolean(mastery?.allCoins)],
-      ['★ No Damage', Boolean(mastery?.noDamage)],
-      [`★ Par ≤ ${parVal}s`, Boolean(mastery?.underPar)],
+      ['All Coins', Boolean(mastery?.allCoins)],
+      ['No Damage', Boolean(mastery?.noDamage)],
+      [`Par <= ${parVal}s`, Boolean(mastery?.underPar)],
     ];
     badges.forEach(([lbl, earned], idx) => {
       const b = document.createElement('span');
       b.className = `mastery-badge${earned ? ' earned' : ''}`;
       b.style.setProperty('--badge-idx', String(idx));
-      b.textContent = lbl;
+      b.appendChild(createSvgIcon(earned ? 'ico-star' : 'ico-star-empty', 'hud-svg-ico'));
+      const txt = document.createElement('span');
+      txt.textContent = lbl;
+      b.appendChild(txt);
       this._masteryRow.appendChild(b);
     });
 
@@ -1987,9 +2317,12 @@ export class HudUI {
       const nextBtn = document.createElement('button');
       nextBtn.type = 'button';
       nextBtn.className = 'win-btn next-phase';
-      nextBtn.textContent = nextPhaseName
-        ? `Next ${nextPhaseCode}: ${nextPhaseName} →`
-        : `Next Phase ${nextPhaseCode} →`;
+      const btnTxt = document.createElement('span');
+      btnTxt.textContent = nextPhaseName
+        ? `Next ${nextPhaseCode}: ${nextPhaseName}`
+        : `Next Phase ${nextPhaseCode}`;
+      nextBtn.appendChild(btnTxt);
+      nextBtn.appendChild(createSvgIcon('ico-arrow-right', 'hud-svg-ico'));
       nextBtn.addEventListener('click', () => {
         this._clickSfx();
         this._onNextStage?.();
@@ -2092,6 +2425,7 @@ export class HudUI {
     }
     this.closeDrawer();
     this.hideModal();
+    this.setPhaseTransition(false);
     this.setHudVisible(true);
     this.clearTouchInput();
   }
