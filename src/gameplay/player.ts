@@ -34,6 +34,7 @@ import {
   worldWidthPx,
 } from '../level/coordinates';
 import type { LevelData, PlayerInput } from '../level/types';
+import { applyStylizedClayShading } from '../render/dioramaScene';
 
 export interface Rect2D {
   x: number;
@@ -94,6 +95,7 @@ interface PlayerEntitiesView {
   getBridges(): any[];
   getBouncepads(): any[];
   getSpikePlatforms(): any[];
+  isWonderActive?(): boolean;
   syncBridgePassThrough?(playerFeetY: number, playerVy: number): void;
   syncFloatPassThrough?(playerFeetY: number, playerVy: number): void;
   shatterBridgeAt?(bridgeIdx: number, wxCenter: number): boolean;
@@ -304,6 +306,7 @@ export class MangoPlayer {
   modelRoot: THREE.Object3D | null;
   _leafNode: THREE.Object3D | null;
   _leafBaseRotZ: number;
+  _lastAppliedLeafOffset: number;
   mixer: THREE.AnimationMixer | null;
   actions: Record<string, THREE.AnimationAction>;
   _actionLookup: Array<{ lower: string; action: THREE.AnimationAction }>;
@@ -411,6 +414,18 @@ export class MangoPlayer {
   _shadowGeo: THREE.CircleGeometry;
   _shadowMat: THREE.MeshBasicMaterial;
   _shadowMesh: THREE.Mesh;
+  _shadowRingGeo: THREE.RingGeometry;
+  _shadowRingMat: THREE.MeshBasicMaterial;
+  _shadowRingMesh: THREE.Mesh;
+  _ribbonGeo: THREE.BufferGeometry;
+  _ribbonMat: THREE.MeshBasicMaterial;
+  _ribbonMesh: THREE.Mesh;
+  _ribbonPosArr: Float32Array;
+  _ribbonColArr: Float32Array;
+  _trailPoints: Array<{ x: number; y: number; z: number }>;
+  _trailCount: number;
+  _trailAlpha: number;
+  _trailColorCur: THREE.Color;
   _hitboxOut: Rect2D;
   _climbGrabOut: Rect2D;
   _climbProbeOut: Rect2D;
@@ -492,6 +507,7 @@ export class MangoPlayer {
     this.modelRoot = null;
     this._leafNode = null;
     this._leafBaseRotZ = 0;
+    this._lastAppliedLeafOffset = 0;
     this.mixer = null;
     this.actions = {};
     this._actionLookup = [];
@@ -627,6 +643,73 @@ export class MangoPlayer {
     this._shadowMesh.userData.excludeFromAO = true;
     scene.add(this._shadowMesh);
 
+    this._shadowRingGeo = new THREE.RingGeometry(0.24, 0.31, 28);
+    this._shadowRingGeo.rotateX(-Math.PI / 2);
+    this._shadowRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe27a,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    this._shadowRingMesh = new THREE.Mesh(this._shadowRingGeo, this._shadowRingMat);
+    this._shadowRingMesh.name = 'MangoShadowTargetRing';
+    this._shadowRingMesh.renderOrder = 3;
+    this._shadowRingMesh.userData.excludeFromAO = true;
+    this._shadowRingMesh.visible = false;
+    scene.add(this._shadowRingMesh);
+
+    const ribbonMaxPts = 18;
+    const ribbonVertCount = ribbonMaxPts * 2;
+    this._ribbonPosArr = new Float32Array(ribbonVertCount * 3);
+    this._ribbonColArr = new Float32Array(ribbonVertCount * 3);
+    const ribbonIndices = new Uint16Array((ribbonMaxPts - 1) * 6);
+    for (let i = 0; i < ribbonMaxPts - 1; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      const base = i * 6;
+      ribbonIndices[base] = a;
+      ribbonIndices[base + 1] = b;
+      ribbonIndices[base + 2] = c;
+      ribbonIndices[base + 3] = c;
+      ribbonIndices[base + 4] = b;
+      ribbonIndices[base + 5] = d;
+    }
+    this._ribbonGeo = new THREE.BufferGeometry();
+    const ribPosAttr = new THREE.BufferAttribute(this._ribbonPosArr, 3);
+    ribPosAttr.setUsage(THREE.DynamicDrawUsage);
+    const ribColAttr = new THREE.BufferAttribute(this._ribbonColArr, 3);
+    ribColAttr.setUsage(THREE.DynamicDrawUsage);
+    this._ribbonGeo.setAttribute('position', ribPosAttr);
+    this._ribbonGeo.setAttribute('color', ribColAttr);
+    this._ribbonGeo.setIndex(new THREE.BufferAttribute(ribbonIndices, 1));
+    this._ribbonGeo.setDrawRange(0, 0);
+    this._ribbonMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this._ribbonMesh = new THREE.Mesh(this._ribbonGeo, this._ribbonMat);
+    this._ribbonMesh.name = 'MangoActionRibbon';
+    this._ribbonMesh.frustumCulled = false;
+    this._ribbonMesh.renderOrder = 14;
+    this._ribbonMesh.userData.excludeFromAO = true;
+    this._ribbonMesh.visible = false;
+    scene.add(this._ribbonMesh);
+    this._trailPoints = [];
+    for (let i = 0; i < ribbonMaxPts; i++) {
+      this._trailPoints.push({ x: 0, y: 0, z: ACTOR_Z });
+    }
+    this._trailCount = 0;
+    this._trailAlpha = 0;
+    this._trailColorCur = new THREE.Color(0xffe066);
+
     this._hitboxOut = { x: 0, y: 0, w: 0, h: 0 };
     this._climbGrabOut = { x: 0, y: 0, w: 0, h: 0 };
     this._climbProbeOut = { x: 0, y: 0, w: 0, h: 0 };
@@ -653,6 +736,8 @@ export class MangoPlayer {
       this._morphMeshes = [];
       this._leafNode = null;
       this._leafBaseRotZ = 0;
+      this._lastAppliedLeafOffset = 0;
+      let fallbackStemNode: THREE.Object3D | null = null;
       model.traverse((obj) => {
         if (obj.isMesh || obj.isSkinnedMesh) {
           obj.castShadow = true;
@@ -664,14 +749,24 @@ export class MangoPlayer {
             this._morphMeshes.push(obj);
           }
         }
-        if (!this._leafNode && obj.name) {
+        if (obj.name) {
           const lowerName = obj.name.toLowerCase();
-          if (lowerName.includes('leaf') || lowerName.includes('stem')) {
-            this._leafNode = obj;
-            this._leafBaseRotZ = obj.rotation.z;
+          if (lowerName.includes('stemtip') || lowerName.includes('leaf')) {
+            if (!this._leafNode) {
+              this._leafNode = obj;
+              this._leafBaseRotZ = obj.rotation.z;
+            }
+          } else if (!fallbackStemNode && lowerName.includes('stem')) {
+            fallbackStemNode = obj;
           }
         }
       });
+      if (!this._leafNode && fallbackStemNode) {
+        this._leafNode = fallbackStemNode;
+        this._leafBaseRotZ = fallbackStemNode.rotation.z;
+      }
+
+      this._upgradeMangoRuntimeModel(model);
 
       this.modelRoot = model;
       this.visualPivot.add(model);
@@ -717,15 +812,658 @@ export class MangoPlayer {
     }
   }
 
+  _upgradeMangoRuntimeModel(model: THREE.Object3D) {
+    const bellyGold = new THREE.Color(0xffb24a);
+    const bellyMid = new THREE.Color(0xf66f40);
+    const bellyCrimson = new THREE.Color(0xea3544);
+    const shellEdge = new THREE.Color(0xd9323c);
+    const tmpCol = new THREE.Color();
+
+    model.traverse((obj: any) => {
+      if (!obj || (!obj.isMesh && !obj.isSkinnedMesh)) return;
+      const geo: THREE.BufferGeometry | undefined = obj.geometry;
+      const srcMat = obj.material;
+      if (!geo || !srcMat || Array.isArray(srcMat)) return;
+
+      const lowerMat = String(srcMat.name || '').toLowerCase();
+      if (lowerMat.includes('eyecatch')) {
+        const catchMat = new THREE.MeshBasicMaterial({
+          name: srcMat.name || 'EyeCatch',
+          color: 0xffffff,
+          vertexColors: Boolean(geo.getAttribute('color')),
+          toneMapped: false,
+        });
+        this._fallbackDisposables.push(catchMat);
+        obj.material = catchMat;
+        return;
+      }
+
+      const clayMat = new THREE.MeshLambertMaterial({
+        name: srcMat.name || 'MangoClay',
+        color: srcMat.color ? srcMat.color.clone() : new THREE.Color(0xffffff),
+        vertexColors: Boolean(geo.getAttribute('color')),
+        map: srcMat.map ?? null,
+        normalMap: srcMat.normalMap ?? null,
+        emissive: srcMat.emissive ? srcMat.emissive.clone() : new THREE.Color(0x000000),
+        emissiveIntensity: typeof srcMat.emissiveIntensity === 'number' ? srcMat.emissiveIntensity : 1,
+        transparent: Boolean(srcMat.transparent),
+        opacity: typeof srcMat.opacity === 'number' ? srcMat.opacity : 1,
+        side: srcMat.side ?? THREE.FrontSide,
+      });
+      applyStylizedClayShading(clayMat, {
+        wrap: 0.48,
+        shadowTint: 0x621428,
+        shadowTintStrength: 0.25,
+        rimColor: 0xffdf9e,
+        coolRimColor: 0xffb2cb,
+        rimStrength: 0.34,
+        rimPower: 2.15,
+        bottomBounceColor: 0xffc688,
+        bottomBounceStrength: 0.22,
+        envFill: 0.20,
+        specStrength: 0.20,
+        specSharpness: 24.0,
+        bevelSpec: 0.10,
+        foliageSss: 0.28,
+      });
+      this._fallbackDisposables.push(clayMat);
+
+      const pos = geo.getAttribute('position');
+      const nrm = geo.getAttribute('normal');
+      const col = geo.getAttribute('color');
+      const skinIdx = geo.getAttribute('skinIndex');
+      const idx = geo.index;
+      if (!pos || !idx || pos.count < 500) {
+        obj.material = clayMat;
+        return;
+      }
+
+      const vCount = pos.count;
+      const triCount = Math.floor(idx.count / 3);
+      const parent = new Int32Array(vCount);
+      for (let v = 0; v < vCount; v++) parent[v] = v;
+      const find = (v: number) => {
+        let cur = v;
+        while (parent[cur] !== cur) {
+          parent[cur] = parent[parent[cur]];
+          cur = parent[cur];
+        }
+        return cur;
+      };
+      const union = (a: number, b: number) => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent[rb] = ra;
+      };
+      for (let t = 0; t < triCount; t++) {
+        const a = idx.getX(t * 3);
+        const b = idx.getX(t * 3 + 1);
+        const c = idx.getX(t * 3 + 2);
+        union(a, b);
+        union(b, c);
+      }
+
+      interface CompInfo {
+        verts: number[];
+        tris: number[];
+        minX: number;
+        minY: number;
+        minZ: number;
+        maxX: number;
+        maxY: number;
+        maxZ: number;
+        avgX: number;
+        avgY: number;
+        avgZ: number;
+        avgR: number;
+        avgG: number;
+        avgB: number;
+        boneName: string;
+      }
+      const compMap = new Map<number, CompInfo>();
+      const bones = obj.skeleton?.bones || [];
+      const boneTallies = new Map<number, Map<string, number>>();
+      for (let v = 0; v < vCount; v++) {
+        const r = find(v);
+        let c = compMap.get(r);
+        if (!c) {
+          c = {
+            verts: [],
+            tris: [],
+            minX: Infinity,
+            minY: Infinity,
+            minZ: Infinity,
+            maxX: -Infinity,
+            maxY: -Infinity,
+            maxZ: -Infinity,
+            avgX: 0,
+            avgY: 0,
+            avgZ: 0,
+            avgR: 0,
+            avgG: 0,
+            avgB: 0,
+            boneName: '',
+          };
+          compMap.set(r, c);
+          boneTallies.set(r, new Map());
+        }
+        const x = pos.getX(v);
+        const y = pos.getY(v);
+        const z = pos.getZ(v);
+        c.verts.push(v);
+        if (x < c.minX) c.minX = x;
+        if (y < c.minY) c.minY = y;
+        if (z < c.minZ) c.minZ = z;
+        if (x > c.maxX) c.maxX = x;
+        if (y > c.maxY) c.maxY = y;
+        if (z > c.maxZ) c.maxZ = z;
+        c.avgX += x;
+        c.avgY += y;
+        c.avgZ += z;
+        if (col) {
+          c.avgR += col.getX(v);
+          c.avgG += col.getY(v);
+          c.avgB += col.getZ(v);
+        }
+        if (skinIdx && bones.length > 0) {
+          const bName = bones[Math.round(skinIdx.getX(v))]?.name || '';
+          if (bName) {
+            const bt = boneTallies.get(r)!;
+            bt.set(bName, (bt.get(bName) || 0) + 1);
+          }
+        }
+      }
+      for (let t = 0; t < triCount; t++) {
+        const c = compMap.get(find(idx.getX(t * 3)));
+        if (c) c.tris.push(t);
+      }
+
+      let shellComp: CompInfo | null = null;
+      let bellyComp: CompInfo | null = null;
+      let mouthComp: CompInfo | null = null;
+      const browComps: CompInfo[] = [];
+      let leafComp: CompInfo | null = null;
+      let dewComp: CompInfo | null = null;
+      const eyeComps: CompInfo[] = [];
+
+      for (const [rootId, c] of compMap) {
+        const n = c.verts.length || 1;
+        c.avgX /= n;
+        c.avgY /= n;
+        c.avgZ /= n;
+        c.avgR /= n;
+        c.avgG /= n;
+        c.avgB /= n;
+        let bestBone = '';
+        let bestCnt = -1;
+        for (const [bn, cnt] of boneTallies.get(rootId)!) {
+          if (cnt > bestCnt) {
+            bestCnt = cnt;
+            bestBone = bn;
+          }
+        }
+        c.boneName = bestBone;
+
+        if (bestBone === 'EyeL' || bestBone === 'EyeR') {
+          eyeComps.push(c);
+        } else if (bestBone.includes('Stem')) {
+          if (c.avgG > c.avgR * 1.8 && c.avgG > 0.25 && c.avgB < 0.35) {
+            if (!leafComp || n > leafComp.verts.length) leafComp = c;
+          } else if (c.avgG > 0.6 && c.avgB > 0.6 && n < 140) {
+            dewComp = c;
+          }
+        } else if (bestBone === 'Body') {
+          if (!shellComp || n > shellComp.verts.length) {
+            shellComp = c;
+          }
+        }
+      }
+
+      for (const c of compMap.values()) {
+        if (c === shellComp || c.boneName !== 'Body') continue;
+        const n = c.verts.length;
+        if (
+          n >= 120 &&
+          n <= 360 &&
+          c.avgX > 0.12 &&
+          c.avgY > 0.14 &&
+          c.avgY < 0.38 &&
+          Math.abs(c.avgZ) < 0.05 &&
+          c.avgR > 0.65 &&
+          c.avgG > 0.15
+        ) {
+          bellyComp = c;
+        } else if (
+          c.avgR < 0.25 &&
+          c.avgG < 0.08 &&
+          c.avgB < 0.08 &&
+          n >= 60 &&
+          n <= 260 &&
+          c.avgY > 0.32 &&
+          c.avgY < 0.44 &&
+          Math.abs(c.avgZ) < 0.05
+        ) {
+          mouthComp = c;
+        } else if (
+          c.avgR < 0.25 &&
+          c.avgG < 0.08 &&
+          c.avgB < 0.08 &&
+          n >= 40 &&
+          n <= 160 &&
+          c.avgY > 0.47 &&
+          c.avgY < 0.59 &&
+          Math.abs(c.avgZ) > 0.04
+        ) {
+          browComps.push(c);
+        }
+      }
+
+      // Build fast front-face MangoShell triangle cache for flush projection
+      const frontShellTris: number[] = [];
+      if (shellComp) {
+        for (let i = 0; i < shellComp.tris.length; i++) {
+          const t = shellComp.tris[i];
+          const a = idx.getX(t * 3);
+          const b = idx.getX(t * 3 + 1);
+          const c = idx.getX(t * 3 + 2);
+          const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+          if (cx > 0.02) frontShellTris.push(t);
+        }
+      }
+
+      const projectOntoFrontShell = (
+        px: number,
+        py: number,
+        pz: number,
+        outPt: THREE.Vector3,
+        outNrm: THREE.Vector3
+      ): boolean => {
+        if (frontShellTris.length === 0) return false;
+        let bestD2 = Infinity;
+        for (let i = 0; i < frontShellTris.length; i++) {
+          const t = frontShellTris[i];
+          const ia = idx.getX(t * 3);
+          const ib = idx.getX(t * 3 + 1);
+          const ic = idx.getX(t * 3 + 2);
+          const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
+          const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
+          const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+
+          const abx = bx - ax, aby = by - ay, abz = bz - az;
+          const acx = cx - ax, acy = cy - ay, acz = cz - az;
+          const apx = px - ax, apy = py - ay, apz = pz - az;
+
+          const d1 = abx * apx + aby * apy + abz * apz;
+          const d2 = acx * apx + acy * apy + acz * apz;
+          let u = 0, v = 0, w = 0;
+          if (d1 <= 0 && d2 <= 0) {
+            u = 1;
+          } else {
+            const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+            const d3 = abx * bpx + aby * bpy + abz * bpz;
+            const d4 = acx * bpx + acy * bpy + acz * bpz;
+            if (d3 >= 0 && d4 <= d3) {
+              v = 1;
+            } else {
+              const vc = d1 * d4 - d3 * d2;
+              if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+                v = d1 / (d1 - d3);
+                u = 1 - v;
+              } else {
+                const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+                const d5 = abx * cpx + aby * cpy + abz * cpz;
+                const d6 = acx * cpx + acy * cpy + acz * cpz;
+                if (d6 >= 0 && d5 <= d6) {
+                  w = 1;
+                } else {
+                  const vb = d5 * d2 - d1 * d6;
+                  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+                    w = d2 / (d2 - d6);
+                    u = 1 - w;
+                  } else {
+                    const va = d3 * d6 - d5 * d4;
+                    if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+                      const ww = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                      v = 1 - ww;
+                      w = ww;
+                    } else {
+                      const denom = 1 / (va + vb + vc || 1e-6);
+                      v = vb * denom;
+                      w = vc * denom;
+                      u = 1 - v - w;
+                    }
+                  }
+                }
+              }
+            }
+          }
+          const qx = ax * u + bx * v + cx * w;
+          const qy = ay * u + by * v + cy * w;
+          const qz = az * u + bz * v + cz * w;
+          const dx = px - qx, dy = py - qy, dz = pz - qz;
+          const dist2 = dx * dx + dy * dy + dz * dz;
+          if (dist2 < bestD2) {
+            bestD2 = dist2;
+            outPt.set(qx, qy, qz);
+            if (nrm) {
+              outNrm.set(
+                nrm.getX(ia) * u + nrm.getX(ib) * v + nrm.getX(ic) * w,
+                nrm.getY(ia) * u + nrm.getY(ib) * v + nrm.getY(ic) * w,
+                nrm.getZ(ia) * u + nrm.getZ(ib) * v + nrm.getZ(ic) * w
+              );
+              if (outNrm.lengthSq() > 1e-8) outNrm.normalize();
+              else outNrm.set(1, 0, 0);
+            } else {
+              outNrm.set(1, 0, 0);
+            }
+          }
+        }
+        return bestD2 < Infinity;
+      };
+
+      const shellPt = new THREE.Vector3();
+      const shellNrm = new THREE.Vector3();
+
+      // 1) Smooth protruding flat salmon MangoBellyPatch flush against MangoShell + gradient recolor
+      if (bellyComp && shellComp) {
+        const bVertSet = new Set(bellyComp.verts);
+        const edgeCount = new Map<string, number>();
+        for (let i = 0; i < bellyComp.tris.length; i++) {
+          const t = bellyComp.tris[i];
+          const vs = [idx.getX(t * 3), idx.getX(t * 3 + 1), idx.getX(t * 3 + 2)];
+          for (let k = 0; k < 3; k++) {
+            const e0 = vs[k];
+            const e1 = vs[(k + 1) % 3];
+            const key = e0 < e1 ? `${e0}_${e1}` : `${e1}_${e0}`;
+            edgeCount.set(key, (edgeCount.get(key) || 0) + 1);
+          }
+        }
+        const rimVerts: number[] = [];
+        const rimSet = new Set<number>();
+        for (const [key, cnt] of edgeCount) {
+          if (cnt === 1) {
+            const [s0, s1] = key.split('_');
+            const v0 = Number(s0);
+            const v1 = Number(s1);
+            if (!rimSet.has(v0)) {
+              rimSet.add(v0);
+              rimVerts.push(v0);
+            }
+            if (!rimSet.has(v1)) {
+              rimSet.add(v1);
+              rimVerts.push(v1);
+            }
+          }
+        }
+        let maxRimDist = 0.08;
+        const rimDists = new Float32Array(bellyComp.verts.length);
+        for (let i = 0; i < bellyComp.verts.length; i++) {
+          const vi = bellyComp.verts[i];
+          if (rimSet.has(vi)) {
+            rimDists[i] = 0;
+            continue;
+          }
+          const vx = pos.getX(vi), vy = pos.getY(vi), vz = pos.getZ(vi);
+          let bestD2 = Infinity;
+          for (let r = 0; r < rimVerts.length; r++) {
+            const vr = rimVerts[r];
+            const dx = vx - pos.getX(vr), dy = vy - pos.getY(vr), dz = vz - pos.getZ(vr);
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2) bestD2 = d2;
+          }
+          const d = Math.sqrt(bestD2);
+          rimDists[i] = d;
+          if (d > maxRimDist) maxRimDist = d;
+        }
+
+        const bellyRimWorld: Array<{ x: number; y: number; z: number }> = [];
+        for (let i = 0; i < bellyComp.verts.length; i++) {
+          const v = bellyComp.verts[i];
+          const px = pos.getX(v), py = pos.getY(v), pz = pos.getZ(v);
+          const centerWeight = Math.min(1, Math.max(0, rimDists[i] / maxRimDist));
+          const edgeProx = 1 - centerWeight;
+          if (projectOntoFrontShell(px, py, pz, shellPt, shellNrm)) {
+            const flushPush = 0.0008 + 0.0028 * Math.pow(centerWeight, 1.35);
+            pos.setXYZ(
+              v,
+              shellPt.x + shellNrm.x * flushPush,
+              shellPt.y + shellNrm.y * flushPush,
+              shellPt.z + shellNrm.z * flushPush
+            );
+            if (nrm) {
+              const nx = nrm.getX(v), ny = nrm.getY(v), nz = nrm.getZ(v);
+              const blend = 0.72 + 0.25 * edgeProx;
+              const bx = nx + (shellNrm.x - nx) * blend;
+              const by = ny + (shellNrm.y - ny) * blend;
+              const bz = nz + (shellNrm.z - nz) * blend;
+              const invLen = 1 / (Math.hypot(bx, by, bz) || 1);
+              nrm.setXYZ(v, bx * invLen, by * invLen, bz * invLen);
+            }
+          }
+          if (rimSet.has(v)) {
+            bellyRimWorld.push({ x: pos.getX(v), y: pos.getY(v), z: pos.getZ(v) });
+          }
+          if (col) {
+            const heightBias = Math.max(0, Math.min(1, (pos.getY(v) - bellyComp.minY) / Math.max(0.05, bellyComp.maxY - bellyComp.minY)));
+            const grad = Math.min(1, Math.max(0, edgeProx * 0.88 + (1 - heightBias) * 0.16));
+            if (grad < 0.52) {
+              tmpCol.lerpColors(bellyGold, bellyMid, grad / 0.52);
+            } else {
+              tmpCol.lerpColors(bellyMid, bellyCrimson, (grad - 0.52) / 0.48);
+            }
+            col.setXYZ(v, tmpCol.r, tmpCol.g, tmpCol.b);
+          }
+        }
+
+        // Feather nearby shell vertex colors into the belly perimeter for zero visible cutout line
+        if (col && bellyRimWorld.length > 0) {
+          for (let i = 0; i < shellComp.verts.length; i++) {
+            const v = shellComp.verts[i];
+            if (bVertSet.has(v)) continue;
+            const px = pos.getX(v), py = pos.getY(v), pz = pos.getZ(v);
+            if (px < 0.08 || py > 0.42 || Math.abs(pz) > 0.24) continue;
+            let bestD2 = Infinity;
+            for (let r = 0; r < bellyRimWorld.length; r++) {
+              const br = bellyRimWorld[r];
+              const dx = px - br.x, dy = py - br.y, dz = pz - br.z;
+              const d2 = dx * dx + dy * dy + dz * dz;
+              if (d2 < bestD2) bestD2 = d2;
+            }
+            const dist = Math.sqrt(bestD2);
+            if (dist < 0.042) {
+              const seamMix = Math.pow(1 - dist / 0.042, 1.4) * 0.72;
+              tmpCol.setRGB(col.getX(v), col.getY(v), col.getZ(v));
+              const targetMix = tmpCol.clone().lerp(bellyCrimson, seamMix);
+              // Keep overall crimson harmony against shellEdge
+              targetMix.lerp(shellEdge, 0.15 * (dist / 0.042));
+              col.setXYZ(v, targetMix.r, targetMix.g, targetMix.b);
+            }
+          }
+        }
+      }
+
+      // 2) Expose buried MangoMouth & MangoBrow Basis vertices cleanly onto front skin surface
+      const dict = obj.morphTargetDictionary || {};
+      const morphPos = (geo.morphAttributes?.position || []) as THREE.BufferAttribute[];
+      const surfaceMountMorphComponent = (
+        comp: CompInfo,
+        primaryMorphIdx: number | undefined,
+        secondaryMorphIdx: number | undefined,
+        restLerpToPrimary: number,
+        widthScale: number,
+        heightScale: number
+      ) => {
+        if (primaryMorphIdx === undefined || !morphPos[primaryMorphIdx]) return;
+        const primaryAttr = morphPos[primaryMorphIdx];
+        const secondaryAttr =
+          secondaryMorphIdx !== undefined && morphPos[secondaryMorphIdx]
+            ? morphPos[secondaryMorphIdx]
+            : null;
+        const nVerts = comp.verts.length;
+        const pOrig = new Array<THREE.Vector3>(nVerts);
+        const pPrimary = new Array<THREE.Vector3>(nVerts);
+        const pSecondary = new Array<THREE.Vector3>(nVerts);
+        const pMid = new Array<THREE.Vector3>(nVerts);
+        let midCx = 0, midCy = 0, midCz = 0;
+        let maxFrontX = -Infinity;
+
+        for (let i = 0; i < nVerts; i++) {
+          const v = comp.verts[i];
+          const bx = pos.getX(v), by = pos.getY(v), bz = pos.getZ(v);
+          pOrig[i] = new THREE.Vector3(bx, by, bz);
+          const t1x = bx + primaryAttr.getX(v);
+          const t1y = by + primaryAttr.getY(v);
+          const t1z = bz + primaryAttr.getZ(v);
+          pPrimary[i] = new THREE.Vector3(t1x, t1y, t1z);
+          if (t1x > maxFrontX) maxFrontX = t1x;
+          if (secondaryAttr) {
+            pSecondary[i] = new THREE.Vector3(
+              bx + secondaryAttr.getX(v),
+              by + secondaryAttr.getY(v),
+              bz + secondaryAttr.getZ(v)
+            );
+          } else {
+            pSecondary[i] = pOrig[i].clone();
+          }
+          const mx = secondaryAttr
+            ? t1x * (1 - restLerpToPrimary) + pSecondary[i].x * restLerpToPrimary
+            : bx + (t1x - bx) * restLerpToPrimary;
+          const my = secondaryAttr
+            ? t1y * (1 - restLerpToPrimary) + pSecondary[i].y * restLerpToPrimary
+            : by + (t1y - by) * restLerpToPrimary;
+          const mz = secondaryAttr
+            ? t1z * (1 - restLerpToPrimary) + pSecondary[i].z * restLerpToPrimary
+            : bz + (t1z - bz) * restLerpToPrimary;
+          pMid[i] = new THREE.Vector3(mx, my, mz);
+          midCx += mx;
+          midCy += my;
+          midCz += mz;
+        }
+        midCx /= nVerts || 1;
+        midCy /= nVerts || 1;
+        midCz /= nVerts || 1;
+
+        for (let i = 0; i < nVerts; i++) {
+          const v = comp.verts[i];
+          const pt = pMid[i];
+          const wy = midCy + (pt.y - midCy) * heightScale;
+          const wz = midCz + (pt.z - midCz) * widthScale;
+          // Preserve back-to-front tube depth relative to the surface-facing primary shape
+          const depthRelFront = pt.x - maxFrontX;
+          let wx = pt.x;
+          if (projectOntoFrontShell(midCx + 0.05, wy, wz, shellPt, shellNrm)) {
+            wx = shellPt.x + 0.0036 + depthRelFront * 0.45;
+          }
+          pos.setXYZ(v, wx, wy, wz);
+          primaryAttr.setXYZ(v, pPrimary[i].x - wx, pPrimary[i].y - wy, pPrimary[i].z - wz);
+          if (secondaryAttr) {
+            secondaryAttr.setXYZ(v, pSecondary[i].x - wx, pSecondary[i].y - wy, pSecondary[i].z - wz);
+          }
+        }
+      };
+
+      if (mouthComp) {
+        surfaceMountMorphComponent(mouthComp, dict['MouthSmile'], dict['MouthOoh'], 0.0, 0.62, 0.50);
+      }
+      for (let b = 0; b < browComps.length; b++) {
+        surfaceMountMorphComponent(browComps[b], dict['BrowRaised'], dict['BrowDetermined'], 0.46, 0.88, 0.72);
+      }
+
+      // 3) Scale & laterally flare MangoSproutLeaf + MangoLeafDew ~1.28x around StemTip attachment
+      if (leafComp) {
+        const pivX = leafComp.maxX;
+        const pivY = leafComp.minY + 0.025;
+        const pivZ = leafComp.maxZ;
+        const scaleLeafGroup = (verts: number[]) => {
+          for (let i = 0; i < verts.length; i++) {
+            const v = verts[i];
+            const dx = pos.getX(v) - pivX;
+            const dy = pos.getY(v) - pivY;
+            const dz = pos.getZ(v) - pivZ;
+            const distFrac = Math.min(1, Math.hypot(dx, dy, dz) / 0.22);
+            pos.setXYZ(
+              v,
+              pivX + dx * 1.26,
+              pivY + dy * 1.28 + 0.016 * distFrac,
+              pivZ + dz * 1.32 - 0.014 * distFrac
+            );
+          }
+        };
+        scaleLeafGroup(leafComp.verts);
+        if (dewComp) scaleLeafGroup(dewComp.verts);
+      }
+
+      pos.needsUpdate = true;
+      if (nrm) nrm.needsUpdate = true;
+      if (col) col.needsUpdate = true;
+      for (let m = 0; m < morphPos.length; m++) {
+        if (morphPos[m]) morphPos[m].needsUpdate = true;
+      }
+
+      // 4) Partition triangles into Body Satin Clay (Group 0) and Glossy Eyes (Group 1)
+      if (eyeComps.length > 0) {
+        const eyeTriSet = new Set<number>();
+        for (let e = 0; e < eyeComps.length; e++) {
+          const tris = eyeComps[e].tris;
+          for (let t = 0; t < tris.length; t++) eyeTriSet.add(tris[t]);
+        }
+        const reordered = new Uint32Array(triCount * 3);
+        let write = 0;
+        for (let t = 0; t < triCount; t++) {
+          if (eyeTriSet.has(t)) continue;
+          reordered[write++] = idx.getX(t * 3);
+          reordered[write++] = idx.getX(t * 3 + 1);
+          reordered[write++] = idx.getX(t * 3 + 2);
+        }
+        const group0Count = write;
+        for (let t = 0; t < triCount; t++) {
+          if (!eyeTriSet.has(t)) continue;
+          reordered[write++] = idx.getX(t * 3);
+          reordered[write++] = idx.getX(t * 3 + 1);
+          reordered[write++] = idx.getX(t * 3 + 2);
+        }
+        const group1Count = write - group0Count;
+        const EyeGloss = new THREE.MeshStandardMaterial({
+          name: 'EyeGloss',
+          color: 0xffffff,
+          vertexColors: Boolean(col),
+          roughness: 0.07,
+          metalness: 0.04,
+        });
+        this._fallbackDisposables.push(EyeGloss);
+
+        const nextIdx = idx.count > 65535
+          ? new THREE.Uint32BufferAttribute(reordered, 1)
+          : new THREE.Uint16BufferAttribute(new Uint16Array(reordered), 1);
+        geo.setIndex(nextIdx);
+        geo.clearGroups();
+        if (group0Count > 0) geo.addGroup(0, group0Count, 0);
+        if (group1Count > 0) geo.addGroup(group0Count, group1Count, 1);
+        obj.material = [clayMat, EyeGloss];
+      } else {
+        obj.material = clayMat;
+      }
+      geo.computeBoundingSphere();
+    });
+  }
+
   _buildFallbackMango() {
     const g = new THREE.Group();
-    const redMat = new THREE.MeshPhysicalMaterial({
+    const redMat = new THREE.MeshLambertMaterial({
+      name: 'MangoFallbackBody',
       color: 0xea3d48,
-      roughness: 0.25,
-      clearcoat: 0.55,
     });
-    const bellyMat = new THREE.MeshStandardMaterial({ color: 0xf58b80, roughness: 0.35 });
-    const stemMat = new THREE.MeshStandardMaterial({ color: 0x7c4328, roughness: 0.72 });
+    const bellyMat = new THREE.MeshLambertMaterial({
+      name: 'MangoFallbackBelly',
+      color: 0xffa44a,
+    });
+    const stemMat = new THREE.MeshLambertMaterial({
+      name: 'MangoFallbackStem',
+      color: 0x6c3e26,
+    });
+    applyStylizedClayShading(redMat, { wrap: 0.48, shadowTint: 0x621428, rimColor: 0xffdf9e });
+    applyStylizedClayShading(bellyMat, { wrap: 0.48, shadowTint: 0x6e2518, rimColor: 0xffe9a8 });
+    applyStylizedClayShading(stemMat, { wrap: 0.42, shadowTint: 0x381e12, foliageSss: 0.2 });
 
     const bodyGeo = new THREE.SphereGeometry(0.27, 20, 16);
     const bellyGeo = new THREE.SphereGeometry(0.16, 16, 12);
@@ -916,7 +1654,13 @@ export class MangoPlayer {
     this._victoryMode = false;
     this._victoryJumpDone = false;
     this._victoryTime = 0;
+    this._lastAppliedLeafOffset = 0;
     if (this._leafNode) this._leafNode.rotation.z = this._leafBaseRotZ;
+    this._trailCount = 0;
+    this._trailAlpha = 0;
+    this._ribbonMesh.visible = false;
+    this._ribbonGeo.setDrawRange(0, 0);
+    this._shadowRingMesh.visible = false;
     this.root.visible = true;
     this._blinkHidden = false;
     if (this.physicsWorld) {
@@ -1367,6 +2111,7 @@ export class MangoPlayer {
           this._squashVel.set(-0.6, 1.4, -0.6);
           this._jumpTrailBoost = true;
           this._jumpTrailColor = 0xffc84a;
+          this._jumpTrailTimer = 0;
         }
       } else {
         this.vx *= Math.max(0, 1 - 8 * dt);
@@ -1752,7 +2497,7 @@ export class MangoPlayer {
       this._jumpTrailBoost = false;
       const feet = this.getFeet3D();
       const surf = this._currentSurface();
-      this.particles?.emitDust(feet.x, feet.y, feet.z, 6, 0.78 + 0.38 * strength);
+      this.particles?.emitDust(feet.x, feet.y, feet.z, 6, 0.78 + 0.38 * strength, surf);
       if (this.landedBridgeIdx >= 0) {
         this.particles?.emitWoodDust(feet.x, feet.y, feet.z, 4);
       }
@@ -1822,7 +2567,7 @@ export class MangoPlayer {
       if (this._skidDustTimer <= 0) {
         this._skidDustTimer = 0.075;
         const feet = this.getFeet3D();
-        this.particles?.emitSkidDust(feet.x, feet.y, feet.z, this.vx >= 0 ? 1 : -1);
+        this.particles?.emitSkidDust(feet.x, feet.y, feet.z, this.vx >= 0 ? 1 : -1, this._currentSurface());
         this.audio?.playSkid(this._pan(feet.x));
       }
     } else {
@@ -1836,7 +2581,7 @@ export class MangoPlayer {
       if (this._rollDustTimer <= 0) {
         this._rollDustTimer = 0.065;
         const feet = this.getFeet3D();
-        this.particles?.emitStepDust?.(feet.x, feet.y, feet.z, this.rollDir);
+        this.particles?.emitStepDust?.(feet.x, feet.y, feet.z, this.rollDir, this._currentSurface());
       }
     } else {
       this._rollDustTimer = 0;
@@ -1880,10 +2625,10 @@ export class MangoPlayer {
         const feet = this.getFeet3D();
         this.audio?.playStep(surf, this._pan(feet.x));
         if (absVx > 95) {
-          this.particles?.emitStepDust(feet.x, feet.y, feet.z, moveSign);
+          this.particles?.emitStepDust(feet.x, feet.y, feet.z, moveSign, surf);
           if (absVx > 195) {
             // Energetic double heel-wisp when at full sprint speed
-            this.particles?.emitStepDust(feet.x - moveSign * 0.08, feet.y + 0.02, feet.z, moveSign);
+            this.particles?.emitStepDust(feet.x - moveSign * 0.08, feet.y + 0.02, feet.z, moveSign, surf);
             if (this.landedBridgeIdx >= 0) {
               this.particles?.emitWoodDust(feet.x, feet.y, feet.z, 2);
             }
@@ -1896,7 +2641,7 @@ export class MangoPlayer {
         if (this._stepDustTimer <= 0) {
           this._stepDustTimer = absVx > 195 ? 0.125 : 0.185;
           const feet = this.getFeet3D();
-          this.particles?.emitStepDust(feet.x, feet.y, feet.z, moveSign);
+          this.particles?.emitStepDust(feet.x, feet.y, feet.z, moveSign, surf);
         }
       }
     } else {
@@ -1904,15 +2649,21 @@ export class MangoPlayer {
       if (!this.onGround) this._stepDustTimer = 0.03;
     }
 
-    // Motion-arc jump trail sparkles on energetic leaps & bouncepad launches
-    if (!this.onGround && this._jumpTrailBoost && this.vy < 40) {
+    // Motion-arc jump trail sparkles on energetic leaps, bouncepad launches & Ground Pounds
+    const divingTrail = this.isGroundPounding || this.isFastFalling;
+    if (!this.onGround && this._jumpTrailBoost && (this.vy < 40 || divingTrail)) {
       this._jumpTrailTimer -= dt;
       if (this._jumpTrailTimer <= 0) {
-        this._jumpTrailTimer = this.vy < -300 ? 0.036 : 0.058;
+        this._jumpTrailTimer = divingTrail ? 0.024 : this.vy < -300 ? 0.036 : 0.058;
         const feet = this.getFeet3D();
-        this.particles?.emitJumpTrail(feet.x, feet.y + 0.14, feet.z, this._jumpTrailColor);
+        this.particles?.emitJumpTrail(
+          feet.x,
+          feet.y + (divingTrail ? 0.34 : 0.14),
+          feet.z,
+          divingTrail ? 0xffc84a : this._jumpTrailColor,
+        );
       }
-    } else if (this.onGround || this.vy >= 40) {
+    } else if (this.onGround || (this.vy >= 40 && !divingTrail)) {
       this._jumpTrailBoost = false;
     }
 
@@ -2159,44 +2910,55 @@ export class MangoPlayer {
       timeScale = this.isTeetering ? 1.35 : 1.0;
     }
 
-    // Drive expressive Whimsy facial shape keys defensively (keep Basis 0.0 in Idle for concept purity!)
+    // Drive expressive Pixar-Nintendo facial shape keys with warm resting appeal
     const mt = this._morphTargets;
     mt.EyeHappyArc = 0;
     mt.EyeSurprised = 0;
     mt.EyeBlink = 0;
-    mt.MouthSmile = 0;
+    mt.MouthSmile = 0.35;
     mt.MouthOoh = 0;
     mt.BodyCheekSquash = 0;
     mt.BrowDetermined = 0;
     mt.BrowRaised = 0;
     if (desired === 'hurt') {
       mt.EyeSurprised = 0.95;
+      mt.MouthSmile = 0;
       mt.MouthOoh = 0.85;
       mt.BrowRaised = 0.95;
     } else if (this.isGroundPounding) {
       mt.EyeSurprised = 0.75;
+      mt.MouthSmile = 0;
       mt.MouthOoh = 0.65;
       mt.BrowDetermined = 0.95;
     } else if (this.isRolling) {
       mt.BrowDetermined = 0.85;
-      mt.MouthSmile = 0.70;
+      mt.MouthSmile = 0.72;
       mt.BodyCheekSquash = 0.45;
     } else if (this.isCrouching) {
       mt.BrowDetermined = 0.50;
+      mt.MouthSmile = 0.20;
       mt.BodyCheekSquash = 0.55;
     } else if (desired === 'skid' || isSkidding) {
       mt.BrowDetermined = 0.90;
+      mt.MouthSmile = 0.18;
       mt.BodyCheekSquash = 0.35;
     } else if (this.isTeetering) {
       mt.EyeSurprised = 0.55;
+      mt.MouthSmile = 0;
       mt.MouthOoh = 0.48;
       mt.BrowRaised = 0.85;
+    } else if (this.onVine) {
+      mt.MouthSmile = 0.34;
+      mt.BrowDetermined = 0.36;
+      mt.BrowRaised = 0.22;
     } else if (!this.onGround && !this.onVine) {
       if (this.isFastFalling) {
         mt.BrowDetermined = 0.92;
+        mt.MouthSmile = 0.20;
         mt.BodyCheekSquash = 0.25;
       } else if (this.isWallSliding) {
         mt.BrowDetermined = 0.85;
+        mt.MouthSmile = 0.22;
         mt.BodyCheekSquash = 0.22;
       } else if (this.isMidAirTwirling) {
         mt.EyeHappyArc = 0.65;
@@ -2215,22 +2977,36 @@ export class MangoPlayer {
         mt.MouthSmile = 0.75;
         mt.BrowRaised = 0.68;
       } else if (Math.abs(this.vy) < 90) {
-        mt.MouthSmile = this.isApexFluttering ? 0.55 : 0.35;
+        mt.MouthSmile = this.isApexFluttering ? 0.55 : 0.42;
         mt.BrowRaised = 0.74;
       } else if (this.vy > 80) {
-        mt.BrowRaised = 0.85;
+        mt.BrowRaised = 0.76;
+        mt.MouthSmile = this.vy > 300 ? 0.14 : 0.30;
+        if (this.vy > 300) mt.MouthOoh = 0.34;
       }
     } else if (this._landAnimTimer > 0) {
       mt.BodyCheekSquash = 0.62;
+      mt.MouthSmile = 0.34;
+      mt.BrowRaised = 0.18;
     } else if (this.onGround && (Math.abs(this.vx) > 165 || (this.isRunning && Math.abs(this.vx) > 110))) {
       mt.BrowDetermined = 0.78;
+      mt.MouthSmile = 0.32;
+    } else if (this.onGround && Math.abs(this.vx) > 8) {
+      mt.MouthSmile = 0.38;
+      mt.BrowRaised = 0.22;
+      mt.BrowDetermined = 0.14;
     } else if (this.onGround && Math.abs(this.vx) < 8) {
       if (this.isBlinking) {
         mt.EyeBlink = 1.0;
+        mt.MouthSmile = 0.30;
       } else if (this._idleTimer > 1.8) {
         // Gentle relaxed happy squint after standing peacefully idle
         mt.EyeHappyArc = 0.20;
-        mt.MouthSmile = 0.25;
+        mt.MouthSmile = 0.44;
+        mt.BrowRaised = 0.18;
+      } else {
+        mt.MouthSmile = 0.35;
+        mt.BrowRaised = 0.16;
       }
     }
 
@@ -2249,6 +3025,10 @@ export class MangoPlayer {
         activeAction.time = Math.max(0.01, dur - 0.01);
       }
       activeAction.setEffectiveTimeScale(timeScale);
+    }
+    if (this._leafNode && this._lastAppliedLeafOffset !== 0) {
+      this._leafNode.rotation.z -= this._lastAppliedLeafOffset;
+      this._lastAppliedLeafOffset = 0;
     }
     this.mixer.update(dt);
   }
@@ -2460,14 +3240,21 @@ export class MangoPlayer {
     );
     this.visualPivot.scale.copy(this._squashScale);
 
-    // Crisp playful leaf/stem wiggle during Goal Star victory & energetic jumps (zero motion in Idle/start!)
+    // Additive leaf/stem wiggle during Goal Star victory, jumps & brisk movement (never overwrites clip pose!)
     if (this._leafNode) {
+      if (this._lastAppliedLeafOffset !== 0) {
+        this._leafNode.rotation.z -= this._lastAppliedLeafOffset;
+        this._lastAppliedLeafOffset = 0;
+      }
       const leafOffset = isVictoryGrounded
-        ? Math.sin(this._victoryTime * 15.6) * 0.22
+        ? Math.sin(this._victoryTime * 15.6) * 0.24
         : !this.onGround && !this.onVine
-          ? Math.max(-0.18, Math.min(0.18, this.vy * 0.0004))
-          : 0;
-      this._leafNode.rotation.z = this._leafBaseRotZ + leafOffset;
+          ? Math.max(-0.22, Math.min(0.22, this.vy * 0.00046))
+          : this.onGround && Math.abs(this.vx) > 25
+            ? Math.sin(this._animTime * 9.0) * 0.08 * Math.min(1, Math.abs(this.vx) / 220)
+            : 0;
+      this._leafNode.rotation.z += leafOffset;
+      this._lastAppliedLeafOffset = leafOffset;
     }
 
     // Invincibility blink during hurtTimer
@@ -2479,7 +3266,137 @@ export class MangoPlayer {
       this.root.visible = true;
     }
 
+    this._updateActionRibbon(dt, entities);
     this._updateContactShadow(entities);
+  }
+
+  _updateActionRibbon(dt: number, entities: PlayerEntitiesView | null) {
+    if (this._heroPoseOverride || !this.root.visible) {
+      this._trailCount = 0;
+      this._trailAlpha = 0;
+      this._ribbonMesh.visible = false;
+      this._ribbonGeo.setDrawRange(0, 0);
+      return;
+    }
+
+    const wonderActive = Boolean(entities?.isWonderActive?.());
+    const diving = this.isGroundPounding || this.isFastFalling;
+    const acrobatic =
+      this.isRolling ||
+      this.isMidAirTwirling ||
+      this.isBackflipping ||
+      this.isSideFlipping ||
+      this._jumpTrailBoost;
+    const wonderFast = wonderActive && (!this.onGround || Math.abs(this.vx) > 125);
+    const active = !this.isDrowning && (diving || acrobatic || wonderFast);
+
+    if (active) {
+      this._trailAlpha = Math.min(1, this._trailAlpha + dt * 14);
+      const maxPts = this._trailPoints.length;
+      const hx = this.root.position.x;
+      const hy = this.root.position.y + 0.34;
+      const hz = this.root.position.z - 0.05;
+      if (
+        this._trailCount === 0 ||
+        Math.hypot(hx - this._trailPoints[0].x, hy - this._trailPoints[0].y) > 0.02
+      ) {
+        for (let i = Math.min(this._trailCount, maxPts - 1); i > 0; i--) {
+          this._trailPoints[i].x = this._trailPoints[i - 1].x;
+          this._trailPoints[i].y = this._trailPoints[i - 1].y;
+          this._trailPoints[i].z = this._trailPoints[i - 1].z;
+        }
+        this._trailPoints[0].x = hx;
+        this._trailPoints[0].y = hy;
+        this._trailPoints[0].z = hz;
+        if (this._trailCount < maxPts) this._trailCount++;
+      } else {
+        this._trailPoints[0].x = hx;
+        this._trailPoints[0].y = hy;
+        this._trailPoints[0].z = hz;
+      }
+    } else {
+      this._trailAlpha = Math.max(0, this._trailAlpha - dt * 6.5);
+      if (this._trailAlpha <= 0.01) {
+        this._trailCount = 0;
+        this._ribbonMesh.visible = false;
+        this._ribbonGeo.setDrawRange(0, 0);
+        return;
+      }
+    }
+
+    const n = this._trailCount;
+    if (n < 2) {
+      this._ribbonMesh.visible = false;
+      this._ribbonGeo.setDrawRange(0, 0);
+      return;
+    }
+
+    if (diving) {
+      this._trailColorCur.setHex(0xffc84a);
+    } else if (wonderActive) {
+      const cyc = 0.5 + 0.5 * Math.sin(this._animTime * 4.2);
+      this._trailColorCur.setHex(0x42f5ff).lerp(new THREE.Color(0xf26bff), cyc);
+    } else {
+      this._trailColorCur.setHex(this._jumpTrailColor || 0xffe46e);
+    }
+
+    const baseHalfW = diving ? 0.22 : acrobatic ? 0.16 : 0.13;
+    const invN = 1 / Math.max(1, n - 1);
+    const wonderSecond = new THREE.Color(0xffe164);
+    const segColor = new THREE.Color();
+
+    for (let i = 0; i < n; i++) {
+      const p = this._trailPoints[i];
+      const prev = i > 0 ? this._trailPoints[i - 1] : p;
+      const next = i + 1 < n ? this._trailPoints[i + 1] : p;
+      let tx = next.x - prev.x;
+      let ty = next.y - prev.y;
+      const len = Math.hypot(tx, ty);
+      if (len > 1e-5) {
+        tx /= len;
+        ty /= len;
+      } else {
+        tx = 1;
+        ty = 0;
+      }
+      const nx = -ty;
+      const ny = tx;
+      const u = i * invN;
+      const taper = Math.pow(1 - u, 1.35);
+      const hw = baseHalfW * taper;
+      const alpha = this._trailAlpha * taper * (1 - u * 0.35);
+
+      const vi = i * 6;
+      const pz = p.z - u * 0.04;
+      this._ribbonPosArr[vi] = p.x + nx * hw;
+      this._ribbonPosArr[vi + 1] = p.y + ny * hw;
+      this._ribbonPosArr[vi + 2] = pz;
+      this._ribbonPosArr[vi + 3] = p.x - nx * hw;
+      this._ribbonPosArr[vi + 4] = p.y - ny * hw;
+      this._ribbonPosArr[vi + 5] = pz;
+
+      segColor.copy(this._trailColorCur);
+      if (wonderActive) {
+        segColor.lerp(wonderSecond, u * 0.65);
+      }
+      const cr = segColor.r * alpha;
+      const cg = segColor.g * alpha;
+      const cb = segColor.b * alpha;
+      this._ribbonColArr[vi] = cr;
+      this._ribbonColArr[vi + 1] = cg;
+      this._ribbonColArr[vi + 2] = cb;
+      this._ribbonColArr[vi + 3] = cr;
+      this._ribbonColArr[vi + 4] = cg;
+      this._ribbonColArr[vi + 5] = cb;
+    }
+
+    const posAttr = this._ribbonGeo.getAttribute('position') as THREE.BufferAttribute;
+    const colAttr = this._ribbonGeo.getAttribute('color') as THREE.BufferAttribute;
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+    this._ribbonGeo.setDrawRange(0, (n - 1) * 6);
+    this._ribbonMat.opacity = 0.78 * this._trailAlpha;
+    this._ribbonMesh.visible = true;
   }
 
   _updateContactShadow(entities) {
@@ -2502,7 +3419,7 @@ export class MangoPlayer {
       }
     }
 
-    // Dynamic float platforms & bridges
+    // Dynamic float platforms, bridges, spike platforms & bouncepads
     if (entities) {
       const fps = entities.getFloatPlatforms();
       for (let i = 0; i < fps.length; i++) {
@@ -2510,6 +3427,26 @@ export class MangoPlayer {
         if (!fp.active || fp.falling) continue;
         if (pcx >= fp.x - 4 && pcx <= fp.x + fp.w + 4 && fp.y >= feetY - 2 && fp.y < bestSurfaceY) {
           bestSurfaceY = fp.y;
+        }
+      }
+      const spikePlatforms = entities.getSpikePlatforms?.() || EMPTY_LIST;
+      for (let i = 0; i < spikePlatforms.length; i++) {
+        const sp = spikePlatforms[i];
+        if (!sp.active) continue;
+        if (pcx >= sp.x - 4 && pcx <= sp.x + sp.w + 4 && sp.y >= feetY - 2 && sp.y < bestSurfaceY) {
+          bestSurfaceY = sp.y;
+          bestSurfaceY3 = NaN;
+        }
+      }
+      const bouncepads = entities.getBouncepads?.() || EMPTY_LIST;
+      for (let i = 0; i < bouncepads.length; i++) {
+        const bp = bouncepads[i];
+        const bpLeft = bp.x + BOUNCEPAD_ART_X - 4;
+        const bpRight = bpLeft + BOUNCEPAD_ART_W + 8;
+        const bpTopY = (typeof bp.y === 'number' ? bp.y : FLOOR_Y - 18) + 4;
+        if (pcx >= bpLeft && pcx <= bpRight && bpTopY >= feetY - 14 && bpTopY < bestSurfaceY) {
+          bestSurfaceY = bpTopY;
+          bestSurfaceY3 = NaN;
         }
       }
       const bridges = entities.getBridges();
@@ -2531,18 +3468,20 @@ export class MangoPlayer {
 
     if (!Number.isFinite(bestSurfaceY) || !this.root.visible) {
       this._shadowMesh.visible = false;
+      this._shadowRingMesh.visible = false;
       return;
     }
 
     const victoryLiftPx = this._victoryMode && this.onGround ? this.visualPivot.position.y * TILE_SIZE : 0;
     const heightAbovePx = Math.max(0, bestSurfaceY - feetY) + victoryLiftPx;
-    if (heightAbovePx > 140) {
+    if (heightAbovePx > 260) {
       this._shadowMesh.visible = false;
+      this._shadowRingMesh.visible = false;
       return;
     }
 
-    const t = Math.min(1, heightAbovePx / 140);
-    const scale = 1.04 - t * 0.48;
+    const t = Math.min(1, heightAbovePx / 260);
+    const scale = 1.04 - t * 0.56;
     const surfaceY3 = Number.isFinite(bestSurfaceY3)
       ? bestSurfaceY3
       : (GAME_H - bestSurfaceY) / TILE_SIZE;
@@ -2553,7 +3492,21 @@ export class MangoPlayer {
       this.root.position.z
     );
     this._shadowMesh.scale.set(scale, 1, scale * 0.84);
-    this._shadowMat.opacity = 0.78 * (1 - t * 0.70);
+    this._shadowMat.opacity = 0.78 * (1 - t * 0.68);
+
+    const showRing = heightAbovePx > 8 || this.isGroundPounding;
+    this._shadowRingMesh.visible = showRing;
+    if (showRing) {
+      const ringScale = 1.10 + t * 0.48;
+      this._shadowRingMesh.position.set(
+        pcx / TILE_SIZE,
+        surfaceY3 + 0.025,
+        this.root.position.z
+      );
+      this._shadowRingMesh.scale.set(ringScale, 1, ringScale * 0.86);
+      this._shadowRingMat.color.setHex(this.isGroundPounding ? 0xffea6b : 0xffe27a);
+      this._shadowRingMat.opacity = (this.isGroundPounding ? 0.72 : 0.42) * (1 - t * 0.55);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -4124,8 +5077,14 @@ export class MangoPlayer {
     this._shadowGeo.dispose();
     this._shadowMat.dispose();
     this._shadowTex.dispose();
+    this._shadowRingGeo.dispose();
+    this._shadowRingMat.dispose();
+    this._ribbonGeo.dispose();
+    this._ribbonMat.dispose();
     this.root.parent?.remove(this.root);
     this._shadowMesh.parent?.remove(this._shadowMesh);
+    this._shadowRingMesh.parent?.remove(this._shadowRingMesh);
+    this._ribbonMesh.parent?.remove(this._ribbonMesh);
     this.physicsWorld = null;
     this.particles = null;
     this.audio = null;

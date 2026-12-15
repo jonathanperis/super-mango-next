@@ -10,7 +10,17 @@ import {
 } from '../../level/coordinates';
 import { ACTOR_Z, BOUNCEPAD_ART_W, BOUNCEPAD_ART_X, GRAVITY } from '../player';
 import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
-import { to3D, to3DInto, _tmpPos3, rectsIntersect, findAction, WATER_ACTOR_Z } from './platforms';
+import {
+  to3D,
+  to3DInto,
+  _tmpPos3,
+  rectsIntersect,
+  findAction,
+  WATER_ACTOR_Z,
+  convertHierarchyToClay,
+  CLAY_PRESET_ENEMY,
+} from './platforms';
+import { applyStylizedClayShading } from '../../render/dioramaScene';
 
 export const SPIDER_FRAME_W = 64;
 export const SPIDER_ART_X = 16;
@@ -84,12 +94,95 @@ export function placeShadow(shadow, x3, groundY3, z3, heightPx = 0) {
   shadow.scale.set(s, 1, s * 0.78);
 }
 
+function _trackDisposable(ctx: any, item: { dispose?: () => void } | null | undefined) {
+  if (!item?.dispose) return;
+  if (!ctx._levelDisposables) ctx._levelDisposables = [];
+  ctx._levelDisposables.push(item);
+}
+
+function _recolorSpiderShellBeetleTeal(node: THREE.Object3D, ctx: any) {
+  const tealDark = new THREE.Color(0x136a7a);
+  const tealBright = new THREE.Color(0x2eb6c9);
+  const tmp = new THREE.Color();
+  node.traverse((obj: any) => {
+    if (!obj || (!obj.isMesh && !obj.isSkinnedMesh) || !obj.geometry) return;
+    const matName = String(obj.material?.name || '').toLowerCase();
+    if (matName.includes('eyecatch')) return;
+    const colAttr = obj.geometry.getAttribute?.('color');
+    const posAttr = obj.geometry.getAttribute?.('position');
+    if (!colAttr || !posAttr) return;
+
+    const clonedGeo = obj.geometry.clone();
+    _trackDisposable(ctx, clonedGeo);
+    const col = clonedGeo.getAttribute('color');
+    const pos = clonedGeo.getAttribute('position');
+    let maxY = -Infinity;
+    let minY = Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const ySpan = Math.max(0.05, maxY - minY);
+    for (let i = 0; i < col.count; i++) {
+      const r = col.getX(i);
+      const g = col.getY(i);
+      const b = col.getZ(i);
+      // Beetle carapace in spider.glb is grass-green dominant (g > r * 1.22 && b < g * 0.95)
+      if (g > r * 1.22 && g > 0.10 && b < g * 0.95) {
+        const hFrac = Math.min(1, Math.max(0, (pos.getY(i) - minY) / ySpan));
+        tmp.lerpColors(tealDark, tealBright, 0.25 + hFrac * 0.75);
+        col.setXYZ(i, tmp.r, tmp.g, tmp.b);
+      }
+    }
+    col.needsUpdate = true;
+    obj.geometry = clonedGeo;
+  });
+}
+
+function _styleEnemyNode(
+  ctx: any,
+  node: THREE.Object3D,
+  clayOpts = CLAY_PRESET_ENEMY,
+  cachePrefix = 'enemy'
+) {
+  if (!ctx._enemyClayMatCache) ctx._enemyClayMatCache = new Map<string, THREE.Material>();
+  node.traverse((obj: any) => {
+    if (!obj || (!obj.isMesh && !obj.isSkinnedMesh) || !obj.material) return;
+    const applyOne = (srcMat: THREE.Material): THREE.Material => {
+      const lower = String(srcMat.name || '').toLowerCase();
+      if (lower.includes('eyecatch')) return srcMat;
+      const cacheKey = `${cachePrefix}:${srcMat.uuid}`;
+      let nextMat = ctx._enemyClayMatCache.get(cacheKey);
+      if (!nextMat) {
+        const tmpRoot = new THREE.Group();
+        const dummy = new THREE.Mesh(undefined, srcMat);
+        tmpRoot.add(dummy);
+        convertHierarchyToClay(tmpRoot, clayOpts, undefined, false);
+        nextMat = dummy.material as THREE.Material;
+        ctx._enemyClayMatCache.set(cacheKey, nextMat);
+        _trackDisposable(ctx, nextMat);
+      }
+      return nextMat;
+    };
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map((m: THREE.Material) => (m ? applyOne(m) : m));
+    } else {
+      obj.material = applyOne(obj.material);
+    }
+  });
+}
+
 export function spawnSpiders(ctx, spidersRaw) {
   for (const sItem of spidersRaw) {
     const sx = Number(sItem.x ?? 0);
     const svx = Number(sItem.vx ?? 50);
-    const inst = ctx._instantiateAsset('spider', () => makeFallbackSpider(0x36a84c, 0xe02f2a));
+    const inst = ctx._instantiateAsset('spider', () => makeFallbackSpider(0x1b8b9e, 0xe02f2a));
     const node = inst.node;
+    if (!inst.isFallback) {
+      _recolorSpiderShellBeetleTeal(node, ctx);
+    }
+    _styleEnemyNode(ctx, node, CLAY_PRESET_ENEMY, 'spider');
     const walkAct = findAction(inst.actions, 'walk') || findAction(inst.actions, 'idle');
     const defeatAct = findAction(inst.actions, 'defeat');
     if (walkAct) {
@@ -308,11 +401,66 @@ export function updateSpiders(ctx, dt) {
 }
 
 export function spawnJumpingSpiders(ctx, spidersRaw) {
+  if (!ctx._jspiderCrestGeo && spidersRaw.length > 0) {
+    ctx._jspiderCrestGeo = new THREE.ConeGeometry(0.058, 0.145, 9);
+    ctx._jspiderCrestMat = new THREE.MeshLambertMaterial({
+      name: 'JumpingSpiderCrestClay',
+      color: 0xff7a22,
+      emissive: 0x3b1200,
+      emissiveIntensity: 0.25,
+    });
+    applyStylizedClayShading(ctx._jspiderCrestMat, CLAY_PRESET_ENEMY);
+    ctx._jspiderGlintGeo = new THREE.OctahedronGeometry(0.056, 0);
+    ctx._jspiderGlintMat = new THREE.MeshBasicMaterial({
+      color: 0xffe44a,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    _trackDisposable(ctx, ctx._jspiderCrestGeo);
+    _trackDisposable(ctx, ctx._jspiderCrestMat);
+    _trackDisposable(ctx, ctx._jspiderGlintGeo);
+    _trackDisposable(ctx, ctx._jspiderGlintMat);
+  }
   for (const sItem of spidersRaw) {
     const sx = Number(sItem.x ?? 0);
     const svx = Number(sItem.vx ?? 55);
     const inst = ctx._instantiateAsset('jumping_spider', () => makeFallbackSpider(0x2f4568, 0xff7a1a));
     const node = inst.node;
+    _styleEnemyNode(
+      ctx,
+      node,
+      {
+        ...CLAY_PRESET_ENEMY,
+        rimColor: 0xffc078,
+        coolRimColor: 0x86b8ff,
+      },
+      'jspider'
+    );
+
+    // Sculpted dorsal clay horn crest so jumping spiders read distinctly at a glance
+    const crestHost = node.getObjectByName?.('Body') || node;
+    const crest = new THREE.Mesh(ctx._jspiderCrestGeo, ctx._jspiderCrestMat);
+    crest.name = 'JumpingSpiderClayCrest';
+    crest.position.set(0.02, 0.34, 0);
+    crest.rotation.z = -0.34;
+    crest.castShadow = true;
+    crestHost.add(crest);
+
+    // Telegraph warning eye-glint flare pair (zero draw calls unless telegraphTimer > 0)
+    const eyeGlint = new THREE.Group();
+    eyeGlint.name = 'JumpingSpiderTelegraphGlint';
+    eyeGlint.visible = false;
+    eyeGlint.userData.excludeFromAO = true;
+    for (const zSide of [-0.055, 0.055]) {
+      const sp = new THREE.Mesh(ctx._jspiderGlintGeo, ctx._jspiderGlintMat);
+      sp.position.set(-0.20, 0.23, zSide);
+      sp.scale.set(1.25, 1.5, 0.85);
+      sp.userData.excludeFromAO = true;
+      eyeGlint.add(sp);
+    }
+    node.add(eyeGlint);
     const walkAct = findAction(inst.actions, 'walk') || findAction(inst.actions, 'idle');
     const jumpAct = findAction(inst.actions, 'jump');
     const teleAct = findAction(inst.actions, 'telegraph');
@@ -367,6 +515,7 @@ export function spawnJumpingSpiders(ctx, spidersRaw) {
       currPos3: pos3.clone(),
       node,
       shadow,
+      eyeGlint,
       mixer: inst.mixer,
       walkAction: walkAct,
       jumpAction: jumpAct,
@@ -579,7 +728,19 @@ export function updateJumpingSpiders(ctx, dt, player = null) {
     s.node.rotation.y = s.yaw;
     placeShadow(s.shadow, s.currPos3.x, (GAME_H - FLOOR_Y) / TILE_SIZE, s.currPos3.z, -s.y);
 
-    // Expressive hop-anticipation crouch squash + forward pounce lean -> mid-air pitch & stretch -> snappy landing squash!
+    // Telegraph warning eye-glint pop + expressive hop crouch -> mid-air stretch -> landing squash
+    if (s.eyeGlint) {
+      const showGlint = s.telegraphTimer > 0 && s.alive;
+      s.eyeGlint.visible = showGlint;
+      if (showGlint) {
+        const prog = 1 - s.telegraphTimer / 0.18;
+        const gScale = 0.75 + Math.sin(prog * Math.PI) * 1.15;
+        s.eyeGlint.scale.setScalar(gScale);
+        for (let gi = 0; gi < s.eyeGlint.children.length; gi++) {
+          s.eyeGlint.children[gi].rotation.z = (ctx._time || 0) * 14 + gi * 0.7;
+        }
+      }
+    }
     if (s.telegraphTimer > 0) {
       const p = 1 - s.telegraphTimer / 0.18;
       const tc = Math.sin(p * Math.PI * 0.5);
@@ -616,6 +777,20 @@ export function spawnBirds(ctx, birdsRaw, isFaster) {
   const waveAmp = isFaster ? FBIRD_WAVE_AMP : BIRD_WAVE_AMP;
   const waveFreq = isFaster ? FBIRD_WAVE_FREQ : BIRD_WAVE_FREQ;
 
+  if (isFaster && !ctx._birdWispGeo && birdsRaw.length > 0) {
+    ctx._birdWispGeo = new THREE.ConeGeometry(0.036, 0.24, 6);
+    ctx._birdWispGeo.rotateZ(Math.PI / 2);
+    ctx._birdWispMat = new THREE.MeshBasicMaterial({
+      color: 0xff8df6,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    _trackDisposable(ctx, ctx._birdWispGeo);
+    _trackDisposable(ctx, ctx._birdWispMat);
+  }
+
   for (const bItem of birdsRaw) {
     const bx = Number(bItem.x ?? 100);
     const baseY = Number(bItem.base_y ?? 60);
@@ -624,6 +799,32 @@ export function spawnBirds(ctx, birdsRaw, isFaster) {
       makeFallbackBird(isFaster ? 0xd438a8 : 0xf28c28)
     );
     const node = inst.node;
+    _styleEnemyNode(
+      ctx,
+      node,
+      isFaster
+        ? { ...CLAY_PRESET_ENEMY, rimColor: 0xff9ef2, coolRimColor: 0x7af2ff, rimStrength: 0.36 }
+        : CLAY_PRESET_ENEMY,
+      assetKey
+    );
+
+    const wispNodes: THREE.Mesh[] = [];
+    if (isFaster && ctx._birdWispGeo && ctx._birdWispMat) {
+      const tipNames = ['WingLTip', 'WingRTip'];
+      for (let ti = 0; ti < tipNames.length; ti++) {
+        const host = node.getObjectByName?.(tipNames[ti]) || node;
+        const wisp = new THREE.Mesh(ctx._birdWispGeo, ctx._birdWispMat);
+        wisp.name = `FasterBirdWingWisp${ti}`;
+        wisp.userData.excludeFromAO = true;
+        if (host === node) {
+          wisp.position.set(0.14, 0.04, ti === 0 ? 0.20 : -0.20);
+        } else {
+          wisp.position.set(0.10, 0, 0);
+        }
+        host.add(wisp);
+        wispNodes.push(wisp);
+      }
+    }
 
     const flyAct = findAction(inst.actions, 'fly') || Object.values(inst.actions)[0];
     const chirpAct = findAction(inst.actions, 'chirp');
@@ -662,6 +863,8 @@ export function spawnBirds(ctx, birdsRaw, isFaster) {
       prevPos3: pos3.clone(),
       currPos3: pos3.clone(),
       node,
+      wispNodes,
+      wispTimer: (targetArr.length % 4) * 0.025,
       mixer: inst.mixer,
       flyAction: flyAct,
       chirpAction: chirpAct,
@@ -728,11 +931,59 @@ export function updateBirds(ctx, arr, isFaster, dt) {
         }
       }
     }
+
+    if (isFaster) {
+      if (b.wispNodes && b.wispNodes.length > 0) {
+        const pulse = 0.85 + Math.abs(flapWave) * 0.45;
+        for (let wi = 0; wi < b.wispNodes.length; wi++) {
+          b.wispNodes[wi].scale.set(pulse, 1, 1);
+        }
+      }
+      b.wispTimer = (b.wispTimer ?? 0.08) - dt;
+      if (b.wispTimer <= 0) {
+        b.wispTimer = 0.095;
+        if (ctx._isNearCamera(b.currPos3.x, 10.5)) {
+          const tailSign = b.vx >= 0 ? -1 : 1;
+          const col = ((ctx._time * 10) | 0) % 2 === 0 ? 0xff7ef4 : 0x76f2ff;
+          ctx.particles?.emitGlint?.(
+            b.currPos3.x + tailSign * 0.16,
+            b.currPos3.y + flapWave * 0.08,
+            b.currPos3.z + (i % 2 === 0 ? 0.12 : -0.12),
+            col,
+            0.14
+          );
+        }
+      }
+    }
   }
 }
 
 export function spawnFish(ctx, fishRaw, isFaster) {
   const assetKey = isFaster ? 'faster_fish' : 'fish';
+  const fishClayOpts = {
+    ...CLAY_PRESET_ENEMY,
+    wrap: 0.48,
+    rimColor: 0x5efbff,
+    coolRimColor: 0x3ae8ff,
+    rimStrength: isFaster ? 0.68 : 0.56,
+    rimPower: 1.70,
+    specStrength: 0.48,
+    specSharpness: 38.0,
+    bevelSpec: 0.18,
+  };
+  if (fishRaw.length > 0 && !ctx._fishFinGlowGeo) {
+    ctx._fishFinGlowGeo = new THREE.OctahedronGeometry(0.055, 0);
+    ctx._fishFinGlowGeo.scale(1.6, 0.9, 0.35);
+    ctx._fishFinGlowMat = new THREE.MeshBasicMaterial({
+      color: 0x5efbff,
+      transparent: true,
+      opacity: 0.38,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    _trackDisposable(ctx, ctx._fishFinGlowGeo);
+    _trackDisposable(ctx, ctx._fishFinGlowMat);
+  }
   const targetArr = isFaster ? ctx._fasterFish : ctx._fish;
   const waterY = fishSwimY();
   if (!ctx._fishUsedGaps) ctx._fishUsedGaps = new Set<number>();
@@ -744,6 +995,18 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       makeFallbackFish(isFaster ? 0x2672e0 : 0x7a3cc9)
     );
     const node = inst.node;
+    _styleEnemyNode(ctx, node, fishClayOpts, assetKey);
+    if (ctx._fishFinGlowGeo && ctx._fishFinGlowMat) {
+      for (const finName of ['FinL', 'FinR', 'TailTip']) {
+        const finHost = node.getObjectByName?.(finName);
+        if (finHost) {
+          const glow = new THREE.Mesh(ctx._fishFinGlowGeo, ctx._fishFinGlowMat);
+          glow.name = `${finName}AquaGlow`;
+          glow.userData.excludeFromAO = true;
+          finHost.add(glow);
+        }
+      }
+    }
 
     const swimAct = findAction(inst.actions, 'swim') || Object.values(inst.actions)[0];
     const breachAct = findAction(inst.actions, 'breach');
@@ -813,25 +1076,34 @@ export function spawnFish(ctx, fishRaw, isFaster) {
       }
     });
 
-    // Attach zero-alloc shared Whimsy shimmer halo on faster_fish (visible ONLY when breaching in Whimsy Mode!)
-    let whimsyHalo: THREE.Mesh | null = null;
+    // Attach animated starlight-water sparkle crown on faster_fish (visible ONLY when breaching in Wonder Mode!)
+    let whimsyHalo: THREE.Group | null = null;
     if (isFaster) {
       if (!ctx._fishHaloGeo) {
-        ctx._fishHaloGeo = new THREE.RingGeometry(0.24, 0.31, 20);
+        ctx._fishHaloGeo = new THREE.OctahedronGeometry(0.044, 0);
       }
       if (!ctx._fishHaloMat) {
         ctx._fishHaloMat = new THREE.MeshBasicMaterial({
-          color: 0x7ef8ff,
+          color: 0x8efaff,
           transparent: true,
-          opacity: 0.78,
-          side: THREE.DoubleSide,
-          forceSinglePass: true,
+          opacity: 0.90,
+          blending: THREE.AdditiveBlending,
           depthWrite: false,
         });
       }
-      whimsyHalo = new THREE.Mesh(ctx._fishHaloGeo, ctx._fishHaloMat);
+      whimsyHalo = new THREE.Group();
       whimsyHalo.name = 'FishWhimsyHalo';
       whimsyHalo.visible = false;
+      whimsyHalo.userData.excludeFromAO = true;
+      const starCount = 5;
+      for (let si = 0; si < starCount; si++) {
+        const ang = (si / starCount) * Math.PI * 2;
+        const star = new THREE.Mesh(ctx._fishHaloGeo, ctx._fishHaloMat);
+        star.position.set(Math.cos(ang) * 0.27, Math.sin(ang) * 0.27, (si % 2 === 0 ? 1 : -1) * 0.05);
+        star.scale.set(0.85, 1.35, 0.85);
+        star.userData.excludeFromAO = true;
+        whimsyHalo.add(star);
+      }
       node.add(whimsyHalo);
     }
 
@@ -993,20 +1265,33 @@ export function updateFish(ctx, arr, isFaster, dt) {
       continue;
     }
 
-    // Golden-cyan Whimsy Mode shimmer halo & musical sparkle fountain trail on stompable faster_fish!
+    // Starlight-water sparkle crown & falling droplets during Wonder Mode breach + airborne water droplets
     if (f.whimsyHalo) {
       const showHalo = Boolean(ctx._wonderActive) && !f.submerged && f.node.visible;
       f.whimsyHalo.visible = showHalo;
       if (showHalo) {
-        const pulse = 1.0 + Math.sin(ctx._time * 10.5 + i * 1.7) * 0.14;
+        const pulse = 0.94 + Math.sin(ctx._time * 10.5 + i * 1.7) * 0.16;
         f.whimsyHalo.scale.setScalar(pulse);
-        f.whimsyHalo.rotation.z = ctx._time * 3.8 + i;
-        f.whimsySparkleTimer = (f.whimsySparkleTimer ?? 0.10) - dt;
-        if (f.whimsySparkleTimer <= 0 && ctx._isNearCamera(f.currPos3.x, 12)) {
-          f.whimsySparkleTimer = 0.11;
-          const col = ctx._rand() < 0.5 ? 0xffe866 : 0x6cf6ff;
-          ctx.particles?.emitSparkle?.(f.currPos3.x, f.currPos3.y, WATER_ACTOR_Z, 2, col);
+        f.whimsyHalo.rotation.z = ctx._time * 3.4 + i;
+        for (let si = 0; si < f.whimsyHalo.children.length; si++) {
+          const ch = f.whimsyHalo.children[si];
+          const tw = 0.72 + 0.45 * Math.sin(ctx._time * 14.0 + si * 1.9);
+          ch.scale.set(0.85 * tw, 1.35 * tw, 0.85 * tw);
+          ch.rotation.y = ctx._time * 6.0 + si;
         }
+        f.whimsySparkleTimer = (f.whimsySparkleTimer ?? 0.08) - dt;
+        if (f.whimsySparkleTimer <= 0 && ctx._isNearCamera(f.currPos3.x, 12)) {
+          f.whimsySparkleTimer = 0.075;
+          const col = ctx._rand() < 0.5 ? 0xffe866 : 0x6cf6ff;
+          ctx.particles?.emitSparkle?.(f.currPos3.x, f.currPos3.y - 0.04, WATER_ACTOR_Z, 2, col);
+          ctx.particles?.emitSplash?.(f.currPos3.x, f.currPos3.y - 0.06, WATER_ACTOR_Z, 2);
+        }
+      }
+    } else if (!f.submerged && f.node.visible && f.y < f.waterY - 4) {
+      f.dropletTimer = (f.dropletTimer ?? 0.12) - dt;
+      if (f.dropletTimer <= 0 && ctx._isNearCamera(f.currPos3.x, 10)) {
+        f.dropletTimer = 0.14;
+        ctx.particles?.emitSplash?.(f.currPos3.x, f.currPos3.y - 0.06, WATER_ACTOR_Z, 1);
       }
     }
 
@@ -1073,6 +1358,7 @@ export function resetEnemiesInPlace(ctx) {
     s.currentClip = 'walk';
     s.node.visible = true;
     s.node.scale.set(1, 1, 1);
+    if (s.eyeGlint) s.eyeGlint.visible = false;
     s.shadow.visible = true;
     if (s.walkAction) {
       s.mixer?.stopAllAction();
@@ -1115,6 +1401,7 @@ function _defeatEnemy(ctx, enemy, player, kind, box) {
     enemy.node.scale.set(1.36, 0.42, 1.36);
   }
   if (enemy.shadow) enemy.shadow.visible = false;
+  if (enemy.eyeGlint) enemy.eyeGlint.visible = false;
   if (enemy.defeatAction) {
     enemy.mixer?.stopAllAction();
     enemy.defeatAction.reset().setEffectiveWeight(1).play();

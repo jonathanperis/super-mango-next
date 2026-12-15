@@ -1,7 +1,17 @@
 import * as THREE from 'three';
 import { GAME_H, TILE_SIZE, platformTopY } from '../../level/coordinates';
 import { ACTOR_Z, PILLAR_TOP_Z, FLOAT_Z } from '../player';
-import { to3D, rectsIntersect, cloneMaterialsUnique, enforceSolidFrontSide, findAction } from './platforms';
+import {
+  to3D,
+  rectsIntersect,
+  cloneMaterialsUnique,
+  enforceSolidFrontSide,
+  findAction,
+  toClayLambertMaterial,
+  convertHierarchyToClay,
+  CLAY_PRESET_COLLECTIBLE,
+  CLAY_PRESET_GOLD,
+} from './platforms';
 
 export const COIN_W = 16;
 export const COIN_H = 16;
@@ -14,7 +24,7 @@ export const LAST_STAR_W = 24;
 export const LAST_STAR_H = 24;
 export const MAX_HEARTS = 3;
 
-const GOAL_SUNBURST_VERT = /* glsl */ `
+export const GOAL_SUNBURST_VERT = /* glsl */ `
   uniform float uScale;
   varying vec2 vUv;
 
@@ -26,8 +36,11 @@ const GOAL_SUNBURST_VERT = /* glsl */ `
   }
 `;
 
-const GOAL_SUNBURST_FRAG = /* glsl */ `
+export const GOAL_SUNBURST_FRAG = /* glsl */ `
   uniform float uTime;
+  uniform vec3 uColorInner;
+  uniform vec3 uColorMid;
+  uniform vec3 uColorOuter;
   varying vec2 vUv;
 
   void main() {
@@ -37,11 +50,11 @@ const GOAL_SUNBURST_FRAG = /* glsl */ `
 
     float a = atan(p.y, p.x);
 
-    // Soft warm heirloom halo calibrated BELOW bloom blow-out so the 24K Goal Star's face & crown stay crisp!
-    float innerCore = exp(-r * r * 10.0) * 0.22;
-    float midHalo = exp(-r * r * 3.8) * 0.16;
+    // Radiant sunburst core & rays calibrated crisp beneath saturation ceiling
+    float innerCore = exp(-r * r * 10.0) * 0.48;
+    float midHalo = exp(-r * r * 3.8) * 0.28;
 
-    // Graceful rotating primary 12 golden sunbeams + delicate counter-drifting 18 secondary rays
+    // Graceful rotating primary 12 sunbeams + delicate counter-drifting 18 secondary rays
     float a1 = a + uTime * 0.22;
     float a2 = a - uTime * 0.13;
     float raysPrimary = pow(0.5 + 0.5 * cos(a1 * 12.0), 4.6);
@@ -54,21 +67,41 @@ const GOAL_SUNBURST_FRAG = /* glsl */ `
     float breath = 0.90 + 0.10 * sin(uTime * 2.8);
     float shimmer = 0.86 + 0.14 * sin(uTime * 3.8 + a * 3.0 - r * 4.5);
 
-    float rayEnergy = (raysPrimary * 0.32 + raysSecondary * 0.18 * smoothstep(0.86, 0.22, r)) * rayMask * shimmer;
+    float rayEnergy = (raysPrimary * 0.58 + raysSecondary * 0.28 * smoothstep(0.86, 0.22, r)) * rayMask * shimmer;
     float totalGlow = (innerCore + midHalo + rayEnergy) * edgeSoft * breath;
 
-    vec3 creamGold = vec3(1.0, 0.92, 0.62);
-    vec3 royalGold = vec3(1.0, 0.72, 0.18);
-    vec3 warmAmber = vec3(0.98, 0.56, 0.12);
-
-    vec3 col = mix(creamGold, royalGold, smoothstep(0.10, 0.62, r));
-    col = mix(col, warmAmber, smoothstep(0.58, 0.96, r) * 0.5);
+    vec3 col = mix(uColorInner, uColorMid, smoothstep(0.10, 0.62, r));
+    col = mix(col, uColorOuter, smoothstep(0.58, 0.96, r) * 0.52);
 
     float alpha = clamp(totalGlow, 0.0, 1.0);
     if (alpha < 0.004) discard;
     gl_FragColor = vec4(col * totalGlow, alpha);
   }
 `;
+
+export function createSunburstMaterial(
+  innerHex = 0xfff8c8,
+  midHex = 0xffcf3e,
+  outerHex = 0xff9826
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: GOAL_SUNBURST_VERT,
+    fragmentShader: GOAL_SUNBURST_FRAG,
+    uniforms: {
+      uTime: { value: 0 },
+      uScale: { value: 1 },
+      uColorInner: { value: new THREE.Color(innerHex) },
+      uColorMid: { value: new THREE.Color(midHex) },
+      uColorOuter: { value: new THREE.Color(outerHex) },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+    toneMapped: true,
+  });
+}
 
 export function resolveCollectibleZ(ctx, cxPx: number, cyPx: number): number {
   const level = ctx._levelCache;
@@ -183,7 +216,30 @@ export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
 
   for (let b = 0; b < subMeshes.length; b++) {
     const sub = subMeshes[b];
-    const inst = new THREE.InstancedMesh(sub.geometry, sub.material, coinsRaw.length);
+    const localMat = sub.localMat.clone();
+    localMat.scale(new THREE.Vector3(0.85, 0.85, 0.85));
+    const clayMat = toClayLambertMaterial(sub.material, {
+      ...CLAY_PRESET_GOLD,
+      shadowTint: 0x7c360c,
+      shadowTintStrength: 0.20,
+      rimColor: 0xfff8c4,
+      coolRimColor: 0xffd058,
+      rimStrength: 0.46,
+      rimPower: 1.9,
+      bottomBounceColor: 0xffcf60,
+      bottomBounceStrength: 0.30,
+      envFill: 0.28,
+      specStrength: 0.48,
+      specSharpness: 36.0,
+    });
+    clayMat.color.setHex(0xffda46);
+    clayMat.emissive.setHex(0x6e4208);
+    clayMat.emissiveIntensity = 0.24;
+    if (!isFallback) {
+      if (!ctx._levelDisposables) ctx._levelDisposables = [];
+      ctx._levelDisposables.push(clayMat);
+    }
+    const inst = new THREE.InstancedMesh(sub.geometry, clayMat, coinsRaw.length);
     inst.name = `Inst_Coins_${b}`;
     inst.castShadow = false;
     inst.receiveShadow = true;
@@ -191,7 +247,7 @@ export function spawnCoins(ctx, coinsRaw, collectedSet, starRects = []) {
     ctx.group.add(inst);
     ctx._coinInstancedMeshes.push({
       mesh: inst,
-      localMat: sub.localMat,
+      localMat,
       disposeGeoMat: isFallback,
     });
   }
@@ -262,11 +318,12 @@ export function spawnHealthStars(ctx, level) {
             m.metalness = 0.18;
             if (m.emissive) {
               m.emissive.setHex(colorHex);
-              m.emissiveIntensity = 0.22;
+              m.emissiveIntensity = 0.24;
             }
           }
         }
       });
+      convertHierarchyToClay(node, CLAY_PRESET_COLLECTIBLE, undefined, true);
 
       const floatAct = findAction(inst.actions, 'float');
       if (floatAct) {
@@ -287,6 +344,7 @@ export function spawnHealthStars(ctx, level) {
         colorHex,
         basePos,
         phase: sx * 0.03,
+        glintTimer: 0.35 + ((sx * 0.07) % 0.45),
         node,
         hasFloatClip: Boolean(floatAct),
       });
@@ -302,6 +360,41 @@ export function spawnLastStar(ctx, lsRaw) {
   const node = inst.node;
   cloneMaterialsUnique(node);
 
+  const canaryGold = new THREE.Color(0xffe14a);
+  const warmAmber = new THREE.Color(0xf6aa20);
+  const tmpCol = new THREE.Color();
+  node.traverse((obj: any) => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    let hasCoralMat = false;
+    for (const m of mats) {
+      const mn = String(m?.name || '').toLowerCase();
+      if (mn.includes('coral') || (!mn && inst.isFallback)) {
+        hasCoralMat = true;
+        if (m.color) m.color.setHex(0xffe14a);
+        if (m.emissive) {
+          m.emissive.setHex(0xf4a81e);
+          m.emissiveIntensity = 0.36;
+        }
+      }
+    }
+    if (hasCoralMat && obj.geometry?.getAttribute?.('color')) {
+      const clonedGeo = obj.geometry.clone();
+      if (!ctx._levelDisposables) ctx._levelDisposables = [];
+      ctx._levelDisposables.push(clonedGeo);
+      const col = clonedGeo.getAttribute('color');
+      const pos = clonedGeo.getAttribute('position');
+      for (let i = 0; i < col.count; i++) {
+        const yFrac = pos ? Math.min(1, Math.max(0, (pos.getY(i) + 0.3) / 0.6)) : 0.5;
+        tmpCol.lerpColors(warmAmber, canaryGold, 0.35 + yFrac * 0.65);
+        col.setXYZ(i, tmpCol.r, tmpCol.g, tmpCol.b);
+      }
+      col.needsUpdate = true;
+      obj.geometry = clonedGeo;
+    }
+  });
+  convertHierarchyToClay(node, CLAY_PRESET_GOLD, undefined, true);
+
   const shimmerMats = [];
   node.traverse((obj) => {
     if (!obj.isMesh || !obj.material) return;
@@ -313,12 +406,12 @@ export function spawnLastStar(ctx, lsRaw) {
       if (mn.includes('eye') || mn.includes('pupil') || mn.includes('catch')) continue;
       const hadEmissive = m.emissive.r + m.emissive.g + m.emissive.b >= 0.05;
       if (!hadEmissive) {
-        m.emissive.setHex(0xd99a18);
-        m.emissiveIntensity = 0.10;
-        shimmerMats.push({ mat: m, base: 0.10, amp: 0.10 });
+        m.emissive.setHex(0xe8a41c);
+        m.emissiveIntensity = 0.14;
+        shimmerMats.push({ mat: m, base: 0.14, amp: 0.12 });
       } else {
         const rawInt = Number.isFinite(m.emissiveIntensity) ? m.emissiveIntensity : 0.35;
-        const clampedBase = Math.min(0.48, Math.max(0.14, rawInt * 0.45));
+        const clampedBase = Math.min(0.48, Math.max(0.18, rawInt * 0.55));
         m.emissiveIntensity = clampedBase;
         shimmerMats.push({ mat: m, base: clampedBase, amp: 0.16 });
       }
@@ -345,20 +438,7 @@ export function spawnLastStar(ctx, lsRaw) {
 
   // Radiant golden radial sunburst-ray billboard tucked cleanly behind last_star.glb (+1 draw call when visible!)
   const sunburstGeo = new THREE.PlaneGeometry(2.55, 2.55);
-  const sunburstMat = new THREE.ShaderMaterial({
-    vertexShader: GOAL_SUNBURST_VERT,
-    fragmentShader: GOAL_SUNBURST_FRAG,
-    uniforms: {
-      uTime: { value: 0 },
-      uScale: { value: 1 },
-    },
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    forceSinglePass: true,
-    toneMapped: true,
-  });
+  const sunburstMat = createSunburstMaterial(0xfff8c8, 0xffcf3e, 0xff9826);
   const sunburst = new THREE.Mesh(sunburstGeo, sunburstMat);
   sunburst.name = 'GoalStarSunburst';
   sunburst.position.set(0, 0.04, -0.34);
@@ -526,6 +606,16 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
       st.node.scale.set(1 / Math.sqrt(hb), hb, 1 / Math.sqrt(hb));
     }
     st.node.rotation.y = ctx._time * 1.85 + st.phase;
+    if (dt > 0 && st.node.visible) {
+      st.glintTimer = (st.glintTimer ?? 0.5) - dt;
+      if (st.glintTimer <= 0) {
+        st.glintTimer = ctx._randRange(0.46, 0.84);
+        const p = st.node.position;
+        if (ctx._isNearCamera(p.x, 11.5)) {
+          ctx.particles?.emitGlint?.(p.x, p.y + 0.04, p.z + 0.05, st.colorHex, 0.17);
+        }
+      }
+    }
   }
 
   if (ctx._lastStar && ctx._lastStar.active) {
@@ -577,6 +667,7 @@ export function checkCollectibleCollisions(ctx, phit, playerHearts) {
       const pos = c.node.position;
       ctx.particles?.emitSparkle(pos.x, pos.y, pos.z, 10, 0xffd645);
       ctx.particles?.emitStarBurstGlints(pos.x, pos.y, pos.z, 5, 0xfff0a0, 0.78);
+      ctx.particles?.emitPickupArc?.(pos.x, pos.y, pos.z, pos.x - 0.55, pos.y + 1.25, 0xffe45e);
       ctx.particles?.emitPopup(pos.x, pos.y + 0.12, pos.z, `+${ctx._coinScore}`, '#ffe252', 0.92);
       ctx.audio?.playCoin(ctx._coinStreak, ctx._audioPan(pos.x));
       ctx._coinStreak = Math.min(8, ctx._coinStreak + 1);

@@ -11,6 +11,185 @@ import {
 } from '../../level/coordinates';
 import { ACTOR_Z, PILLAR_TOP_Z, FLOAT_Z, BOUNCEPAD_ART_X, BOUNCEPAD_ART_W } from '../player';
 import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
+import { applyStylizedClayShading, type StylizedClayOptions } from '../../render/dioramaScene';
+
+export const CLAY_PRESET_ENEMY: StylizedClayOptions = {
+  wrap: 0.44,
+  shadowTint: 0x3b1f4c,
+  shadowTintStrength: 0.24,
+  rimColor: 0xffe4b8,
+  coolRimColor: 0x9cd8ff,
+  rimStrength: 0.30,
+  rimPower: 2.35,
+  bottomBounceColor: 0xffd2a8,
+  bottomBounceStrength: 0.14,
+  envFill: 0.16,
+  specStrength: 0.22,
+  specSharpness: 24.0,
+  bevelSpec: 0.08,
+};
+
+export const CLAY_PRESET_COLLECTIBLE: StylizedClayOptions = {
+  wrap: 0.48,
+  shadowTint: 0x5c2c22,
+  shadowTintStrength: 0.20,
+  rimColor: 0xfff0a8,
+  coolRimColor: 0xffd8a4,
+  rimStrength: 0.36,
+  rimPower: 2.15,
+  bottomBounceColor: 0xffd996,
+  bottomBounceStrength: 0.22,
+  envFill: 0.22,
+  specStrength: 0.36,
+  specSharpness: 32.0,
+  bevelSpec: 0.12,
+};
+
+export const CLAY_PRESET_GOLD: StylizedClayOptions = {
+  wrap: 0.50,
+  shadowTint: 0x6b2f10,
+  shadowTintStrength: 0.22,
+  rimColor: 0xfff6b8,
+  coolRimColor: 0xffd06e,
+  rimStrength: 0.42,
+  rimPower: 2.0,
+  bottomBounceColor: 0xffcf6a,
+  bottomBounceStrength: 0.26,
+  envFill: 0.24,
+  specStrength: 0.48,
+  specSharpness: 38.0,
+  bevelSpec: 0.16,
+};
+
+export const CLAY_PRESET_HAZARD: StylizedClayOptions = {
+  wrap: 0.38,
+  shadowTint: 0x22263e,
+  shadowTintStrength: 0.28,
+  rimColor: 0xffd6b0,
+  coolRimColor: 0x86c5ff,
+  rimStrength: 0.28,
+  rimPower: 2.5,
+  bottomBounceColor: 0xc2aa9a,
+  bottomBounceStrength: 0.12,
+  envFill: 0.14,
+  specStrength: 0.34,
+  specSharpness: 34.0,
+  bevelSpec: 0.14,
+};
+
+const _DEFAULT_CLAY_SKIP_RE = /eyecatch|eyegloss|eyepupil|eyewhite|eyeglossy/i;
+
+/**
+ * Converts a Three.js surface material (e.g. MeshStandardMaterial / MeshPhysicalMaterial)
+ * into a MeshLambertMaterial patched with stylized clay shading, preserving skinning/morphs,
+ * maps, vertexColors, emissive, transparency, and material name.
+ */
+export function toClayLambertMaterial(
+  srcMat: THREE.Material | null | undefined,
+  clayOpts: StylizedClayOptions = {}
+): THREE.MeshLambertMaterial {
+  if (!srcMat) {
+    const fallback = new THREE.MeshLambertMaterial();
+    applyStylizedClayShading(fallback, clayOpts);
+    return fallback;
+  }
+  if ((srcMat as THREE.MeshLambertMaterial).isMeshLambertMaterial) {
+    const lambert = srcMat as THREE.MeshLambertMaterial;
+    applyStylizedClayShading(lambert, clayOpts);
+    return lambert;
+  }
+
+  const std = srcMat as THREE.MeshStandardMaterial;
+  const lambert = new THREE.MeshLambertMaterial({
+    name: std.name,
+    color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
+    vertexColors: Boolean(std.vertexColors),
+    map: std.map ?? null,
+    normalMap: std.normalMap ?? null,
+    normalScale: std.normalScale ? std.normalScale.clone() : new THREE.Vector2(1, 1),
+    emissive: std.emissive ? std.emissive.clone() : new THREE.Color(0x000000),
+    emissiveMap: std.emissiveMap ?? null,
+    emissiveIntensity: typeof std.emissiveIntensity === 'number' ? std.emissiveIntensity : 1,
+    aoMap: std.aoMap ?? null,
+    aoMapIntensity: typeof std.aoMapIntensity === 'number' ? std.aoMapIntensity : 1,
+    transparent: Boolean(std.transparent),
+    opacity: typeof std.opacity === 'number' ? std.opacity : 1,
+    side: std.side ?? THREE.FrontSide,
+    alphaTest: typeof std.alphaTest === 'number' ? std.alphaTest : 0,
+    depthWrite: typeof std.depthWrite === 'boolean' ? std.depthWrite : true,
+    depthTest: typeof std.depthTest === 'boolean' ? std.depthTest : true,
+    blending: std.blending ?? THREE.NormalBlending,
+    fog: typeof std.fog === 'boolean' ? std.fog : true,
+  });
+
+  if (std.userData && typeof std.userData === 'object') {
+    for (const k of Object.keys(std.userData)) {
+      if (k !== 'stylizedClayVersion' && k !== 'stylizedClayOptions' && k !== 'stylizedClayShader') {
+        lambert.userData[k] = std.userData[k];
+      }
+    }
+  }
+
+  applyStylizedClayShading(lambert, clayOpts);
+  return lambert;
+}
+
+/**
+ * Traverses a Three.js hierarchy and converts materials to clay-shaded MeshLambertMaterials.
+ * Shared materials within `root` are mapped 1:1 to preserve batching and draw counts.
+ */
+export function convertHierarchyToClay(
+  root: THREE.Object3D,
+  defaultOpts: StylizedClayOptions = CLAY_PRESET_ENEMY,
+  resolveOpts?: (mat: THREE.Material, mesh: THREE.Mesh) => StylizedClayOptions | null,
+  disposeReplaced = false
+): Map<THREE.Material, THREE.Material> {
+  const matCache = new Map<THREE.Material, THREE.Material>();
+  const toDispose = new Set<THREE.Material>();
+
+  const convertOne = (mat: THREE.Material, mesh: THREE.Mesh): THREE.Material => {
+    const cached = matCache.get(mat);
+    if (cached) return cached;
+
+    let opts: StylizedClayOptions | null;
+    if (resolveOpts) {
+      opts = resolveOpts(mat, mesh);
+    } else if (_DEFAULT_CLAY_SKIP_RE.test(mat.name || '')) {
+      opts = null;
+    } else {
+      opts = defaultOpts;
+    }
+
+    if (!opts) {
+      matCache.set(mat, mat);
+      return mat;
+    }
+
+    const nextMat = toClayLambertMaterial(mat, opts);
+    matCache.set(mat, nextMat);
+    if (disposeReplaced && nextMat !== mat) {
+      toDispose.add(mat);
+    }
+    return nextMat;
+  };
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh || (!mesh.isMesh && !(obj as THREE.SkinnedMesh).isSkinnedMesh)) return;
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map((m) => (m ? convertOne(m, mesh) : m));
+    } else if (mesh.material) {
+      mesh.material = convertOne(mesh.material, mesh);
+    }
+  });
+
+  if (disposeReplaced) {
+    for (const oldMat of toDispose) {
+      oldMat.dispose();
+    }
+  }
+  return matCache;
+}
 
 export const _tmpQuat = new THREE.Quaternion();
 

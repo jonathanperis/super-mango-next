@@ -172,8 +172,23 @@ export class SandboxEntities {
   } | null;
   _secretStashes: any[];
   _secretStashInst: { mesh: THREE.InstancedMesh; geo: THREE.BufferGeometry; mat: THREE.Material } | null;
-  _fishHaloGeo: THREE.RingGeometry | null;
+  _fishHaloGeo: THREE.BufferGeometry | null;
   _fishHaloMat: THREE.MeshBasicMaterial | null;
+  _levelDisposables: Array<{ dispose?: () => void }>;
+  _enemyClayMatCache: Map<string, THREE.Material>;
+  _jspiderCrestGeo: THREE.BufferGeometry | null;
+  _jspiderCrestMat: THREE.Material | null;
+  _jspiderGlintGeo: THREE.BufferGeometry | null;
+  _jspiderGlintMat: THREE.Material | null;
+  _birdWispGeo: THREE.BufferGeometry | null;
+  _birdWispMat: THREE.Material | null;
+  _fishFinGlowGeo: THREE.BufferGeometry | null;
+  _fishFinGlowMat: THREE.Material | null;
+  _wcAuraGeo: THREE.BufferGeometry | null;
+  _wcAuraMat: THREE.Material | null;
+  _budCrownPetalGeo: THREE.BufferGeometry | null;
+  _budPollenPadGeo: THREE.BufferGeometry | null;
+  _flameCoronaTex: THREE.Texture | null;
   _wonderActive: boolean;
   _wonderSeedCollected: boolean;
   _spiders: any[];
@@ -264,6 +279,21 @@ export class SandboxEntities {
     this._secretStashInst = null;
     this._fishHaloGeo = null;
     this._fishHaloMat = null;
+    this._levelDisposables = [];
+    this._enemyClayMatCache = new Map();
+    this._jspiderCrestGeo = null;
+    this._jspiderCrestMat = null;
+    this._jspiderGlintGeo = null;
+    this._jspiderGlintMat = null;
+    this._birdWispGeo = null;
+    this._birdWispMat = null;
+    this._fishFinGlowGeo = null;
+    this._fishFinGlowMat = null;
+    this._wcAuraGeo = null;
+    this._wcAuraMat = null;
+    this._budCrownPetalGeo = null;
+    this._budPollenPadGeo = null;
+    this._flameCoronaTex = null;
     this._wonderActive = false;
     this._wonderSeedCollected = false;
 
@@ -721,8 +751,30 @@ export class SandboxEntities {
     this._whimsyRibbons = null;
     this._secretStashes = [];
     this._secretStashInst = null;
+    this._fishHaloGeo?.dispose?.();
+    this._fishHaloMat?.dispose?.();
     this._fishHaloGeo = null;
     this._fishHaloMat = null;
+    if (this._levelDisposables) {
+      for (let i = 0; i < this._levelDisposables.length; i++) {
+        this._levelDisposables[i]?.dispose?.();
+      }
+      this._levelDisposables.length = 0;
+    }
+    this._enemyClayMatCache?.clear?.();
+    this._jspiderCrestGeo = null;
+    this._jspiderCrestMat = null;
+    this._jspiderGlintGeo = null;
+    this._jspiderGlintMat = null;
+    this._birdWispGeo = null;
+    this._birdWispMat = null;
+    this._fishFinGlowGeo = null;
+    this._fishFinGlowMat = null;
+    this._wcAuraGeo = null;
+    this._wcAuraMat = null;
+    this._budCrownPetalGeo = null;
+    this._budPollenPadGeo = null;
+    this._flameCoronaTex = null;
     this._wonderActive = false;
     this._spiders = [];
     this._jumpingSpiders = [];
@@ -797,14 +849,23 @@ export class SandboxEntities {
     }
     for (let i = 0; i < this._wonderCoins.length; i++) {
       const wc = this._wonderCoins[i];
-      if (wc.active) wc.node.visible = !cull || Math.abs(wc.basePos.x - camX) <= maxDist;
+      if (wc.active) {
+        const vis = !cull || Math.abs(wc.basePos.x - camX) <= maxDist;
+        wc.node.visible = vis;
+        if (wc.auraGroup) wc.auraGroup.visible = vis;
+      }
     }
     for (let i = 0; i < this._wonderBuds.length; i++) {
       const bud = this._wonderBuds[i];
       bud.node.visible = !bud.vanished && (!cull || Math.abs(bud.basePos.x - camX) <= maxDist);
     }
-    if (this._wonderFlower && this._wonderFlower.active) {
-      this._wonderFlower.node.visible = !cull || Math.abs(this._wonderFlower.basePos.x - camX) <= maxDist;
+    if (this._wonderFlower) {
+      const wfVis = !cull || Math.abs(this._wonderFlower.basePos.x - camX) <= maxDist;
+      if (this._wonderFlower.plinthNode) this._wonderFlower.plinthNode.visible = wfVis;
+      if (this._wonderFlower.active) {
+        this._wonderFlower.node.visible = wfVis;
+        if (this._wonderFlower.sunburstGroup) this._wonderFlower.sunburstGroup.visible = wfVis;
+      }
     }
     if (this._wonderSeed && this._wonderSeed.active) {
       this._wonderSeed.node.visible = !cull || Math.abs(this._wonderSeed.basePos.x - camX) <= maxDist;

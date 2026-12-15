@@ -3,8 +3,23 @@ import { FLOOR_Y, GAME_H, TILE_SIZE } from '../../level/coordinates';
 import { LAYER_PLATFORM_SOLID } from '../../physics/layers';
 import { PLAYER_FOOT_HALF_W } from '../../physics/physicsWorld';
 import { ACTOR_Z } from '../player';
-import { resolveCollectibleZ } from './collectibles';
-import { cloneMaterialsUnique, findAction, rectsIntersect, to3D } from './platforms';
+import { createSunburstMaterial, resolveCollectibleZ } from './collectibles';
+import {
+  cloneMaterialsUnique,
+  findAction,
+  rectsIntersect,
+  to3D,
+  convertHierarchyToClay,
+  CLAY_PRESET_COLLECTIBLE,
+  CLAY_PRESET_GOLD,
+} from './platforms';
+import { applyStylizedClayShading } from '../../render/dioramaScene';
+
+function _trackWonderDisposable(ctx: any, item: { dispose?: () => void } | null | undefined) {
+  if (!item?.dispose) return;
+  if (!ctx._levelDisposables) ctx._levelDisposables = [];
+  ctx._levelDisposables.push(item);
+}
 
 export const WONDER_COIN_W = 24;
 export const WONDER_COIN_H = 24;
@@ -17,6 +32,19 @@ export const WONDER_SEED_W = 24;
 export const WONDER_SEED_H = 24;
 
 export function spawnWonderCoins(ctx, coinsRaw = [], collectedIds = new Set<number>()) {
+  if (coinsRaw.length > 0 && !ctx._wcAuraGeo) {
+    ctx._wcAuraGeo = new THREE.OctahedronGeometry(0.065, 0);
+    ctx._wcAuraGeo.scale(0.85, 1.45, 0.85);
+    ctx._wcAuraMat = new THREE.MeshBasicMaterial({
+      color: 0xffe478,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    _trackWonderDisposable(ctx, ctx._wcAuraGeo);
+    _trackWonderDisposable(ctx, ctx._wcAuraMat);
+  }
   for (let i = 0; i < coinsRaw.length; i++) {
     const item = coinsRaw[i];
     const id = Number(item.id ?? i + 1);
@@ -26,11 +54,62 @@ export function spawnWonderCoins(ctx, coinsRaw = [], collectedIds = new Set<numb
 
     const inst = ctx._instantiateAsset('wonder_coin', () => makeFallbackWonderCoin());
     const node = inst.node;
+    cloneMaterialsUnique(node);
+    convertHierarchyToClay(
+      node,
+      {
+        ...CLAY_PRESET_GOLD,
+        shadowTint: 0x5c226e,
+        shadowTintStrength: 0.24,
+        rimColor: 0xfff6b8,
+        coolRimColor: 0xe688ff,
+      },
+      undefined,
+      true
+    );
+    node.traverse((obj: any) => {
+      if (obj.isMesh && obj.material) _trackWonderDisposable(ctx, obj.material);
+    });
+
     const zPlane = resolveCollectibleZ(ctx, x + WONDER_COIN_W * 0.5, y + WONDER_COIN_H * 0.5);
     const basePos = to3D(x + WONDER_COIN_W * 0.5, y + WONDER_COIN_H * 0.5, zPlane);
     node.position.copy(basePos);
     node.visible = active;
     ctx.group.add(node);
+
+    // Radiant behind-coin aura glints (synced sibling group so coin spin never turns glints edge-on)
+    const auraGroup = new THREE.Group();
+    auraGroup.name = 'WonderCoinAuraGlints';
+    auraGroup.userData.excludeFromAO = true;
+    auraGroup.position.copy(basePos);
+    auraGroup.visible = active;
+    let auraSpriteMat: THREE.SpriteMaterial | null = null;
+    if (ctx._glintTex) {
+      auraSpriteMat = new THREE.SpriteMaterial({
+        map: ctx._glintTex,
+        color: 0xffe880,
+        transparent: true,
+        opacity: 0.62,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      _trackWonderDisposable(ctx, auraSpriteMat);
+      const sp = new THREE.Sprite(auraSpriteMat);
+      sp.position.set(0, 0, -0.18);
+      sp.scale.setScalar(1.05);
+      sp.userData.excludeFromAO = true;
+      auraGroup.add(sp);
+    }
+    if (ctx._wcAuraGeo && ctx._wcAuraMat) {
+      for (let k = 0; k < 4; k++) {
+        const ang = (k / 4) * Math.PI * 2;
+        const dm = new THREE.Mesh(ctx._wcAuraGeo, ctx._wcAuraMat);
+        dm.position.set(Math.cos(ang) * 0.34, Math.sin(ang) * 0.34, -0.14);
+        dm.userData.excludeFromAO = true;
+        auraGroup.add(dm);
+      }
+    }
+    ctx.group.add(auraGroup);
 
     const spinAct = findAction(inst.actions, 'spin') || findAction(inst.actions, 'float');
     if (spinAct) {
@@ -47,6 +126,8 @@ export function spawnWonderCoins(ctx, coinsRaw = [], collectedIds = new Set<numb
       basePos,
       phase: i * 1.15,
       node,
+      auraGroup,
+      auraSpriteMat,
       hasClip: Boolean(spinAct),
       glintTimer: 0.35 + i * 0.2,
     });
@@ -54,6 +135,15 @@ export function spawnWonderCoins(ctx, coinsRaw = [], collectedIds = new Set<numb
 }
 
 export function spawnWonderBuds(ctx, budsRaw = []) {
+  if (budsRaw.length > 0 && !ctx._budCrownPetalGeo) {
+    ctx._budCrownPetalGeo = new THREE.SphereGeometry(0.088, 12, 10);
+    ctx._budCrownPetalGeo.scale(0.86, 1.38, 0.44);
+    ctx._budCrownPetalGeo.translate(0, 0.082, 0);
+    ctx._budPollenPadGeo = new THREE.SphereGeometry(0.082, 12, 10);
+    ctx._budPollenPadGeo.scale(1.0, 0.46, 1.0);
+    _trackWonderDisposable(ctx, ctx._budCrownPetalGeo);
+    _trackWonderDisposable(ctx, ctx._budPollenPadGeo);
+  }
   for (let i = 0; i < budsRaw.length; i++) {
     const item = budsRaw[i];
     const x = Number(item.x ?? 0);
@@ -85,6 +175,73 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
         }
       }
     });
+    convertHierarchyToClay(
+      node,
+      {
+        ...CLAY_PRESET_COLLECTIBLE,
+        foliageSss: 0.34,
+        rimColor: 0xffe8b8,
+      },
+      undefined,
+      true
+    );
+
+    // Procedural 5-petal clay bloom crown + glowing pollen pad that smoothly splays open when bloomed!
+    let crown = node.getObjectByName('WonderBudCrown') as THREE.Group | undefined;
+    let crownPivots: THREE.Group[] = [];
+    let pollenMat: THREE.MeshLambertMaterial | null = null;
+    if (!crown && ctx._budCrownPetalGeo && ctx._budPollenPadGeo) {
+      crown = new THREE.Group();
+      crown.name = 'WonderBudCrown';
+      crown.position.set(0, 0.34, 0);
+      crown.scale.setScalar(0.58);
+
+      const crownPetalMat = new THREE.MeshLambertMaterial({
+        name: 'WonderBudPetal',
+        color: petalPalette.color,
+        emissive: petalPalette.emissive,
+        emissiveIntensity: petalPalette.intensity,
+      });
+      applyStylizedClayShading(crownPetalMat, {
+        ...CLAY_PRESET_COLLECTIBLE,
+        foliageSss: 0.38,
+      });
+
+      pollenMat = new THREE.MeshLambertMaterial({
+        name: 'WonderBudPollenPad',
+        color: 0xfff6b8,
+        emissive: 0xffd84a,
+        emissiveIntensity: 0.48,
+      });
+      applyStylizedClayShading(pollenMat, {
+        ...CLAY_PRESET_GOLD,
+        rimStrength: 0.44,
+      });
+
+      const pad = new THREE.Mesh(ctx._budPollenPadGeo, pollenMat);
+      pad.name = 'WonderBudPollenPadMesh';
+      pad.position.set(0, 0.03, 0);
+      crown.add(pad);
+
+      for (let k = 0; k < 5; k++) {
+        const ang = (k / 5) * Math.PI * 2;
+        const pivot = new THREE.Group();
+        pivot.position.set(Math.cos(ang) * 0.052, 0.015, Math.sin(ang) * 0.052);
+        pivot.rotation.y = -ang;
+        pivot.rotation.z = 0.44;
+        const petalMesh = new THREE.Mesh(ctx._budCrownPetalGeo, crownPetalMat);
+        petalMesh.rotation.y = Math.PI * 0.5;
+        petalMesh.castShadow = true;
+        pivot.add(petalMesh);
+        crown.add(pivot);
+        crownPivots.push(pivot);
+      }
+      node.add(crown);
+    } else if (crown?.userData?.petalPivots) {
+      crownPivots = crown.userData.petalPivots;
+      pollenMat = crown.userData.pollenMat || null;
+    }
+
     const zPlane = resolveCollectibleZ(ctx, x + WONDER_BUD_W * 0.5, y + WONDER_BUD_H * 0.5);
     const basePos = to3D(x + WONDER_BUD_W * 0.5, Math.min(FLOOR_Y, y + WONDER_BUD_H), zPlane);
     const groundY3 = ctx.physics?.raycastGroundY?.(basePos.x, basePos.y + 3.0, zPlane);
@@ -139,6 +296,9 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
       colliderHy,
       basePos,
       node,
+      crown,
+      crownPivots,
+      pollenMat,
       idleAction: idleAct,
       bloomAction: bloomAct,
     });
@@ -153,9 +313,7 @@ export function spawnWonderFlower(ctx, raw) {
   const node = inst.node;
   cloneMaterialsUnique(node);
 
-  // Calibrate emissive & clearcoat so sculpted cyan petals, golden center, eyes & smile read crisply
-  // without clipping to blown-out pure white in the bloom pass!
-  const glowMats: Array<{ mat: THREE.MeshStandardMaterial; base: number }> = [];
+  // Calibrate emissive warmth before clay conversion, keeping EyeWhite/EyePupil/EyeCatch crisp
   node.traverse((obj: any) => {
     if (!obj.isMesh || !obj.material) return;
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -163,19 +321,13 @@ export function spawnWonderFlower(ctx, raw) {
       const mn = String(m.name || '').toLowerCase();
       if (mn.includes('halo')) {
         m.emissiveIntensity = 0.48;
-        if ('clearcoat' in m) m.clearcoat = 0.40;
         m.roughness = Math.max(0.22, m.roughness ?? 0.22);
-        glowMats.push({ mat: m, base: 0.48 });
       } else if (mn.includes('petal')) {
         m.emissiveIntensity = 0.54;
-        if ('clearcoat' in m) m.clearcoat = 0.45;
         m.roughness = Math.max(0.24, m.roughness ?? 0.24);
-        glowMats.push({ mat: m, base: 0.54 });
       } else if (mn.includes('center')) {
         m.emissiveIntensity = 0.46;
-        if ('clearcoat' in m) m.clearcoat = 0.32;
         m.roughness = Math.max(0.26, m.roughness ?? 0.26);
-        glowMats.push({ mat: m, base: 0.46 });
       } else if (mn.includes('eyecatch')) {
         m.emissiveIntensity = 0.42;
       } else if (m.emissiveIntensity > 0.65) {
@@ -183,11 +335,89 @@ export function spawnWonderFlower(ctx, raw) {
       }
     }
   });
+  convertHierarchyToClay(
+    node,
+    {
+      ...CLAY_PRESET_COLLECTIBLE,
+      rimColor: 0x9efaff,
+      coolRimColor: 0xf48aff,
+      rimStrength: 0.46,
+      foliageSss: 0.30,
+    },
+    undefined,
+    true
+  );
+
+  const glowMats: Array<{ mat: THREE.MeshLambertMaterial; base: number }> = [];
+  node.traverse((obj: any) => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      const mn = String(m.name || '').toLowerCase();
+      if (mn.includes('halo')) glowMats.push({ mat: m, base: 0.48 });
+      else if (mn.includes('petal')) glowMats.push({ mat: m, base: 0.54 });
+      else if (mn.includes('center')) glowMats.push({ mat: m, base: 0.46 });
+    }
+  });
 
   const zPlane = resolveCollectibleZ(ctx, x + WONDER_FLOWER_W * 0.5, y + WONDER_FLOWER_H * 0.5);
   const basePos = to3D(x + WONDER_FLOWER_W * 0.5, y + WONDER_FLOWER_H * 0.5, zPlane);
   node.position.copy(basePos);
   ctx.group.add(node);
+
+  // Mossy stone shrine plinth resting cleanly on terrain under the Wonder Flower
+  const rayGround = ctx.physics?.raycastGroundY?.(basePos.x, basePos.y + 0.4, zPlane);
+  const floorY3 = (GAME_H - FLOOR_Y) / TILE_SIZE;
+  const plinthBaseY = typeof rayGround === 'number' ? rayGround : Math.min(floorY3, basePos.y - 0.35);
+  const plinthNode = new THREE.Group();
+  plinthNode.name = 'WonderFlowerShrinePlinth';
+  plinthNode.position.set(basePos.x, plinthBaseY, zPlane);
+  const stoneMat = new THREE.MeshLambertMaterial({ name: 'WonderShrineStoneClay', color: 0x7b808e });
+  const mossMat = new THREE.MeshLambertMaterial({ name: 'WonderShrineMossClay', color: 0x4db854 });
+  applyStylizedClayShading(stoneMat, { ...CLAY_PRESET_COLLECTIBLE, mode: 'terracotta', shadowTint: 0x303648 });
+  applyStylizedClayShading(mossMat, { ...CLAY_PRESET_COLLECTIBLE, mode: 'grass', foliageSss: 0.45 });
+  const baseGeo = new THREE.CylinderGeometry(0.32, 0.40, 0.14, 8);
+  const capGeo = new THREE.CylinderGeometry(0.24, 0.29, 0.14, 8);
+  const mossGeo = new THREE.TorusGeometry(0.24, 0.044, 6, 12);
+  mossGeo.rotateX(Math.PI * 0.5);
+  _trackWonderDisposable(ctx, stoneMat);
+  _trackWonderDisposable(ctx, mossMat);
+  _trackWonderDisposable(ctx, baseGeo);
+  _trackWonderDisposable(ctx, capGeo);
+  _trackWonderDisposable(ctx, mossGeo);
+  const baseMesh = new THREE.Mesh(baseGeo, stoneMat);
+  baseMesh.position.y = 0.07;
+  baseMesh.castShadow = true;
+  baseMesh.receiveShadow = true;
+  plinthNode.add(baseMesh);
+  const capMesh = new THREE.Mesh(capGeo, stoneMat);
+  capMesh.position.y = 0.21;
+  capMesh.castShadow = true;
+  capMesh.receiveShadow = true;
+  plinthNode.add(capMesh);
+  const mossRing = new THREE.Mesh(mossGeo, mossMat);
+  mossRing.position.y = 0.27;
+  mossRing.castShadow = true;
+  mossRing.receiveShadow = true;
+  plinthNode.add(mossRing);
+  ctx.group.add(plinthNode);
+
+  // Cyan-magenta radial sunburst behind WonderFlower (reuses GOAL_SUNBURST_FRAG shader)
+  const sunburstGroup = new THREE.Group();
+  sunburstGroup.name = 'WonderFlowerSunburstGroup';
+  sunburstGroup.position.copy(basePos);
+  sunburstGroup.userData.excludeFromAO = true;
+  const sunburstGeo = new THREE.PlaneGeometry(2.15, 2.15);
+  const sunburstMat = createSunburstMaterial(0xb4fcff, 0x3ef0ff, 0xf264ff);
+  _trackWonderDisposable(ctx, sunburstGeo);
+  _trackWonderDisposable(ctx, sunburstMat);
+  const sunburst = new THREE.Mesh(sunburstGeo, sunburstMat);
+  sunburst.name = 'WonderFlowerSunburst';
+  sunburst.position.set(0, 0.02, -0.32);
+  sunburst.renderOrder = 5;
+  sunburst.userData.excludeFromAO = true;
+  sunburstGroup.add(sunburst);
+  ctx.group.add(sunburstGroup);
 
   const floatAct = findAction(inst.actions, 'float');
   if (floatAct) {
@@ -203,6 +433,9 @@ export function spawnWonderFlower(ctx, raw) {
     popTimer: 0,
     basePos,
     node,
+    plinthNode,
+    sunburstGroup,
+    sunburstMat,
     glowMats,
     hasClip: Boolean(floatAct),
     glintTimer: 0.25,
@@ -405,9 +638,9 @@ const WHIMSY_RIBBON_FRAG = /* glsl */ `
     float dSec = abs(yCentered - secOff);
     float secThread = exp(-dSec * dSec * 44.0) * 0.34;
 
-    // Sheer, silky translucent ribbon aura
-    float silkWave = 0.64 + 0.36 * sin(vUv.x * 15.0 - uTime * 2.1 + vRibbonId * 1.9);
-    float gossamer = exp(-d * d * 7.2) * 0.15 * silkWave * midSwell;
+    // Rich HDR cyan-magenta-gold aurora ribbon veil
+    float silkWave = 0.72 + 0.28 * sin(vUv.x * 15.0 - uTime * 2.1 + vRibbonId * 1.9);
+    float gossamer = exp(-d * d * 4.8) * 0.44 * silkWave * midSwell;
 
     // Layer 1: Sparkling golden diamond star-flecks twinkling closely along the sweeping curve
     vec2 spUv1 = vec2(vUv.x * 48.0 - uTime * 0.38 + vRibbonId * 7.3, vUv.y * 4.8);
@@ -429,25 +662,25 @@ const WHIMSY_RIBBON_FRAG = /* glsl */ `
     float tw2 = pow(0.5 + 0.5 * sin(uTime * (2.8 + h2 * 2.4) + h2b * 6.2831), 2.0);
     float spark2 = diamondFleck(f2 - j2, 0.92) * step(0.56, h2) * (0.34 + 0.66 * tw2);
 
-    float goldSparkles = spark1 * 0.88 * edgeFade;
-    float heroSparkles = spark2 * 0.95 * edgeFade;
+    float goldSparkles = spark1 * 1.05 * edgeFade;
+    float heroSparkles = spark2 * 1.15 * edgeFade;
 
-    vec3 colCreamGold = vec3(1.0, 0.91, 0.56);
-    vec3 colWarmGold = vec3(1.0, 0.80, 0.34);
-    vec3 colCyan = vec3(0.32, 0.94, 1.0);
-    vec3 colOrchid = vec3(0.84, 0.50, 1.0);
-    float flowMix = 0.5 + 0.5 * sin(vUv.x * 7.0 - uTime * 0.8 + vRibbonId * 2.1);
-    vec3 auraCol = mix(colCyan, colOrchid, 0.30 + 0.30 * sin(vUv.x * 5.0 + vRibbonId * 1.8));
-    vec3 baseCol = mix(colWarmGold, auraCol, smoothstep(0.06, 0.66, d) * (0.46 + 0.34 * flowMix));
+    vec3 colCreamGold = vec3(1.0, 0.92, 0.50);
+    vec3 colWarmGold = vec3(1.0, 0.76, 0.22);
+    vec3 colCyan = vec3(0.20, 0.96, 1.0);
+    vec3 colOrchid = vec3(0.96, 0.36, 1.0);
+    float flowMix = 0.5 + 0.5 * sin(vUv.x * 7.0 - uTime * 0.95 + vRibbonId * 2.1);
+    vec3 auraCol = mix(colCyan, colOrchid, 0.35 + 0.42 * sin(vUv.x * 5.2 - uTime * 0.65 + vRibbonId * 1.8));
+    vec3 baseCol = mix(colWarmGold, auraCol, smoothstep(0.04, 0.55, d) * (0.58 + 0.34 * flowMix));
 
-    vec3 rgb = baseCol * (gossamer + secThread * 0.40)
-             + colCreamGold * (coreThread * 0.42 * midSwell)
-             + colCreamGold * goldSparkles
-             + vec3(1.0, 0.96, 0.78) * heroSparkles;
+    vec3 rgb = baseCol * (gossamer * 1.45 + secThread * 0.78)
+             + colCreamGold * (coreThread * 0.85 * midSwell)
+             + colCreamGold * (goldSparkles * 1.25)
+             + vec3(1.0, 0.94, 0.80) * (heroSparkles * 1.32);
 
     float fade = endFade * uOpacity;
     float alpha = clamp(
-      (gossamer + secThread * 0.34 + coreThread * 0.44 * midSwell + (goldSparkles + heroSparkles) * 0.85) * fade,
+      (gossamer + secThread * 0.48 + coreThread * 0.58 * midSwell + (goldSparkles + heroSparkles) * 0.90) * fade,
       0.0,
       1.0
     );
@@ -644,6 +877,7 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
           wc.node.rotation.z = 0;
         }
       }
+      if (wc.auraGroup) wc.auraGroup.visible = false;
       continue;
     }
     const wcBob = Math.sin(t * 2.9 + wc.phase) * 0.072;
@@ -654,6 +888,16 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
     wc.node.rotation.z = Math.sin(t * 1.9 + wc.phase) * 0.08;
     const wcPulse = 1 + Math.sin(t * 4.4 + wc.phase) * 0.032;
     wc.node.scale.setScalar(wcPulse);
+    if (wc.auraGroup) {
+      wc.auraGroup.visible = wc.node.visible;
+      if (wc.auraGroup.visible) {
+        wc.auraGroup.position.copy(wc.node.position);
+        wc.auraGroup.rotation.z = t * 1.15 + wc.phase;
+        if (wc.auraSpriteMat) {
+          wc.auraSpriteMat.opacity = 0.52 + 0.16 * Math.sin(t * 4.8 + wc.phase);
+        }
+      }
+    }
     if (dt > 0 && wc.node.visible) {
       wc.glintTimer -= dt;
       if (wc.glintTimer <= 0) {
@@ -759,10 +1003,19 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       const sy = Math.max(0.75, 1 + (overshoot - 1) * 0.9);
       bud.node.scale.set(sxz, sy, sxz);
       bud.node.rotation.z = Math.sin(p * Math.PI * 3) * 0.10 * (1 - p);
-      const crown = bud.node.getObjectByName('WonderBudCrown');
+      const crown = bud.crown || bud.node.getObjectByName('WonderBudCrown');
       if (crown) {
-        crown.scale.setScalar(0.55 + p * 0.88);
+        crown.scale.setScalar(0.58 + p * 0.62);
         crown.rotation.y = p * Math.PI * 1.75;
+      }
+      if (bud.crownPivots) {
+        const splay = 0.44 - p * 1.26 + Math.sin(p * Math.PI) * 0.14;
+        for (let k = 0; k < bud.crownPivots.length; k++) {
+          bud.crownPivots[k].rotation.z = splay;
+        }
+      }
+      if (bud.pollenMat) {
+        bud.pollenMat.emissiveIntensity = 0.48 + p * 0.44;
       }
     } else if (bud.bloomed) {
       if ((bud.bouncePopTimer ?? 0) > 0 && dt > 0) {
@@ -800,6 +1053,16 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
           wf.glowMats[mi].mat.emissiveIntensity = wf.glowMats[mi].base * lumPulse;
         }
       }
+      if (wf.sunburstGroup) {
+        wf.sunburstGroup.visible = wf.node.visible;
+        if (wf.sunburstGroup.visible) {
+          wf.sunburstGroup.position.copy(wf.node.position);
+          if (wf.sunburstMat) {
+            wf.sunburstMat.uniforms.uTime.value = t;
+            wf.sunburstMat.uniforms.uScale.value = 1.0 + Math.sin(t * 2.9) * 0.06;
+          }
+        }
+      }
       if (dt > 0 && wf.node.visible) {
         wf.glintTimer -= dt;
         if (wf.glintTimer <= 0) {
@@ -826,6 +1089,9 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       wf.node.scale.setScalar(Math.max(0, sc * (1 - p)));
       wf.node.rotation.y += dt * 20;
       if (wf.popTimer === 0) wf.node.visible = false;
+      if (wf.sunburstGroup) wf.sunburstGroup.visible = false;
+    } else if (wf.sunburstGroup) {
+      wf.sunburstGroup.visible = false;
     }
   }
 
@@ -1086,6 +1352,7 @@ export function resetWonderInPlace(ctx) {
     ctx._wonderFlower.popTimer = 0;
     ctx._wonderFlower.node.visible = true;
     ctx._wonderFlower.node.scale.setScalar(1);
+    if (ctx._wonderFlower.sunburstGroup) ctx._wonderFlower.sunburstGroup.visible = true;
   }
   const buds = ctx._wonderBuds || [];
   for (let i = 0; i < buds.length; i++) {
@@ -1104,10 +1371,18 @@ export function resetWonderInPlace(ctx) {
       ctx.physics?.setColliderEnabled?.(bud.colliderId, true);
       ctx.physics?.setKinematicPlayerSolid?.(bud.colliderId, true);
     }
-    const crown = bud.node.getObjectByName('WonderBudCrown');
+    const crown = bud.crown || bud.node.getObjectByName('WonderBudCrown');
     if (crown) {
-      crown.scale.setScalar(0.68);
+      crown.scale.setScalar(0.58);
       crown.rotation.y = 0;
+    }
+    if (bud.crownPivots) {
+      for (let k = 0; k < bud.crownPivots.length; k++) {
+        bud.crownPivots[k].rotation.z = 0.44;
+      }
+    }
+    if (bud.pollenMat) {
+      bud.pollenMat.emissiveIntensity = 0.48;
     }
     if (bud.bloomAction) {
       bud.bloomAction.stop();
@@ -1358,27 +1633,38 @@ export function makeFallbackWonderBud(reward: 'coins' | 'bounce' | 'sparkle') {
   const crown = new THREE.Group();
   crown.name = 'WonderBudCrown';
   crown.position.y = 0.32;
-  const petalMat = new THREE.MeshPhysicalMaterial({
+  const petalMat = new THREE.MeshLambertMaterial({
+    name: 'WonderBudPetal',
     color: petalHex,
     emissive: petalHex,
     emissiveIntensity: 0.22,
-    roughness: 0.24,
-    clearcoat: 0.65,
   });
+  const petalPivots: THREE.Group[] = [];
   for (let k = 0; k < 5; k++) {
     const a = (k / 5) * Math.PI * 2;
+    const pivot = new THREE.Group();
+    pivot.position.set(Math.cos(a) * 0.052, 0.015, Math.sin(a) * 0.052);
+    pivot.rotation.y = -a;
+    pivot.rotation.z = 0.44;
     const p = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), petalMat);
-    p.scale.set(1.0, 0.72, 1.15);
-    p.position.set(Math.cos(a) * 0.12, 0.04, Math.sin(a) * 0.12);
-    crown.add(p);
+    p.scale.set(0.86, 1.38, 0.44);
+    p.position.set(0, 0.08, 0);
+    pivot.add(p);
+    crown.add(pivot);
+    petalPivots.push(pivot);
   }
-  const core = new THREE.Mesh(
-    new THREE.SphereGeometry(0.095, 12, 10),
-    new THREE.MeshStandardMaterial({ color: 0xfff8c2, emissive: 0xffe26a, emissiveIntensity: 0.45, roughness: 0.2 })
-  );
-  core.position.y = 0.06;
+  const pollenMat = new THREE.MeshLambertMaterial({
+    name: 'WonderBudPollenPad',
+    color: 0xfff8c2,
+    emissive: 0xffe26a,
+    emissiveIntensity: 0.45,
+  });
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), pollenMat);
+  core.position.y = 0.04;
   crown.add(core);
-  crown.scale.setScalar(0.68);
+  crown.scale.setScalar(0.58);
+  crown.userData.petalPivots = petalPivots;
+  crown.userData.pollenMat = pollenMat;
   g.add(crown);
   return g;
 }

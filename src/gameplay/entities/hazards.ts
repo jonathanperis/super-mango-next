@@ -27,7 +27,61 @@ import {
   cloneMaterialsUnique,
   findAction,
   railWorldPos,
+  convertHierarchyToClay,
+  CLAY_PRESET_HAZARD,
 } from './platforms';
+import { applyStylizedClayShading } from '../../render/dioramaScene';
+
+function _trackHazardDisposable(ctx: any, item: { dispose?: () => void } | null | undefined) {
+  if (!item?.dispose) return;
+  if (!ctx._levelDisposables) ctx._levelDisposables = [];
+  ctx._levelDisposables.push(item);
+}
+
+function _createFlameCoronaTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 244, 188, 255]), 1, 1, THREE.RGBAFormat);
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const c = canvas.getContext('2d')!;
+  const grad = c.createRadialGradient(size * 0.5, size * 0.5, 2, size * 0.5, size * 0.5, size * 0.5);
+  grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  grad.addColorStop(0.28, 'rgba(255, 232, 160, 0.72)');
+  grad.addColorStop(0.62, 'rgba(255, 150, 40, 0.24)');
+  grad.addColorStop(1.0, 'rgba(255, 90, 0, 0.0)');
+  c.fillStyle = grad;
+  c.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function _makeBeveledSlabGeometry(w: number, h: number, d: number, bevel = 0.028): THREE.ExtrudeGeometry {
+  const hw = Math.max(0.02, w * 0.5 - bevel);
+  const hh = Math.max(0.02, h * 0.5 - bevel);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -hh);
+  shape.lineTo(hw, -hh);
+  shape.lineTo(hw, hh);
+  shape.lineTo(-hw, hh);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: Math.max(0.04, d - bevel * 2),
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 1,
+  });
+  geo.center();
+  return geo;
+}
 
 export const AXE_DISPLAY_H = 64;
 export const AXE_SWING_AMPLITUDE = 60;
@@ -70,32 +124,129 @@ export function spawnSpikeRows(ctx, rowsRaw) {
 
 export function spawnSpikePlatforms(ctx, spsRaw) {
   if (!Array.isArray(spsRaw) || spsRaw.length === 0) return;
-  const barMat = new THREE.MeshStandardMaterial({
-    color: 0x46505c,
-    metalness: 0.72,
-    roughness: 0.35,
+  const girderMat = new THREE.MeshLambertMaterial({
+    name: 'SpikeGirderClay',
+    color: 0x525d6c,
   });
+  const trimMat = new THREE.MeshLambertMaterial({
+    name: 'SpikeGirderTrimClay',
+    color: 0x303742,
+  });
+  const rivetMat = new THREE.MeshLambertMaterial({
+    name: 'SpikeRivetsClay',
+    color: 0xd4a45c,
+  });
+  const chainMat = new THREE.MeshLambertMaterial({
+    name: 'SpikeChainClay',
+    color: 0x3b434f,
+  });
+  applyStylizedClayShading(girderMat, CLAY_PRESET_HAZARD);
+  applyStylizedClayShading(trimMat, CLAY_PRESET_HAZARD);
+  applyStylizedClayShading(rivetMat, { ...CLAY_PRESET_HAZARD, specStrength: 0.45 });
+  applyStylizedClayShading(chainMat, CLAY_PRESET_HAZARD);
+
+  const rivetGeo = new THREE.SphereGeometry(0.026, 8, 6);
+  const chainLinkGeo = new THREE.TorusGeometry(0.044, 0.014, 6, 12);
+  chainLinkGeo.scale(0.74, 1.32, 1.0);
+  const collarGeo = new THREE.CylinderGeometry(0.068, 0.082, 0.06, 10);
+  _trackHazardDisposable(ctx, girderMat);
+  _trackHazardDisposable(ctx, trimMat);
+  _trackHazardDisposable(ctx, rivetMat);
+  _trackHazardDisposable(ctx, chainMat);
+  _trackHazardDisposable(ctx, rivetGeo);
+  _trackHazardDisposable(ctx, chainLinkGeo);
+  _trackHazardDisposable(ctx, collarGeo);
+
+  const dummy = new THREE.Object3D();
+  const chainHeight3 = 4.6;
+  const linkStep = 0.095;
+  const linksPerChain = Math.ceil(chainHeight3 / linkStep);
+
   for (const spItem of spsRaw) {
     const sx = Number(spItem.x ?? 0);
     const sy = Number(spItem.y ?? 180);
     const tc = Math.max(2, Math.floor(Number(spItem.tile_count ?? 3)));
     const sw = tc * SPIKE_PLAT_PIECE_W;
+    const w3 = sw / TILE_SIZE;
+    const h3 = SPIKE_PLAT_SRC_H / TILE_SIZE;
 
     const spGroup = new THREE.Group();
     spGroup.name = 'SpikePlatform';
     ctx.group.add(spGroup);
 
-    const bar = new THREE.Mesh(
-      new THREE.BoxGeometry(sw / TILE_SIZE, SPIKE_PLAT_SRC_H / TILE_SIZE, 0.88),
-      barMat
-    );
-    bar.castShadow = true;
-    bar.receiveShadow = true;
-    bar.position.copy(to3D(sx + sw * 0.5, sy + SPIKE_PLAT_SRC_H * 0.5, ACTOR_Z));
-    spGroup.add(bar);
+    const centerPos = to3D(sx + sw * 0.5, sy + SPIKE_PLAT_SRC_H * 0.5, ACTOR_Z);
+
+    // Beveled iron-stone girder web + top/bottom flanged iron girder plates
+    const webGeo = _makeBeveledSlabGeometry(w3 - 0.03, h3 * 0.64, 0.80, 0.020);
+    const flangeGeo = _makeBeveledSlabGeometry(w3 + 0.02, h3 * 0.24, 0.89, 0.018);
+    _trackHazardDisposable(ctx, webGeo);
+    _trackHazardDisposable(ctx, flangeGeo);
+
+    const webMesh = new THREE.Mesh(webGeo, girderMat);
+    webMesh.position.copy(centerPos);
+    webMesh.castShadow = true;
+    webMesh.receiveShadow = true;
+    spGroup.add(webMesh);
+
+    const topFlange = new THREE.Mesh(flangeGeo, trimMat);
+    topFlange.position.set(centerPos.x, centerPos.y + h3 * 0.36, centerPos.z);
+    topFlange.castShadow = true;
+    topFlange.receiveShadow = true;
+    spGroup.add(topFlange);
+
+    const botFlange = new THREE.Mesh(flangeGeo, trimMat);
+    botFlange.position.set(centerPos.x, centerPos.y - h3 * 0.36, centerPos.z);
+    botFlange.castShadow = true;
+    botFlange.receiveShadow = true;
+    spGroup.add(botFlange);
+
+    // Front & back brass-iron rivets along girder span
+    const rivetCount = tc * 2;
+    const rivetInst = new THREE.InstancedMesh(rivetGeo, rivetMat, rivetCount);
+    rivetInst.castShadow = false;
+    rivetInst.receiveShadow = true;
+    let rIdx = 0;
+    for (let t = 0; t < tc; t++) {
+      const rx = centerPos.x - w3 * 0.5 + (t + 0.5) * (w3 / tc);
+      for (const zOff of [0.405, -0.405]) {
+        dummy.position.set(rx, centerPos.y, centerPos.z + zOff);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 0.72);
+        dummy.updateMatrix();
+        rivetInst.setMatrixAt(rIdx++, dummy.matrix);
+      }
+    }
+    rivetInst.instanceMatrix.needsUpdate = true;
+    spGroup.add(rivetInst);
+
+    // Twin vertical iron support chains extending cleanly upward into overhead rafters
+    const chainSpanX = Math.max(0.18, w3 * 0.36);
+    const totalChainLinks = linksPerChain * 2;
+    const chainInst = new THREE.InstancedMesh(chainLinkGeo, chainMat, totalChainLinks);
+    chainInst.castShadow = true;
+    chainInst.receiveShadow = true;
+    let cIdx = 0;
+    const topY = centerPos.y + h3 * 0.46;
+    for (const sideSign of [-1, 1]) {
+      const cx = centerPos.x + sideSign * chainSpanX;
+      const collar = new THREE.Mesh(collarGeo, trimMat);
+      collar.position.set(cx, topY + 0.025, centerPos.z);
+      collar.castShadow = true;
+      spGroup.add(collar);
+      for (let l = 0; l < linksPerChain; l++) {
+        dummy.position.set(cx, topY + 0.07 + l * linkStep, centerPos.z);
+        dummy.rotation.set(0, l % 2 === 0 ? 0 : Math.PI * 0.5, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        chainInst.setMatrixAt(cIdx++, dummy.matrix);
+      }
+    }
+    chainInst.instanceMatrix.needsUpdate = true;
+    spGroup.add(chainInst);
 
     for (let t = 0; t < tc; t++) {
       const { node } = ctx._instantiateAsset('spike', () => makeFallbackSpike());
+      convertHierarchyToClay(node, { ...CLAY_PRESET_HAZARD, specStrength: 0.44 });
       node.position.copy(to3D(sx + (t + 0.5) * SPIKE_PLAT_PIECE_W, sy, ACTOR_Z));
       spGroup.add(node);
     }
@@ -219,6 +370,29 @@ export function updateSpikeBlocks(ctx, dt, revealX) {
 }
 
 export function spawnAxeTraps(ctx, axesRaw) {
+  if (!Array.isArray(axesRaw) || axesRaw.length === 0) return;
+  const bracketMat = new THREE.MeshLambertMaterial({
+    name: 'AxeBracketClay',
+    color: 0x3b424d,
+  });
+  const collarMat = new THREE.MeshLambertMaterial({
+    name: 'AxeCollarBrassClay',
+    color: 0xc99642,
+  });
+  applyStylizedClayShading(bracketMat, CLAY_PRESET_HAZARD);
+  applyStylizedClayShading(collarMat, { ...CLAY_PRESET_HAZARD, specStrength: 0.44 });
+  const plateGeo = _makeBeveledSlabGeometry(0.28, 0.28, 0.14, 0.02);
+  const strutGeo = new THREE.CylinderGeometry(0.045, 0.055, 0.62, 10);
+  const collarGeo = new THREE.CylinderGeometry(0.115, 0.135, 0.16, 14);
+  collarGeo.rotateX(Math.PI * 0.5);
+  const smearGeo = new THREE.RingGeometry(0.74, 1.18, 22, 1, -Math.PI * 0.5 - 0.55, 0.55);
+  _trackHazardDisposable(ctx, bracketMat);
+  _trackHazardDisposable(ctx, collarMat);
+  _trackHazardDisposable(ctx, plateGeo);
+  _trackHazardDisposable(ctx, strutGeo);
+  _trackHazardDisposable(ctx, collarGeo);
+  _trackHazardDisposable(ctx, smearGeo);
+
   for (const aItem of axesRaw) {
     const pillarX = Number(aItem.pillar_x ?? 256);
     const ay = axeTrapY(aItem);
@@ -226,8 +400,66 @@ export function spawnAxeTraps(ctx, axesRaw) {
     const mode = String(aItem.mode || 'PENDULUM').toUpperCase();
 
     const { node } = ctx._instantiateAsset('axe_trap', () => makeFallbackAxe());
-    node.position.copy(to3D(ax, ay + 4, AXE_Z));
+    cloneMaterialsUnique(node);
+    convertHierarchyToClay(
+      node,
+      CLAY_PRESET_HAZARD,
+      (mat) => {
+        const mn = String(mat.name || '').toLowerCase();
+        if (mn.includes('shaft')) {
+          (mat as THREE.MeshStandardMaterial).color?.setHex(0x825132);
+          return { ...CLAY_PRESET_HAZARD, shadowTint: 0x3a1d0d, rimColor: 0xffd59e, specStrength: 0.26 };
+        }
+        if (mn.includes('rivet') || mn.includes('pivot')) {
+          (mat as THREE.MeshStandardMaterial).color?.setHex(0xd4a24a);
+          return { ...CLAY_PRESET_HAZARD, specStrength: 0.48 };
+        }
+        return { ...CLAY_PRESET_HAZARD, specStrength: 0.48, bevelSpec: 0.18 };
+      },
+      true
+    );
+    node.traverse((obj: any) => {
+      if (obj.isMesh && obj.material) _trackHazardDisposable(ctx, obj.material);
+    });
+
+    const pivotPos = to3D(ax, ay + 4, AXE_Z);
+    node.position.copy(pivotPos);
     ctx.group.add(node);
+
+    // Grounded mounting bracket/post anchored behind pivot
+    const bracket = new THREE.Group();
+    bracket.name = 'AxeMountingBracket';
+    const plate = new THREE.Mesh(plateGeo, bracketMat);
+    plate.position.set(pivotPos.x, pivotPos.y, pivotPos.z - 0.11);
+    plate.castShadow = true;
+    plate.receiveShadow = true;
+    bracket.add(plate);
+    const strut = new THREE.Mesh(strutGeo, bracketMat);
+    strut.position.set(pivotPos.x, pivotPos.y + 0.34, pivotPos.z - 0.11);
+    strut.castShadow = true;
+    bracket.add(strut);
+    const collar = new THREE.Mesh(collarGeo, collarMat);
+    collar.position.set(pivotPos.x, pivotPos.y, pivotPos.z - 0.04);
+    collar.castShadow = true;
+    bracket.add(collar);
+    ctx.group.add(bracket);
+
+    // Additive velocity-scaled crescent swing smear attached to blade pivot
+    const smearMat = new THREE.MeshBasicMaterial({
+      color: 0xffe8a8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    _trackHazardDisposable(ctx, smearMat);
+    const smear = new THREE.Mesh(smearGeo, smearMat);
+    smear.name = 'AxeSwingSmear';
+    smear.position.set(0, 0, -0.02);
+    smear.visible = false;
+    smear.userData.excludeFromAO = true;
+    node.add(smear);
 
     ctx._axeTraps.push({
       x: ax,
@@ -238,6 +470,8 @@ export function spawnAxeTraps(ctx, axesRaw) {
       time: 0,
       active: true,
       node,
+      smear,
+      smearMat,
     });
   }
 }
@@ -266,15 +500,62 @@ export function updateAxeTraps(ctx, dt) {
       }
     }
     a.node.rotation.z = -THREE.MathUtils.degToRad(a.angle);
+
+    if (a.smear && a.smearMat) {
+      let dAng = a.angle - a.prevAngle;
+      if (dAng > 180) dAng -= 360;
+      if (dAng < -180) dAng += 360;
+      const angVel = dt > 1e-5 ? Math.abs(dAng) / dt : 0;
+      const speedNorm = Math.min(1, angVel / 185);
+      if (speedNorm > 0.14) {
+        a.smear.visible = true;
+        a.smear.scale.x = dAng >= 0 ? 1 : -1;
+        a.smearMat.opacity = 0.44 * (speedNorm - 0.14) / 0.86;
+      } else {
+        a.smear.visible = false;
+      }
+    }
   }
 }
 
 export function spawnCircularSaws(ctx, sawsRaw) {
+  if (!Array.isArray(sawsRaw) || sawsRaw.length === 0) return;
+  const trackOuterMat = new THREE.MeshLambertMaterial({
+    name: 'SawTrackFrameClay',
+    color: 0x2e3540,
+  });
+  const trackSlotMat = new THREE.MeshLambertMaterial({
+    name: 'SawTrackRecessClay',
+    color: 0x10141b,
+  });
+  const endCapMat = new THREE.MeshLambertMaterial({
+    name: 'SawTrackStopClay',
+    color: 0xd09e48,
+  });
+  const sawHaloGeo = new THREE.RingGeometry(0.24, 0.41, 24);
+  const endCapGeo = new THREE.CylinderGeometry(0.062, 0.068, 0.14, 12);
+  endCapGeo.rotateX(Math.PI * 0.5);
+  applyStylizedClayShading(trackOuterMat, CLAY_PRESET_HAZARD);
+  applyStylizedClayShading(trackSlotMat, { ...CLAY_PRESET_HAZARD, rimStrength: 0.12, specStrength: 0.08 });
+  applyStylizedClayShading(endCapMat, { ...CLAY_PRESET_HAZARD, specStrength: 0.46 });
+  _trackHazardDisposable(ctx, trackOuterMat);
+  _trackHazardDisposable(ctx, trackSlotMat);
+  _trackHazardDisposable(ctx, endCapMat);
+  _trackHazardDisposable(ctx, sawHaloGeo);
+  _trackHazardDisposable(ctx, endCapGeo);
+
   for (const sItem of sawsRaw) {
     const sx = Number(sItem.x ?? 0);
     const sy = circularSawY(sItem);
+    const p0 = Number(sItem.patrol_x0 ?? sx);
+    const p1 = Number(sItem.patrol_x1 ?? sx + 96);
     const inst = ctx._instantiateAsset('circular_saw', () => makeFallbackSaw());
     const node = inst.node;
+    cloneMaterialsUnique(node);
+    convertHierarchyToClay(node, { ...CLAY_PRESET_HAZARD, specStrength: 0.46 }, undefined, true);
+    node.traverse((obj: any) => {
+      if (obj.isMesh && obj.material) _trackHazardDisposable(ctx, obj.material);
+    });
 
     const spinAct = findAction(inst.actions, 'spin');
     if (spinAct) {
@@ -286,6 +567,48 @@ export function spawnCircularSaws(ctx, sawsRaw) {
     node.position.copy(pos3);
     ctx.group.add(node);
 
+    // Recessed dark steel patrol track slot + brass stoppers anchored behind saw span
+    const trackMinX = (Math.min(p0, p1) + SAW_DISPLAY_W * 0.5) / TILE_SIZE - 0.14;
+    const trackMaxX = (Math.max(p0, p1) + SAW_DISPLAY_W * 0.5) / TILE_SIZE + 0.14;
+    const trackSpanW = Math.max(0.32, trackMaxX - trackMinX);
+    const trackMidX = (trackMinX + trackMaxX) * 0.5;
+    const trackGroup = new THREE.Group();
+    trackGroup.name = 'SawTrackSlot';
+    const frameGeo = _makeBeveledSlabGeometry(trackSpanW, 0.20, 0.11, 0.015);
+    const grooveGeo = new THREE.BoxGeometry(Math.max(0.24, trackSpanW - 0.12), 0.082, 0.055);
+    _trackHazardDisposable(ctx, frameGeo);
+    _trackHazardDisposable(ctx, grooveGeo);
+    const frameMesh = new THREE.Mesh(frameGeo, trackOuterMat);
+    frameMesh.position.set(trackMidX, pos3.y, SAW_Z - 0.11);
+    frameMesh.castShadow = true;
+    frameMesh.receiveShadow = true;
+    trackGroup.add(frameMesh);
+    const grooveMesh = new THREE.Mesh(grooveGeo, trackSlotMat);
+    grooveMesh.position.set(trackMidX, pos3.y, SAW_Z - 0.068);
+    trackGroup.add(grooveMesh);
+    for (const endX of [trackMinX + 0.08, trackMaxX - 0.08]) {
+      const cap = new THREE.Mesh(endCapGeo, endCapMat);
+      cap.position.set(endX, pos3.y, SAW_Z - 0.065);
+      trackGroup.add(cap);
+    }
+    ctx.group.add(trackGroup);
+
+    // Additive radial speed-blur halo
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0xffd078,
+      transparent: true,
+      opacity: 0.30,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    _trackHazardDisposable(ctx, haloMat);
+    const blurHalo = new THREE.Mesh(sawHaloGeo, haloMat);
+    blurHalo.name = 'SawSpeedBlurHalo';
+    blurHalo.position.set(0, 0, -0.025);
+    blurHalo.userData.excludeFromAO = true;
+    node.add(blurHalo);
+
     ctx._circularSaws.push({
       initX: sx,
       initDir: Math.floor(Number(sItem.direction ?? 1)) || 1,
@@ -293,14 +616,17 @@ export function spawnCircularSaws(ctx, sawsRaw) {
       y: sy,
       w: SAW_DISPLAY_W,
       h: SAW_DISPLAY_H,
-      patrolX0: Number(sItem.patrol_x0 ?? sx),
-      patrolX1: Number(sItem.patrol_x1 ?? sx + 96),
+      patrolX0: p0,
+      patrolX1: p1,
       direction: Math.floor(Number(sItem.direction ?? 1)) || 1,
       spinAngle: 0,
+      sparkTimer: (ctx._circularSaws.length % 3) * 0.03,
       active: true,
       prevPos3: pos3.clone(),
       currPos3: pos3.clone(),
       node,
+      blurHalo,
+      haloMat,
       hasSpinClip: Boolean(spinAct),
     });
   }
@@ -327,6 +653,19 @@ export function updateCircularSaws(ctx, dt) {
     if (!s.hasSpinClip) {
       s.node.rotation.z = -THREE.MathUtils.degToRad(s.spinAngle);
     }
+    if (s.haloMat) {
+      s.haloMat.opacity = 0.26 + 0.08 * Math.sin((ctx._time || 0) * 26 + i);
+    }
+    s.sparkTimer = (s.sparkTimer ?? 0.09) - dt;
+    if (s.sparkTimer <= 0) {
+      s.sparkTimer = 0.095;
+      if (ctx._isNearCamera(s.currPos3.x, 9.5)) {
+        const sx3 = s.currPos3.x - s.direction * 0.14;
+        const sy3 = s.currPos3.y - 0.10;
+        ctx.particles?.emitSparkle?.(sx3, sy3, SAW_Z + 0.05, 2, 0xffaa38);
+        ctx.particles?.emitGlint?.(sx3, sy3, SAW_Z + 0.06, 0xffde70, 0.14);
+      }
+    }
     const dist = Math.abs(s.currPos3.x - ctx._camFocusX);
     if (dist < 6.4) {
       const intensity = Math.pow(1 - dist / 6.4, 1.5);
@@ -348,24 +687,39 @@ function _styleFlameNode(node, isFire) {
       const mn = String(m.name || '').toLowerCase();
       const isCore = nm.includes('core') || nm.includes('inner') || mn.includes('core') || mn.includes('inner');
       if (isFire) {
-        m.color.setHex(isCore ? 0xfff0a0 : 0xff5410);
+        m.color.setHex(isCore ? 0xfff8dc : 0xff5a12);
         if (m.emissive) {
-          m.emissive.setHex(isCore ? 0xffd240 : 0xff6a14);
-          m.emissiveIntensity = isCore ? 1.85 : 1.25;
+          m.emissive.setHex(isCore ? 0xffe488 : 0xff7016);
+          m.emissiveIntensity = isCore ? 2.35 : 1.45;
         }
       } else {
-        m.color.setHex(isCore ? 0xcdf6ff : 0x099ee8);
+        m.color.setHex(isCore ? 0xeaffff : 0x0ea4f0);
         if (m.emissive) {
-          m.emissive.setHex(isCore ? 0x70eaff : 0x12c2ff);
-          m.emissiveIntensity = isCore ? 1.65 : 1.05;
+          m.emissive.setHex(isCore ? 0x9cf4ff : 0x1ac8ff);
+          m.emissiveIntensity = isCore ? 2.25 : 1.35;
         }
       }
-      m.roughness = isCore ? 0.14 : 0.22;
+      if (!isCore) {
+        m.transparent = true;
+        m.opacity = 0.56;
+        m.depthWrite = false;
+        m.blending = THREE.NormalBlending;
+        obj.userData.excludeFromAO = true;
+      } else {
+        m.transparent = false;
+        m.opacity = 1.0;
+        m.depthWrite = true;
+      }
+      m.roughness = isCore ? 0.12 : 0.22;
     }
   });
 }
 
 export function spawnFlames(ctx, flamesRaw, isFire) {
+  if (flamesRaw.length > 0 && !ctx._flameCoronaTex) {
+    ctx._flameCoronaTex = _createFlameCoronaTexture();
+    _trackHazardDisposable(ctx, ctx._flameCoronaTex);
+  }
   for (let i = 0; i < flamesRaw.length; i++) {
     const fItem = flamesRaw[i];
     const gapX = Number(fItem.x ?? 0);
@@ -376,6 +730,23 @@ export function spawnFlames(ctx, flamesRaw, isFire) {
     const node = inst.node;
     cloneMaterialsUnique(node);
     _styleFlameNode(node, isFire);
+
+    // Additive glowing corona sprite around white-hot FlameInnerCore (ZERO PointLight!)
+    const coronaMat = new THREE.SpriteMaterial({
+      map: ctx._flameCoronaTex,
+      color: isFire ? 0xffae3a : 0x4ae8ff,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    _trackHazardDisposable(ctx, coronaMat);
+    const coronaSprite = new THREE.Sprite(coronaMat);
+    coronaSprite.name = 'FlameCoronaGlint';
+    coronaSprite.position.set(0, 0, 0.04);
+    coronaSprite.scale.set(0.95, 1.15, 1.0);
+    coronaSprite.userData.excludeFromAO = true;
+    node.add(coronaSprite);
 
     const flickerAct = findAction(inst.actions, 'flicker') || Object.values(inst.actions)[0];
     if (flickerAct) {
@@ -404,6 +775,8 @@ export function spawnFlames(ctx, flamesRaw, isFire) {
       prevPos3: pos3.clone(),
       currPos3: pos3.clone(),
       node,
+      coronaSprite,
+      coronaMat,
       hasFlickerClip: Boolean(flickerAct),
     });
   }
@@ -500,10 +873,21 @@ export function updateFlames(ctx, dt) {
         const inv = 1 / Math.sqrt(flick);
         f.node.scale.set(inv, flick, inv);
       }
-      f.sparkTimer = (f.sparkTimer ?? 0.04) - dt;
+      if (f.coronaSprite) {
+        const pulse = 0.88 + Math.sin((ctx._time || 0) * 18 + f.gapX) * 0.16;
+        f.coronaSprite.scale.set(0.95 * pulse, 1.15 * pulse, 1.0);
+        if (f.coronaMat) f.coronaMat.opacity = 0.62 + 0.16 * Math.sin((ctx._time || 0) * 24 + f.gapX);
+      }
+      f.sparkTimer = (f.sparkTimer ?? 0.025) - dt;
       if (f.sparkTimer <= 0) {
-        f.sparkTimer = 0.075;
+        f.sparkTimer = 0.038;
         ctx.particles?.emitFlameSpark(f.currPos3.x, f.currPos3.y, f.currPos3.z, f.isFire);
+        ctx.particles?.emitFlameSpark(
+          f.currPos3.x + ((Math.sin((ctx._time || 0) * 31) > 0 ? 1 : -1) * 0.06),
+          f.currPos3.y - 0.05,
+          f.currPos3.z,
+          f.isFire
+        );
       }
     }
   }
