@@ -1058,7 +1058,7 @@ class DioramaBokehPass extends ShaderPass {
   override render(
     renderer: THREE.WebGLRenderer,
     writeBuffer: THREE.WebGLRenderTarget,
-    readBuffer: THREE.WebGLRenderTarget,
+    _readBuffer: THREE.WebGLRenderTarget,
     deltaTime: number,
     maskActive: boolean
   ): void {

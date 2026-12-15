@@ -380,7 +380,7 @@ describe('Movement & Game-Feel Foundations', () => {
     }
   });
 
-  test('crouch-roll / tumble-dash delivers speed burst, curl & spin, respects Rapier3D walls & FLOOR_Y, supports roll-jump, and never hijacks ladders', async () => {
+  test('crouch-roll / tumble-dash delivers speed burst, curl & spin, respects PhysicsWorld walls & FLOOR_Y, supports roll-jump, and never hijacks ladders', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const scene = new THREE.Scene();
     let rollCallbacks = 0;
@@ -415,7 +415,7 @@ describe('Movement & Game-Feel Foundations', () => {
       expect(minVisualScaleY).toBeLessThan(0.9);
       expect(sawSpin).toBe(true);
 
-      // (b) Trigger via tapping Down while moving + test Rapier3D wall collision against Terrace 0 (x = 144px)
+      // (b) Trigger via tapping Down while moving + test PhysicsWorld wall collision against Terrace 0 (x = 144px)
       player.resetToSpawn();
       player.wx = 104 - PLAYER_FRAME_W * 0.5;
       player.vx = 180;
@@ -491,7 +491,7 @@ describe('Movement & Game-Feel Foundations', () => {
       player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
       player.vx = 0;
       player.onGround = true;
-      // Let Rapier KCC settle exact skin offset on tick 0, then verify zero drift across 30 teeter ticks!
+      // Let PhysicsWorld settle exact skin offset on tick 0, then verify zero drift across 30 teeter ticks!
       player.step(DT, EMPTY_INPUT, null);
       const startWx = player.wx;
       const startWy = player.wy;
@@ -698,7 +698,7 @@ describe('Movement & Game-Feel Foundations', () => {
     }
   });
 
-  test('mid-air fast-fall stomp-drop accelerates descent with steering and strict Rapier3D floor safety while Down+Run preserves ground pound', async () => {
+  test('mid-air fast-fall stomp-drop accelerates descent with steering and strict PhysicsWorld floor safety while Down+Run preserves ground pound', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const scene = new THREE.Scene();
     let gpCount = 0;
@@ -2912,7 +2912,7 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
       expect(fish0CenterPx).toBeCloseTo(394, 1);
       expect(fish0CenterPx).toBeLessThan(fp0.x - 16);
 
-      // Upward Rapier raycast from water surface straight up at Fish #0's breach X must hit ZERO overhead platforms!
+      // Upward PhysicsWorld raycast from water surface straight up at Fish #0's breach X must hit ZERO overhead platforms!
       const skyRay = physics.raycastSolid(wx(fish0CenterPx), wy(FLOOR_Y), 0.28, 0, 1, 0, 4.5, LAYER_PLATFORM_SOLID);
       expect(skyRay.hit).toBe(false);
 

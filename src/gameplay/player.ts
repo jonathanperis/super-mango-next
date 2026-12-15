@@ -133,7 +133,6 @@ export const FAST_FALL_GRAVITY_MULT = 1.65;
 export const FAST_FALL_MAX_SPEED = 640;
 export const FAST_FALL_INIT_VY = 165;
 export const GP_DOUBLE_TAP_WINDOW = 0.24;
-export const LEDGE_STEP_TOL_PX = 10.5;
 export const LEDGE_AUTO_VAULT_TOL_PX = 10.5;
 export const SQUASH_SPRING_K = 210;
 export const SQUASH_SPRING_D = 18.5;
@@ -1459,7 +1458,7 @@ export class MangoPlayer {
       const curY3 = (GAME_H - effPrevBottom) / TILE_SIZE + halfH3;
       const dx3 = (this.vx * dt) / TILE_SIZE;
       let dy3 = (-this.vy * dt) / TILE_SIZE;
-      // Ensure downward probe reaches across Rapier's 0.008m skin offset when riding descending WONDER_WAVE slabs
+      // Ensure downward probe reaches across the physics solver's 0.008m skin offset when riding descending WONDER_WAVE slabs
       if (ridingFloatStick && dy3 > -0.016) {
         dy3 = -0.016;
       }
@@ -1522,7 +1521,7 @@ export class MangoPlayer {
         this.vy = 0;
         this.onGround = true;
         this._detectGroundedSupport(floatPlatforms, bridges, bouncepads);
-        // On landing impact (Floor / Terrace / Pillar), seat shoes 1:1 flush on solid Rapier surface
+        // On landing impact (Floor / Terrace / Pillar), seat shoes 1:1 flush on solid physics surface
         if (
           !this.wasOnGround &&
           this.onGround &&
@@ -1552,7 +1551,7 @@ export class MangoPlayer {
           }
         }
       } else {
-        // Post-move float-platform adhesion & ledge-step micro-tolerance (verified headroom in Rapier3D!)
+        // Post-move float-platform adhesion & ledge-step micro-tolerance (verified headroom in PhysicsWorld!)
         let steppedUp = false;
         if (ridingFloatStick && this.vy >= 0 && !this.isGroundPounding) {
           const sfp = floatPlatforms[this.prevFpLandedIdx];

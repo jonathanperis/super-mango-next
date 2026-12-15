@@ -11,7 +11,7 @@ A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**
 ## Highlights
 
 - **4-Act Kishōtenketsu Course ("Sunpetal Meadow"):** Five sunlit screens featuring stepped front-lane clay terraces, color-coded Pop-Up **Whimsy Buds**, 3 collectible **Big Whimsy Coins**, 2 discoverable **Ground-Pound Secret Coin Stashes**, split high/low rope-bridge & viaduct routes, a twilight **Whimsy Flower** radial 3D shockwave & stompable musical fish fountain wave surge culminating in the **Whimsy Seed**, and a crowned Goal Star finale.
-- **Hand-Sculpted Miniature Clay Diorama:** Level-gated Draco-compressed Blender 5.3 GLBs (`52` active models, `292K` rendered tris / `97` draw calls) with Nano Banana 3 seamless `512×512` PBR maps (`grass_turf`, `terracotta_clay`, `carved_wood`, `mossy_stone`, `float_stone_top`), lean stylized clay terrain & Early-Z sky shaders, world-space grass UVs, wet waterfall splash-zone gloss, shadow-gated clay overhangs & micro-AO, mood-reactive backlit clouds & foliage SSS, zero-recompile analytic accent glows, light-space snapped shadows, fused FXAA 3.11, and velocity-reactive swaying foliage.
+- **Hand-Sculpted Miniature Clay Diorama:** Level-gated Draco-compressed Blender 5.3 GLBs (`52` active models, `292K` rendered tris / `97` draw calls) with Nano Banana 3 seamless `512×512` PBR maps (`grass_turf`, `terracotta_clay`, `carved_wood`, `mossy_stone`, `river_boulders`, `hero_props_atlas`), lean stylized clay terrain & Early-Z sky shaders, world-space grass UVs, wet waterfall splash-zone gloss, shadow-gated clay overhangs & micro-AO, mood-reactive backlit clouds & foliage SSS, zero-recompile analytic accent glows, light-space snapped shadows, fused FXAA 3.11, and velocity-reactive swaying foliage.
 - **Expressive Skeletal Cast & Game Feel:** 60 Hz zero-dependency pure-TypeScript 2.5D swept AABB + ballistic debris physics with 120 Hz render-alpha interpolation, Mango's 13 baked NLA clips & 7 facial morph targets, stomp-bounce combo chains (`×1 → ×2 → ×4 → 1-UP`), **Wall-Slide & Wall-Jump**, **Mid-Air Spin-Twirl**, **Ledge Auto-Vault**, **Emergency Water-Skim Recovery**, **Crouch-Roll & Roll-Jump**, **Skid Side-Flip**, **Stationary Crouch**, **Crouch-Backflip**, **One-Way Drop-Through**, **Mid-Air Fast-Fall**, **Ground-Pound Shockwave AoE**, **Hold-Jump Spring Super-Boost**, **Vine/Rope Top Mantle**, reactive rope-suspension bridges, checkpoints, impact hitstop, and GPU-instanced VFX.
 - **4 Curated Alpine Lighting Moods & Whimsy Bloom Mode:** Switch live between **Sunny Meadow**, **Golden Hour**, **Alpenglow Sunset**, and **Misty Dawn** — plus automatic 3D radial twilight aurora & twinkling stars during **Whimsy Bloom Mode** — with bilateral tilt-shift bokeh and lazy-initialized GTAO/UnrealBloom.
 - **Replayability & Mastery:** `localStorage` Personal Bests with PB delta splits, **Stage Rank (`S / A / B / C`)**, **3-Star Mastery Medals** (*All Coins*, *No Damage*, *Under Par*), sleek mini course progress ribbon, persistent Checkpoint HUD badge, and optional speedrun timer (`T`).
@@ -47,7 +47,7 @@ A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**
 | **Draw Calls / Frame** | **`97`** (`9` shadow, `60` instanced, `7` post) |
 | **Rendered Triangles / Frame** | **`292K`** (`30.4K` shadow) |
 | **Compiled Shader Programs / Active Mixers** | **`48` programs (`0` mid-run compiles) / `11` mixers** |
-| **Total Live Network Payload / `dist/`** | **`3.23 MB` net / `5.81 MB` `dist/` (`0` physics WASM)** |
+| **Total Live Network Payload / `dist/`** | **`3.23 MB` net / `5.63 MB` `dist/` (`0` physics WASM)** |
 | **Automated Unit & Physics Suites** | **`68` native `bun:test` cases (0 failures)** |
 
 ---
@@ -60,7 +60,7 @@ A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**
 | **Language & Tooling** | TypeScript `5.9` (`tsc --noEmit`), Vite `6.4` (vendor chunking + SW build stamping + lazy QA split), **Bun `1.4.4`** runtime & native `bun:test` |
 | **3D Sculpting & Rigging** | Blender `5.3` Python pipelines (`scripts/blender/`) exporting Draco-compressed GLBs + `COLOR_0` vertex colors + NLA skeletal animations + glTF morph targets |
 | **Audio & Voice** | **Lyria 3** (`lyria-3-clip-preview`) 3-stem adaptive BGM, **Gemini 3.8 Flash TTS** character voices, NumPy physical-modeling foley, ITU-R BS.1770-4 LUFS mastering, `ffmpeg` Opus/MP3, Web Audio API |
-| **Textures & UI** | Nano Banana 3 seamless `512×512` PBR maps (`grass_turf`, `terracotta_clay`, `carved_wood`, `mossy_stone`, `float_stone_top`) + glossy WebP HUD icons |
+| **Textures & UI** | Nano Banana 3 seamless `512×512` PBR maps (`grass_turf`, `terracotta_clay`, `carved_wood`, `mossy_stone`, `river_boulders`, `hero_props_atlas`) + SVG/PNG HUD & PWA icons |
 | **Deployment & QA** | GitHub Actions (`oven-sh/setup-bun@v2` PR + Pages pipeline) → GitHub Pages (`dist/`), automated Chrome WebGL2 E2E, context-loss recovery, mobile portrait/landscape & FPS verifier (`scripts/verify-e2e.mjs`) |
 
 ---

@@ -16,7 +16,6 @@ export const SPIDER_FRAME_W = 64;
 export const SPIDER_ART_X = 16;
 export const SPIDER_ART_W = 32;
 export const SPIDER_ART_H = 22;
-export const JSPIDER_JUMP_VY = -235;
 export const JSPIDER_GRAVITY = 600;
 const SPIDER_GAP_MARGIN = 14;
 const SPIDER_BOUNCEPAD_PAD = 18;
@@ -937,7 +936,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
       }
     }
 
-    // Real Rapier upward raycast ceiling check: smoothly deflect below intact overhead float platforms!
+    // PhysicsWorld upward raycast ceiling check: smoothly deflect below intact overhead float platforms!
     if (f.vy < 0 && ctx.physics?.raycastSolid) {
       const fx3 = (f.x + FISH_RENDER_W * 0.5) / TILE_SIZE;
       const fy3 = (GAME_H - (f.y + 22.5)) / TILE_SIZE;

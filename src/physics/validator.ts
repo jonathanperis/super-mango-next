@@ -1,7 +1,7 @@
 /**
  * Boot-time World Volume Validator & Auto-Resolver for Super Mango Whimsy.
  *
- * Guarantees against a real Rapier3D PhysicsWorld:
+ * Guarantees against a pure-TS PhysicsWorld:
  *  - ZERO collectibles/stars clipping into solid pillars, float platforms, bridges, or overlapping each other
  *  - ZERO spiders spawning inside or patrolling through 100% solid terracotta pillars
  *  - 100% of fish strictly bound to real WaterVolume floor gaps

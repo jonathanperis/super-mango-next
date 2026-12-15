@@ -93,13 +93,14 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
   test('required Draco, WebP, PWA, and 38 dual-format audio assets exist with zero legacy bloat', () => {
     for (const rel of [
       '.nojekyll',
+      'robots.txt',
       'manifest.webmanifest',
       'sw.js',
       'draco/draco_decoder.wasm',
       'draco/draco_wasm_wrapper.js',
       'textures/clay_normal.webp',
       'textures/clay_bump.webp',
-      'textures/float_stone_top.webp',
+      'textures/waterfall_cascade.webp',
       'textures/grass_turf_albedo.webp',
       'textures/grass_turf_normal.webp',
       'textures/grass_turf_rough.webp',
@@ -116,9 +117,12 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
       'textures/hero_props_atlas.webp',
       'textures/hero_props_atlas_normal.webp',
       'ui/super_mango_whimsy_logo.webp',
-      'ui/icon_star.webp',
-      'ui/icon_mango.webp',
-      'ui/icon_coin.webp',
+      'ui/og_card.jpg',
+      'ui/icon_192.png',
+      'ui/icon_512.png',
+      'ui/icon_star.svg',
+      'ui/icon_mango.svg',
+      'ui/icon_coin.svg',
       'models/characters/mango.glb',
       'models/characters/wonder_flower.glb',
       'models/characters/wonder_seed.glb',
@@ -131,9 +135,17 @@ describe('Public Assets, Audio & Packaging Hygiene', () => {
       expect(fs.existsSync(full)).toBe(true);
     }
 
-    // Zero legacy public/levels, public/sounds, or .wav/.png bloat
+    // Zero legacy public/levels, public/sounds, .wav bloat, or pruned orphaned assets
     expect(fs.existsSync(path.join(PUBLIC_DIR, 'levels'))).toBe(false);
     expect(fs.existsSync(path.join(PUBLIC_DIR, 'sounds'))).toBe(false);
+    for (const removedRel of [
+      'textures/float_stone_top.webp',
+      'ui/icon_star.webp',
+      'models/world/daisy.glb',
+      'models/world/dirt_stone_inlay.glb',
+    ]) {
+      expect(fs.existsSync(path.join(PUBLIC_DIR, removedRel))).toBe(false);
+    }
 
     const audioDir = path.join(PUBLIC_DIR, 'audio');
     const audioFiles = fs.readdirSync(audioDir);

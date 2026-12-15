@@ -42,7 +42,7 @@ import {
   computePlatformPropExclusions,
 } from '../src/render/worldBuilder';
 
-describe('Rapier3D PhysicsWorld & Volume Validator', () => {
+describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
   test('true 2.5D depth layering: terraces block on FRONT_LANE_Z while all 3 recessed climbable pillars let Mango walk cleanly in front and climb/mantle onto PILLAR_TOP_Z', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const scene = new THREE.Scene();
@@ -271,7 +271,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
       const upMiss = physics.raycastSolid(wx(400), wy(248), 0.28, 0, 1, 0, 3.0);
       expect(upMiss.hit).toBe(false);
 
-      // Spawn a real dynamic Rapier bridge plank at PILLAR_TOP_Z (-0.24) above solid floor (x=320px, y=2.6m -> floor at y=1.0m)
+      // Spawn a ballistic bridge plank at PILLAR_TOP_Z (-0.24) above solid floor (x=320px, y=2.6m -> floor at y=1.0m)
       const debris = physics.spawnDynamicDebris(wx(320), 2.6, PILLAR_TOP_Z, 0.16, 0.06, 0.42, {
         vy: -0.5,
         angVelZ: 2.4,
@@ -728,7 +728,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     }
   });
 
-  test('zero-overlap 3D physics placement: grounded entities sit 1:1 on solid Rapier surfaces and coins/ladders clear spiders & platform overhangs', async () => {
+  test('zero-overlap 3D physics placement: grounded entities sit 1:1 on solid PhysicsWorld surfaces and coins/ladders clear spiders & platform overhangs', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
     const scene = new THREE.Scene();
@@ -736,7 +736,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     try {
       entities.buildLevel(validated.level);
 
-      // 1. Every Whimsy Bud, Bouncepad, Checkpoint, Spider & Jumping Spider rests 1:1 on Rapier solid ground
+      // 1. Every Whimsy Bud, Bouncepad, Checkpoint, Spider & Jumping Spider rests 1:1 on PhysicsWorld solid ground
       const floorY3 = wy(FLOOR_Y);
       for (const bud of (entities as any)._wonderBuds) {
         expect(bud.node.position.y).toBeCloseTo(floorY3, 2);
@@ -1174,7 +1174,7 @@ describe('Rapier3D PhysicsWorld & Volume Validator', () => {
     }
   });
 
-  test('repeated buildLevel/resetFull rebuilds leak zero Three.js nodes/mixers or Rapier colliders, and tactile enemy/collectible bursts fire cleanly', async () => {
+  test('repeated buildLevel/resetFull rebuilds leak zero Three.js nodes/mixers or PhysicsWorld colliders, and tactile enemy/collectible bursts fire cleanly', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
     const scene = new THREE.Scene();

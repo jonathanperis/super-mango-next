@@ -595,13 +595,13 @@ function _detachBridgePlankToDebris(ctx, br, k, extraDownVy = 0) {
 
 export function syncBridgePassThrough(ctx, _playerFeetY, _playerVy) {
   // Intact bridge planks are permanently solid (registered enabled + playerSolid = true);
-  // detach, shatter, and reset toggle their Rapier colliders directly — zero per-tick Map.get() churn.
+  // detach, shatter, and reset toggle their PhysicsWorld colliders directly — zero per-tick Map.get() churn.
   if (!ctx?.physics) return;
 }
 
 export function syncFloatPassThrough(ctx, _playerFeetY, _playerVy) {
   // Intact floating platforms are permanently solid (registered enabled + playerSolid = true);
-  // crumble fall, respawn, and reset toggle their Rapier colliders directly — zero per-tick Map.get() churn.
+  // crumble fall, respawn, and reset toggle their PhysicsWorld colliders directly — zero per-tick Map.get() churn.
   if (!ctx?.physics) return;
 }
 
@@ -1664,7 +1664,7 @@ export function spawnCheckpoints(ctx, level, activatedSet = new Set()) {
       idleAct.play();
     }
 
-    // Place checkpoint right along the front grass walkway seated 1:1 on Rapier3D solid ground
+    // Place checkpoint right along the front grass walkway seated 1:1 on PhysicsWorld solid ground
     const pos3 = to3D(sp.x, sp.y, ACTOR_Z - 0.14);
     const cpGroundY = ctx.physics?.raycastGroundY?.(pos3.x, pos3.y + 3.0, pos3.z);
     if (typeof cpGroundY === 'number') pos3.y = cpGroundY;

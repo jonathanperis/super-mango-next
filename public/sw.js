@@ -9,7 +9,7 @@ const CORE_ASSETS = [
   './draco/draco_wasm_wrapper.js',
 ];
 
-const CACHEABLE_EXT = /\.(glb|webp|ogg|mp3|json|wasm|js|css|svg)$/i;
+const CACHEABLE_EXT = /\.(glb|webp|png|jpg|ogg|mp3|json|wasm|js|css|svg)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

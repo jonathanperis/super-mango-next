@@ -47,7 +47,7 @@ const FLOOR_SCALE_Z = 1.18;
 const PLATFORM_Z_CENTER = FLOOR_Z_CENTER - 0.014;
 const PLATFORM_SCALE_Z = FLOOR_SCALE_Z - 0.02;
 // Recessed climbable pillars (`surface: 'pillar'`): centered at PILLAR_Z_CENTER (-0.34), scaleZ=0.56 so
-// grass_cap_single (±0.819 * 0.56 = ±0.459) spans z=[-0.799..+0.119], 1:1 flush with Rapier [+0.12] front face!
+// grass_cap_single (±0.819 * 0.56 = ±0.459) spans z=[-0.799..+0.119], 1:1 flush with PhysicsWorld [+0.12] front face!
 const PILLAR_RENDER_Z_CENTER = PILLAR_Z_CENTER;
 const PILLAR_RENDER_SCALE_Z = 0.56;
 const GRASS_CAP_TOP_OFFSET = 0.045;
@@ -526,32 +526,6 @@ interface WindOptions {
 }
 
 /**
- * Convenience helper for `@three-game` / character loaders: applies the shared
- * Super Mario Bros. Wonder stylized wrap-diffuse + pastel bounce + sunlit Fresnel
- * rim shading across all standard/physical meshes in a character or enemy rig.
- */
-export function applyWonderShadingToCharacter(root: THREE.Object3D | null | undefined): void {
-  if (!root) return;
-  root.traverse((child: any) => {
-    if (!child.isMesh || !child.material) return;
-    const mats: THREE.Material[] = Array.isArray(child.material) ? child.material : [child.material];
-    for (const mat of mats) {
-      applyWonderStylizedShading(mat, {
-        wrap: 0.36,
-        shadowTint: '#5EC2F8',
-        shadowTintStrength: 0.16,
-        rimColor: '#FFF6CC',
-        coolRimColor: '#98E0FF',
-        rimStrength: 0.30,
-        rimPower: 2.6,
-        bottomBounceColor: '#78D458',
-        bottomBounceStrength: 0.06,
-      });
-    }
-  });
-}
-
-/**
  * GPU vertex-shader breeze sway + velocity-biased interactive player meadow wake
  * (`uPlayerPos` = vec4(x, y, z, speed), `uPlayerVel` = vec3(vx, vy, wakeStrength))
  * working seamlessly on both InstancedMesh and regular Meshes!
@@ -700,7 +674,7 @@ function enhanceRiverCliffPrototype(
 
 function enhanceTerrainPrototype(
   proto: THREE.Group | null | undefined,
-  kind: 'grass' | 'zigzag' | 'deep' | 'slab' | 'inlay',
+  kind: 'grass' | 'zigzag' | 'deep' | 'slab',
   textures: ClayTextures,
   waterGapUniforms: WaterGapUniforms
 ): THREE.Group | null {
@@ -747,9 +721,7 @@ function enhanceTerrainPrototype(
     } else {
       const hasClayMap = Boolean(textures.terracottaAlbedo);
       const defaultCol = kind === 'zigzag' ? '#DF9356' : '#CC804B';
-      // For dirt_stone_inlay (which bakes slate cobble hues into COLOR_0), use bright neutral tint + normal
-      // so slate cobbles stay cool grey-blue while terracotta clay masonry reads rich & tactile!
-      const useClayAlbedo = hasClayMap && kind !== 'inlay';
+      const useClayAlbedo = hasClayMap;
       const baseCol = useClayAlbedo
         ? new THREE.Color(kind === 'zigzag' ? '#FFF8F0' : '#F6EAE0')
         : origMat?.color
@@ -1205,7 +1177,7 @@ interface InstanceBucket {
   modelKey: string;
   castShadow: boolean;
   receiveShadow: boolean;
-  items: Array<{ matrix: THREE.Matrix4; color: THREE.Color | null; petalOnly: boolean }>;
+  items: Array<{ matrix: THREE.Matrix4; color: THREE.Color | null }>;
   hasColor: boolean;
 }
 
@@ -1221,7 +1193,6 @@ const CHUNKED_MODEL_KEYS = new Set<string>([
   'dirt_zigzag_block',
   'dirt_deep_block',
   'dirt_slab_wide',
-  'dirt_stone_inlay',
   'grass_tuft',
   'pine_tree',
   'tree_round_canopy',
@@ -1266,12 +1237,10 @@ class ModelInstanceBatcher {
     matrix: THREE.Matrix4,
     {
       color = null,
-      petalOnly = false,
       castShadow = true,
       receiveShadow = true,
     }: {
       color?: THREE.Color | null;
-      petalOnly?: boolean;
       castShadow?: boolean;
       receiveShadow?: boolean;
     } = {}
@@ -1285,7 +1254,7 @@ class ModelInstanceBatcher {
       this.buckets.set(bKey, bucket);
     }
     if (color) bucket.hasColor = true;
-    bucket.items.push({ matrix, color, petalOnly });
+    bucket.items.push({ matrix, color });
   }
 
   build(
@@ -1375,16 +1344,6 @@ class ModelInstanceBatcher {
       proto.traverse((child: any) => {
         if (!child.isMesh || !child.geometry) return;
         const localMat = child.matrixWorld.clone();
-        const matName = `${child.name || ''} ${child.material?.name || ''}`.toLowerCase();
-        const isPetalMesh =
-          matName.includes('petal') ||
-          matName.includes('flower') ||
-          (child.material?.color &&
-            child.material.color.r > 0.78 &&
-            child.material.color.g > 0.78 &&
-            child.material.color.b > 0.72 &&
-            !matName.includes('center') &&
-            !matName.includes('stem'));
 
         for (let ci = 0; ci < chunkLists.length; ci++) {
           const chunkItems = chunkLists[ci];
@@ -1409,7 +1368,7 @@ class ModelInstanceBatcher {
             _tmpMat.multiplyMatrices(it.matrix, localMat);
             inst.setMatrixAt(i, _tmpMat);
             if (forceInstColor) {
-              const useTint = hasColor && it.color && (!it.petalOnly || isPetalMesh);
+              const useTint = hasColor && Boolean(it.color);
               inst.setColorAt(i, useTint && it.color ? it.color : _whiteColor);
             }
           }
@@ -1511,10 +1470,7 @@ function enqueueTerrainSpan(
     rows,
     zCenter,
     scaleZ,
-    hasZigzagB,
     hasWideSlab,
-    hasGrassMidB = false,
-    hasStoneInlay = false,
     hasMossDrape = false,
     hasWonderFlora = false,
     seed,
@@ -1533,10 +1489,7 @@ function enqueueTerrainSpan(
     rows: number;
     zCenter: number;
     scaleZ: number;
-    hasZigzagB: boolean;
     hasWideSlab: boolean;
-    hasGrassMidB?: boolean;
-    hasStoneInlay?: boolean;
     hasMossDrape?: boolean;
     hasWonderFlora?: boolean;
     seed: number;
@@ -1555,7 +1508,7 @@ function enqueueTerrainSpan(
 
   const nCols = Math.max(1, Math.round(spanW));
   const colW = spanW / nCols;
-  // Offset grass cap downward by its +0.045m domed peak so the highest rendered turf pixel matches Rapier3D's topY 1:1!
+  // Offset grass cap downward by its +0.045m domed peak so the highest rendered turf pixel matches PhysicsWorld's topY 1:1!
   const capY = topY - GRASS_CAP_TOP_OFFSET;
   const blockTopY = capY - 0.04;
   const floorGroundY = wy(FLOOR_Y);
@@ -1617,20 +1570,11 @@ function enqueueTerrainSpan(
     rowCastShadow: boolean,
     targetBatcher: ModelInstanceBatcher = batcher
   ) => {
-    // Mix ~22% sculpted river-cobble stone inlay blocks into foreground deep dirt rows!
-    const useInlay =
-      key === 'dirt_deep_block' &&
-      hasStoneInlay &&
-      valleyBlend === 0 &&
-      sx >= 0.85 &&
-      sx <= 1.15 &&
-      hashUnit(seed, idx, 719) < 0.23;
-    const finalKey = useInlay ? 'dirt_stone_inlay' : key;
     const zJit = (hashUnit(seed, idx, 702) - 0.5) * 0.028;
     const tilt = (hashUnit(seed, idx, 703) - 0.5) * 0.014;
     // Keep one-sided sculpted clay relief facing +Z toward the camera; vary depth-scale & color subtly instead!
     const brickScaleZ = scaleZ * (0.985 + hashUnit(seed, idx, 704) * 0.03);
-    targetBatcher.add(finalKey, composeMatrix(cx, rowY, zCenter + zJit, 0, 0, tilt, sx, 1, brickScaleZ), {
+    targetBatcher.add(key, composeMatrix(cx, rowY, zCenter + zJit, 0, 0, tilt, sx, 1, brickScaleZ), {
       color: computeBrickColor(seed, idx, 701, rowDarken, valleyBlend),
       castShadow: rowCastShadow,
       receiveShadow: receiveShadows,
@@ -1711,7 +1655,6 @@ function enqueueTerrainSpan(
       scaleZ,
       seed,
       isFloor,
-      castShadows,
       hasWonderFlora,
       excludeX,
       contactAoSpecs,
@@ -1720,9 +1663,6 @@ function enqueueTerrainSpan(
 }
 
 // ---- Deterministic Instanced Surface Flora ----------------------------------
-
-const DAISY_YELLOW = new THREE.Color('#FFE04A');
-const DAISY_CORAL = new THREE.Color('#FF8678');
 
 export interface PropExclusionInterval {
   x0: number;
@@ -1900,7 +1840,6 @@ function enqueueSurfaceProps(
     scaleZ,
     seed,
     isFloor,
-    castShadows,
     hasWonderFlora = false,
     excludeX = [],
     contactAoSpecs = null,
@@ -1912,7 +1851,6 @@ function enqueueSurfaceProps(
     scaleZ: number;
     seed: number;
     isFloor: boolean;
-    castShadows: boolean;
     hasWonderFlora?: boolean;
     excludeX?: Array<{ x0: number; x1: number }>;
     contactAoSpecs?: ContactAoSpec[] | null;
@@ -4514,7 +4452,6 @@ function enqueuePanoramicBackdrop(
     const seed = 2100 + idxI * 67;
     const x0 = xI - widthU * 0.5;
     const x1 = xI + widthU * 0.5;
-    const rows = 1;
     const valleyBlend = cz <= -3.8 ? clamp((Math.abs(cz) - 3.6) / 7.8, 0, 1) * 0.14 + 0.08 : 0;
     const vCol =
       valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
@@ -4982,36 +4919,22 @@ export async function buildSandboxWorld(
     'grass_cap_single',
     'grass_cap_left',
     'grass_cap_mid',
-    'grass_cap_mid_b',
     'grass_cap_right',
   ]) {
     enhanceTerrainPrototype(models[capKey], 'grass', textures, waterGapUniforms);
   }
   enhanceTerrainPrototype(models.dirt_zigzag_block, 'zigzag', textures, waterGapUniforms);
-  enhanceTerrainPrototype(models.dirt_zigzag_block_b, 'zigzag', textures, waterGapUniforms);
   enhanceTerrainPrototype(models.dirt_deep_block, 'deep', textures, waterGapUniforms);
   enhanceTerrainPrototype(models.dirt_slab_wide, 'slab', textures, waterGapUniforms);
-  enhanceTerrainPrototype(models.dirt_stone_inlay, 'inlay', textures, waterGapUniforms);
   enhanceRiverCliffPrototype(models.river_cliff_base, textures, waterGapUniforms, floorBrickBaseY);
   enhanceCloudPrototype(models.cloud_puff, textures, cloudTimeUniform);
-  enhanceCloudPrototype(models.cloud_puff_wide, textures, cloudTimeUniform);
-  enhanceCloudPrototype(models.cloud_puff_tall, textures, cloudTimeUniform);
   enhanceMountainPrototype(models.mountain_alpine, textures);
-  enhanceMountainPrototype(models.mountain_alpine_b, textures);
   enhancePropPrototype(models.grass_tuft, textures, {
     windUniform,
     playerUniform,
     playerVelUniform,
     impulseUniform,
     windOpts: { height: 0.25, amp: 0.028, freq: 2.35, reactive: true },
-    allowDoubleSide: true,
-  });
-  enhancePropPrototype(models.daisy, textures, {
-    windUniform,
-    playerUniform,
-    playerVelUniform,
-    impulseUniform,
-    windOpts: { height: 0.20, amp: 0.022, freq: 2.05, reactive: true },
     allowDoubleSide: true,
   });
   enhancePropPrototype(models.flower_cluster, textures, {
@@ -5029,14 +4952,6 @@ export async function buildSandboxWorld(
     impulseUniform,
     windOpts: { height: 0.52, amp: 0.016, freq: 1.75, reactive: true },
     pbrKind: 'foliage',
-  });
-  enhancePropPrototype(models.dewdrop_leaf, textures, {
-    windUniform,
-    playerUniform,
-    playerVelUniform,
-    impulseUniform,
-    windOpts: { height: 0.12, amp: 0.012, freq: 2.40, reactive: true },
-    allowDoubleSide: true,
   });
   enhancePropPrototype(models.fg_fern_frond, textures, {
     windUniform,
@@ -5133,10 +5048,7 @@ export async function buildSandboxWorld(
   const batcher = new ModelInstanceBatcher();
   const fluffyGrassSpans: FluffyGrassSpan[] = [];
   const contactAoSpecs: ContactAoSpec[] = [];
-  const hasZigzagB = Boolean(models.dirt_zigzag_block_b);
   const hasWideSlab = Boolean(models.dirt_slab_wide);
-  const hasGrassMidB = Boolean(models.grass_cap_mid_b);
-  const hasStoneInlay = Boolean(models.dirt_stone_inlay);
   const hasMossDrape = Boolean(models.cliff_moss_drape);
   const hasWonderFlora = Boolean(models.flower_cluster && models.meadow_bush);
 
@@ -5158,10 +5070,7 @@ export async function buildSandboxWorld(
       rows: 1,
       zCenter: FLOOR_Z_CENTER,
       scaleZ: FLOOR_SCALE_Z,
-      hasZigzagB,
       hasWideSlab,
-      hasGrassMidB,
-      hasStoneInlay,
       hasMossDrape,
       hasWonderFlora,
       seed: 100 + i * 37,
@@ -5255,14 +5164,6 @@ export async function buildSandboxWorld(
         strength: 0.36,
         isPill: false,
       });
-      if (models.daisy) {
-        batcher.add('daisy', composeMatrix(wx(56), tierATopY + 0.004, -1.62, 0, 1.3, 0, 1.12, 1.12, 1.12), {
-          color: DAISY_YELLOW,
-          petalOnly: true,
-          castShadow: false,
-          receiveShadow: true,
-        });
-      }
       tierAExclusions.push({ x0: wx(46) - 0.42, x1: wx(56) + 0.42 });
     }
     if (models.flower_cluster && isOnSolidTierASpan(wx(92), 0.35)) {
@@ -5331,21 +5232,6 @@ export async function buildSandboxWorld(
       });
       tierAExclusions.push({ x0: wx(836) - 0.72, x1: wx(836) + 0.72 });
     }
-    if (models.daisy && isOnSolidTierASpan(wx(940), 0.40)) {
-      batcher.add('daisy', composeMatrix(wx(940) - 0.28, tierATopY + 0.004, -1.56, 0, 0.5, 0, 1.15, 1.15, 1.15), {
-        color: DAISY_CORAL,
-        petalOnly: true,
-        castShadow: false,
-        receiveShadow: true,
-      });
-      batcher.add('daisy', composeMatrix(wx(940) + 0.28, tierATopY + 0.004, -1.56, 0, 2.1, 0, 1.12, 1.12, 1.12), {
-        color: DAISY_YELLOW,
-        petalOnly: true,
-        castShadow: false,
-        receiveShadow: true,
-      });
-      tierAExclusions.push({ x0: wx(940) - 0.55, x1: wx(940) + 0.55 });
-    }
 
     // Act 3 — Whimsy Shrine Framing: botanical sanctuary behind Whimsy Flower + mossy stone arch behind Whimsy Seed
     if (level?.wonder_flower && isOnSolidTierASpan(wx(level.wonder_flower.x + 13), 0.65)) {
@@ -5374,14 +5260,6 @@ export async function buildSandboxWorld(
           });
         }
       }
-      if (models.daisy) {
-        batcher.add('daisy', composeMatrix(wfX, tierATopY + 0.004, -1.68, 0, 0.8, 0, 1.18, 1.18, 1.18), {
-          color: DAISY_YELLOW,
-          petalOnly: true,
-          castShadow: false,
-          receiveShadow: true,
-        });
-      }
       tierAExclusions.push({ x0: wfX - 1.25, x1: wfX + 1.25 });
     }
     if (level?.wonder_seed && models.stone_arch && isOnSolidTierASpan(wx(level.wonder_seed.x + 12), 1.3)) {
@@ -5403,20 +5281,6 @@ export async function buildSandboxWorld(
           receiveShadow: true,
         });
         batcher.add('flower_cluster', composeMatrix(wsX + 1.18, tierATopY + 0.004, -1.60, 0, 2.5, 0, 1.08, 1.08, 1.08), {
-          castShadow: false,
-          receiveShadow: true,
-        });
-      }
-      if (models.daisy) {
-        batcher.add('daisy', composeMatrix(wsX - 0.80, tierATopY + 0.004, -1.54, 0, 1.2, 0, 1.14, 1.14, 1.14), {
-          color: DAISY_YELLOW,
-          petalOnly: true,
-          castShadow: false,
-          receiveShadow: true,
-        });
-        batcher.add('daisy', composeMatrix(wsX + 0.80, tierATopY + 0.004, -1.54, 0, 2.7, 0, 1.14, 1.14, 1.14), {
-          color: DAISY_CORAL,
-          petalOnly: true,
           castShadow: false,
           receiveShadow: true,
         });
@@ -5463,20 +5327,6 @@ export async function buildSandboxWorld(
           receiveShadow: true,
         });
         batcher.add('flower_cluster', composeMatrix(goalX + 1.35, tierATopY + 0.004, -1.58, 0, 2.6, 0, 1.12, 1.12, 1.12), {
-          castShadow: false,
-          receiveShadow: true,
-        });
-      }
-      if (models.daisy) {
-        batcher.add('daisy', composeMatrix(goalX - 0.88, tierATopY + 0.004, -1.54, 0, 0.4, 0, 1.18, 1.18, 1.18), {
-          color: DAISY_YELLOW,
-          petalOnly: true,
-          castShadow: false,
-          receiveShadow: true,
-        });
-        batcher.add('daisy', composeMatrix(goalX + 0.88, tierATopY + 0.004, -1.54, 0, 2.2, 0, 1.18, 1.18, 1.18), {
-          color: DAISY_CORAL,
-          petalOnly: true,
           castShadow: false,
           receiveShadow: true,
         });
@@ -5699,7 +5549,7 @@ export async function buildSandboxWorld(
   // ---- 3. True 2.5D Layered Platforms (Front Terraces + Recessed Climbable Pillars) --
   // Terraces (`surface: 'terrace'`) sit on the main front playable plane (PLATFORM_Z_CENTER), while
   // climbable pillars (`surface: 'pillar'`) recess cleanly to PILLAR_RENDER_Z_CENTER (-0.34, front lip +0.12)
-  // matching Rapier3D 1:1 so Mango walks smoothly in front of them along FRONT_LANE_Z (+0.52)!
+  // matching PhysicsWorld 1:1 so Mango walks smoothly in front of them along FRONT_LANE_Z (+0.52)!
   const platformExclusions: PropExclusionInterval[][] = [];
   if (Array.isArray(level?.platforms)) {
     for (let i = 0; i < level.platforms.length; i++) {
@@ -5736,10 +5586,7 @@ export async function buildSandboxWorld(
         rows: th + 1,
         zCenter: platZCenter,
         scaleZ: platScaleZ,
-        hasZigzagB,
         hasWideSlab,
-        hasGrassMidB,
-        hasStoneInlay,
         hasMossDrape,
         hasWonderFlora,
         seed: 900 + i * 53,
@@ -5787,7 +5634,7 @@ export async function buildSandboxWorld(
     }
   }
 
-  // Grounding Contact-AO decals under bouncepads, Whimsy Buds, and Checkpoints (100% Rapier-aligned!)
+  // Grounding Contact-AO decals under bouncepads, Whimsy Buds, and Checkpoints (100% physics-aligned!)
   for (const bp of [
     ...(level?.bouncepads_small || []),
     ...(level?.bouncepads_medium || []),

@@ -446,7 +446,7 @@ export function updateFlames(ctx, dt) {
       f.y += f.vy * dt;
       f.angle = 180;
 
-      // Solid platform ceiling deflection via Rapier raycast (never phases through float platforms!)
+      // Solid platform ceiling deflection via PhysicsWorld raycast (never phases through float platforms!)
       let hitCeiling = false;
       if (ctx.physics && f.vy < 0) {
         const fx3 = (f.x + FLAME_DISPLAY_W * 0.5) / TILE_SIZE;

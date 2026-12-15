@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 import { GAME_H, TILE_SIZE, platformTopY } from '../../level/coordinates';
-import { isTerracePlatform } from '../../physics/physicsWorld';
 import { ACTOR_Z, PILLAR_TOP_Z, FLOAT_Z } from '../player';
-import { to3D, rectsIntersect, posMod, cloneMaterialsUnique, enforceSolidFrontSide, findAction } from './platforms';
+import { to3D, rectsIntersect, cloneMaterialsUnique, enforceSolidFrontSide, findAction } from './platforms';
 
 export const COIN_W = 16;
 export const COIN_H = 16;

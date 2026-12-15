@@ -94,7 +94,7 @@ export function spawnWonderBuds(ctx, budsRaw = []) {
     node.position.copy(basePos);
     ctx.group.add(node);
 
-    // Register a permanent solid Rapier body collider sized tightly to wonder_bud.glb (0.32m wide x 0.52m tall)
+    // Register a solid PhysicsWorld collider sized tightly to wonder_bud.glb (0.32m wide x 0.52m tall)
     // spanning Z = [-0.80 .. +0.80] so Mango NEVER walks through a Whimsy Bud before OR after blooming!
     const colliderHx = 0.16;
     const colliderHy = 0.26;

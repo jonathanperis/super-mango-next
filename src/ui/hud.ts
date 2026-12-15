@@ -109,7 +109,6 @@ export class HudUI {
   private _lastTimerText = '';
   private _lastPbText = '';
   private _drawerOpen = false;
-  private _activeTab: 'pause' | 'settings' = 'pause';
   private _wonderInitialized = false;
 
   private _topBar!: HTMLDivElement;
@@ -121,7 +120,6 @@ export class HudUI {
   private _coinImg!: HTMLImageElement;
   private _coinsCount!: HTMLSpanElement;
   private _timerEl!: HTMLSpanElement;
-  private _menuBtn!: HTMLButtonElement;
   private _wonderStrip!: HTMLDivElement;
   private _wonderPill!: HTMLDivElement;
   private _wonderCoinSlots: HTMLSpanElement[] = [];
@@ -369,7 +367,6 @@ export class HudUI {
       this._clickSfx();
       this._onTogglePause?.();
     });
-    this._menuBtn = menuBtn;
 
     barRight.appendChild(rightPill);
     barRight.appendChild(menuBtn);
@@ -1184,7 +1181,6 @@ export class HudUI {
   }
 
   private _setDrawerTab(tabId: 'pause' | 'settings'): void {
-    this._activeTab = tabId;
     for (const [id, btn] of Object.entries(this._tabBtns)) {
       btn.classList.toggle('active', id === tabId);
     }
