@@ -10,7 +10,7 @@ export function stageConceptShowcase(ctx) {
   for (const s of ctx._circularSaws) s.node.visible = false;
   for (const sb of ctx._spikeBlocks) sb.node.visible = false;
   for (const bp of ctx._bouncepads) {
-    if (bp.x >= 1500) bp.node.visible = false;
+    if (bp.x >= 3500) bp.node.visible = false;
   }
   for (const b of [...ctx._birds, ...ctx._fasterBirds]) b.node.visible = false;
   for (const cp of ctx._checkpoints) cp.node.visible = false;
@@ -29,7 +29,7 @@ export function stageConceptShowcase(ctx) {
 
   if (ctx._spiders.length > 0) {
     const heroSpider = ctx._spiders[0];
-    const pos3 = to3D(1772, 172, PILLAR_TOP_Z);
+    const pos3 = to3D(3772, 172, PILLAR_TOP_Z);
     heroSpider.node.position.copy(pos3);
     heroSpider.currPos3.copy(pos3);
     placeShadow(heroSpider.shadow, pos3.x, pos3.y, pos3.z);
@@ -46,9 +46,9 @@ export function stageConceptShowcase(ctx) {
   }
 
   const arcTargets = [
-    { wx: 1680, wy: 108, yaw: -0.48 },
-    { wx: 1712, wy: 108, yaw: -0.44 },
-    { wx: 1742, wy: 126, yaw: -0.40 },
+    { wx: 3680, wy: 108, yaw: -0.48 },
+    { wx: 3712, wy: 108, yaw: -0.44 },
+    { wx: 3742, wy: 126, yaw: -0.40 },
   ];
   for (let i = 0; i < arcTargets.length && i < ctx._coins.length; i++) {
     const c = ctx._coins[i];
@@ -70,7 +70,7 @@ export function stageConceptShowcase(ctx) {
   }
 
   for (let i = arcTargets.length; i < ctx._coins.length; i++) {
-    if (ctx._coins[i].x >= 1520) ctx._coins[i].node.visible = false;
+    if (ctx._coins[i].x >= 3520) ctx._coins[i].node.visible = false;
   }
   syncCoinInstances(ctx);
 
@@ -127,12 +127,13 @@ export function stageScreen2Shot(ctx) {
 }
 
 export function setupAnimStripActors(ctx) {
-  if (ctx._spiders.length > 1) {
-    const sp = ctx._spiders[1];
-    sp.x = 1636;
+  const spiderIdx = ctx._spiders.length > 2 ? 2 : ctx._spiders.length - 1;
+  if (spiderIdx >= 0) {
+    const sp = ctx._spiders[spiderIdx];
+    sp.x = 3636;
     sp.vx = -44;
-    sp.patrolX0 = 1612;
-    sp.patrolX1 = 1716;
+    sp.patrolX0 = 3612;
+    sp.patrolX1 = 3716;
     sp.yaw = 0.56;
     const pos3 = to3D(sp.x + SPIDER_ART_X + SPIDER_ART_W * 0.5, FLOOR_Y, ACTOR_Z);
     sp.node.position.copy(pos3);
@@ -140,20 +141,21 @@ export function setupAnimStripActors(ctx) {
     sp.node.rotation.y = sp.yaw;
     placeShadow(sp.shadow, pos3.x, pos3.y, pos3.z);
   }
-  if (ctx._fasterBirds.length > 0) {
-    const b = ctx._fasterBirds[0];
-    b.x = 1740;
+  const fBirdIdx = ctx._fasterBirds.length > 1 ? 1 : ctx._fasterBirds.length - 1;
+  if (fBirdIdx >= 0) {
+    const b = ctx._fasterBirds[fBirdIdx];
+    b.x = 3740;
     b.baseY = 44;
     b.vx = -76;
-    b.patrolX0 = 1480;
-    b.patrolX1 = 1920;
+    b.patrolX0 = 3480;
+    b.patrolX1 = 3920;
   }
 }
 
 export function stageBridgeActionShot(ctx) {
   for (const s of ctx._circularSaws) {
-    if (s.patrolX1 >= 1350) {
-      s.x = 1368;
+    if (s.patrolX1 >= 3350) {
+      s.x = 3412;
       s.spinAngle = 28;
       const pos3 = to3D(s.x + SAW_DISPLAY_W * 0.5, s.y + SAW_DISPLAY_H * 0.5, SAW_Z);
       s.node.position.copy(pos3);
@@ -169,7 +171,7 @@ export function stageBridgeActionShot(ctx) {
     updateLastStarHalo(ctx, 1.05);
   }
   for (const c of ctx._coins) {
-    if (c.x >= 1560) {
+    if (c.x >= 3560) {
       if (c.spinAction && c.mixer) {
         c.spinAction.reset();
         c.spinAction.enabled = true;

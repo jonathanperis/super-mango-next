@@ -54,7 +54,7 @@ export const FLAME_WAIT_DURATION = 1.5;
 export function spawnSpikeRows(ctx, rowsRaw) {
   for (const rItem of rowsRaw) {
     const rx = Number(rItem.x ?? 0);
-    const rcount = Math.max(1, Math.floor(Number(rItem.count ?? 1)));
+    const rcount = Math.max(1, Math.floor(Number(rItem.tile_count ?? rItem.count ?? 1)));
     const ry = FLOOR_Y - SPIKE_TILE_H;
     const rowGroup = new THREE.Group();
     rowGroup.name = 'SpikeRow';

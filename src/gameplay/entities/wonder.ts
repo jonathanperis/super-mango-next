@@ -457,35 +457,39 @@ const WHIMSY_RIBBON_FRAG = /* glsl */ `
 `;
 
 export function spawnWhimsyLightRibbons(ctx) {
+  const xStart = Number(ctx._wonderFlower?.x ?? 1020);
+  const xEndRaw = ctx._wonderSeed ? Number(ctx._wonderSeed.x) + 16 : xStart + 500;
+  const xSpan = Math.max(240, xEndRaw - xStart);
+  const mapX = (origX: number): number => xStart + ((origX - 1020) / 500) * xSpan;
   const ribbonSpecs: Array<{
     halfW: number;
     pts: Array<[number, number, number]>;
   }> = [
-    // Primary sweeping gossamer golden-cyan ribbon curving behind Act 3 floating platforms (x = 1020..1520, Z = -0.38..-0.46)
+    // Primary sweeping gossamer golden-cyan ribbon curving behind Act 4 floating platforms (Z = -0.38..-0.46)
     {
       halfW: 0.31,
       pts: [
-        [1020, 198, -0.38],
-        [1092, 162, -0.42],
-        [1168, 144, -0.39],
-        [1238, 162, -0.45],
-        [1318, 134, -0.40],
-        [1392, 160, -0.46],
-        [1464, 146, -0.42],
-        [1520, 126, -0.39],
+        [mapX(1020), 198, -0.38],
+        [mapX(1092), 162, -0.42],
+        [mapX(1168), 144, -0.39],
+        [mapX(1238), 162, -0.45],
+        [mapX(1318), 134, -0.40],
+        [mapX(1392), 160, -0.46],
+        [mapX(1464), 146, -0.42],
+        [mapX(1520), 126, -0.39],
       ],
     },
     // Secondary counter-weaving lower golden-aqua fairy-dust ribbon gliding gracefully beneath the wave platforms (Z = -0.47..-0.54)
     {
       halfW: 0.26,
       pts: [
-        [1048, 152, -0.48],
-        [1128, 194, -0.52],
-        [1212, 188, -0.47],
-        [1288, 166, -0.52],
-        [1366, 200, -0.49],
-        [1442, 174, -0.54],
-        [1514, 152, -0.48],
+        [mapX(1048), 152, -0.48],
+        [mapX(1128), 194, -0.52],
+        [mapX(1212), 188, -0.47],
+        [mapX(1288), 166, -0.52],
+        [mapX(1366), 200, -0.49],
+        [mapX(1442), 174, -0.54],
+        [mapX(1514), 152, -0.48],
       ],
     },
   ];
@@ -596,8 +600,8 @@ export function spawnWhimsyLightRibbons(ctx) {
     geo,
     mat,
     opacity: ctx._wonderActive ? 1 : 0,
-    centerX3: (1020 + 1520) * 0.5 / 48,
-    halfSpanX3: (1520 - 1020) * 0.5 / 48,
+    centerX3: ((xStart + xStart + xSpan) * 0.5) / 48,
+    halfSpanX3: Math.max(4, (xSpan * 0.5) / 48),
   };
 }
 

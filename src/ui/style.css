@@ -200,11 +200,52 @@ select:focus-visible,
   min-width: 0;
 }
 
+.hud-bar-left,
 .hud-bar-right {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.phase-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 2.5px solid var(--parchment-cream);
+  background: linear-gradient(180deg, rgba(24, 52, 108, 0.92) 0%, rgba(15, 34, 74, 0.94) 100%);
+  box-shadow: var(--clay-shadow);
+  color: var(--text-main);
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+  pointer-events: auto;
+  white-space: nowrap;
+  transition: transform 0.14s cubic-bezier(0.22, 1.5, 0.36, 1), border-color 0.2s ease, filter 0.14s ease;
+}
+
+.phase-pill-btn:hover {
+  transform: translateY(-1px) scale(1.03);
+  border-color: var(--accent-gold);
+  filter: brightness(1.08);
+}
+
+.phase-pill-code {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffd84d 0%, #f59e0b 100%);
+  color: #362004;
+  font-size: 12px;
+  font-weight: 900;
+  text-shadow: none;
+}
+
+.phase-pill-name {
+  color: #fff6dc;
+  letter-spacing: 0.01em;
 }
 
 /* Storybook Clay-and-Parchment Chunky Sunlit HUD Pill */
@@ -1070,6 +1111,13 @@ select:focus-visible,
     inset 0 2px 0 rgba(255, 252, 240, 0.34);
 }
 
+.win-btn.next-phase {
+  background: linear-gradient(180deg, #32a852 0%, #1d7a36 100%);
+  text-shadow: 0 1.5px 0 rgba(10, 48, 22, 0.72);
+  box-shadow: 0 4px 0 rgba(14, 64, 28, 0.62), 0 10px 22px rgba(38, 168, 82, 0.36),
+    inset 0 2px 0 rgba(255, 252, 240, 0.38);
+}
+
 .win-btn:hover {
   transform: translateY(-1px) scale(1.04);
   filter: brightness(1.06);
@@ -1219,6 +1267,114 @@ select:focus-visible,
 
 .drawer-panel.hidden {
   display: none;
+}
+
+.phase-world-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255, 222, 84, 0.16) 0%, rgba(245, 166, 35, 0.08) 100%);
+  border: 1.5px solid rgba(255, 224, 128, 0.36);
+}
+
+.phase-world-title {
+  font-size: 12.5px;
+  font-weight: 900;
+  color: var(--accent-gold);
+  letter-spacing: 0.04em;
+}
+
+.phase-world-sub {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-soft);
+}
+
+.phase-list-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.phase-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 13px;
+  border-radius: 16px;
+  border: 2px solid rgba(255, 244, 214, 0.22);
+  background: rgba(255, 248, 228, 0.07);
+  color: var(--text-main);
+  font-family: var(--font-display);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s cubic-bezier(0.22, 1.4, 0.36, 1), border-color 0.16s ease, background 0.16s ease;
+}
+
+.phase-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(255, 222, 84, 0.65);
+  background: rgba(255, 248, 228, 0.13);
+}
+
+.phase-card.active {
+  border-color: var(--accent-gold);
+  background: linear-gradient(180deg, rgba(255, 222, 84, 0.2) 0%, rgba(245, 166, 35, 0.12) 100%);
+  box-shadow: 0 3px 0 rgba(12, 22, 46, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.phase-card-top,
+.phase-card-bot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.phase-card-code {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffd84d 0%, #f59e0b 100%);
+  color: #362004;
+  font-size: 12px;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+
+.phase-card-name {
+  flex: 1 1 auto;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #fff8e4;
+}
+
+.phase-stars {
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  color: #ffd54a;
+  flex-shrink: 0;
+}
+
+.phase-card-meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.phase-card-status {
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  color: #8ee69e;
+  flex-shrink: 0;
+}
+
+.phase-card.active .phase-card-status {
+  color: var(--accent-gold);
 }
 
 .setting-row {
@@ -1530,8 +1686,19 @@ select:focus-visible,
     gap: 6px;
   }
 
+  .hud-bar-left,
   .hud-bar-right {
     gap: 5px;
+  }
+
+  .phase-pill-btn {
+    padding: 4px 8px;
+    font-size: 12px;
+    border-width: 2px;
+  }
+
+  .phase-pill-name {
+    display: none;
   }
 
   .hud-pill {

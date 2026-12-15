@@ -847,8 +847,41 @@ try {
     if ((r.status === 200 || r.status === 304) && /\.glb$/i.test(pn)) glbOk++;
   }
 
-  // Gate 2a: Full 4-Act Traversal & Mid-Run Shader-Program-Stability / Freeze Check
-  console.log('[Gate 2a] Sweeping Acts 1 -> 2 -> 3 (Whimsy) -> 4 (Finale) for shader & frame stability...');
+  // Gate 2b: World 1 Clean Boot (1-1) & Live Phase Escalation Switching (1-1 -> 1-2 -> 1-3 -> 1-4 -> 1-5)
+  const bootStageCheck = await evalJson(
+    cdp,
+    `(() => {
+      const s = window.__SANDBOX_API__?.getStats?.() || null;
+      return s ? { stageId: s.stageId, phaseCode: s.phaseCode, lightingPreset: s.lightingPreset } : null;
+    })()`
+  );
+  const phaseSwitchChecks = [];
+  if (bootStageCheck) {
+    console.log('[Gate 2b] Live-switching World 1 phases 1-1 -> 1-2 -> 1-3 -> 1-4 -> 1-5...');
+    for (const targetCode of ['1-2', '1-3', '1-4', '1-5']) {
+      const switchRes = await cdp.send('Runtime.evaluate', {
+        expression: `(async () => {
+          await window.__SANDBOX_API__.loadStage(${JSON.stringify(targetCode)});
+          return JSON.stringify(window.__SANDBOX_API__.getStats());
+        })()`,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (switchRes?.exceptionDetails) {
+        throw new Error(
+          `Phase switch error (${targetCode}): ${switchRes.exceptionDetails.text} ${switchRes.exceptionDetails.exception?.description || ''}`,
+        );
+      }
+      const switched = switchRes?.result?.value ? JSON.parse(switchRes.result.value) : null;
+      await sleep(140);
+      phaseSwitchChecks.push({ requested: targetCode, ...switched });
+      console.log(`    -> ${switched?.phaseCode}(${switched?.lightingPreset}, progs=${switched?.programCount})`);
+    }
+    console.log(`  [Gate 2b] Switched cleanly: ${phaseSwitchChecks.map((c) => `${c.phaseCode}(${c.lightingPreset})`).join(' -> ')}`);
+  }
+
+  // Gate 2a: Full 5-Act Traversal & Mid-Run Shader-Program-Stability / Freeze Check (on Phase 1-5)
+  console.log('[Gate 2a] Sweeping Acts 1 -> 2 -> 3 -> 4 (Whimsy) -> 5 (Finale) for shader & frame stability...');
   const preTraversal = await evalJson(
     cdp,
     `(() => {
@@ -868,13 +901,17 @@ try {
   if (preTraversal?.hasProbe) {
     const waypoints = [
       { label: 'act1_start', x: 80, y: 252, wonder: false },
-      { label: 'act2_bridge1', x: 440, y: 252, wonder: false },
-      { label: 'act2_checkpoint', x: 890, y: 220, wonder: false },
-      { label: 'act3_whimsy_entry', x: 990, y: 220, wonder: true },
-      { label: 'act3_whimsy_wave', x: 1230, y: 252, wonder: true },
-      { label: 'act3_wonder_seed', x: 1470, y: 172, wonder: true },
-      { label: 'act4_bridge2', x: 1580, y: 172, wonder: false },
-      { label: 'act4_goal_star', x: 1860, y: 220, wonder: false },
+      { label: 'act2_bridge1', x: 520, y: 252, wonder: false },
+      { label: 'act2_mill_saw', x: 1100, y: 172, wonder: false },
+      { label: 'act2_rail_gorge', x: 1340, y: 252, wonder: false },
+      { label: 'act3_pendulum_spire', x: 1660, y: 172, wonder: false },
+      { label: 'act3_spike_crumble', x: 1880, y: 148, wonder: false },
+      { label: 'act3_axe_bridge', x: 2080, y: 172, wonder: false },
+      { label: 'act4_whimsy_entry', x: 2440, y: 232, wonder: true },
+      { label: 'act4_whimsy_wave', x: 2740, y: 174, wonder: true },
+      { label: 'act4_wonder_seed', x: 3088, y: 172, wonder: true },
+      { label: 'act5_skyforge_saw', x: 3440, y: 172, wonder: false },
+      { label: 'act5_goal_star', x: 3860, y: 220, wonder: false },
     ];
     await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
     for (const wp of waypoints) {
@@ -930,7 +967,7 @@ try {
     };
     report.perf.traversalStability = traversalReport;
     console.log(
-      `  [Gate 2a] 4-Act Traversal: programs=${preTraversal.programCount}->${postTraversal?.programCount} (delta=${rendererProgramDelta}, glCreateProgramDelta=${webglProgramsCreatedDelta}), maxFrameDelta=${traversalPerf.maxDeltaMs}ms, cpuMax=${traversalPerf.cpuMaxMs}ms`
+      `  [Gate 2a] 5-Act Traversal: programs=${preTraversal.programCount}->${postTraversal?.programCount} (delta=${rendererProgramDelta}, glCreateProgramDelta=${webglProgramsCreatedDelta}), maxFrameDelta=${traversalPerf.maxDeltaMs}ms, cpuMax=${traversalPerf.cpuMaxMs}ms`
     );
   }
 
@@ -940,7 +977,7 @@ try {
   await sleep(220);
   const pauseCheck = await evalJson(
     cdp,
-    `({ paused: window.__SANDBOX_API__.getStats().paused, drawerVisible: !document.querySelector('.drawer-backdrop')?.classList.contains('hidden'), hasStagesTab: Boolean(document.querySelector('.drawer-tab[data-tab="stages"]')) })`
+    `({ paused: window.__SANDBOX_API__.getStats().paused, drawerVisible: !document.querySelector('.drawer-backdrop')?.classList.contains('hidden'), hasPhasesTab: Boolean(document.querySelector('.drawer-tab[data-tab="phases"]')), phaseCardCount: document.querySelectorAll('.phase-card').length })`
   );
 
   // Switch to Settings tab & cycle through all 4 curated lighting moods cleanly
@@ -990,6 +1027,8 @@ try {
       deltaWx: playerWxDelta,
       audioState: afterInputStats?.audioState ?? null,
     },
+    bootStageCheck,
+    phaseSwitchChecks,
     pauseCheck,
     settingsMoodCheck,
     resumedCheck,
@@ -1008,10 +1047,36 @@ try {
   assertCheck(failures, webglWarnings.length === 0, `Live E2E WebGL warnings: ${webglWarnings.join(' | ')}`);
   assertCheck(failures, badHttp.length === 0, `Live E2E HTTP errors: ${badHttp.join(' | ')}`);
   assertCheck(failures, audioOk >= 38, `Expected >= 38 audio cues 200 OK, got ${audioOk}`);
-  assertCheck(failures, glbOk >= 40, `Expected >= 40 GLB models 200 OK, got ${glbOk}`);
+  assertCheck(failures, glbOk >= 34, `Expected >= 34 GLB models 200 OK on Phase 1-1 boot, got ${glbOk}`);
+  assertCheck(
+    failures,
+    bootStageCheck?.stageId === 'w1_p1' &&
+      bootStageCheck?.phaseCode === '1-1' &&
+      bootStageCheck?.lightingPreset === 'sunny',
+    `Expected clean boot on World 1 Phase 1-1 (w1_p1, sunny), got ${JSON.stringify(bootStageCheck)}`
+  );
+  const expectedSwitches = [
+    ['1-2', 'w1_p2', 'misty_dawn'],
+    ['1-3', 'w1_p3', 'sunny'],
+    ['1-4', 'w1_p4', 'golden_hour'],
+    ['1-5', '00_sandbox_01', 'alpenglow_sunset'],
+  ];
+  for (let i = 0; i < expectedSwitches.length; i++) {
+    const [expCode, expId, expLight] = expectedSwitches[i];
+    const got = phaseSwitchChecks[i];
+    assertCheck(
+      failures,
+      got?.phaseCode === expCode && got?.stageId === expId && got?.lightingPreset === expLight,
+      `Phase switch ${expCode} mismatch: got ${JSON.stringify(got)}`
+    );
+  }
   assertCheck(failures, playerWxDelta > 0, `Gate 2 keyboard input did not move Mango (playerWx delta=${playerWxDelta})`);
   assertCheck(failures, pauseCheck?.paused && pauseCheck?.drawerVisible, 'Pause drawer did not open on Escape');
-  assertCheck(failures, !pauseCheck?.hasStagesTab, 'Unexpected multi-stage Stages tab still present in drawer');
+  assertCheck(
+    failures,
+    pauseCheck?.hasPhasesTab && pauseCheck?.phaseCardCount === 5,
+    `Expected World 1 drawer tab with 5 phase cards, got ${JSON.stringify(pauseCheck)}`
+  );
   assertCheck(failures, settingsMoodCheck?.preset === 'golden_hour', `Lighting preset switch failed: ${JSON.stringify(settingsMoodCheck)}`);
   assertCheck(
     failures,
@@ -1033,7 +1098,7 @@ try {
     assertCheck(failures, firstInputPerf.maxDeltaMs < 200, `First-keypress frame hitch detected: maxDeltaMs=${firstInputPerf.maxDeltaMs}ms (budget < 200ms)`);
     assertCheck(failures, firstInputPerf.cpuMaxMs < 180, `First-keypress CPU stutter detected: cpuMaxMs=${firstInputPerf.cpuMaxMs}ms (budget < 180ms)`);
   }
-  assertCheck(failures, preTraversal?.lightingPreset === 'sunny', `Expected default clean-load lightingPreset 'sunny', got ${JSON.stringify(preTraversal?.lightingPreset)}`);
+  assertCheck(failures, bootStageCheck?.lightingPreset === 'sunny', `Expected default Phase 1-1 lightingPreset 'sunny', got ${JSON.stringify(bootStageCheck?.lightingPreset)}`);
   if (traversalReport) {
     assertCheck(
       failures,
@@ -1056,8 +1121,16 @@ try {
   assertCheck(failures, perf720.contextAttrs?.antialias === false, `Backbuffer antialias should be false (got ${perf720.contextAttrs?.antialias})`);
   assertCheck(failures, perf720.contextAttrs?.powerPreference === 'high-performance', `WebGL powerPreference should be high-performance (got ${perf720.contextAttrs?.powerPreference})`);
 
-  // Gate 2b: Real WEBGL_lose_context -> restoreContext recovery verification
-  console.log('[Gate 2b] WebGL context loss & restoration recovery check...');
+  // Gate 2c: Isolated WEBGL_lose_context -> restoreContext recovery verification
+  console.log('[Gate 2c] WebGL context loss & restoration recovery check...');
+  resetTrackers();
+  await resetBrowserForNextGate();
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 720, deviceScaleFactor: 1, mobile: false,
+  });
+  await cdp.send('Page.navigate', { url: BASE_URL });
+  await waitReady(cdp);
+  await sleep(300);
   const errCountBeforeCtxLoss = errors.length;
   const ctxLossCheck = await evalJson(
     cdp,
@@ -1095,7 +1168,7 @@ try {
         return { isLost: Boolean(gl?.isContextLost?.()), paused: Boolean(window.__SANDBOX_API__?.getStats?.()?.paused) };
       })()`
     );
-    console.log(`  [Gate 2b] contextLossRecovery: pausedOnLoss=${ctxPausedOnLoss}, afterRestore=${JSON.stringify(afterRestore)}, afterResume=${JSON.stringify(afterResume)}`);
+    console.log(`  [Gate 2c] contextLossRecovery: pausedOnLoss=${ctxPausedOnLoss}, afterRestore=${JSON.stringify(afterRestore)}, afterResume=${JSON.stringify(afterResume)}`);
     ctxRecovered = afterRestore?.isLost === false && afterResume?.isLost === false;
     ctxResumedAfterRestore = afterResume?.paused === false;
   }
@@ -1107,6 +1180,7 @@ try {
     resumedAfterRestore: ctxResumedAfterRestore,
     errors: ctxLossErrors,
   };
+
   assertCheck(failures, ctxLossCheck?.supported, 'WEBGL_lose_context extension unavailable for recovery test');
   assertCheck(failures, ctxPausedOnLoss, 'Game did not auto-pause on webglcontextlost');
   assertCheck(failures, ctxRecovered, 'WebGL context failed to recover after restoreContext()');
@@ -1282,8 +1356,13 @@ try {
     fs.mkdirSync(scratchDir, { recursive: true });
 
     const SHOTS = [
+      { query: 'start&stage=1-1',                              file: 'three_phase1_outskirts.png' },
+      { query: 'start&stage=1-2&camX=18.8&wx=800&wy=140',      file: 'three_phase2_timber.png' },
+      { query: 'start&stage=1-3&camX=31.2&wx=1476&wy=92',      file: 'three_phase3_spire.png' },
+      { query: 'start&stage=1-4&camX=65.0&wx=3110&wy=140',     file: 'three_phase4_twilight.png' },
       { query: 'concept',        file: 'three_concept_hero.png' },
       { query: 'start',          file: 'three_sandbox_start.png' },
+      { query: 'gauntlet',       file: 'three_gauntlet_spire.png' },
       { query: 'bridge',         file: 'three_sandbox_bridge.png' },
       { query: 'mood_golden',    file: 'three_mood_golden.png' },
       { query: 'wonder',         file: 'three_wonder_mode.png' },
@@ -1300,7 +1379,8 @@ try {
         await sleep(150);
       }
       resetTrackers();
-      await cdp.send('Page.navigate', { url: `${BASE_URL}?shot=${shot.query}` });
+      const warmupSuffix = IS_SOFTWARE_GL ? '&warmup=2' : '';
+      await cdp.send('Page.navigate', { url: `${BASE_URL}?shot=${shot.query}${warmupSuffix}` });
       const ms = await waitReady(cdp);
       await sleep(180);
       const info = await evalJson(cdp, 'window.__SANDBOX_INFO__ || null');

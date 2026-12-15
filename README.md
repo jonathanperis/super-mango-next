@@ -2,21 +2,33 @@
 
 [![Deploy to GitHub Pages](https://github.com/jonathanperis/super-mango-whimsy/actions/workflows/deploy.yml/badge.svg)](https://github.com/jonathanperis/super-mango-whimsy/actions/workflows/deploy.yml)
 
-A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**Sunpetal Meadow**), handcrafted with **Three.js WebGL2**, **Pure-TypeScript 2.5D Physics**, **Blender 5.3**, **Nano Banana 3 PBR**, **TypeScript**, **Gemini Lyria 3 & Gemini 3.8 Flash TTS**, and **Bun**.
+A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**World 1: Sunpetal Meadow — Phases `1-1` → `1-5`**), handcrafted with **Three.js WebGL2**, **Pure-TypeScript 2.5D Physics**, **Blender 5.3**, **Nano Banana 3 PBR**, **TypeScript**, **Gemini Lyria 3 & Gemini 3.8 Flash TTS**, and **Bun**.
 
 **[▶ Play Live at jonathanperis.dev/super-mango-whimsy](https://jonathanperis.dev/super-mango-whimsy/)**
 
 ---
 
+## World 1: Sunpetal Meadow (`1-1` → `1-5`)
+
+Five progressively escalating phases built from a shared **Sunpetal Meadow** clay diorama kit, escalating both internally (Kishōtenketsu pacing) and from phase to phase (`?stage=1-1` through `?stage=1-5` or live via the HUD **World 1** drawer tab):
+
+| Phase | Title | Length | Par | Default Mood | Escalation Focus |
+| --- | --- | --- | --- | --- | --- |
+| **`1-1`** | **Sunpetal Outskirts** | 6 screens (`2400px`) | `46s` | Sunny Meadow | Stepped clay ledges, Pop-Up Whimsy Buds, gentle bridges & river crossing |
+| **`1-2`** | **Timber Mill Gorge** | 7 screens (`2800px`) | `56s` | Misty Dawn | Canyon catwalks, waterwheel vistas, moving floats & early pendulum gaps |
+| **`1-3`** | **Pendulum Spire Highlands** | 8 screens (`3200px`) | `66s` | Sunny Meadow | Elevated spires, rope climbs, chained spring launches & mid-air fish fountain |
+| **`1-4`** | **Twilight Whimsy Canyon** | 9 screens (`3600px`) | `76s` | Golden Hour | Canyon spike gauntlets, rolling patrol clusters, split high/low suspension bridges |
+| **`1-5`** | **Sunpetal Grand Gauntlet** | 10 screens (`4000px`) | `85s` | Alpenglow Sunset | 5-Act Grand Gauntlet: canyon ascent, timber catwalks, Whimsy Flower aurora surge, viaduct run & crowned Goal Star finale |
+
 ## Highlights
 
-- **4-Act Kishōtenketsu Course ("Sunpetal Meadow"):** Five sunlit screens featuring stepped front-lane clay terraces, color-coded Pop-Up **Whimsy Buds**, 3 collectible **Big Whimsy Coins**, 2 discoverable **Ground-Pound Secret Coin Stashes**, split high/low rope-bridge & viaduct routes, a twilight **Whimsy Flower** radial 3D shockwave & stompable musical fish fountain wave surge culminating in the **Whimsy Seed**, and a crowned Goal Star finale.
-- **Hand-Sculpted Miniature Clay Diorama:** Level-gated Draco-compressed Blender 5.3 GLBs (`52` active models, `292K` rendered tris / `97` draw calls) with Nano Banana 3 seamless `512×512` PBR maps (`grass_turf`, `terracotta_clay`, `carved_wood`, `mossy_stone`, `river_boulders`, `hero_props_atlas`), lean stylized clay terrain & Early-Z sky shaders, world-space grass UVs, wet waterfall splash-zone gloss, shadow-gated clay overhangs & micro-AO, mood-reactive backlit clouds & foliage SSS, zero-recompile analytic accent glows, light-space snapped shadows, fused FXAA 3.11, and velocity-reactive swaying foliage.
+- **5-Phase Progressive Campaign & 5-Act Finale ("Sunpetal Meadow"):** Reuses the sculpted Sunpetal Meadow diorama kit across `1-1`–`1-5`, culminating in **Phase `1-5` (*Sunpetal Grand Gauntlet*)** — 10 screens (`4000px`) featuring color-coded Pop-Up **Whimsy Buds** (temporary `coins`/`sparkle` bloom-pop & persistent Act 2 `'bounce'` Bud), 3 collectible **Big Whimsy Coins** per phase, twin-pier suspension bridges, ladders & rope climbs, a radial **Whimsy Flower** 3D shockwave & stompable musical fish fountain surge culminating in the **Whimsy Seed**, and a crowned Goal Star finale.
+- **Hand-Sculpted Miniature Clay Diorama:** Cached Draco-compressed Blender 5.3 GLBs (`57` packaged GLBs / `48` loaded on `1-1` boot, `295K` rendered tris / `97` draw calls) with Nano Banana 3 seamless PBR maps (`grass_turf`, `terracotta_clay`, `carved_wood`, `mossy_stone`, `river_boulders`, `hero_props_atlas`, `25` WebPs), lean stylized clay terrain & Early-Z sky shaders, world-space grass UVs, wet waterfall splash-zone gloss, shadow-gated clay overhangs & micro-AO, mood-reactive backlit clouds & foliage SSS, zero-recompile analytic accent glows, light-space snapped shadows, fused FXAA 3.11, and velocity-reactive swaying foliage.
 - **Expressive Skeletal Cast & Game Feel:** 60 Hz zero-dependency pure-TypeScript 2.5D swept AABB + ballistic debris physics with 120 Hz render-alpha interpolation, Mango's 13 baked NLA clips & 7 facial morph targets, stomp-bounce combo chains (`×1 → ×2 → ×4 → 1-UP`), **Wall-Slide & Wall-Jump**, **Mid-Air Spin-Twirl**, **Ledge Auto-Vault**, **Emergency Water-Skim Recovery**, **Crouch-Roll & Roll-Jump**, **Skid Side-Flip**, **Stationary Crouch**, **Crouch-Backflip**, **One-Way Drop-Through**, **Mid-Air Fast-Fall**, **Ground-Pound Shockwave AoE**, **Hold-Jump Spring Super-Boost**, **Vine/Rope Top Mantle**, reactive rope-suspension bridges, checkpoints, impact hitstop, and GPU-instanced VFX.
-- **4 Curated Alpine Lighting Moods & Whimsy Bloom Mode:** Switch live between **Sunny Meadow**, **Golden Hour**, **Alpenglow Sunset**, and **Misty Dawn** — plus automatic 3D radial twilight aurora & twinkling stars during **Whimsy Bloom Mode** — with bilateral tilt-shift bokeh and lazy-initialized GTAO/UnrealBloom.
-- **Replayability & Mastery:** `localStorage` Personal Bests with PB delta splits, **Stage Rank (`S / A / B / C`)**, **3-Star Mastery Medals** (*All Coins*, *No Damage*, *Under Par*), sleek mini course progress ribbon, persistent Checkpoint HUD badge, and optional speedrun timer (`T`).
-- **Adaptive Studio Audio (Lyria 3 + Gemini TTS + Web Audio):** 38 ITU-R BS.1770-4 LUFS-mastered Opus `.ogg` (`645 KB` live wire) + `.mp3` cues (with Safari MP3 loop-seam compensation, iOS `interrupted` AudioContext recovery, and idle proximity-loop sleep), featuring 3 phase-locked adaptive BGM stems generated with **Lyria 3**, expressive Mango voice clips via **Gemini 3.8 Flash TTS**, strict pre-gesture gating (0 autoplay warnings), `visibilitychange` auto-suspend, and Master / Music / SFX / Ambience sliders.
-- **Engineered for Locked 60 FPS & Mobile:** Parallel boot pipeline (`< 1s` local / `3.23 MB` cold wire / `0` physics WASM), build-stamped network-first offline PWA Service Worker (`192/512` PNG icons, `1200×630` Open Graph card, `VideoGame` JSON-LD), code-split `?shot=` QA harness, `97` draw calls / `292K` tris / `48` shader programs / `11` entity mixers, locked **60 FPS across 720p, 1080p & 4K Retina (`1080p@2x`)** on hardware WebGL2, WebGL context-loss recovery, `?renderer=webgpu` adapter probe, continuous **Virtual Thumb-Pad + Android haptics** (`Auto / Always / Off` touch setting), WCAG AA dialogs, Gamepad API with dual-rumble haptics, and zero-overflow portrait (`390×844`) & landscape (`844×390`) layouts.
+- **4 Curated Alpine Lighting Moods & Whimsy Bloom Mode:** Switch live between **Sunny Meadow**, **Golden Hour**, **Alpenglow Sunset**, and **Misty Dawn** — plus automatic per-phase mood defaults (`defaultLighting`) and radial twilight aurora & twinkling stars during **Whimsy Bloom Mode** — with bilateral tilt-shift bokeh and lazy-initialized GTAO/UnrealBloom.
+- **Replayability & Campaign Mastery:** Per-phase `localStorage` Personal Bests (`smw_world1_records_v1`), **Stage Rank (`S / A / B / C`)**, **3-Star Mastery Medals**, mini course progress ribbon, persistent Checkpoint HUD badge, live **World 1** phase selector drawer (`1-1` → `1-5`), `Next Phase →` clear flow, and optional speedrun timer (`T`).
+- **Adaptive Studio Audio (Lyria 3 + Gemini TTS + Web Audio):** 38 ITU-R BS.1770-4 LUFS-mastered Opus `.ogg` + `.mp3` cues (with Safari MP3 loop-seam compensation, iOS `interrupted` AudioContext recovery, and idle proximity-loop sleep), featuring 3 phase-locked adaptive BGM stems generated with **Lyria 3**, expressive Mango voice clips via **Gemini 3.8 Flash TTS**, strict pre-gesture gating (0 autoplay warnings), `visibilitychange` auto-suspend, and Master / Music / SFX / Ambience sliders.
+- **Zero-WASM Boot, Asset Caching & Responsive Controls:** Parallel boot pipeline (`3.07 MB` cold wire on Phase `1-1` / `5.66 MB` `dist/` / `0` physics WASM), in-memory GLB cache preserved across live phase switches (`47`–`48` shader programs, `0` mid-run compiles across a 12-waypoint 5-Act traversal), build-stamped offline PWA Service Worker (`192/512` PNG icons, `1200×630` Open Graph card, `VideoGame` JSON-LD), code-split `?shot=` QA harness, WebGL context-loss recovery, `?renderer=webgpu` adapter probe, continuous **Virtual Thumb-Pad + Android haptics** (`Auto / Always / Off` touch setting), WCAG AA dialogs, Gamepad API with dual-rumble haptics, and zero-overflow portrait (`390×844`) & landscape (`844×390`) layouts.
 
 ---
 
@@ -39,16 +51,16 @@ A playable Pixar/storybook-inspired **3D miniature clay diorama platformer** (**
 
 ---
 
-## Live Verified Performance Scorecard
+## Verified Build & E2E Scorecard
 
-| Metric | Verified Live (`jonathanperis.dev`) |
+| Metric | Verified Local Result |
 | --- | --- |
-| **Hardware GPU Frame Rate (`720p`, `1080p@1x`, `1080p@2x` Retina)** | **59.9–60.0 FPS** (`2.0–3.0 ms` CPU, hardware WebGL2 verified) |
-| **Draw Calls / Frame** | **`97`** (`9` shadow, `60` instanced, `7` post) |
-| **Rendered Triangles / Frame** | **`292K`** (`30.4K` shadow) |
-| **Compiled Shader Programs / Active Mixers** | **`48` programs (`0` mid-run compiles) / `11` mixers** |
-| **Total Live Network Payload / `dist/`** | **`3.23 MB` net / `5.63 MB` `dist/` (`0` physics WASM)** |
-| **Automated Unit & Physics Suites** | **`68` native `bun:test` cases (0 failures)** |
+| **Phase `1-1` Draw Calls / Triangles (`preview`)** | **`97` draw calls / `294,953` tris** |
+| **Compiled Shader Programs (`1-1` → `1-5`)** | **`47`–`48` programs (`0` mid-run compiles across `4000px` 5-Act traversal)** |
+| **Phase `1-1` Cold Network / Production `dist/`** | **`3.07 MB` net (`119` requests) / `5.66 MB` `dist/` (`176` files, `0` WASM)** |
+| **Live Phase Switching & WebGL Recovery** | **`1-1 → 1-2 → 1-3 → 1-4 → 1-5` + `WEBGL_lose_context` restore (`0` errors)** |
+| **Automated Unit & Physics Suites** | **`70` native `bun:test` cases (`0` failures, `41,227` assertions)** |
+| **Mobile Responsive Viewports** | **Portrait (`390×844`) & Landscape (`844×390`) zero-overflow verified** |
 
 ---
 
@@ -109,15 +121,17 @@ src/
   main.ts                      # Parallel boot, 60 Hz fixed-step loop, WebGL context recovery, WebGPU probe, FPS governor
   core/                        # assetLoader.ts, cameraRig.ts, input.ts (KB/Gamepad/Touch), storage.ts
   qa/                          # shotRunner.ts (lazy code-split ?shot= deterministic visual QA runner)
-  level/                       # types.ts, coordinates.ts, creatorsPlayground.ts
+  level/                       # types.ts, coordinates.ts, world1.ts (Phases 1-1..1-4), creatorsPlayground.ts (Phase 1-5)
   render/                      # dioramaScene.ts, worldBuilder.ts, waterShader.ts, postProcess.ts
   gameplay/                    # player.ts, particles.ts, entities/{index,platforms,collectibles,enemies,hazards,wonder,staging}.ts
   audio/                       # audioManager.ts (3-stem adaptive BGM, pre-gesture gate, iOS recovery, idle loop sleep)
-  ui/                          # hud.ts, style.css (Virtual Thumb-Pad + haptics, progress ribbon, WCAG AA glass HUD)
+  ui/                          # hud.ts, style.css (World 1 phase drawer, Virtual Thumb-Pad + haptics, progress ribbon, glass HUD)
+scripts/
+  verify-e2e.mjs               # Typecheck, unit tests, production build & headless Chromium multi-phase E2E QA
 tests/
-  sandbox.test.ts              # Level layout, packaging & core helper unit tests
+  sandbox.test.ts              # World 1 campaign, level layout, packaging & core helper unit tests
   physics.test.ts              # Pure-TS 2.5D swept AABB 1:1 collision, zero-overlap, Whimsy fish & secret stash invariants
-  gamefeel.test.ts             # Expressive movement, Wall-Jump/Twirl/Water-Skim & full-course playthrough tests
+  gamefeel.test.ts             # Expressive movement, Wall-Jump/Twirl/Water-Skim & 4000px Phase 1-5 playthrough tests
 scripts/
   blender/                     # characters.py, world.py, world/{common,terrain,scenery,props,hazards}.py
   audio/generate.py            # Studio DSP + ITU-R BS.1770-4 LUFS mastering + Lyria 3 / Gemini TTS generator

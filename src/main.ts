@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { CREATORS_PLAYGROUND } from './level/creatorsPlayground';
+import {
+  WORLD_1_META,
+  WORLD_1_PHASES,
+  getNextWorld1Phase,
+  getWorld1Phase,
+} from './level/world1';
 import { TILE_SIZE, GAME_W, worldWidthPx } from './level/coordinates';
-import type { GameSettings, LightingPreset, QualityTier, StageRecord } from './level/types';
+import type { GameSettings, LevelData, LightingPreset, QualityTier, StageRecord } from './level/types';
 import { createSharedGltfLoader, disposeSharedDracoLoader } from './core/assetLoader';
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
 import { InputController } from './core/input';
@@ -16,7 +22,7 @@ import { updateWaterTime } from './render/waterShader';
 import { ParticleSystem } from './gameplay/particles';
 import { MangoPlayer, ACTOR_Z } from './gameplay/player';
 import { SandboxEntities } from './gameplay/entities/index';
-import { HudUI } from './ui/hud';
+import { HudUI, type DrawerTabId, type StageRank } from './ui/hud';
 
 declare global {
   interface Window {
@@ -24,11 +30,21 @@ declare global {
     __SANDBOX_ERROR__?: string;
     __SANDBOX_INFO__?: Record<string, unknown>;
     __SANDBOX_API__?: {
-      setPaused: (v?: boolean, tab?: 'pause' | 'settings') => void;
-      openDrawer: (tab?: 'pause' | 'settings') => void;
+      setPaused: (v?: boolean, tab?: DrawerTabId) => void;
+      openDrawer: (tab?: DrawerTabId) => void;
       closeDrawer: () => void;
       setLightingPreset: (preset: LightingPreset) => void;
       setQuality: (q: QualityTier) => void;
+      loadStage: (stageKey: string) => Promise<void>;
+      getWorld1Phases: () => Array<{
+        id: string;
+        phaseCode: string;
+        name: string;
+        difficulty: number;
+        screenCount: number;
+        parTime: number;
+        cleared: boolean;
+      }>;
       setProbePose: (wxPx: number, wyPx?: number, wonderActive?: boolean) => void;
       getStats: () => Record<string, unknown>;
     };
@@ -40,6 +56,8 @@ const MAX_HEARTS = 3;
 
 const SETTINGS_KEY = 'smw_settings_v2';
 const RECORD_KEY = 'smw_record_sunpetal_meadow_v2';
+const WORLD1_RECORDS_KEY = 'smw_world1_records_v1';
+const RANK_ORDER: Record<StageRank, number> = { C: 1, B: 2, A: 3, S: 4 };
 
 const VALID_PRESETS: ReadonlySet<string> = new Set([
   'sunny',
@@ -222,19 +240,39 @@ async function boot(): Promise<void> {
 
   const params = new URLSearchParams(window.location.search);
   const shotMode = (params.get('shot') || '').trim().toLowerCase() || null;
+  const stageParam = params.get('stage');
+  const lightingParam = (params.get('lighting') || '').trim().toLowerCase();
   const wantWebGpu = (params.get('renderer') || '').trim().toLowerCase() === 'webgpu';
+
+  let level: LevelData = stageParam
+    ? getWorld1Phase(stageParam)
+    : shotMode
+      ? CREATORS_PLAYGROUND
+      : getWorld1Phase('1-1');
 
   if (shotMode) hideSplash(true);
   else setSplashProgress(14, 'Initializing 3D diorama studio…');
 
-  // 1. Restore User Settings & PB Record (strictly bypassed during deterministic ?shot= QA!)
+  // 1. Restore User Settings & Per-Phase World 1 Records (bypassed during deterministic ?shot= QA)
   const savedSettings = shotMode
     ? ({} as Partial<ExtendedGameSettings>)
     : loadJsonStorage<Partial<ExtendedGameSettings>>(SETTINGS_KEY, {});
-  const savedPreset: LightingPreset =
-    savedSettings.lightingPreset && VALID_PRESETS.has(savedSettings.lightingPreset)
-      ? savedSettings.lightingPreset
-      : 'sunny';
+  const hasExplicitLightingParam = VALID_PRESETS.has(lightingParam);
+  const hasSavedLighting = Boolean(
+    savedSettings.lightingPreset && VALID_PRESETS.has(savedSettings.lightingPreset),
+  );
+  let userChoseLighting = Boolean(hasExplicitLightingParam || (!shotMode && hasSavedLighting));
+  const initialPreset: LightingPreset = hasExplicitLightingParam
+    ? (lightingParam as LightingPreset)
+    : shotMode
+      ? shotMode === 'mood_golden'
+        ? 'golden_hour'
+        : stageParam && level.defaultLighting
+          ? level.defaultLighting
+          : 'sunny'
+      : hasSavedLighting
+        ? (savedSettings.lightingPreset as LightingPreset)
+        : (level.defaultLighting ?? 'sunny');
   const hasValidSavedQuality = Boolean(
     savedSettings.quality && VALID_QUALITIES.has(savedSettings.quality),
   );
@@ -249,7 +287,7 @@ async function boot(): Promise<void> {
   const settings: ExtendedGameSettings = shotMode
     ? {
         quality: 'ultra',
-        lightingPreset: shotMode === 'mood_golden' ? 'golden_hour' : 'sunny',
+        lightingPreset: initialPreset,
         gtao: true,
         dof: true,
         bloom: true,
@@ -259,7 +297,7 @@ async function boot(): Promise<void> {
       }
     : {
         quality: savedQuality,
-        lightingPreset: savedPreset,
+        lightingPreset: initialPreset,
         gtao: savedSettings.gtao === true,
         dof: savedSettings.dof !== false,
         bloom: savedSettings.bloom !== false,
@@ -268,9 +306,16 @@ async function boot(): Promise<void> {
         touchMode: savedTouchMode,
       };
   let qualityManuallySet = !shotMode && hasValidSavedQuality;
-  let pbRecord: StageRecord = shotMode
+  const world1Records: Record<string, StageRecord> = shotMode
     ? {}
-    : loadJsonStorage<StageRecord>(RECORD_KEY, {});
+    : { ...loadJsonStorage<Record<string, StageRecord>>(WORLD1_RECORDS_KEY, {}) };
+  if (!shotMode && !world1Records[CREATORS_PLAYGROUND.id]) {
+    const legacyPb = loadJsonStorage<StageRecord | null>(RECORD_KEY, null);
+    if (legacyPb && Number.isFinite(legacyPb.bestTime)) {
+      world1Records[CREATORS_PLAYGROUND.id] = { ...legacyPb, cleared: true };
+    }
+  }
+  let pbRecord: StageRecord = shotMode ? {} : { ...(world1Records[level.id] || {}) };
 
   // 2. Initialize Diorama Renderer, PMREM, Sky, Lights, Composer, Loaders & Audio upfront
   let onCtxLostHandler: (() => void) | null = null;
@@ -333,7 +378,6 @@ async function boot(): Promise<void> {
     void audio.preloadRaw().catch(() => {});
   }
 
-  let level = CREATORS_PLAYGROUND;
   let worldWPx = worldWidthPx(level);
 
   const cameraRig = new CameraRig({
@@ -450,6 +494,7 @@ async function boot(): Promise<void> {
       });
       hud.syncSettingsUi(settings);
     } else if (key === 'lightingPreset') {
+      userChoseLighting = true;
       diorama.setLightingPreset?.(value as LightingPreset);
     } else if (key === 'gtao' || key === 'dof' || key === 'bloom') {
       composer.setEffectToggles?.({
@@ -463,7 +508,7 @@ async function boot(): Promise<void> {
     saveJsonStorage(SETTINGS_KEY, settings);
   }
 
-  function setPaused(wantPaused?: boolean, tab: 'pause' | 'settings' = 'pause'): void {
+  function setPaused(wantPaused?: boolean, tab: DrawerTabId = 'pause'): void {
     if (shotMode) return;
     const next = typeof wantPaused === 'boolean' ? wantPaused : !state.paused;
     if (state.paused === next && (!next || hud.isDrawerOpen())) return;
@@ -476,7 +521,7 @@ async function boot(): Promise<void> {
       audio.setWaterfallProximity(0, 0);
       audio.playPauseOpen();
       hud.syncSettingsUi(settings, audio.getVolumes());
-      hud.updatePersonalBest(pbRecord, level.par_time || 28);
+      hud.updatePersonalBest(pbRecord, level.par_time || 46);
       hud.openDrawer(tab);
     } else {
       hud.closeDrawer();
@@ -579,12 +624,49 @@ async function boot(): Promise<void> {
     syncHud();
     hud.updateTimer(0);
     cameraRig.snapToPlayer(player);
-    if (!silent) hud.showToast('Sunpetal Meadow Reset', 1200);
+    if (!silent) hud.showToast(`${level.phaseCode || '1-1'} · ${level.name} Reset`, 1200);
+  }
+
+  let isSwitchingPhase = false;
+  let loadPhaseFn: ((targetLevel: LevelData, opts?: { silent?: boolean }) => Promise<void>) | null =
+    null;
+
+  function refreshHudPhaseUi(): void {
+    hud.setPhaseMeta({
+      phaseCode: level.phaseCode || '1-5',
+      name: level.name,
+      difficulty: level.difficulty || 5,
+      worldName: `World ${WORLD_1_META.number}: ${WORLD_1_META.name}`,
+    });
+    hud.updatePersonalBest(pbRecord, level.par_time || 46);
+    hud.setWorldPhases(
+      WORLD_1_PHASES.map((p) => ({
+        id: p.id,
+        phaseCode: p.phaseCode || '1-5',
+        name: p.name,
+        difficulty: p.difficulty || 5,
+        parTime: p.par_time,
+        screenCount: p.screen_count,
+        record: world1Records[p.id] || null,
+        active: p.id === level.id,
+      })),
+    );
   }
 
   hud = new HudUI(hudRoot, {
     onRestart: () => restartGame(false),
-    onTogglePause: (want) => setPaused(want),
+    onTogglePause: (want, tab) => setPaused(want, tab),
+    onSelectStage: (stageId) => {
+      void loadPhaseFn?.(getWorld1Phase(stageId));
+    },
+    onNextStage: () => {
+      const next = getNextWorld1Phase(level.id);
+      if (next) {
+        void loadPhaseFn?.(next);
+      } else {
+        restartGame(false);
+      }
+    },
     onSettingsChange: (key, val) =>
       applySettings(key as keyof ExtendedGameSettings, val as ExtendedGameSettings[keyof ExtendedGameSettings]),
     onVolumeChange: (channel, v) => {
@@ -601,7 +683,7 @@ async function boot(): Promise<void> {
   hudTrackC.setTouchMode?.(settings.touchMode ?? 'auto');
   hud.setTimerVisible(settings.timer);
   hud.syncSettingsUi(settings, audio.getVolumes?.());
-  hud.updatePersonalBest(pbRecord, level.par_time || 28);
+  refreshHudPhaseUi();
 
   // Non-blocking WebGPU adapter probe (0ms boot stall; informs ?renderer=webgpu toast & telemetry)
   const navGpu = (navigator as Navigator & {
@@ -833,16 +915,43 @@ async function boot(): Promise<void> {
         const prevBestTimeSec = Number.isFinite(pbRecord.bestTime) ? pbRecord.bestTime : undefined;
         const isNewPb =
           prevBestTimeSec === undefined || state.elapsedPlaySec < prevBestTimeSec;
+        const mStars =
+          (mastery.allCoins ? 1 : 0) + (mastery.noDamage ? 1 : 0) + (mastery.underPar ? 1 : 0);
+        const wPts = Math.max(0, Math.min(3, wonderCoinsCollected)) + (hasWonderSeed ? 1 : 0);
+        const totPts = mStars + wPts;
+        const rank: StageRank =
+          totPts >= 6 || (mStars === 3 && wonderCoinsCollected >= 2)
+            ? 'S'
+            : totPts >= 4
+              ? 'A'
+              : totPts >= 2
+                ? 'B'
+                : 'C';
+        const bestRank: StageRank =
+          pbRecord.bestRank && RANK_ORDER[pbRecord.bestRank] > RANK_ORDER[rank]
+            ? pbRecord.bestRank
+            : rank;
         pbRecord = {
           bestTime: isNewPb ? state.elapsedPlaySec : pbRecord.bestTime,
           bestScore: Math.max(pbRecord.bestScore || 0, state.score),
           allCoins: Boolean(pbRecord.allCoins || mastery.allCoins),
           noDamage: Boolean(pbRecord.noDamage || mastery.noDamage),
           underPar: Boolean(pbRecord.underPar || mastery.underPar),
+          cleared: true,
+          bestRank,
+          wonderCoins: Math.max(pbRecord.wonderCoins || 0, wonderCoinsCollected),
+          hasWonderSeed: Boolean(pbRecord.hasWonderSeed || hasWonderSeed),
         };
-        saveJsonStorage(RECORD_KEY, pbRecord);
-        hud.updatePersonalBest(pbRecord, parTime);
+        if (!shotMode) {
+          world1Records[level.id] = pbRecord;
+          saveJsonStorage(WORLD1_RECORDS_KEY, world1Records);
+          if (level.id === CREATORS_PLAYGROUND.id) {
+            saveJsonStorage(RECORD_KEY, pbRecord);
+          }
+        }
+        refreshHudPhaseUi();
 
+        const nextPhase = getNextWorld1Phase(level.id);
         syncHud();
         const clearPayload = {
           score: state.score,
@@ -854,6 +963,11 @@ async function boot(): Promise<void> {
           wonderCoinsCollected,
           wonderCoinsTotal,
           hasWonderSeed,
+          phaseCode: level.phaseCode || '1-5',
+          phaseName: level.name,
+          nextPhaseCode: nextPhase?.phaseCode ?? null,
+          nextPhaseName: nextPhase?.name ?? null,
+          isWorldComplete: !nextPhase,
           mastery,
           isNewPb,
         };
@@ -974,27 +1088,33 @@ async function boot(): Promise<void> {
   });
 
   // 3. Flattened parallel boot: Native zero-WASM PhysicsWorld + World GLBs/WebPs + Entity GLBs + Mango GLB concurrently!
-  const [physics, world] = await Promise.all([
-    PhysicsWorld.create(CREATORS_PLAYGROUND),
-    buildSandboxWorld(scene, CREATORS_PLAYGROUND, gltfLoader, texLoader),
-    entities.loadAssets(gltfLoader, texLoader, CREATORS_PLAYGROUND),
+  let [physics, world] = await Promise.all([
+    PhysicsWorld.create(level),
+    buildSandboxWorld(scene, level, gltfLoader, texLoader),
+    entities.loadAssets(gltfLoader, texLoader, level),
     player.loadModel(gltfLoader, './models/characters/mango.glb'),
   ]);
 
-  const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
+  const validated = validateAndResolveWorldVolumes(level, physics);
   level = validated.level;
   worldWPx = worldWidthPx(level);
   cameraRig.setWorldBounds(worldWPx, level.last_star ?? null);
+  hud.configureCourseMarkers({
+    checkpoints: (level.checkpoints || []).map((c) => c.x / Math.max(1, worldWPx)),
+    wonderFlower: level.wonder_flower ? level.wonder_flower.x / Math.max(1, worldWPx) : null,
+    goal: level.last_star ? level.last_star.x / Math.max(1, worldWPx) : 0.96,
+  });
+  refreshHudPhaseUi();
 
   entities.physics = physics;
   player.physicsWorld = physics;
 
   const worldExtras = world as unknown as WorldExtrasHandle;
   worldExtrasRef = worldExtras;
-  const waterfallAnchors = worldExtras.waterGapAnchors ?? null;
-  const updateFoliagePlayerFn = worldExtras.updateFoliagePlayer ?? null;
+  let waterfallAnchors = worldExtras.waterGapAnchors ?? null;
+  let updateFoliagePlayerFn = worldExtras.updateFoliagePlayer ?? null;
   // Pre-cached 3D X centers of the interior Waterfall Gaps for zero-alloc proximity ambience
-  const interiorWaterfallXs: number[] = (level.floor_gaps || [])
+  let interiorWaterfallXs: number[] = (level.floor_gaps || [])
     .filter((gx) => gx > 0)
     .map((gx) => (gx + 16) / TILE_SIZE);
 
@@ -1016,7 +1136,7 @@ async function boot(): Promise<void> {
     const aspect = w / Math.max(1, h);
 
     cameraRig.applyViewportAspect(aspect);
-    worldExtras.setViewportAspect?.(aspect);
+    worldExtrasRef.setViewportAspect?.(aspect);
     diorama.resize?.(w, h);
     if (typeof composer.setSize === 'function') composer.setSize(w, h);
     else (composer as { resize?: (w: number, h: number) => void }).resize?.(w, h);
@@ -1046,27 +1166,24 @@ async function boot(): Promise<void> {
     hud.showToast('Graphics restored!', 1600);
   };
 
-  // 4. Pre-warm ALL shaders once against the exact runtime offscreen sceneRT & constant light count.
-  //    Keep ALL scene & entity meshes visible (un-culled, including WhimsyLightRibbons,
-  //    GoalStarSunburst & submerged fish) during compileAsync + Wonder/Sunny warmup renders,
-  //    THEN restore normal visibility and enable offscreen culling AFTER warmup!
-  if (!shotMode) {
-    setSplashProgress(86, 'Pre-warming miniature shaders…');
-    particles.emitDust(4.35, -12, ACTOR_Z, 1, 0.8);
-    particles.emitSparkle(4.35, -12, ACTOR_Z, 1, 0xffd23f);
-    particles.emitSplash(4.35, -12, ACTOR_Z, 1);
-    particles.emitGlint(4.35, -12, ACTOR_Z, 0xfff5b0, 0.2);
-    particles.emitShockwave(4.35, -12, ACTOR_Z, 0xfff099, 0.5);
-    particles.emitWaterRipple(4.35, -12, ACTOR_Z, 1, 0.4);
-    particles.emitWoodDust(4.35, -12, ACTOR_Z, 1);
-    particles.emitPopup(4.35, -12, ACTOR_Z, '+100', '#ffe252', 0.9);
-    particlesFx.emitWonderPetalBurst?.(4.35, -12, ACTOR_Z, 4);
-    particlesFx.emitWaterfallMist?.(4.35, -12, ACTOR_Z, 1.0, 2);
-    particles.update(FIXED_DT, 4.35);
+  async function warmUpPhaseShaders(withParticles: boolean): Promise<void> {
+    if (withParticles) {
+      particles.emitDust(4.35, -12, ACTOR_Z, 1, 0.8);
+      particles.emitSparkle(4.35, -12, ACTOR_Z, 1, 0xffd23f);
+      particles.emitSplash(4.35, -12, ACTOR_Z, 1);
+      particles.emitGlint(4.35, -12, ACTOR_Z, 0xfff5b0, 0.2);
+      particles.emitShockwave(4.35, -12, ACTOR_Z, 0xfff099, 0.5);
+      particles.emitWaterRipple(4.35, -12, ACTOR_Z, 1, 0.4);
+      particles.emitWoodDust(4.35, -12, ACTOR_Z, 1);
+      particles.emitPopup(4.35, -12, ACTOR_Z, '+100', '#ffe252', 0.9);
+      particlesFx.emitWonderPetalBurst?.(4.35, -12, ACTOR_Z, 4);
+      particlesFx.emitWaterfallMist?.(4.35, -12, ACTOR_Z, 1.0, 2);
+      particles.update(FIXED_DT, 4.35);
+    }
 
     entities.setCullingEnabled(false);
     // Temporarily unhide ALL non-PointLight scene objects (WhimsyLightRibbons, GoalStarSunburst,
-    // submerged fish + FishWhimsyHalo, Act 2/3/4 entities, etc.) so compileAsync compiles 100%
+    // submerged fish + FishWhimsyHalo, Act 2/3/4/5 entities, etc.) so compileAsync compiles 100%
     // of materials upfront with zero mid-run shader compiles!
     const savedHiddenObjects: THREE.Object3D[] = [];
     scene.traverse((obj) => {
@@ -1087,19 +1204,31 @@ async function boot(): Promise<void> {
     };
     const warmupRT =
       composerWarmup.getSceneRenderTarget?.() ?? composerWarmup.renderPass?.sceneRT ?? null;
+    let compileTimer: ReturnType<typeof setTimeout> | null = null;
     try {
       if (warmupRT) renderer.setRenderTarget(warmupRT);
-      await renderer.compileAsync?.(scene, camera);
+      if (typeof renderer.compileAsync === 'function') {
+        await Promise.race([
+          Promise.resolve(renderer.compileAsync(scene, camera)),
+          new Promise<never>((_, reject) => {
+            compileTimer = setTimeout(() => reject(new Error('compileAsync timeout')), 12000);
+          }),
+        ]);
+      } else {
+        renderer.compile(scene, camera);
+      }
     } catch {
-      // safe fallback
+      try {
+        renderer.compile(scene, camera);
+      } catch {
+        // safe fallback
+      }
     } finally {
+      if (compileTimer !== null) clearTimeout(compileTimer);
       renderer.setRenderTarget(null);
     }
 
-    // Warm up Whimsy Bloom & normal daylight shader/bloom paths silently behind splash (zero mid-game stutter!)
-    // During Warmup Render #1, temporarily widen the sun shadow frustum across the entire course and
-    // disable frustum culling on shadow casters so WebGLShadowMap compiles 100% of Act 1–4 shadow-depth
-    // shader variants (instanced/skinned/alphaTest/flip-sided) upfront rather than stalling mid-run!
+    // Warm up Whimsy Bloom & normal daylight shader/bloom paths cleanly upfront.
     const shCam = diorama.sunLight.shadow.camera;
     const prevLeft = shCam.left;
     const prevRight = shCam.right;
@@ -1130,7 +1259,6 @@ async function boot(): Promise<void> {
       }
     });
 
-    // Snap immediately to 1 -> render -> restore shadow frustum -> snap immediately back to 0 so frame 0 has zero purple twilight bleed!
     diorama.setWonderMode(true, 1, true);
     composer.render();
 
@@ -1146,18 +1274,155 @@ async function boot(): Promise<void> {
     shCam.updateProjectionMatrix();
     diorama.updateShadowFocus(cameraRig.camTarget.x, 2.0);
 
-    diorama.setWonderMode(false, 0, true);
-    composer.render();
+    if (withParticles) {
+      diorama.setWonderMode(false, 0, true);
+      composer.render();
+    } else {
+      diorama.setWonderMode(false, 0, true);
+    }
 
-    // Restore normal hidden states and enable offscreen culling AFTER all shaders are compiled
     for (let i = 0; i < savedHiddenObjects.length; i++) {
       savedHiddenObjects[i].visible = false;
     }
-    particles.clearDynamic();
+    if (withParticles) particles.clearDynamic();
     entities.setCullingEnabled(true);
     (entities as { _applyOffscreenCulling?: (camX: number) => void })._applyOffscreenCulling?.(
       cameraRig.camTarget.x,
     );
+  }
+
+  loadPhaseFn = async (targetLevel: LevelData, opts?: { silent?: boolean }): Promise<void> => {
+    if (disposed || isSwitchingPhase) return;
+    if (targetLevel.id === level.id) {
+      restartGame(Boolean(opts?.silent));
+      return;
+    }
+    isSwitchingPhase = true;
+    try {
+      inputCtrl.clearKeys();
+      hud.clearTouchInput();
+      audio.setPaused(false);
+      audio.setSawProximity(0, 0);
+      audio.setWaterfallProximity(0, 0);
+      audio.resetPlaybackState();
+      audio.setMusicIntensity(0.35);
+
+      // Cleanly tear down old entities, world meshes/textures (and shared hero atlas cache), and physics BEFORE rebuilding
+      entities.clearLevel();
+      world.dispose();
+      physics.dispose();
+
+      const nextPhysics = await PhysicsWorld.create(targetLevel);
+      const nextValidated = validateAndResolveWorldVolumes(targetLevel, nextPhysics);
+      const nextLevel = nextValidated.level;
+      const [nextWorld] = await Promise.all([
+        buildSandboxWorld(scene, nextLevel, gltfLoader, texLoader),
+        entities.loadAssets(gltfLoader, texLoader, nextLevel),
+      ]);
+
+      physics = nextPhysics;
+      world = nextWorld;
+      level = nextLevel;
+      worldWPx = worldWidthPx(level);
+      (diorama as { invalidateSceneCache?: () => void }).invalidateSceneCache?.();
+      pbRecord = shotMode ? {} : { ...(world1Records[level.id] || {}) };
+
+      entities.physics = physics;
+      player.physicsWorld = physics;
+
+      const nextExtras = world as unknown as WorldExtrasHandle;
+      worldExtrasRef = nextExtras;
+      waterfallAnchors = nextExtras.waterGapAnchors ?? null;
+      updateFoliagePlayerFn = nextExtras.updateFoliagePlayer ?? null;
+      interiorWaterfallXs = (level.floor_gaps || [])
+        .filter((gx) => gx > 0)
+        .map((gx) => (gx + 16) / TILE_SIZE);
+
+      cameraRig.setWorldBounds(worldWPx, level.last_star ?? null);
+      entities.buildLevel(level);
+      entities.setCullingEnabled(false);
+      scene.traverse((obj) => {
+        if ((obj as THREE.PointLight).isPointLight) {
+          obj.visible = false;
+        }
+      });
+      player.configureLevel(level);
+
+      state.hearts = Number(level.initial_hearts ?? 3) || 3;
+      state.lives = Number(level.initial_lives ?? 3) || 3;
+      state.score = 0;
+      state.scorePerLife = Number(level.score_per_life ?? 1000) || 1000;
+      state.nextLifeScore = state.scorePerLife;
+      state.elapsedPlaySec = 0;
+      state.tookDamage = false;
+      state.phase = 'playing';
+      state.paused = false;
+      state.clearTime = 0;
+      state.hitstopTimer = 0;
+      state.wonderActive = false;
+      state.wonderSeedCollected = false;
+      state.wonderCoinsCollected = 0;
+      state.wonderCoinsTotal = (level.wonder_coins || []).length;
+      state.musicIntensity = 0.35;
+      prevRollJumping = false;
+      prevVineMantled = false;
+      prevSideFlipping = false;
+      prevBackflipping = false;
+      prevWallJumping = false;
+      prevMidAirTwirling = false;
+      prevWaterSkimmed = false;
+      dampedPlayerVx = 0;
+      dampedPlayerVy = 0;
+      waterfallMistTimer = 0;
+      accumulator = 0;
+
+      if (!userChoseLighting && !shotMode && level.defaultLighting) {
+        settings.lightingPreset = level.defaultLighting;
+        diorama.setLightingPreset?.(level.defaultLighting);
+        hud.syncSettingsUi(settings);
+      }
+
+      hud.configureCourseMarkers({
+        checkpoints: (level.checkpoints || []).map((c) => c.x / Math.max(1, worldWPx)),
+        wonderFlower: level.wonder_flower ? level.wonder_flower.x / Math.max(1, worldWPx) : null,
+        goal: level.last_star ? level.last_star.x / Math.max(1, worldWPx) : 0.96,
+      });
+      hud.resetForRestart();
+      refreshHudPhaseUi();
+      syncHud();
+      hud.updateTimer(0);
+      handleResize();
+      cameraRig.resetEffects();
+      cameraRig.snapToPlayer(player);
+      particles.clearDynamic();
+      diorama.setWonderMode(false, 0, true);
+
+      if (!shotMode) {
+        await warmUpPhaseShaders(false);
+      } else {
+        entities.setCullingEnabled(true);
+      }
+
+      window.__SANDBOX_INFO__ = {
+        shot: shotMode,
+        stageId: level.id,
+        phaseCode: level.phaseCode || '1-5',
+        quality: settings.quality,
+        mangoClips: player.clipNames,
+        entities: entities.getSummary(),
+      };
+      if (!opts?.silent) {
+        hud.showToast(`${level.phaseCode || '1-1'} · ${level.name}`, 1800, 'checkpoint');
+      }
+    } finally {
+      isSwitchingPhase = false;
+    }
+  };
+
+  // 4. Pre-warm ALL shaders once against the exact runtime offscreen sceneRT & constant light count.
+  if (!shotMode) {
+    setSplashProgress(86, 'Pre-warming miniature shaders…');
+    await warmUpPhaseShaders(true);
     setSplashProgress(100, 'Ready!');
     hideSplash(false);
   }
@@ -1181,6 +1446,13 @@ async function boot(): Promise<void> {
       restartGame(false);
     } else if (e.code === 'Enter' && state.phase !== 'playing') {
       e.preventDefault();
+      if (state.phase === 'clear') {
+        const nextPhase = getNextWorld1Phase(level.id);
+        if (nextPhase && loadPhaseFn) {
+          void loadPhaseFn(nextPhase);
+          return;
+        }
+      }
       restartGame(false);
     } else if (e.code === 'KeyM') {
       const muted = audio.toggleMute();
@@ -1226,6 +1498,19 @@ async function boot(): Promise<void> {
       applySettings('quality', q);
       hud.syncSettingsUi(settings);
     },
+    loadStage: async (stageKey: string) => {
+      await loadPhaseFn?.(getWorld1Phase(stageKey), { silent: false });
+    },
+    getWorld1Phases: () =>
+      WORLD_1_PHASES.map((p) => ({
+        id: p.id,
+        phaseCode: p.phaseCode || '1-5',
+        name: p.name,
+        difficulty: p.difficulty || 5,
+        screenCount: p.screen_count,
+        parTime: p.par_time,
+        cleared: Boolean(world1Records[p.id]?.cleared),
+      })),
     setProbePose: (wxPx, wyPx = 220, wonderActive) => {
       player.wx = wxPx;
       player.wy = wyPx;
@@ -1261,6 +1546,7 @@ async function boot(): Promise<void> {
           : audioInternal._ctx?.state ?? (audioInternal.isMuted?.() ? 'muted' : 'uninitialized');
       return {
         stageId: level.id,
+        phaseCode: level.phaseCode || '1-5',
         quality: settings.quality,
         lightingPreset: settings.lightingPreset,
         phase: state.phase,
@@ -1318,6 +1604,7 @@ async function boot(): Promise<void> {
   window.__SANDBOX_INFO__ = {
     shot: null,
     stageId: level.id,
+    phaseCode: level.phaseCode || '1-5',
     quality: settings.quality,
     mangoClips: player.clipNames,
     entities: entities.getSummary(),
@@ -1345,7 +1632,7 @@ async function boot(): Promise<void> {
 
   function tick(dt: number): void {
     elapsed += dt;
-    if (state.paused) return;
+    if (state.paused || isSwitchingPhase) return;
 
     const inHitstop = state.hitstopTimer > 0;
     if (inHitstop) {
@@ -1506,7 +1793,7 @@ async function boot(): Promise<void> {
 
   function frame(now: number): void {
     if (disposed) return;
-    if (diorama.isContextLost?.()) {
+    if (diorama.isContextLost?.() || isSwitchingPhase) {
       lastTs = now;
       rafId = requestAnimationFrame(frame);
       return;
@@ -1548,7 +1835,7 @@ async function boot(): Promise<void> {
       }
     }
 
-    if (!state.paused) {
+    if (!state.paused && !isSwitchingPhase) {
       accumulator += frameDt;
       while (accumulator >= FIXED_DT) {
         tick(FIXED_DT);

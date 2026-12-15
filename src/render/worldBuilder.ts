@@ -4192,9 +4192,18 @@ function buildWildlifeAndSetpieces(
     setpieces.butterflies.push(bNode);
   }
 
-  // 3. Rustic Spinning Waterwheels tucked beside canyon streams (Screen 1 & Screen 3 valleys)
+  // 3. Rustic Spinning Waterwheels tucked beside canyon streams across short & long courses
   if (models.waterwheel) {
-    const wheelXs = worldW3d > 20 ? [8.4, 18.8] : [worldW3d * 0.5];
+    const wheelXs =
+      worldW3d > 72
+        ? [8.4, 24.5, 48.0, 68.5]
+        : worldW3d > 54
+          ? [8.4, 24.5, 48.0]
+          : worldW3d > 36
+            ? [8.4, 24.5]
+            : worldW3d > 20
+              ? [8.4, 18.8]
+              : [worldW3d * 0.5];
     const _idMat = new THREE.Matrix4();
     for (let i = 0; i < wheelXs.length; i++) {
       const wheel = models.waterwheel.clone(true);
@@ -5231,6 +5240,43 @@ export async function buildSandboxWorld(
         isPill: false,
       });
       tierAExclusions.push({ x0: wx(836) - 0.72, x1: wx(836) + 0.72 });
+    }
+
+    // Extended World 1 Tier A framing (scaled cleanly by course width + extra checkpoint arches)
+    if (models.wooden_fence && wx(1490) < worldW3d - 3.5 && isOnSolidTierASpan(wx(1490), 0.45)) {
+      batcher.add('wooden_fence', composeMatrix(wx(1490), tierATopY + 0.002, -1.86, 0, 0.03, 0, 1.0, 1.0, 1.0), {
+        castShadow: false,
+        receiveShadow: true,
+      });
+    }
+    if (models.stone_arch && Array.isArray(level?.checkpoints) && level.checkpoints.length > 1) {
+      const cpArchCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, 0.06);
+      for (let ci = 1; ci < level.checkpoints.length; ci++) {
+        const cpX = wx(level.checkpoints[ci].x);
+        if (cpX >= worldW3d - 3.5 || !isOnSolidTierASpan(cpX, 1.15)) continue;
+        batcher.add('stone_arch', composeMatrix(cpX, tierATopY - 0.04, -1.86, 0, 0.02, 0, 1.32, 1.30, 1.18), {
+          color: cpArchCol,
+          castShadow: false,
+          receiveShadow: true,
+        });
+        tierAExclusions.push({ x0: cpX - 1.35, x1: cpX + 1.35 });
+      }
+    }
+    if (models.tree_round_canopy && wx(3436) < worldW3d - 3.5 && isOnSolidTierASpan(wx(3436), 0.65)) {
+      batcher.add('tree_round_canopy', composeMatrix(wx(3436), tierATopY + 0.004, -1.94, 0, 0.42, 0, 1.04, 1.08, 1.04), {
+        castShadow: false,
+        receiveShadow: false,
+      });
+      contactAoSpecs.push({
+        x: wx(3436),
+        y: sampleGrassCapWorldTopY(tierATopY, -1.94, -1.56, 0.90) + 0.012,
+        z: -1.94,
+        rx: 0.50,
+        rz: 0.40,
+        strength: 0.38,
+        isPill: false,
+      });
+      tierAExclusions.push({ x0: wx(3436) - 0.72, x1: wx(3436) + 0.72 });
     }
 
     // Act 3 — Whimsy Shrine Framing: botanical sanctuary behind Whimsy Flower + mossy stone arch behind Whimsy Seed

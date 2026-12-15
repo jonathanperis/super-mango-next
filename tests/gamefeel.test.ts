@@ -793,7 +793,7 @@ describe('Movement & Game-Feel Foundations', () => {
       const wf = validated.level.wonder_flower!;
       player.wx = wf.x + 13 - PLAYER_FRAME_W * 0.5;
       player.wy = wf.y + 13 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
-      entities.step(DT, player, 3, 2000, wf.x / TILE_SIZE);
+      entities.step(DT, player, 3, 4000, wf.x / TILE_SIZE);
       expect(entities.isWonderActive()).toBe(true);
 
       const fps = entities.getFloatPlatforms();
@@ -816,7 +816,7 @@ describe('Movement & Game-Feel Foundations', () => {
       for (let i = 0; i < 180; i++) {
         player.step(DT, EMPTY_INPUT, entities, waveFp.x / TILE_SIZE);
         physics.step(DT);
-        entities.step(DT, player, 3, 2000, waveFp.x / TILE_SIZE);
+        entities.step(DT, player, 3, 4000, waveFp.x / TILE_SIZE);
         expect(player.onGround).toBe(true);
         expect(player.landedFpIdx).toBe(waveIdx);
         minWaveY = Math.min(minWaveY, waveFp.y);
@@ -1024,13 +1024,13 @@ describe('Movement & Game-Feel Foundations', () => {
       expect(player.getCenterX()).toBeGreaterThanOrEqual(468);
       expect(player.getCenterX()).toBeLessThanOrEqual(516);
 
-      // (b) Act 4 Rope 0 (x=1756, y=172) on Pillar 7 (1748..1796, y=172)
+      // (b) Act 5 Rope 0 (x=3756, y=172) on Viaduct Pier B (3748..3796, y=172)
       player.resetToSpawn();
       player.onVine = true;
       player.climbSource = 2;
       player.vineIndex = 0;
       player.onGround = false;
-      player.wx = 1756 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wx = 3756 + 8 - PLAYER_FRAME_W * 0.5;
       player.wy = 176 - PLAYER_PHYS_PAD_TOP;
 
       let ropeMantled = false;
@@ -2153,7 +2153,7 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
       entities.buildLevel(validated.level);
       player.configureLevel(validated.level);
 
-      // Unbroken scripted controller using ONLY real PlayerInput (zero teleports!) across all 2000px!
+      // Unbroken scripted controller using ONLY real PlayerInput (zero teleports!) across all 4000px!
       const gaps = validated.level.floor_gaps;
       let jumpHoldTicks = 0;
       let prevJumpPressed = false;
@@ -2164,7 +2164,7 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
         }
       };
 
-      const MAX_TICKS = 1600; // <= 26.7s simulated full course run
+      const MAX_TICKS = 3600; // <= 60s simulated full 5-act Grand Gauntlet course run
       for (let tick = 0; tick < MAX_TICKS && !goalStarCollected; tick++) {
         const cx = player.getCenterX();
         const feetY = player.getFeetY();
@@ -2172,10 +2172,10 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
         if (cx >= 150 && cx <= 286 && feetY <= 222 && player.onGround) {
           reachedAct1Terrace = true;
         }
-        if (cx >= 1630 && cx <= 1742 && feetY >= 240) {
+        if (cx >= 3630 && cx <= 3742 && feetY >= 240) {
           visitedAct4Pit = true;
         }
-        if (visitedAct4Pit && cx >= 1748 && feetY <= 178) {
+        if (visitedAct4Pit && cx >= 3748 && feetY <= 178) {
           escapedAct4Pit = true;
         }
 
@@ -2193,8 +2193,7 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
           }
         }
 
-        // Act 1: Jump onto Terrace #0 (x=144, y=220), hop onto/over solid Whimsy Bud #0 (x=306) to Green Bouncepad (x=334),
-        // then ride cleanly onto Static Float Platform #0 (x=416..464) and across to Pillar #1!
+        // Act 1: Jump onto Terrace #0 (144..288), hop Bud #0 (306) -> Green Bouncepad (334) -> Static Float (416..464) -> Pillar #1 (468..516)
         if (player.onGround && cx >= 104 && cx < 138 && feetY > 230) {
           triggerJump(20);
         }
@@ -2208,12 +2207,12 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
           triggerJump(14);
         }
 
-        // Act 2: Grab Vine #0 on Pillar #1 (x=476) if on low route, or cross Bridge #1 (516..596) -> Pillar #1B (592..640) -> Crumble (652..700) -> Vista (752) -> Checkpoint (940)
+        // Act 2A: Vine #0 fallback (476) or Bridge #1 (516..596) -> Pillar #1B (592..640) -> Crumble (652..700) -> Vista (752..848) -> CP #1 (940)
         if (cx >= 436 && cx <= 496 && feetY > 184) {
           inp = { right: cx < 476, up: true, run: false };
           if (player.onGround && cx >= 445 && cx <= 476) triggerJump(10);
         }
-        if (player.onVine) {
+        if (player.onVine && cx < 1400) {
           inp = { up: true };
         }
         if (player.onGround && cx >= 624 && cx <= 642 && feetY <= 176) {
@@ -2232,27 +2231,137 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
           inp = { left: true, run: false };
         }
 
-        // Act 3: Touch Whimsy Flower (1020) -> hop onto Act 3 Whimsy Bud #2 (1184) -> Wave Canyon -> Shrine (1408..1552) -> Whimsy Seed (1504, 124)
-        if (player.onGround && cx >= 1152 && cx < 1178 && feetY > 230) {
-          triggerJump(12);
-        }
-        if (player.onGround && cx >= 1372 && cx < 1404 && feetY > 235) {
+        // Act 2B: Hop from CP #1 Plateau (848..992) or climb Ladder #0 (1006) onto Timber Mill Saw Terrace (1032..1176)
+        if (player.onGround && cx >= 970 && cx <= 994 && feetY <= 224) {
           triggerJump(20);
         }
-        if (player.onGround && cx >= 1412 && cx < 1452 && feetY <= 224 && feetY > 180) {
-          triggerJump(22);
+        if (cx >= 992 && cx <= 1028 && feetY > 176) {
+          if (player.onVine) {
+            if (feetY <= 190) {
+              inp = { right: true, jump: true, up: false, run: false };
+            } else {
+              inp = { up: true, right: false, run: false };
+            }
+          } else {
+            inp = { right: cx < 1014, left: cx > 1018, up: true, run: false };
+          }
         }
-        if (!wonderSeedCollected && player.onGround && cx >= 1480 && cx <= 1525 && feetY <= 176) {
-          inp = { right: cx < 1506, left: cx > 1516, run: false };
+        // Leap cleanly over Saw #0 (1052..1144) and across Gap #3 (1184)
+        if (player.onGround && cx >= 1042 && cx < 1110 && feetY <= 176) {
           triggerJump(20);
+        }
+        if (player.onGround && cx >= 1152 && cx < 1178 && feetY <= 176) {
+          triggerJump(20);
+        }
+        // Hop Spider #1 on floor (1232..1384) & hop onto Mill Exit Terrace (1464..1560)
+        if (player.onGround && cx >= 1228 && cx < 1390 && feetY > 230) {
+          triggerJump(16);
+        }
+        if (player.onGround && cx >= 1438 && cx < 1466 && feetY > 230) {
+          triggerJump(18);
         }
 
-        // Act 4: Hop & Ground-Pound through Bridge #2 (x=1620..1748) directly above the pit pad (or pit floor),
-        // then escape cleanly above y=172 via either the pit pad (pre-merge) or walking past recessed Pillar #3 to Red Pad (post-merge)!
-        const hasPitPad = (validated.level.bouncepads_medium || []).some((bp: any) => bp.x >= 1620 && bp.x <= 1740);
-        const gpTargetMin = hasPitPad ? 1702 : 1640;
-        const gpTargetMax = hasPitPad ? 1732 : 1685;
-        if (!visitedAct4Pit && cx >= gpTargetMin && cx <= gpTargetMax && feetY <= 180) {
+        // Act 3: Climb Vine #1 (1592) onto Pillar (1584..1632) -> Jump onto Grand Spire (1696..1744, y=124)
+        if (cx >= 1560 && cx <= 1628 && feetY > 178) {
+          if (player.onVine) {
+            inp = { up: true };
+          } else {
+            inp = { right: cx < 1598, left: cx > 1606, up: true, run: false };
+            if (player.onGround && cx >= 1574 && cx <= 1612) triggerJump(10);
+          }
+        }
+        if (cx >= 1632 && cx < 1696 && feetY > 180) {
+          // Walk cleanly left to Vine #1 if below Grand Spire (terrace blocks front lane!)
+          inp = { left: true, run: false };
+        }
+        if (player.onGround && cx >= 1612 && cx < 1634 && feetY <= 176) {
+          triggerJump(22);
+        }
+        // Jump from Grand Spire (1696..1744) over Gap #4 -> Crumble #3/#4 -> Bridge #2 (2024..2120) -> CP #2 (2192..2288)
+        if (player.onGround && cx >= 1720 && cx <= 1746 && feetY <= 130) {
+          triggerJump(20);
+        }
+        if (player.onGround && cx >= 1812 && cx <= 1834 && feetY <= 168) {
+          triggerJump(16);
+        }
+        if (player.onGround && cx >= 1906 && cx <= 1926 && feetY <= 154) {
+          triggerJump(16);
+        }
+        if (player.onGround && cx >= 1995 && cx <= 2140 && feetY > 230) {
+          triggerJump(16);
+        }
+        if (player.onGround && cx >= 2166 && cx < 2194 && feetY > 230) {
+          triggerJump(18);
+        }
+
+        // Act 4: Gap #5 (2304) -> Whimsy Flower (2392) -> WONDER_WAVE Canyon (2480..2920) -> Shrine (2992..3136) -> Whimsy Seed (3088, 124)
+        if (player.onGround && cx >= 2272 && cx <= 2292 && feetY <= 224) {
+          triggerJump(12);
+        }
+        if (cx >= 2295 && cx <= 2416 && !wonderFlowerCollected) {
+          inp.run = false;
+          if (cx >= 2350) jumpHoldTicks = 0;
+        }
+        if (!wonderFlowerCollected && cx >= 2414 && cx <= 2445) {
+          inp = { left: true, run: false };
+        }
+        // Hop cleanly onto/over solid Whimsy Buds #2 (2448) & #3 (2584) + jump onto WONDER_WAVE platforms
+        if (player.onGround && cx >= 2420 && cx < 2444 && feetY > 230) {
+          triggerJump(12);
+        }
+        if (player.onGround && cx >= 2554 && cx < 2578 && feetY > 230) {
+          triggerJump(14);
+        }
+        if (player.onGround && cx >= 2450 && cx < 2480 && feetY > 230) {
+          triggerJump(16);
+        }
+        if (player.onGround && cx >= 2520 && cx < 2918 && feetY < 205) {
+          if ((cx >= 2524 && cx <= 2546) || (cx >= 2644 && cx <= 2666) || (cx >= 2772 && cx <= 2794)) {
+            triggerJump(18);
+          }
+        }
+        if (player.onGround && cx >= 2964 && cx < 2992 && feetY > 230) {
+          triggerJump(18);
+        }
+        if (player.onGround && cx >= 3004 && cx < 3042 && feetY <= 224 && feetY > 180) {
+          triggerJump(22);
+        }
+        if (!wonderSeedCollected && cx >= 3042 && cx <= 3132 && feetY <= 176) {
+          inp = { right: cx < 3090, left: cx > 3108, run: false };
+          if (player.onGround) triggerJump(22);
+        }
+
+        // Act 5: Ride Elevator or climb Ladder #1 (3340) onto Skyforge Terrace (3364..3508) -> hop Saw #1 -> Vine #2 (3580) -> Bridge #3 (3620..3748)
+        if (cx >= 3328 && cx <= 3362 && feetY > 176) {
+          if (player.onVine) {
+            if (feetY <= 190) {
+              inp = { right: true, run: false };
+              triggerJump(16);
+            } else {
+              inp = { up: true, right: false, run: false };
+            }
+          } else if (!player.onGround && player.vy < 0 && cx >= 3340) {
+            inp = { right: true, jump: true, run: false };
+          } else {
+            inp = { right: cx < 3348, left: cx > 3352, up: true, run: false };
+          }
+        }
+        // Small hop over Circular Saw #1 (3392..3476) below overhead spikes (y=84)
+        if (player.onGround && cx >= 3376 && cx < 3452 && feetY <= 176) {
+          triggerJump(11);
+        }
+        // Climb Vine #2 (3580) onto Bridge #3 Pier A (3572..3620)
+        if (!visitedAct4Pit && cx >= 3550 && cx <= 3616 && feetY > 178) {
+          if (player.onVine) {
+            inp = { up: true };
+          } else {
+            inp = { right: cx < 3586, left: cx > 3594, up: true, run: false };
+            if (player.onGround && cx >= 3562 && cx <= 3600) triggerJump(10);
+          }
+        }
+
+        // Shatter Bridge #3 (3620..3748) to visit Act 5 pit, then walk past Pier B (3748..3796) onto Red Bouncepad (3796)
+        if (!visitedAct4Pit && cx >= 3640 && cx <= 3685 && feetY <= 180) {
           if (player.onGround && !startedBridgeShatter) {
             startedBridgeShatter = true;
             inp = { right: false, run: false };
@@ -2263,29 +2372,20 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
             inp = { right: false, run: false };
           }
         }
-        if (cx >= 1620 && cx < 1742 && feetY > 210) {
-          inp = { right: true, run: false };
-          if (hasPitPad && player.onGround && cx >= 1728) inp = { left: true, run: false };
-        }
-        if (cx >= 1710 && cx <= 1752 && !player.onGround && player.vy < -250) {
-          jumpHoldTicks = Math.max(jumpHoldTicks, 16);
-        }
-
-        // Finale: Red Bouncepad (x=1796) / Finale Stairs (1844 -> 1892) -> Goal Star Victory (1900, 92)!
-        if (cx >= 1790 && cx < 1844 && feetY > 210) {
+        if (cx >= 3620 && cx < 3794 && feetY > 210) {
           inp = { right: true, run: false };
         }
-        if (cx >= 1808 && cx <= 1848 && !player.onGround && player.vy < -300) {
+        if (cx >= 3808 && cx <= 3848 && !player.onGround && player.vy < -300) {
           jumpHoldTicks = Math.max(jumpHoldTicks, 18);
         }
-        if (player.onGround && cx >= 1844 && cx < 1888 && feetY <= 224 && feetY > 180) {
+        if (player.onGround && cx >= 3844 && cx < 3888 && feetY <= 224 && feetY > 180) {
           triggerJump(22);
         }
-        if (player.onGround && cx >= 1884 && cx <= 1945 && feetY <= 176) {
-          inp = { right: cx < 1906, left: cx > 1916, run: false };
+        if (player.onGround && cx >= 3884 && cx <= 3945 && feetY <= 176) {
+          inp = { right: cx < 3906, left: cx > 3916, run: false };
           triggerJump(24);
         }
-        if (cx > 1935) {
+        if (cx > 3935) {
           inp = { left: true, run: false };
         }
 
@@ -2298,7 +2398,7 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
         const fullInp = { ...EMPTY_INPUT, ...inp };
         player.step(DT, fullInp, entities, cx / TILE_SIZE);
         physics.step(DT);
-        entities.step(DT, player, 3, cx + 420, cx / TILE_SIZE);
+        entities.step(DT, player, 3, 4000, cx / TILE_SIZE);
         expect(Number.isFinite(player.wx)).toBe(true);
         expect(Number.isFinite(player.wy)).toBe(true);
       }
@@ -2967,7 +3067,7 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
       player.configureLevel(CREATORS_PLAYGROUND);
 
       const stars = (entities as any)._healthStars;
-      expect(stars.length).toBe(2);
+      expect(stars.length).toBe(3);
 
       // (a) Full 3/3 HP touching Star #0 from side edge (12px left of star center!) collects cleanly -> wasFullHealth = true!
       const st0 = stars[0];
@@ -2975,7 +3075,7 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
       const st0Cy = GAME_H - st0.basePos.y * TILE_SIZE;
       player.wx = st0Cx - 18 - PLAYER_FRAME_W * 0.5;
       player.wy = st0Cy - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK + PLAYER_PHYS_PAD_TOP) * 0.5;
-      entities.step(DT, player, 3, 2000, st0.basePos.x);
+      entities.step(DT, player, 3, 4000, st0.basePos.x);
 
       expect(st0.active).toBe(false);
       expect(starCallbacks.length).toBe(1);
@@ -2989,7 +3089,7 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
       const st1Cy = GAME_H - st1.basePos.y * TILE_SIZE;
       player.wx = st1Cx - PLAYER_FRAME_W * 0.5;
       player.wy = st1Cy - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK + PLAYER_PHYS_PAD_TOP) * 0.5;
-      entities.step(DT, player, 2, 2000, st1.basePos.x);
+      entities.step(DT, player, 2, 4000, st1.basePos.x);
 
       expect(st1.active).toBe(false);
       expect(starCallbacks.length).toBe(2);
@@ -3016,7 +3116,7 @@ describe('Track 2 Playtest Fixes: 100% Solid Bridges/Floats/Whimsy Buds + Full-H
       entities.buildLevel(levelWithFlames);
       // Step flames & wonder entities so every branch runs cleanly without dead .light references
       for (let i = 0; i < 120; i++) {
-        entities.step(DT, null, 3, 2000, 12);
+        entities.step(DT, null, 3, 4000, 12);
       }
       entities.resetToCheckpoint();
 

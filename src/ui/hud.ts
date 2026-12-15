@@ -22,9 +22,24 @@ export interface HudProgressFlags {
   goal?: boolean;
 }
 
+export type DrawerTabId = 'pause' | 'phases' | 'settings';
+
+export interface WorldPhaseCardInfo {
+  id: string;
+  phaseCode: string;
+  name: string;
+  difficulty: 1 | 2 | 3 | 4 | 5;
+  parTime: number;
+  screenCount: number;
+  record?: StageRecord | null;
+  active?: boolean;
+}
+
 export interface HudCallbacks {
   onRestart?: () => void;
-  onTogglePause?: (wantPaused?: boolean) => void;
+  onTogglePause?: (wantPaused?: boolean, tab?: DrawerTabId) => void;
+  onSelectStage?: (stageId: string) => void;
+  onNextStage?: () => void;
   onSettingsChange?: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
   onTouchModeChange?: (mode: TouchMode) => void;
   onVolumeChange?: (channel: VolumeChannel, value: number) => void;
@@ -55,6 +70,11 @@ export interface StageClearPayload {
   wonderCoinsCollected?: number;
   wonderCoinsTotal?: number;
   hasWonderSeed?: boolean;
+  phaseCode?: string;
+  phaseName?: string;
+  nextPhaseCode?: string | null;
+  nextPhaseName?: string | null;
+  isWorldComplete?: boolean;
   mastery?: {
     allCoins: boolean;
     noDamage: boolean;
@@ -82,7 +102,9 @@ export type ToastVariant = 'default' | 'checkpoint' | 'whimsy' | 'life';
 export class HudUI {
   root: HTMLElement;
   private _onRestart: (() => void) | null;
-  private _onTogglePause: ((wantPaused?: boolean) => void) | null;
+  private _onTogglePause: ((wantPaused?: boolean, tab?: DrawerTabId) => void) | null;
+  private _onSelectStage: ((stageId: string) => void) | null;
+  private _onNextStage: (() => void) | null;
   private _onSettingsChange: (<K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void) | null;
   private _onTouchModeChange: ((mode: TouchMode) => void) | null;
   private _onVolumeChange: ((channel: VolumeChannel, value: number) => void) | null;
@@ -127,9 +149,11 @@ export class HudUI {
   private _wonderActiveBadge!: HTMLSpanElement;
   private _checkpointBadge!: HTMLSpanElement;
   private _checkpointActive = false;
+  private _progressTrackEl!: HTMLDivElement;
   private _progressFillEl!: HTMLDivElement;
   private _progressPipEl!: HTMLSpanElement;
   private _progressCpEl!: HTMLSpanElement;
+  private _extraProgressCpEls: Array<{ el: HTMLSpanElement; normX: number }> = [];
   private _progressWhimsyEl!: HTMLSpanElement;
   private _progressGoalEl!: HTMLSpanElement;
   private _lastProgressX = -1;
@@ -141,6 +165,12 @@ export class HudUI {
   private _hasWonderSeed = false;
   private _wonderActive = false;
   private _welcomeEl!: HTMLDivElement;
+  private _welcomeTitleEl!: HTMLSpanElement;
+  private _welcomeSubEl!: HTMLSpanElement;
+  private _phasePillCodeEl!: HTMLSpanElement;
+  private _phasePillNameEl!: HTMLSpanElement;
+  private _drawerTitleEl!: HTMLDivElement;
+  private _phasesListEl!: HTMLDivElement;
   private _hintEl!: HTMLDivElement;
   private _toastEl!: HTMLDivElement;
   private _modalEl!: HTMLDivElement;
@@ -149,6 +179,8 @@ export class HudUI {
   private _modalWhimsyRow!: HTMLDivElement;
   private _masteryRow!: HTMLDivElement;
   private _modalStats!: HTMLDivElement;
+  private _modalActionsEl!: HTMLDivElement;
+  private _replayBtn!: HTMLButtonElement;
   private _modalBtn!: HTMLButtonElement;
   private _drawerBackdrop!: HTMLDivElement;
   private _resumeBtn!: HTMLButtonElement;
@@ -183,6 +215,8 @@ export class HudUI {
     this.root = rootEl;
     this._onRestart = opts.onRestart || null;
     this._onTogglePause = opts.onTogglePause || null;
+    this._onSelectStage = opts.onSelectStage || null;
+    this._onNextStage = opts.onNextStage || null;
     this._onSettingsChange = opts.onSettingsChange || null;
     this._onTouchModeChange = opts.onTouchModeChange || null;
     this._onVolumeChange = opts.onVolumeChange || null;
@@ -371,7 +405,35 @@ export class HudUI {
     barRight.appendChild(rightPill);
     barRight.appendChild(menuBtn);
 
-    bar.appendChild(leftPill);
+    const barLeft = document.createElement('div');
+    barLeft.className = 'hud-bar-left';
+
+    const phasePillBtn = document.createElement('button');
+    phasePillBtn.type = 'button';
+    phasePillBtn.className = 'phase-pill-btn';
+    phasePillBtn.setAttribute('aria-label', 'Select World 1 Phase');
+    phasePillBtn.title = 'World 1: Sunpetal Meadow Phases';
+    const phaseCodeEl = document.createElement('span');
+    phaseCodeEl.className = 'phase-pill-code';
+    phaseCodeEl.textContent = '1-1';
+    const phaseNameEl = document.createElement('span');
+    phaseNameEl.className = 'phase-pill-name';
+    phaseNameEl.textContent = 'Sunpetal Outskirts';
+    phasePillBtn.appendChild(phaseCodeEl);
+    phasePillBtn.appendChild(phaseNameEl);
+    if (this._isShotMode) phasePillBtn.style.display = 'none';
+    phasePillBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._clickSfx();
+      this._onTogglePause?.(true, 'phases');
+    });
+    this._phasePillCodeEl = phaseCodeEl;
+    this._phasePillNameEl = phaseNameEl;
+
+    barLeft.appendChild(leftPill);
+    barLeft.appendChild(phasePillBtn);
+
+    bar.appendChild(barLeft);
     bar.appendChild(barRight);
     this._topBar = bar;
 
@@ -431,6 +493,7 @@ export class HudUI {
 
     const progressTrack = document.createElement('div');
     progressTrack.className = 'hud-progress-track';
+    this._progressTrackEl = progressTrack;
 
     const progressFill = document.createElement('div');
     progressFill.className = 'hud-progress-fill';
@@ -477,14 +540,25 @@ export class HudUI {
     // 2. Compact Sunlit Storybook Welcome Ribbon (auto-dismisses on first input)
     const welcome = document.createElement('div');
     welcome.className = 'title-badge';
-    welcome.innerHTML = `
-      <img src="./ui/super_mango_whimsy_logo.webp" alt="Super Mango Whimsy" draggable="false" />
-      <div class="title-badge-text">
-        <span class="title-badge-title">Sunpetal Meadow</span>
-        <span class="title-badge-sub">Move or Jump to Play · Esc Menu</span>
-      </div>
-    `;
+    const welcomeLogo = document.createElement('img');
+    welcomeLogo.src = './ui/super_mango_whimsy_logo.webp';
+    welcomeLogo.alt = 'Super Mango Whimsy';
+    welcomeLogo.draggable = false;
+    const welcomeText = document.createElement('div');
+    welcomeText.className = 'title-badge-text';
+    const welcomeTitle = document.createElement('span');
+    welcomeTitle.className = 'title-badge-title';
+    welcomeTitle.textContent = '1-1 · Sunpetal Outskirts';
+    const welcomeSub = document.createElement('span');
+    welcomeSub.className = 'title-badge-sub';
+    welcomeSub.textContent = 'World 1: Sunpetal Meadow · Move or Jump to Play';
+    welcomeText.appendChild(welcomeTitle);
+    welcomeText.appendChild(welcomeSub);
+    welcome.appendChild(welcomeLogo);
+    welcome.appendChild(welcomeText);
     this._welcomeEl = welcome;
+    this._welcomeTitleEl = welcomeTitle;
+    this._welcomeSubEl = welcomeSub;
 
     // 3. Bottom-Center Subtle Controls Hint Pill
     const hint = document.createElement('div');
@@ -547,6 +621,7 @@ export class HudUI {
 
     const modalActions = document.createElement('div');
     modalActions.className = 'win-modal-actions';
+    this._modalActionsEl = modalActions;
 
     const replayBtn = document.createElement('button');
     replayBtn.type = 'button';
@@ -556,6 +631,7 @@ export class HudUI {
       this._clickSfx();
       this._onRestart?.();
     });
+    this._replayBtn = replayBtn;
     this._modalBtn = replayBtn;
 
     modalActions.appendChild(replayBtn);
@@ -606,7 +682,8 @@ export class HudUI {
     const dTitle = document.createElement('div');
     dTitle.id = 'drawer-title';
     dTitle.className = 'drawer-title';
-    dTitle.textContent = 'Sunpetal Meadow';
+    dTitle.textContent = 'World 1 · 1-1 Sunpetal Outskirts';
+    this._drawerTitleEl = dTitle;
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'drawer-close';
@@ -623,8 +700,9 @@ export class HudUI {
     tabs.className = 'drawer-tabs';
     this._tabBtns = {};
     this._tabPanels = {};
-    const tabDefs: Array<['pause' | 'settings', string]> = [
+    const tabDefs: Array<[DrawerTabId, string]> = [
       ['pause', 'Pause'],
+      ['phases', 'World 1'],
       ['settings', 'Settings'],
     ];
     for (const [id, label] of tabDefs) {
@@ -861,9 +939,30 @@ export class HudUI {
     addSlider('ambience', 'Ambience Volume', 0.24);
     this._tabPanels.settings = settingsPanel;
 
+    // Panel 2: World 1 Phase Selector (5 Progressively Escalating Phases)
+    const phasesPanel = document.createElement('div');
+    phasesPanel.className = 'drawer-panel hidden';
+    const worldBanner = document.createElement('div');
+    worldBanner.className = 'phase-world-banner';
+    const wbTitle = document.createElement('span');
+    wbTitle.className = 'phase-world-title';
+    wbTitle.textContent = 'WORLD 1 · SUNPETAL MEADOW';
+    const wbSub = document.createElement('span');
+    wbSub.className = 'phase-world-sub';
+    wbSub.textContent = '5 Escalating Phases (Same Biome)';
+    worldBanner.appendChild(wbTitle);
+    worldBanner.appendChild(wbSub);
+    const phasesList = document.createElement('div');
+    phasesList.className = 'phase-list-grid';
+    this._phasesListEl = phasesList;
+    phasesPanel.appendChild(worldBanner);
+    phasesPanel.appendChild(phasesList);
+    this._tabPanels.phases = phasesPanel;
+
     drawer.appendChild(header);
     drawer.appendChild(tabs);
     drawer.appendChild(pausePanel);
+    drawer.appendChild(phasesPanel);
     drawer.appendChild(settingsPanel);
     backdrop.appendChild(drawer);
     return backdrop;
@@ -1180,7 +1279,84 @@ export class HudUI {
     this._touchJumpBtn?.classList.remove('active');
   }
 
-  private _setDrawerTab(tabId: 'pause' | 'settings'): void {
+  setPhaseMeta(meta: { phaseCode: string; name: string; difficulty: 1 | 2 | 3 | 4 | 5; worldName?: string }): void {
+    if (this._phasePillCodeEl) this._phasePillCodeEl.textContent = meta.phaseCode;
+    if (this._phasePillNameEl) this._phasePillNameEl.textContent = meta.name;
+    if (this._welcomeTitleEl) this._welcomeTitleEl.textContent = `${meta.phaseCode} · ${meta.name}`;
+    if (this._welcomeSubEl) {
+      this._welcomeSubEl.textContent = `${meta.worldName || 'World 1: Sunpetal Meadow'} · Difficulty ${meta.difficulty}/5`;
+    }
+    if (this._drawerTitleEl) {
+      this._drawerTitleEl.textContent = `World 1 · ${meta.phaseCode} ${meta.name}`;
+    }
+  }
+
+  setWorldPhases(phases: WorldPhaseCardInfo[]): void {
+    if (!this._phasesListEl) return;
+    this._phasesListEl.innerHTML = '';
+    for (const p of phases) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `phase-card${p.active ? ' active' : ''}${p.record?.cleared ? ' cleared' : ''}`;
+      card.dataset.stageId = p.id;
+      card.dataset.phaseCode = p.phaseCode;
+
+      const topRow = document.createElement('div');
+      topRow.className = 'phase-card-top';
+
+      const codeEl = document.createElement('span');
+      codeEl.className = 'phase-card-code';
+      codeEl.textContent = p.phaseCode;
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'phase-card-name';
+      nameEl.textContent = p.name;
+
+      const starsEl = document.createElement('span');
+      starsEl.className = 'phase-stars';
+      starsEl.setAttribute('aria-label', `Difficulty ${p.difficulty} of 5`);
+      starsEl.textContent = `${'★'.repeat(p.difficulty)}${'☆'.repeat(5 - p.difficulty)}`;
+
+      topRow.appendChild(codeEl);
+      topRow.appendChild(nameEl);
+      topRow.appendChild(starsEl);
+
+      const botRow = document.createElement('div');
+      botRow.className = 'phase-card-bot';
+
+      const metaEl = document.createElement('span');
+      metaEl.className = 'phase-card-meta';
+      const pbTxt =
+        p.record && Number.isFinite(p.record.bestTime)
+          ? `PB ${Number(p.record.bestTime).toFixed(1)}s`
+          : 'Unplayed';
+      metaEl.textContent = `${p.screenCount} Screens · Par ${p.parTime}s · ${pbTxt}`;
+
+      const statusEl = document.createElement('span');
+      statusEl.className = 'phase-card-status';
+      if (p.active) {
+        statusEl.textContent = 'PLAYING';
+      } else if (p.record?.cleared) {
+        statusEl.textContent = p.record.bestRank ? `✓ RANK ${p.record.bestRank}` : '✓ CLEARED';
+      } else {
+        statusEl.textContent = 'PLAY →';
+      }
+
+      botRow.appendChild(metaEl);
+      botRow.appendChild(statusEl);
+
+      card.appendChild(topRow);
+      card.appendChild(botRow);
+      card.addEventListener('click', () => {
+        this._clickSfx();
+        this._onTogglePause?.(false);
+        this._onSelectStage?.(p.id);
+      });
+      this._phasesListEl.appendChild(card);
+    }
+  }
+
+  private _setDrawerTab(tabId: DrawerTabId): void {
     for (const [id, btn] of Object.entries(this._tabBtns)) {
       btn.classList.toggle('active', id === tabId);
     }
@@ -1189,16 +1365,17 @@ export class HudUI {
     }
   }
 
-  openDrawer(tabId: 'pause' | 'settings' = 'pause'): void {
+  openDrawer(tabId: DrawerTabId = 'pause'): void {
     this._captureFocusBeforeDialog(this._drawerBackdrop);
     this._drawerOpen = true;
-    const nextTab = tabId === 'settings' ? 'settings' : 'pause';
+    const nextTab: DrawerTabId =
+      tabId === 'settings' ? 'settings' : tabId === 'phases' ? 'phases' : 'pause';
     this._setDrawerTab(nextTab);
     this._drawerBackdrop.classList.remove('hidden');
     if (nextTab === 'pause') {
       this._resumeBtn?.focus?.({ preventScroll: true });
     } else {
-      this._tabBtns.settings?.focus?.({ preventScroll: true });
+      this._tabBtns[nextTab]?.focus?.({ preventScroll: true });
     }
   }
 
@@ -1322,6 +1499,52 @@ export class HudUI {
       this._lastProgressCp = next;
       this._progressCpEl.classList.toggle('reached', next);
     }
+    if (!next) {
+      for (let i = 0; i < this._extraProgressCpEls.length; i++) {
+        this._extraProgressCpEls[i].el.classList.remove('reached');
+      }
+    }
+  }
+
+  configureCourseMarkers(cfg: {
+    checkpoints: number[];
+    wonderFlower?: number | null;
+    goal?: number | null;
+  }): void {
+    for (let i = 0; i < this._extraProgressCpEls.length; i++) {
+      this._extraProgressCpEls[i].el.remove();
+    }
+    this._extraProgressCpEls = [];
+
+    const cps = (cfg.checkpoints || []).map((v) => Math.max(0.03, Math.min(0.95, v)));
+    if (cps.length === 0) {
+      this._progressCpEl.style.display = 'none';
+    } else {
+      this._progressCpEl.style.display = '';
+      this._progressCpEl.style.left = `${(cps[0] * 100).toFixed(1)}%`;
+      for (let i = 1; i < cps.length; i++) {
+        const mark = document.createElement('span');
+        mark.className = 'hud-progress-mark hud-progress-mark--cp';
+        mark.style.left = `${(cps[i] * 100).toFixed(1)}%`;
+        mark.textContent = '⚑';
+        mark.setAttribute('aria-hidden', 'true');
+        this._progressTrackEl.insertBefore(mark, this._progressPipEl);
+        this._extraProgressCpEls.push({ el: mark, normX: cps[i] });
+      }
+    }
+
+    if (typeof cfg.wonderFlower === 'number' && Number.isFinite(cfg.wonderFlower)) {
+      this._progressWhimsyEl.style.display = '';
+      this._progressWhimsyEl.style.left = `${(Math.max(0.04, Math.min(0.95, cfg.wonderFlower)) * 100).toFixed(1)}%`;
+    } else {
+      this._progressWhimsyEl.style.display = 'none';
+    }
+
+    const goalPos =
+      typeof cfg.goal === 'number' && Number.isFinite(cfg.goal)
+        ? Math.max(0.08, Math.min(0.98, cfg.goal))
+        : 0.96;
+    this._progressGoalEl.style.left = `${(goalPos * 100).toFixed(1)}%`;
   }
 
   /**
@@ -1335,6 +1558,10 @@ export class HudUI {
       const pct = `${(clamped * 100).toFixed(1)}%`;
       this._progressFillEl.style.width = pct;
       this._progressPipEl.style.left = pct;
+      for (let i = 0; i < this._extraProgressCpEls.length; i++) {
+        const cp = this._extraProgressCpEls[i];
+        if (clamped >= cp.normX) cp.el.classList.add('reached');
+      }
     }
     if (flags) {
       if (typeof flags.checkpoint === 'boolean' && flags.checkpoint !== this._lastProgressCp) {
@@ -1666,10 +1893,19 @@ export class HudUI {
     wonderCoinsCollected = this._wonderCoinsCollected,
     wonderCoinsTotal = this._wonderCoinsTotal,
     hasWonderSeed = this._hasWonderSeed,
+    nextPhaseCode = null,
+    nextPhaseName = null,
+    isWorldComplete = false,
     mastery,
     isNewPb = false,
   }: StageClearPayload): void {
-    this._modalTitle.textContent = isNewPb ? 'STAGE CLEAR · NEW PB!' : 'STAGE CLEAR!';
+    this._modalTitle.textContent = isWorldComplete
+      ? isNewPb
+        ? 'WORLD 1 COMPLETE · NEW PB!'
+        : 'WORLD 1 COMPLETE!'
+      : isNewPb
+        ? 'STAGE CLEAR · NEW PB!'
+        : 'STAGE CLEAR!';
     this._modalTitle.classList.remove('gameover');
 
     // Proudly display collected Whimsy Coins (X/3) medallions + Whimsy Seed badge
@@ -1746,8 +1982,41 @@ export class HudUI {
       this._masteryRow.appendChild(b);
     });
 
+    this._modalActionsEl.innerHTML = '';
+    if (nextPhaseCode) {
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'win-btn next-phase';
+      nextBtn.textContent = nextPhaseName
+        ? `Next ${nextPhaseCode}: ${nextPhaseName} →`
+        : `Next Phase ${nextPhaseCode} →`;
+      nextBtn.addEventListener('click', () => {
+        this._clickSfx();
+        this._onNextStage?.();
+      });
+      this._replayBtn.className = 'win-btn secondary';
+      this._replayBtn.textContent = 'Replay (R)';
+      this._modalActionsEl.appendChild(nextBtn);
+      this._modalActionsEl.appendChild(this._replayBtn);
+      this._modalBtn = nextBtn;
+    } else {
+      this._replayBtn.className = 'win-btn';
+      this._replayBtn.textContent = 'Play Again (R)';
+      this._modalActionsEl.appendChild(this._replayBtn);
+      const phasesBtn = document.createElement('button');
+      phasesBtn.type = 'button';
+      phasesBtn.className = 'win-btn secondary';
+      phasesBtn.textContent = 'World 1 Phases';
+      phasesBtn.addEventListener('click', () => {
+        this._clickSfx();
+        this.hideModal();
+        this._onTogglePause?.(true, 'phases');
+      });
+      this._modalActionsEl.appendChild(phasesBtn);
+      this._modalBtn = this._replayBtn;
+    }
+
     this._captureFocusBeforeDialog(this._modalEl);
-    this._modalBtn.textContent = 'Play Again (R / Enter)';
     this._modalEl.classList.remove('hidden');
     this._modalBtn.focus?.({ preventScroll: true });
   }
@@ -1764,7 +2033,11 @@ export class HudUI {
       { key: 'SCORE', val: String(score) },
       { key: 'COINS', val: `${coinsCollected}/${totalCoins}` },
     ]);
-    this._modalBtn.textContent = 'Try Again (R / Enter)';
+    this._modalActionsEl.innerHTML = '';
+    this._replayBtn.className = 'win-btn';
+    this._replayBtn.textContent = 'Try Again (R / Enter)';
+    this._modalActionsEl.appendChild(this._replayBtn);
+    this._modalBtn = this._replayBtn;
     this._modalEl.classList.remove('hidden');
     this._modalBtn.focus?.({ preventScroll: true });
   }

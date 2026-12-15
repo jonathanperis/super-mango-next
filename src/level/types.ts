@@ -134,6 +134,10 @@ export interface LevelPhysicsOverrides {
 
 export interface LevelData {
   id: string;
+  world?: number;
+  phaseCode?: string;
+  difficulty?: 1 | 2 | 3 | 4 | 5;
+  defaultLighting?: LightingPreset;
   name: string;
   description: string;
   par_time: number;
@@ -207,4 +211,8 @@ export interface StageRecord {
   allCoins?: boolean;
   noDamage?: boolean;
   underPar?: boolean;
+  cleared?: boolean;
+  bestRank?: 'S' | 'A' | 'B' | 'C';
+  wonderCoins?: number;
+  hasWonderSeed?: boolean;
 }

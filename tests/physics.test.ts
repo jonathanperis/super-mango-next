@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import * as THREE from 'three';
 
 import { CREATORS_PLAYGROUND } from '../src/level/creatorsPlayground';
-import { FLOOR_Y, GAME_H, TILE_SIZE, fishSwimY, platformTopY, wx, wy } from '../src/level/coordinates';
+import { WORLD_1_PHASES } from '../src/level/world1';
+import { FLOOR_Y, GAME_H, TILE_SIZE, fishSwimY, platformTopY, worldWidthPx, wx, wy } from '../src/level/coordinates';
 import { LAYER_PLATFORM_SOLID, LAYER_TERRAIN_SOLID } from '../src/physics/layers';
 import {
   FRONT_LANE_Z,
@@ -100,15 +101,17 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       expect(terraceTopRes.grounded).toBe(true);
       expect(terraceTopRes.y3 - halfH).toBeGreaterThanOrEqual(wy(platformTopY(1)) - 0.02);
 
-      // (c) All Recessed Climbable Pillars (`surface: 'pillar'`): 468..516, optional 592..640 (Bridge #1 twin), 1572..1620, 1748..1796
+      // (c) All 7 Recessed Climbable Pillars (`surface: 'pillar'`): 468..516, 592..640, 1584..1632, 1976..2024, 2120..2168, 3572..3620, 3748..3796
       const recessedPillars = physics.getSolidPillarBoxesPx().filter((p) => p.surface === 'pillar');
-      expect(recessedPillars.length).toBeGreaterThanOrEqual(3);
-      expect(recessedPillars.length).toBeLessThanOrEqual(4);
+      expect(recessedPillars.length).toBe(7);
       const walkSpanByPillarX: Record<number, [number, number]> = {
         468: [442, 530],   // clears Pillar #1 (468..516)
         592: [555, 622],   // clears Bridge #1 right-end Pillar #1B (592..640), stopping left of Gap #2 (640)
-        1572: [1575, 1635], // clears Pillar #2 (1572..1620), starting right of Shrine Terrace (1456..1552)
-        1748: [1726, 1814], // clears Pillar #3 (1748..1796), stopping left of Finale Stairs (1844)
+        1584: [1586, 1648], // clears Act 3 Approach Pillar (1584..1632), well clear of Mill Exit Terrace (1464..1560)
+        1976: [1952, 2040], // clears Act 3 Bridge #2 Pier A (1976..2024)
+        2120: [2096, 2164], // clears Act 3 Bridge #2 Pier B (2120..2168), stopping left of Checkpoint #2 (2192)
+        3572: [3548, 3636], // clears Act 5 Bridge #3 Pier A (3572..3620)
+        3748: [3726, 3814], // clears Act 5 Bridge #3 Pier B (3748..3796), stopping left of Finale Stairs (3844)
       };
       for (let pi = 0; pi < recessedPillars.length; pi++) {
         const pillar = recessedPillars[pi];
@@ -224,19 +227,20 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
     }
   });
 
-  test('validateAndResolveWorldVolumes validates full 4-Act Sunpetal Meadow reachability, 4 gap-bound fish, and Wonder collectibles', async () => {
+  test('validateAndResolveWorldVolumes validates full 5-Act Sunpetal Meadow reachability, 5 gap-bound fish, 2 geyser flames, and Wonder collectibles', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     try {
       const result = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
 
+      expect(result.adjustments).toEqual([]);
       expect(result.overlaps).toEqual([]);
       expect(result.reachabilityIssues).toEqual([]);
 
-      // Every fish & faster_fish must lie strictly inside a unique interior WaterVolume gap (0 flames!)
-      expect(result.level.blue_flames.length).toBe(0);
-      expect(result.level.fire_flames.length).toBe(0);
+      // Every fish & faster_fish must lie strictly inside a unique interior WaterVolume gap, alongside cyan & fire geyser gaps
+      expect(result.level.blue_flames.length).toBe(1);
+      expect(result.level.fire_flames.length).toBe(1);
       const allFish = [...result.level.fish, ...result.level.faster_fish];
-      expect(allFish.length).toBe(4);
+      expect(allFish.length).toBe(5);
       const fishGapXs = new Set<number>();
       for (const f of allFish) {
         expect(physics.isInWaterGapPx(f.x, 0)).toBe(true);
@@ -246,7 +250,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
         expect(w).toBeDefined();
         if (w) fishGapXs.add(w.gapX);
       }
-      expect(Array.from(fishGapXs).sort((a, b) => a - b)).toEqual([384, 640, 1088, 1344]);
+      expect(Array.from(fishGapXs).sort((a, b) => a - b)).toEqual([384, 640, 1744, 2304, 2672]);
 
       // Pillar vine/rope front Z clears recessed pillar face (+0.07)
       expect(physics.getClimbableFrontZ(476, 200)).toBeCloseTo(VINE_ROPE_FRONT_Z, 3);
@@ -545,12 +549,12 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
     const player = new MangoPlayer(scene, { physics });
     try {
       player.configureLevel(CREATORS_PLAYGROUND);
-      // Rope 0 is on Pillar 7 (x=1748..1796, yTop=172) at x=1756, y=172
+      // Rope 0 is on Act 5 Viaduct Pier B (x=3748..3796, yTop=172) at x=3756, y=172
       player.onVine = true;
       player.climbSource = 2;
       player.vineIndex = 0;
       player.onGround = false;
-      player.wx = 1756 + 8 - PLAYER_FRAME_W * 0.5;
+      player.wx = 3756 + 8 - PLAYER_FRAME_W * 0.5;
       // Place feet at y=186 (14px below pillar top 172)
       player.wy = 186 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
 
@@ -646,16 +650,16 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       for (const wc of CREATORS_PLAYGROUND.wonder_coins || []) {
         player.wx = wc.x + 12 - PLAYER_FRAME_W * 0.5;
         player.wy = wc.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
-        entities.step(1 / 60, player, 3, 2000, wc.x / TILE_SIZE);
+        entities.step(1 / 60, player, 3, 4000, wc.x / TILE_SIZE);
       }
       expect(entities.getCollectedWonderCoinsCount()).toBe(3);
 
-      // 2. Trigger all 3 Pop-Up Wonder Buds (coins, bounce, sparkle)
+      // 2. Trigger all 4 Pop-Up Wonder Buds (coins, bounce, sparkle, bounce)
       for (const bud of CREATORS_PLAYGROUND.wonder_buds || []) {
         player.wx = bud.x + 11 - PLAYER_FRAME_W * 0.5;
         player.wy = bud.y + 11 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
         player.vy = 0;
-        entities.step(1 / 60, player, 3, 2000, bud.x / TILE_SIZE);
+        entities.step(1 / 60, player, 3, 4000, bud.x / TILE_SIZE);
         if (bud.reward === 'bounce') {
           expect(player.vy).toBeLessThan(-350);
         }
@@ -665,7 +669,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       const wf = CREATORS_PLAYGROUND.wonder_flower!;
       player.wx = wf.x + 13 - PLAYER_FRAME_W * 0.5;
       player.wy = wf.y + 13 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
-      entities.step(1 / 60, player, 3, 2000, wf.x / TILE_SIZE);
+      entities.step(1 / 60, player, 3, 4000, wf.x / TILE_SIZE);
       expect(entities.isWonderActive()).toBe(true);
 
       const waveFp = entities.getFloatPlatforms().find((fp) => fp.mode === 'WONDER_WAVE');
@@ -681,7 +685,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       const ws = CREATORS_PLAYGROUND.wonder_seed!;
       player.wx = ws.x + 12 - PLAYER_FRAME_W * 0.5;
       player.wy = ws.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
-      entities.step(1 / 60, player, 3, 2000, ws.x / TILE_SIZE);
+      entities.step(1 / 60, player, 3, 4000, ws.x / TILE_SIZE);
       expect(entities.isWonderActive()).toBe(false);
       expect(entities.hasWonderSeed()).toBe(true);
 
@@ -692,6 +696,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
         'bud:coins',
         'bud:bounce',
         'bud:sparkle',
+        'bud:bounce',
         'flower:on',
         'seed:off',
       ]);
@@ -827,21 +832,21 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       expect(isExcluded(floorEx, wx(54))).toBe(true); // Act 1 signpost
       expect(isExcluded(floorEx, wx(317))).toBe(true); // Act 1 Whimsy Bud
       expect(isExcluded(floorEx, wx(726))).toBe(true); // Act 2 Wood Bouncepad
-      expect(isExcluded(floorEx, wx(1033))).toBe(true); // Act 3 Whimsy Flower
-      expect(isExcluded(floorEx, wx(1195))).toBe(true); // Act 3 Whimsy Bud #3
-      expect(isExcluded(floorEx, wx(1280))).toBe(true); // Act 3 Floor Health Star
-      expect(isExcluded(floorEx, wx(1820))).toBe(true); // Act 4 Red Bouncepad
+      expect(isExcluded(floorEx, wx(2405))).toBe(true); // Act 4 Whimsy Flower
+      expect(isExcluded(floorEx, wx(2459))).toBe(true); // Act 4 Whimsy Bud #3
+      expect(isExcluded(floorEx, wx(2840))).toBe(true); // Act 4 Floor Health Star
+      expect(isExcluded(floorEx, wx(3820))).toBe(true); // Act 5 Red Bouncepad
 
-      // Platform exclusions: P1 bridge post, P2 Vista Terrace star, P3 checkpoint + P2 seam, P4/P8 seams, P5 Whimsy Seed, P6/P7 bridge posts
+      // Platform exclusions: P1 bridge post, P3 Vista star, P4 checkpoint + P3/P4 seam, P12/P13 seams & Whimsy Seed, P15/P16 bridge posts, P18 seam
       expect(isExcluded(computePlatformPropExclusions(validated.level, 1), wx(516))).toBe(true);
-      expect(isExcluded(computePlatformPropExclusions(validated.level, 2), wx(800))).toBe(true);
-      expect(isExcluded(computePlatformPropExclusions(validated.level, 3), wx(848))).toBe(true);
-      expect(isExcluded(computePlatformPropExclusions(validated.level, 3), wx(940))).toBe(true);
-      expect(isExcluded(computePlatformPropExclusions(validated.level, 4), wx(1456))).toBe(true);
-      expect(isExcluded(computePlatformPropExclusions(validated.level, 5), wx(1516))).toBe(true);
-      expect(isExcluded(computePlatformPropExclusions(validated.level, 6), wx(1620))).toBe(true);
-      expect(isExcluded(computePlatformPropExclusions(validated.level, 7), wx(1748))).toBe(true);
-      expect(isExcluded(computePlatformPropExclusions(validated.level, 8), wx(1892))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 3), wx(800))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 4), wx(848))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 4), wx(940))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 12), wx(3040))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 13), wx(3100))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 15), wx(3620))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 16), wx(3748))).toBe(true);
+      expect(isExcluded(computePlatformPropExclusions(validated.level, 17), wx(3892))).toBe(true);
     } finally {
       entities.dispose();
       physics.dispose();
@@ -865,7 +870,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       let maxWaveY = 0;
 
       for (let i = 0; i < 300; i++) {
-        entities.step(1 / 60, null, 3, 2000, 20);
+        entities.step(1 / 60, null, 3, 4000, 20);
         for (const sp of floorSpiders) {
           const spCx = sp.x + SPIDER_ART_X + SPIDER_ART_W * 0.5;
           for (const bud of buds) {
@@ -914,7 +919,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
 
       // 4. Wave 2 instancing & Whimsy Flower bloom / Checkpoint unfurl verification
       expect((entities as any)._coinInstancedMeshes.length).toBeGreaterThan(0);
-      expect((entities as any)._coinInstancedMeshes[0].mesh.count).toBe(21);
+      expect((entities as any)._coinInstancedMeshes[0].mesh.count).toBe(44);
       expect(b0.plankInsts.length).toBeGreaterThan(0);
       expect(b0.plankInsts[0].mesh.count).toBe(b0.brickCount);
       const wf = (entities as any)._wonderFlower;
@@ -928,7 +933,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       cp0.raiseTimer = 0.01;
       let peakCpScaleY = 1.0;
       for (let i = 0; i < 45; i++) {
-        entities.step(1 / 60, null, 3, 2000, 19.5);
+        entities.step(1 / 60, null, 3, 4000, 19.5);
         peakCpScaleY = Math.max(peakCpScaleY, cp0.node.scale.y);
       }
       expect(peakCpScaleY).toBeGreaterThan(1.12);
@@ -936,7 +941,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
 
       // Clean resetFull() & dispose() without throwing or leaking entities
       entities.resetFull();
-      expect(entities.getTotalCoins()).toBe(21);
+      expect(entities.getTotalCoins()).toBe(44);
       expect((entities as any)._coinInstancedMeshes.length).toBeGreaterThan(0);
     } finally {
       entities.dispose();
@@ -944,7 +949,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
     }
   });
 
-  test('Act 4 lower meadow walks cleanly in front of recessed Pillar #3 to open-sky Red Bouncepad (zero bridge head-bonk) and Whimsy Bud wiggle stays phase-smooth', async () => {
+  test('Act 5 lower meadow walks cleanly in front of recessed Viaduct Pier B to open-sky Red Bouncepad (zero bridge head-bonk) and Whimsy Bud wiggle stays phase-smooth', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const validated = validateAndResolveWorldVolumes(CREATORS_PLAYGROUND, physics);
     const scene = new THREE.Scene();
@@ -954,12 +959,12 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       entities.buildLevel(validated.level);
       player.configureLevel(validated.level);
 
-      // (a) No bouncepad sits underneath solid Bridge #2 (x = 1620..1748)!
-      const underBridgePad = entities.getBouncepads().find((bp: any) => bp.x + 24 >= 1620 && bp.x + 24 <= 1748);
+      // (a) No bouncepad sits underneath solid Bridge #3 (x = 3620..3748)!
+      const underBridgePad = entities.getBouncepads().find((bp: any) => bp.x + 24 >= 3620 && bp.x + 24 <= 3748);
       expect(underBridgePad).toBeUndefined();
 
-      // Walk from Act 4 lower meadow (x = 1716) straight past recessed Pillar #3 (1748..1796) onto open-sky Red Bouncepad (x = 1796)!
-      player.wx = 1716 - PLAYER_FRAME_W * 0.5;
+      // Walk from Act 5 lower meadow (x = 3720) straight past recessed Pillar #16 (3748..3796) onto open-sky Red Bouncepad (x = 3796)!
+      player.wx = 3720 - PLAYER_FRAME_W * 0.5;
       player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
       player.vx = 0;
       player.vy = 0;
@@ -969,14 +974,14 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       let bounced = false;
       for (let i = 0; i < 95; i++) {
         const input = !bounced ? { right: true } : {};
-        player.step(1 / 60, input, entities, wx(1810));
+        player.step(1 / 60, input, entities, wx(3810));
         physics.step(1 / 60);
-        entities.step(1 / 60, player, 3, 2000, wx(1810));
+        entities.step(1 / 60, player, 3, 4000, wx(3810));
         if (player.vy < -500) bounced = true;
         minFeetY = Math.min(minFeetY, player.getFeetY());
       }
       expect(bounced).toBe(true);
-      expect(player.getCenterX()).toBeGreaterThan(1796);
+      expect(player.getCenterX()).toBeGreaterThan(3796);
       // Red Bouncepad in open sky launches cleanly ABOVE Finale Stairs (y = 172) with generous headroom!
       expect(minFeetY).toBeLessThan(120);
 
@@ -1057,7 +1062,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       }
       const underBridgeLevel = {
         ...CREATORS_PLAYGROUND,
-        bouncepads_medium: [...CREATORS_PLAYGROUND.bouncepads_medium, { x: 1698.0, launch_vy: -510.0, pad_type: 'WOOD' as const }],
+        bouncepads_medium: [...CREATORS_PLAYGROUND.bouncepads_medium, { x: 3698.0, launch_vy: -510.0, pad_type: 'WOOD' as const }],
       };
       const underBridgeCheck = validateAndResolveWorldVolumes(underBridgeLevel, physics);
       expect(underBridgeCheck.overlaps.some((msg) => msg.includes('solid bridge'))).toBe(true);
@@ -1322,8 +1327,8 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       entities.buildLevel(validated.level);
       player.configureLevel(validated.level);
 
-      // 1. All 5 float platforms bind shared NB3 hero_props_atlas albedo & normalMap onto FloatWonderStone
-      expect(entities.getFloatPlatforms().length).toBe(5);
+      // 1. All 10 float platforms bind shared NB3 hero_props_atlas albedo & normalMap onto FloatWonderStone
+      expect(entities.getFloatPlatforms().length).toBe(10);
       for (const fp of entities.getFloatPlatforms()) {
         let foundStone = false;
         fp.node.traverse((obj: any) => {
@@ -1372,15 +1377,15 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       const wc0 = validated.level.wonder_coins![0];
       player.wx = wc0.x + 12 - PLAYER_FRAME_W * 0.5;
       player.wy = wc0.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
-      entities.step(1 / 60, player, 3, 2000, wc0.x / TILE_SIZE);
+      entities.step(1 / 60, player, 3, 4000, wc0.x / TILE_SIZE);
       const wf = validated.level.wonder_flower!;
       player.wx = wf.x + 13 - PLAYER_FRAME_W * 0.5;
       player.wy = wf.y + 13 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
-      entities.step(1 / 60, player, 3, 2000, wf.x / TILE_SIZE);
+      entities.step(1 / 60, player, 3, 4000, wf.x / TILE_SIZE);
       const ws = validated.level.wonder_seed!;
       player.wx = ws.x + 12 - PLAYER_FRAME_W * 0.5;
       player.wy = ws.y + 12 - (PLAYER_FRAME_H - PLAYER_FLOOR_SINK) * 0.5;
-      entities.step(1 / 60, player, 3, 2000, ws.x / TILE_SIZE);
+      entities.step(1 / 60, player, 3, 4000, ws.x / TILE_SIZE);
       expect(audioLog.filter((e) => e === 'star' || e === 'checkpoint')).toEqual([]);
 
       // 5. Act 2 jumping spider actively telegraphs & leaps airborne within 180 ticks while staying clear of Pillar #1 & Bud #2!
@@ -1431,8 +1436,8 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       entities._assets.checkpoint_flag = makeProto([walkClip]);
 
       entities.buildLevel(CREATORS_PLAYGROUND);
-      // Only 2 spiders + 1 checkpoint register active mixers (0 for all 11 collectibles, 0 for 4 idle bouncepads!)
-      expect(entities._mixers.length).toBe(3);
+      // Only 3 spiders + 3 checkpoints register active mixers (0 for collectibles, 0 for idle bouncepads!)
+      expect(entities._mixers.length).toBe(6);
 
       // Bouncepad mixer sleeps when idle, steps ONLY when triggered!
       const bp0 = (entities as any)._bouncepads[0];
@@ -1575,7 +1580,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
 
       entities.setWonderActive(true);
       expect(ribbons!.visible).toBe(true);
-      entities.step(1 / 60, null, 3, 2000, 25.8);
+      entities.step(1 / 60, null, 3, 4000, wx(2745));
       expect(ribbons!.visible).toBe(true);
       expect(ribbonMat.uniforms.uOpacity.value).toBeGreaterThan(0);
 
@@ -1596,11 +1601,11 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       const sbMat = sunburst!.material as THREE.ShaderMaterial;
       expect(sbMat.depthWrite).toBe(false);
       expect(sbMat.blending).toBe(THREE.AdditiveBlending);
-      entities.step(0.1, null, 3, 2000, 39.8);
+      entities.step(0.1, null, 3, 4000, wx(3900));
       expect((entities as any)._lastStar.haloGroup.visible).toBe(true);
       expect(sbMat.uniforms.uTime.value).toBeGreaterThan(0);
       // Offscreen camera in Act 1 culls haloGroup + GoalStarSunburst
-      entities.step(1 / 60, null, 3, 2000, 4.35);
+      entities.step(1 / 60, null, 3, 4000, 4.35);
       expect((entities as any)._lastStar.haloGroup.visible).toBe(false);
 
       // 3. Translucent Fresnel Whimsy Seed + floating halo ring
@@ -1638,7 +1643,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       const baseMixers = entities._mixers.length;
       for (let cycle = 0; cycle < 10; cycle++) {
         entities.setWonderActive(cycle % 2 === 0);
-        entities.step(1 / 60, null, 3, 2000, 25.8);
+        entities.step(1 / 60, null, 3, 4000, wx(2745));
         entities.resetFull();
         expect(entities.group.children.length).toBe(baseChildren);
         expect(entities._mixers.length).toBe(baseMixers);
@@ -1655,6 +1660,122 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
     } finally {
       entities.dispose();
       physics.dispose();
+    }
+  });
+
+  test('World 1 5-Phase Invariant Sweep: zero volume adjustments/overlaps/reachability bugs, unique fish/flame gaps, zero 3D AABB overlaps, and 120-tick stability across phases 1-1 -> 1-5', async () => {
+    for (const phase of WORLD_1_PHASES) {
+      const physics = await PhysicsWorld.create(phase);
+      const scene = new THREE.Scene();
+      const entities = new SandboxEntities(scene, { physics });
+      try {
+        const res = validateAndResolveWorldVolumes(phase, physics);
+        expect(res.adjustments).toEqual([]);
+        expect(res.overlaps).toEqual([]);
+        expect(res.reachabilityIssues).toEqual([]);
+        expect(res.level.floor_gaps[0]).toBe(0);
+        expect(res.level.floor_gaps.length).toBeLessThanOrEqual(8);
+        expect(res.level.secret_stashes ?? []).toEqual([]);
+
+        const platforms = physics.getSolidPillarBoxesPx();
+        for (const lad of res.level.ladders || []) {
+          const lx0 = wx(lad.x);
+          const lx1 = wx(lad.x + 16);
+          expect(physics.isInWaterGapPx(lad.x + 8, 0)).toBe(false);
+          for (const p of platforms) {
+            const px0 = wx(p.x) - 0.106;
+            const px1 = wx(p.x + p.w) + 0.106;
+            expect(lx1 > px0 && lx0 < px1).toBe(false);
+          }
+        }
+
+        // Unique non-overlapping fish/flame water gaps
+        const fishGaps = new Set<number>();
+        for (const f of [...res.level.fish, ...res.level.faster_fish]) {
+          const w = physics.getWaterVolumes().find((wv) => f.x >= wv.x0Px && f.x <= wv.x1Px);
+          expect(w).toBeDefined();
+          if (w) {
+            expect(fishGaps.has(w.gapX)).toBe(false);
+            fishGaps.add(w.gapX);
+          }
+        }
+        for (const fl of [...res.level.blue_flames, ...res.level.fire_flames]) {
+          expect(fishGaps.has(fl.x)).toBe(false);
+        }
+
+        entities.buildLevel(res.level);
+        for (const bp of (entities as any)._bouncepads) {
+          const bx = bp.node.position.x;
+          expect(physics.isInWaterGapPx(bx * TILE_SIZE, -15)).toBe(false);
+          for (const p of platforms) {
+            const px0 = wx(p.x) - 0.106;
+            const px1 = wx(p.x + p.w) + 0.106;
+            expect(bx + 0.312 <= px0 || bx - 0.312 >= px1).toBe(true);
+          }
+        }
+
+        const solidPlatforms = platforms.map((p) => ({
+          surface: p.surface,
+          x0: wx(p.x) - 0.106,
+          x1: wx(p.x + p.w) + 0.106,
+          y0: wy(p.y + p.h),
+          y1: wy(p.y),
+          z0: p.surface === 'terrace' ? -0.74 : -0.80,
+          z1: p.maxZ,
+        }));
+        const boxes: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+        for (const bp of (entities as any)._bouncepads) {
+          const p = bp.node.position;
+          boxes.push({ x0: p.x - 0.31, x1: p.x + 0.31, y0: p.y, y1: p.y + 0.31, z0: p.z - 0.28, z1: p.z + 0.28 });
+        }
+        for (const b of (entities as any)._wonderBuds) {
+          const p = b.node.position;
+          boxes.push({ x0: p.x - 0.16, x1: p.x + 0.16, y0: p.y, y1: p.y + 0.52, z0: p.z - 0.16, z1: p.z + 0.16 });
+        }
+        for (const cp of (entities as any)._checkpoints) {
+          const p = cp.node.position;
+          boxes.push({ x0: p.x - 0.18, x1: p.x + 0.18, y0: p.y, y1: p.y + 0.92, z0: p.z - 0.18, z1: p.z + 0.18 });
+        }
+        for (const c of (entities as any)._coins) {
+          const p = c.basePos;
+          boxes.push({ x0: p.x - 0.21, x1: p.x + 0.21, y0: p.y - 0.21, y1: p.y + 0.21, z0: p.z - 0.12, z1: p.z + 0.12 });
+        }
+        for (const wc of (entities as any)._wonderCoins) {
+          const p = wc.basePos;
+          boxes.push({ x0: p.x - 0.33, x1: p.x + 0.33, y0: p.y - 0.33, y1: p.y + 0.33, z0: p.z - 0.16, z1: p.z + 0.16 });
+        }
+        for (const st of (entities as any)._healthStars) {
+          const p = st.basePos;
+          boxes.push({ x0: p.x - 0.22, x1: p.x + 0.22, y0: p.y - 0.22, y1: p.y + 0.22, z0: p.z - 0.14, z1: p.z + 0.14 });
+        }
+        for (let i = 0; i < boxes.length; i++) {
+          const a = boxes[i];
+          for (let j = i + 1; j < boxes.length; j++) {
+            const b = boxes[j];
+            expect(a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0).toBe(false);
+          }
+          for (const p of solidPlatforms) {
+            const zOverlap = a.z0 < p.z1 && a.z1 > p.z0;
+            expect(zOverlap && a.x0 < p.x1 && a.x1 > p.x0 && a.y0 < p.y1 - 0.02 && a.y1 > p.y0).toBe(false);
+          }
+        }
+
+        let pointLightCount = 0;
+        scene.traverse((obj: any) => {
+          if (obj.isPointLight || obj instanceof THREE.PointLight) pointLightCount++;
+        });
+        expect(pointLightCount).toBe(0);
+
+        const wPx = worldWidthPx(res.level);
+        for (let i = 0; i < 120; i++) {
+          entities.step(1 / 60, null, 3, wPx, 12);
+          physics.step(1 / 60);
+        }
+        expect(Number.isFinite((entities as any)._lastStar?.node?.position?.x)).toBe(true);
+      } finally {
+        entities.dispose();
+        physics.dispose();
+      }
     }
   });
 });

@@ -471,7 +471,7 @@ export class SandboxEntities {
       flame: hasItems(targetLevel?.blue_flames) || hasItems(targetLevel?.fire_flames),
     };
 
-    const entries = Object.entries(fullManifest).filter(([key]) => needed[key] !== false);
+    const entries = Object.entries(fullManifest).filter(([key]) => needed[key] !== false && !this._assets[key]);
     const results = await Promise.allSettled(
       entries.map(([key, url]) => gltfLoader.loadAsync(url).then((gltf) => [key, gltf]))
     );
@@ -621,6 +621,14 @@ export class SandboxEntities {
     if (this._levelCache) {
       this.buildLevel(this._levelCache, { keepCollectedCoins: false, keepCheckpoints: false });
     }
+  }
+
+  /** Dispose all spawned scene nodes & physics colliders while keeping cached GLB prototypes intact for phase switching. */
+  clearLevel() {
+    this._activeCheckpoint = null;
+    this._wonderSeedCollected = false;
+    this._wonderActive = false;
+    this._clearEntities();
   }
 
   _disposeClonedMaterials(root: THREE.Object3D | null | undefined) {

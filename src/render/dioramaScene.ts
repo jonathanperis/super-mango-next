@@ -1264,6 +1264,7 @@ export interface DioramaSceneHandle {
   setQuality: (tier: QualityTier | string, opts?: SetQualityOptions) => QualityTier;
   getQuality: () => QualityTier;
   isContextLost: () => boolean;
+  invalidateSceneCache: () => void;
   resize: (w?: number, h?: number) => void;
   dispose: () => void;
 }
@@ -2563,6 +2564,11 @@ export function createDioramaScene(
     setQuality,
     getQuality: () => activeQuality,
     isContextLost: () => contextLost,
+    invalidateSceneCache: () => {
+      cachedSceneFxRefs = null;
+      lastFgVisible = null;
+      lastFgCount = -1;
+    },
     resize,
     dispose,
   };
