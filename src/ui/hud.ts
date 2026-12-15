@@ -1,4 +1,10 @@
-import type { GameSettings, LightingPreset, QualityTier, StageRecord } from '../level/types';
+import type {
+  GameSettings,
+  LightingPreset,
+  LightingSelection,
+  QualityTier,
+  StageRecord,
+} from '../level/types';
 
 export type VolumeChannel = 'master' | 'music' | 'sfx' | 'ambience';
 export type TouchMode = 'auto' | 'always' | 'off';
@@ -43,7 +49,10 @@ export interface HudCallbacks {
   onTogglePause?: (wantPaused?: boolean, tab?: DrawerTabId) => void;
   onSelectStage?: (stageId: string) => void;
   onNextStage?: () => void;
-  onSettingsChange?: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
+  onSettingsChange?: <K extends keyof GameSettings>(
+    key: K,
+    value: K extends 'lightingPreset' ? LightingSelection : GameSettings[K]
+  ) => void;
   onTouchModeChange?: (mode: TouchMode) => void;
   onVolumeChange?: (channel: VolumeChannel, value: number) => void;
   onUiClick?: () => void;
@@ -164,9 +173,10 @@ function createSvgIcon(symbolId: string, cls = 'hud-svg-ico'): SVGSVGElement {
 
 const LIGHTING_MOOD_DEFS: Array<{ id: LightingPreset; label: string; shortLabel: string }> = [
   { id: 'sunny', label: 'Sunny Meadow', shortLabel: 'Sunny' },
-  { id: 'golden_hour', label: 'Golden Hour', shortLabel: 'Golden' },
-  { id: 'alpenglow_sunset', label: 'Alpenglow Sunset', shortLabel: 'Alpenglow' },
   { id: 'misty_dawn', label: 'Misty Dawn', shortLabel: 'Misty' },
+  { id: 'golden_hour', label: 'Golden Hour', shortLabel: 'Golden' },
+  { id: 'twilight_dusk', label: 'Twilight Dusk', shortLabel: 'Twilight' },
+  { id: 'alpenglow_sunset', label: 'Alpenglow Sunset', shortLabel: 'Alpenglow' },
 ];
 
 /**
@@ -179,7 +189,12 @@ export class HudUI {
   private _onTogglePause: ((wantPaused?: boolean, tab?: DrawerTabId) => void) | null;
   private _onSelectStage: ((stageId: string) => void) | null;
   private _onNextStage: (() => void) | null;
-  private _onSettingsChange: (<K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void) | null;
+  private _onSettingsChange:
+    | (<K extends keyof GameSettings>(
+        key: K,
+        value: K extends 'lightingPreset' ? LightingSelection : GameSettings[K]
+      ) => void)
+    | null;
   private _onTouchModeChange: ((mode: TouchMode) => void) | null;
   private _onVolumeChange: ((channel: VolumeChannel, value: number) => void) | null;
   private _onUiClick: (() => void) | null;
@@ -261,7 +276,7 @@ export class HudUI {
   private _resumeBtn!: HTMLButtonElement;
   private _pbSummaryEl!: HTMLSpanElement;
   private _phaseWipeEl!: HTMLDivElement;
-  private _moodPillBtns: Partial<Record<LightingPreset, HTMLButtonElement>> = {};
+  private _moodPillBtns: Partial<Record<LightingSelection, HTMLButtonElement>> = {};
   private _tabBtns: Record<string, HTMLButtonElement> = {};
   private _tabPanels: Record<string, HTMLDivElement> = {};
   private _controls: Record<string, HTMLSelectElement | HTMLInputElement> = {};
@@ -920,11 +935,11 @@ export class HudUI {
     settingsPanel.className = 'drawer-panel hidden';
     this._controls = {};
 
-    const addSelect = <K extends 'quality' | 'lightingPreset'>(
-      key: K,
+    const addSelect = (
+      key: 'quality',
       label: string,
-      options: Array<[GameSettings[K], string]>,
-      defaultVal: GameSettings[K]
+      options: Array<[QualityTier, string]>,
+      defaultVal: QualityTier
     ) => {
       const row = document.createElement('label');
       row.className = 'setting-row';
@@ -943,7 +958,7 @@ export class HudUI {
       }
       sel.addEventListener('change', () => {
         this._clickSfx();
-        this._onSettingsChange?.(key, sel.value as GameSettings[K]);
+        this._onSettingsChange?.(key, sel.value as QualityTier);
       });
       row.appendChild(lbl);
       row.appendChild(sel);
@@ -969,7 +984,7 @@ export class HudUI {
       inp.addEventListener('change', () => {
         this._clickSfx();
         if (key === 'reducedShake') this._reducedShake = inp.checked;
-        this._onSettingsChange?.(key, inp.checked);
+        (this._onSettingsChange as ((k: K, v: boolean) => void) | null)?.(key, inp.checked);
       });
       row.appendChild(lbl);
       row.appendChild(inp);
@@ -1037,11 +1052,15 @@ export class HudUI {
       sel.dataset.setting = 'lightingPreset';
       sel.setAttribute('aria-label', 'Lighting Mood');
       sel.tabIndex = -1;
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'auto';
+      autoOpt.textContent = 'Phase Default (Auto)';
+      autoOpt.selected = true;
+      sel.appendChild(autoOpt);
       for (const m of LIGHTING_MOOD_DEFS) {
         const opt = document.createElement('option');
         opt.value = m.id;
         opt.textContent = m.label;
-        if (m.id === 'sunny') opt.selected = true;
         sel.appendChild(opt);
       }
 
@@ -1051,13 +1070,38 @@ export class HudUI {
       pillsWrap.setAttribute('aria-label', 'Lighting Mood');
       this._moodPillBtns = {};
 
+      {
+        const autoPill = document.createElement('button');
+        autoPill.type = 'button';
+        autoPill.className = 'mood-pill active';
+        autoPill.dataset.mood = 'auto';
+        autoPill.setAttribute('role', 'radio');
+        autoPill.setAttribute('aria-checked', 'true');
+        autoPill.title = 'Follow each phase’s curated default lighting mood';
+        const sw = document.createElement('span');
+        sw.className = 'mood-swatch mood-swatch--auto';
+        sw.setAttribute('aria-hidden', 'true');
+        const txt = document.createElement('span');
+        txt.textContent = 'Auto';
+        autoPill.appendChild(sw);
+        autoPill.appendChild(txt);
+        autoPill.addEventListener('click', () => {
+          this._clickSfx();
+          sel.value = 'auto';
+          this._syncMoodPills('auto');
+          this._onSettingsChange?.('lightingPreset', 'auto');
+        });
+        pillsWrap.appendChild(autoPill);
+        this._moodPillBtns.auto = autoPill;
+      }
+
       for (const m of LIGHTING_MOOD_DEFS) {
         const pill = document.createElement('button');
         pill.type = 'button';
-        pill.className = `mood-pill${m.id === 'sunny' ? ' active' : ''}`;
+        pill.className = 'mood-pill';
         pill.dataset.mood = m.id;
         pill.setAttribute('role', 'radio');
-        pill.setAttribute('aria-checked', m.id === 'sunny' ? 'true' : 'false');
+        pill.setAttribute('aria-checked', 'false');
         const sw = document.createElement('span');
         sw.className = `mood-swatch mood-swatch--${m.id}`;
         sw.setAttribute('aria-hidden', 'true');
@@ -1076,7 +1120,7 @@ export class HudUI {
       }
 
       sel.addEventListener('change', () => {
-        const nextPreset = sel.value as LightingPreset;
+        const nextPreset = sel.value as LightingSelection;
         this._syncMoodPills(nextPreset);
         this._clickSfx();
         this._onSettingsChange?.('lightingPreset', nextPreset);
@@ -1597,7 +1641,7 @@ export class HudUI {
         p.record && Number.isFinite(p.record.bestTime)
           ? `PB ${Number(p.record.bestTime).toFixed(1)}s`
           : 'Unplayed';
-      metaEl.textContent = `${p.screenCount} Screens · Par ${p.parTime}s · ${pbTxt}`;
+      metaEl.textContent = `${p.screenCount} Screens · Par ${p.parTime}s · ${moodInfo?.shortLabel ?? 'Sunny'} · ${pbTxt}`;
 
       const statusEl = document.createElement('span');
       statusEl.className = 'phase-card-status';
@@ -1666,7 +1710,7 @@ export class HudUI {
     return this._drawerOpen;
   }
 
-  private _syncMoodPills(activeMood: LightingPreset): void {
+  private _syncMoodPills(activeMood: LightingSelection): void {
     for (const [id, btn] of Object.entries(this._moodPillBtns)) {
       if (!btn) continue;
       const on = id === activeMood;
@@ -1688,10 +1732,16 @@ export class HudUI {
       if (this._controls.quality && settings.quality) {
         (this._controls.quality as HTMLSelectElement).value = settings.quality as QualityTier;
       }
-      if (this._controls.lightingPreset && settings.lightingPreset) {
-        (this._controls.lightingPreset as HTMLSelectElement).value =
-          settings.lightingPreset as LightingPreset;
-        this._syncMoodPills(settings.lightingPreset as LightingPreset);
+      if (
+        this._controls.lightingPreset &&
+        (settings.lightingPreset || typeof settings.lightingOverride === 'boolean')
+      ) {
+        const uiMood: LightingSelection =
+          settings.lightingOverride && settings.lightingPreset
+            ? (settings.lightingPreset as LightingPreset)
+            : 'auto';
+        (this._controls.lightingPreset as HTMLSelectElement).value = uiMood;
+        this._syncMoodPills(uiMood);
       }
       if (settings.touchMode) {
         this.setTouchMode(settings.touchMode);

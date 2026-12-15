@@ -220,6 +220,14 @@ function extractLightingPresetKey(raw: unknown): LightingPreset {
   return key in LIGHTING_PRESETS ? (key as LightingPreset) : 'sunny';
 }
 
+function getLightingMoodWarmth(presetKey: LightingPreset): number {
+  if (presetKey === 'golden_hour') return 1.0;
+  if (presetKey === 'alpenglow_sunset') return 0.95;
+  if (presetKey === 'twilight_dusk') return 0.45;
+  if (presetKey === 'misty_dawn') return 0.25;
+  return 0.0;
+}
+
 // ---- Lean WebP Texture Loading ----------------------------------------------
 
 async function loadTextureSafe(
@@ -4938,7 +4946,7 @@ function buildFluffyGrassShells(
       uShadowTint: { value: new THREE.Color(initPreset.hemi.sky) },
       uWarmRim: { value: new THREE.Color(initPreset.warmRim.color) },
       uMoodWarmth: {
-        value: initPresetKey === 'golden_hour' || initPresetKey === 'alpenglow_sunset' ? 1.0 : 0.0,
+        value: getLightingMoodWarmth(initPresetKey),
       },
       uWonderMode: { value: initWonder },
       uValleyTint: { value: VALLEY_COOL_ALPINE.clone() },
@@ -5601,7 +5609,7 @@ function buildMeadowFloraCards(
       uShadowTint: { value: new THREE.Color(initPreset.hemi.sky) },
       uWarmRim: { value: new THREE.Color(initPreset.warmRim.color) },
       uMoodWarmth: {
-        value: initPresetKey === 'golden_hour' || initPresetKey === 'alpenglow_sunset' ? 1.0 : 0.0,
+        value: getLightingMoodWarmth(initPresetKey),
       },
       uWonderMode: { value: initWonder },
     },
@@ -5827,7 +5835,7 @@ function buildWaterfallPlungeFoam(
       uAtlas: { value: atlasTex },
       uTime: { value: 0 },
       uMoodWarmth: {
-        value: initPresetKey === 'golden_hour' || initPresetKey === 'alpenglow_sunset' ? 1.0 : 0.0,
+        value: getLightingMoodWarmth(initPresetKey),
       },
       uWonderMode: { value: initWonder },
     },
@@ -6878,7 +6886,7 @@ function stepSetpieces(
     setpieces.lastSyncedPreset = presetKey;
   }
   const activePreset = presetChanged ? LIGHTING_PRESETS[presetKey] || LIGHTING_PRESETS.sunny : null;
-  const moodWarmthVal = presetKey === 'golden_hour' || presetKey === 'alpenglow_sunset' ? 1.0 : 0.0;
+  const moodWarmthVal = getLightingMoodWarmth(presetKey);
 
   if (setpieces.grassShellMat) {
     const gu = setpieces.grassShellMat.uniforms;

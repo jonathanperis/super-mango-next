@@ -7,7 +7,14 @@ import {
   getWorld1Phase,
 } from './level/world1';
 import { TILE_SIZE, GAME_W, worldWidthPx } from './level/coordinates';
-import type { GameSettings, LevelData, LightingPreset, QualityTier, StageRecord } from './level/types';
+import type {
+  GameSettings,
+  LevelData,
+  LightingPreset,
+  LightingSelection,
+  QualityTier,
+  StageRecord,
+} from './level/types';
 import { createSharedGltfLoader, disposeSharedDracoLoader } from './core/assetLoader';
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
 import { InputController } from './core/input';
@@ -33,7 +40,7 @@ declare global {
       setPaused: (v?: boolean, tab?: DrawerTabId) => void;
       openDrawer: (tab?: DrawerTabId) => void;
       closeDrawer: () => void;
-      setLightingPreset: (preset: LightingPreset) => void;
+      setLightingPreset: (preset: LightingSelection) => void;
       setQuality: (q: QualityTier) => void;
       loadStage: (stageKey: string) => Promise<void>;
       getWorld1Phases: () => Array<{
@@ -61,9 +68,10 @@ const RANK_ORDER: Record<StageRank, number> = { C: 1, B: 2, A: 3, S: 4 };
 
 const VALID_PRESETS: ReadonlySet<string> = new Set([
   'sunny',
-  'golden_hour',
-  'alpenglow_sunset',
   'misty_dawn',
+  'golden_hour',
+  'twilight_dusk',
+  'alpenglow_sunset',
 ]);
 
 const VALID_QUALITIES: ReadonlySet<string> = new Set([
@@ -259,10 +267,14 @@ async function boot(): Promise<void> {
     ? ({} as Partial<ExtendedGameSettings>)
     : loadJsonStorage<Partial<ExtendedGameSettings>>(SETTINGS_KEY, {});
   const hasExplicitLightingParam = VALID_PRESETS.has(lightingParam);
-  const hasSavedLighting = Boolean(
-    savedSettings.lightingPreset && VALID_PRESETS.has(savedSettings.lightingPreset),
+  const hasSavedLightingOverride = Boolean(
+    savedSettings.lightingOverride === true &&
+      savedSettings.lightingPreset &&
+      VALID_PRESETS.has(savedSettings.lightingPreset),
   );
-  let userChoseLighting = Boolean(hasExplicitLightingParam || (!shotMode && hasSavedLighting));
+  let userChoseLighting = Boolean(
+    hasExplicitLightingParam || (!shotMode && hasSavedLightingOverride),
+  );
   const initialPreset: LightingPreset = hasExplicitLightingParam
     ? (lightingParam as LightingPreset)
     : shotMode
@@ -271,7 +283,7 @@ async function boot(): Promise<void> {
         : stageParam && level.defaultLighting
           ? level.defaultLighting
           : 'sunny'
-      : hasSavedLighting
+      : hasSavedLightingOverride
         ? (savedSettings.lightingPreset as LightingPreset)
         : (level.defaultLighting ?? 'sunny');
   const hasValidSavedQuality = Boolean(
@@ -289,6 +301,7 @@ async function boot(): Promise<void> {
     ? {
         quality: 'ultra',
         lightingPreset: initialPreset,
+        lightingOverride: false,
         gtao: true,
         dof: true,
         bloom: true,
@@ -299,6 +312,7 @@ async function boot(): Promise<void> {
     : {
         quality: savedQuality,
         lightingPreset: initialPreset,
+        lightingOverride: Boolean(userChoseLighting),
         gtao: savedSettings.gtao === true,
         dof: savedSettings.dof !== false,
         bloom: savedSettings.bloom !== false,
@@ -474,7 +488,7 @@ async function boot(): Promise<void> {
 
   function applySettings<K extends keyof ExtendedGameSettings>(
     key: K,
-    value: ExtendedGameSettings[K],
+    value: K extends 'lightingPreset' ? LightingSelection : ExtendedGameSettings[K],
   ): void {
     if (key === 'touchMode') {
       const nextMode: TouchControlMode =
@@ -486,7 +500,26 @@ async function boot(): Promise<void> {
       saveJsonStorage(SETTINGS_KEY, settings);
       return;
     }
-    settings[key] = value;
+    if (key === 'lightingPreset') {
+      if (value === 'auto') {
+        userChoseLighting = false;
+        settings.lightingOverride = false;
+        const resolved = level.defaultLighting ?? 'sunny';
+        settings.lightingPreset = resolved;
+        diorama.setLightingPreset?.(resolved);
+        hud.syncSettingsUi(settings);
+      } else if (typeof value === 'string' && VALID_PRESETS.has(value)) {
+        const nextPreset = value as LightingPreset;
+        userChoseLighting = true;
+        settings.lightingOverride = true;
+        settings.lightingPreset = nextPreset;
+        diorama.setLightingPreset?.(nextPreset);
+        hud.syncSettingsUi(settings);
+      }
+      saveJsonStorage(SETTINGS_KEY, settings);
+      return;
+    }
+    settings[key] = value as ExtendedGameSettings[K];
     if (key === 'quality') {
       qualityManuallySet = true;
       diorama.setQuality?.(value as QualityTier);
@@ -499,9 +532,6 @@ async function boot(): Promise<void> {
         bloom: settings.bloom,
       });
       hud.syncSettingsUi(settings);
-    } else if (key === 'lightingPreset') {
-      userChoseLighting = true;
-      diorama.setLightingPreset?.(value as LightingPreset);
     } else if (key === 'gtao' || key === 'dof' || key === 'bloom') {
       composer.setEffectToggles?.({
         gtao: settings.gtao,
@@ -683,7 +713,10 @@ async function boot(): Promise<void> {
       }
     },
     onSettingsChange: (key, val) =>
-      applySettings(key as keyof ExtendedGameSettings, val as ExtendedGameSettings[keyof ExtendedGameSettings]),
+      applySettings(
+        key as keyof ExtendedGameSettings,
+        val as ExtendedGameSettings[keyof ExtendedGameSettings] | LightingSelection,
+      ),
     onVolumeChange: (channel, v) => {
       if (channel === 'master') audio.setMasterVolume?.(v);
       else if (channel === 'music') audio.setMusicVolume?.(v);
@@ -1405,6 +1438,7 @@ async function boot(): Promise<void> {
 
       if (!userChoseLighting && !shotMode && level.defaultLighting) {
         settings.lightingPreset = level.defaultLighting;
+        settings.lightingOverride = false;
         diorama.setLightingPreset?.(level.defaultLighting);
         hud.syncSettingsUi(settings);
       }
@@ -1583,6 +1617,7 @@ async function boot(): Promise<void> {
         phaseCode: level.phaseCode || '1-5',
         quality: settings.quality,
         lightingPreset: settings.lightingPreset,
+        lightingOverride: Boolean(settings.lightingOverride),
         phase: state.phase,
         paused: state.paused,
         score: state.score,

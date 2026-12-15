@@ -126,6 +126,16 @@ describe("Creator's Playground Level & Coordinates", () => {
       }
     }
 
+    const expectedLights = [
+      'sunny',
+      'misty_dawn',
+      'golden_hour',
+      'twilight_dusk',
+      'alpenglow_sunset',
+    ] as const;
+    expect(WORLD_1_PHASES.map((p) => p.defaultLighting)).toEqual([...expectedLights]);
+    expect(new Set(WORLD_1_PHASES.map((p) => p.defaultLighting)).size).toBe(5);
+
     // Mechanic escalation verification across phases 1-1 -> 1-5
     expect(WORLD1_PHASE_1.ladders.length).toBe(0);
     expect(WORLD1_PHASE_1.circular_saws.length).toBe(0);

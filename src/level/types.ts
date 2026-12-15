@@ -2,7 +2,14 @@
  * Core domain types for Super Mango Whimsy — Sunpetal Meadow 3D Diorama.
  */
 
-export type LightingPreset = 'sunny' | 'golden_hour' | 'alpenglow_sunset' | 'misty_dawn';
+export type LightingPreset =
+  | 'sunny'
+  | 'misty_dawn'
+  | 'golden_hour'
+  | 'twilight_dusk'
+  | 'alpenglow_sunset';
+
+export type LightingSelection = LightingPreset | 'auto';
 
 export type QualityTier = 'ultra' | 'high' | 'balanced';
 
@@ -198,6 +205,7 @@ export interface PlayerInput {
 export interface GameSettings {
   quality: QualityTier;
   lightingPreset: LightingPreset;
+  lightingOverride?: boolean;
   gtao: boolean;
   dof: boolean;
   bloom: boolean;

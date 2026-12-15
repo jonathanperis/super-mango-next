@@ -308,7 +308,7 @@ export const WORLD1_PHASE_2: LevelData = {
 };
 
 /**
- * Phase 1-3: Pendulum Spire Highlands (8 screens, 3200px, par 66s, sunny)
+ * Phase 1-3: Pendulum Spire Highlands (8 screens, 3200px, par 66s, golden_hour)
  * Introduces the 3-tile Grand Spire, Pendulum & Spinning Axe Traps,
  * Rectangular Orbiting Spike Block rail, and Faster Birds.
  */
@@ -317,10 +317,10 @@ export const WORLD1_PHASE_3: LevelData = {
   world: 1,
   phaseCode: '1-3',
   difficulty: 3,
-  defaultLighting: 'sunny',
+  defaultLighting: 'golden_hour',
   name: 'Pendulum Spire Highlands',
   description:
-    'Phase 1-3: High alpine ridges — 3-tile Grand Spire climbs, swinging pendulum & spinning axe bridges, an orbiting spike-cube rail over crumbling stones, faster hawks, and 4 surging Whimsy slabs.',
+    'Phase 1-3: Golden-hour alpine ridges — 3-tile Grand Spire climbs, swinging pendulum & spinning axe bridges, an orbiting spike-cube rail over crumbling stones, faster hawks, and 4 surging Whimsy slabs.',
   par_time: 66,
   screen_count: 8,
   player_start_x: 64.0,
@@ -481,7 +481,7 @@ export const WORLD1_PHASE_3: LevelData = {
 };
 
 /**
- * Phase 1-4: Twilight Whimsy Canyon (9 screens, 3600px, par 76s, golden_hour)
+ * Phase 1-4: Twilight Whimsy Canyon (9 screens, 3600px, par 76s, twilight_dusk)
  * Introduces Floor Spike Rows, Overhead Spike Platform above Skyforge Saws,
  * Ember Fire Geyser Flame, and the Vertical Rail Elevator.
  */
@@ -490,10 +490,10 @@ export const WORLD1_PHASE_4: LevelData = {
   world: 1,
   phaseCode: '1-4',
   difficulty: 4,
-  defaultLighting: 'golden_hour',
+  defaultLighting: 'twilight_dusk',
   name: 'Twilight Whimsy Canyon',
   description:
-    'Phase 1-4: Golden-hour canyon trial — floor spike rows, cyan & ember geysers, vertical elevator & orbiting spike rails, swinging axes, overhead spikes above Skyforge saws, and a twilight Whimsy Canyon.',
+    'Phase 1-4: Twilight-dusk canyon trial — floor spike rows, cyan & ember geysers, vertical elevator & orbiting spike rails, swinging axes, overhead spikes above Skyforge saws, and a twilight Whimsy Canyon.',
   par_time: 76,
   screen_count: 9,
   player_start_x: 64.0,

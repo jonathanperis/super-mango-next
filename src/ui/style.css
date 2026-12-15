@@ -1450,12 +1450,20 @@ kbd.kbd-ico {
   flex-shrink: 0;
 }
 
+.mood-swatch--auto {
+  background: linear-gradient(135deg, #5cc6ff 0%, #f59c24 52%, #5a4298 100%);
+}
+
 .mood-swatch--sunny {
   background: linear-gradient(135deg, #5cc6ff 0%, #ffe054 100%);
 }
 
 .mood-swatch--golden_hour {
   background: linear-gradient(135deg, #273e82 0%, #f59c24 100%);
+}
+
+.mood-swatch--twilight_dusk {
+  background: linear-gradient(135deg, #222a78 0%, #b868a8 58%, #f4a88e 100%);
 }
 
 .mood-swatch--alpenglow_sunset {
@@ -1674,7 +1682,7 @@ kbd.kbd-ico {
 
 .mood-pill-group {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 

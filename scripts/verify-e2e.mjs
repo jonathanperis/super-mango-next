@@ -1086,14 +1086,14 @@ try {
     `({ paused: window.__SANDBOX_API__.getStats().paused, drawerVisible: !document.querySelector('.drawer-backdrop')?.classList.contains('hidden'), hasPhasesTab: Boolean(document.querySelector('.drawer-tab[data-tab="phases"]')), phaseCardCount: document.querySelectorAll('.phase-card').length })`
   );
 
-  // Switch to Settings tab & cycle through all 4 curated lighting moods cleanly
+  // Switch to Settings tab & cycle through all 5 curated lighting moods + Auto cleanly
   const settingsMoodCheck = await evalJson(
     cdp,
     `(() => {
       document.querySelector('.drawer-tab[data-tab="settings"]')?.click();
       const sel = document.querySelector('select[data-setting="lightingPreset"]');
       const opts = sel ? [...sel.options].map(o => o.value) : [];
-      const cycle = ['sunny', 'alpenglow_sunset', 'misty_dawn', 'golden_hour'];
+      const cycle = ['sunny', 'misty_dawn', 'golden_hour', 'twilight_dusk', 'alpenglow_sunset'];
       const applied = [];
       for (const mood of cycle) {
         if (sel) {
@@ -1102,7 +1102,21 @@ try {
         }
         applied.push(window.__SANDBOX_API__.getStats().lightingPreset);
       }
-      return { preset: window.__SANDBOX_API__.getStats().lightingPreset, options: opts, applied };
+      const overrideWhenConcrete = window.__SANDBOX_API__.getStats().lightingOverride;
+      if (sel) {
+        sel.value = 'auto';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      const afterAuto = window.__SANDBOX_API__.getStats();
+      return {
+        preset: applied[applied.length - 1],
+        options: opts,
+        applied,
+        overrideWhenConcrete,
+        afterAutoPreset: afterAuto.lightingPreset,
+        afterAutoOverride: afterAuto.lightingOverride,
+        selValueAfterAuto: sel?.value ?? null,
+      };
     })()`
   );
   await sleep(200);
@@ -1163,8 +1177,8 @@ try {
   );
   const expectedSwitches = [
     ['1-2', 'w1_p2', 'misty_dawn'],
-    ['1-3', 'w1_p3', 'sunny'],
-    ['1-4', 'w1_p4', 'golden_hour'],
+    ['1-3', 'w1_p3', 'golden_hour'],
+    ['1-4', 'w1_p4', 'twilight_dusk'],
     ['1-5', '00_sandbox_01', 'alpenglow_sunset'],
   ];
   for (let i = 0; i < expectedSwitches.length; i++) {
@@ -1183,12 +1197,25 @@ try {
     pauseCheck?.hasPhasesTab && pauseCheck?.phaseCardCount === 5,
     `Expected World 1 drawer tab with 5 phase cards, got ${JSON.stringify(pauseCheck)}`
   );
-  assertCheck(failures, settingsMoodCheck?.preset === 'golden_hour', `Lighting preset switch failed: ${JSON.stringify(settingsMoodCheck)}`);
+  assertCheck(
+    failures,
+    settingsMoodCheck?.preset === 'alpenglow_sunset' && settingsMoodCheck?.overrideWhenConcrete === true,
+    `Lighting preset switch failed: ${JSON.stringify(settingsMoodCheck)}`
+  );
   assertCheck(
     failures,
     Array.isArray(settingsMoodCheck?.applied) &&
-      ['sunny', 'alpenglow_sunset', 'misty_dawn', 'golden_hour'].every((m, idx) => settingsMoodCheck.applied[idx] === m),
-    `All-4-moods cycle failed: ${JSON.stringify(settingsMoodCheck?.applied)}`,
+      ['sunny', 'misty_dawn', 'golden_hour', 'twilight_dusk', 'alpenglow_sunset'].every(
+        (m, idx) => settingsMoodCheck.applied[idx] === m
+      ),
+    `All-5-moods cycle failed: ${JSON.stringify(settingsMoodCheck?.applied)}`
+  );
+  assertCheck(
+    failures,
+    settingsMoodCheck?.afterAutoPreset === 'alpenglow_sunset' &&
+      settingsMoodCheck?.afterAutoOverride === false &&
+      settingsMoodCheck?.selValueAfterAuto === 'auto',
+    `Auto lighting reset failed: ${JSON.stringify(settingsMoodCheck)}`
   );
   assertCheck(failures, !settingsMoodCheck?.options?.includes('volcanic'), 'Unexpected volcanic option still present in lighting preset dropdown');
   assertCheck(failures, resumedCheck?.paused === false, 'Drawer did not resume game');
@@ -1468,7 +1495,7 @@ try {
       { query: 'start&stage=1-4&camX=65.0&wx=3110&wy=140',     file: 'three_phase4_twilight.png' },
       { query: 'concept',        file: 'three_concept_hero.png' },
       { query: 'start',          file: 'three_sandbox_start.png' },
-      { query: 'gauntlet',       file: 'three_gauntlet_spire.png' },
+      { query: 'gauntlet&stage=1-5', file: 'three_gauntlet_spire.png' },
       { query: 'bridge',         file: 'three_sandbox_bridge.png' },
       { query: 'mood_golden',    file: 'three_mood_golden.png' },
       { query: 'wonder',         file: 'three_wonder_mode.png' },
