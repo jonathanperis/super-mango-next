@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createSharedGltfLoader } from '../core/assetLoader';
 import {
   TILE_SIZE,
@@ -141,7 +142,7 @@ export interface SandboxWorldHandle {
   waterGapAnchors: WaterGapAnchor[];
   railsData: BuiltRail[];
   worldW3d: number;
-  biome: 'sunny';
+  biome: string;
   foliageHandles: WorldFoliageHandles;
   updateFoliage: (t: number) => void;
   updateFoliagePlayer: (x: number, y: number, z: number, speed?: number, vx?: number, vy?: number) => void;
@@ -177,6 +178,7 @@ interface ClayTextures {
   chiseledMountainNormal: THREE.Texture | null;
   heroPropsAtlas: THREE.Texture | null;
   heroPropsAtlasNormal: THREE.Texture | null;
+  heroPropsAtlasMask: THREE.Texture | null;
 }
 
 interface Disposable {
@@ -284,6 +286,7 @@ function remapGrayscaleToRange(
 export interface HeroPropsAtlasPair {
   albedo: THREE.Texture | null;
   normal: THREE.Texture | null;
+  mask?: THREE.Texture | null;
 }
 
 const _sharedHeroAtlasCache = new WeakMap<THREE.TextureLoader, Promise<HeroPropsAtlasPair>>();
@@ -324,7 +327,8 @@ export function loadSharedHeroPropsAtlas(texLoader: THREE.TextureLoader): Promis
   const promise = Promise.all([
     loadAtlasTextureSafe(texLoader, './textures/hero_props_atlas.webp', true),
     loadAtlasTextureSafe(texLoader, './textures/hero_props_atlas_normal.webp', false),
-  ]).then(([albedo, normal]) => ({ albedo, normal }));
+    loadAtlasTextureSafe(texLoader, './textures/hero_props_atlas_mask.webp', false).catch(() => null),
+  ]).then(([albedo, normal, mask]) => ({ albedo, normal, mask }));
   _sharedHeroAtlasCache.set(texLoader, promise);
   return promise;
 }
@@ -379,6 +383,7 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
   ]);
   const heroPropsAtlas = heroPropsAtlasPair.albedo;
   const heroPropsAtlasNormal = heroPropsAtlasPair.normal;
+  const heroPropsAtlasMask = heroPropsAtlasPair.mask ?? null;
   // Skip loading legacy clay_normal/clay_bump fallbacks when Nano Banana PBR sets load (-95 KB wire, -4 MB VRAM!)
   const needClayFallback = !terracottaRough;
   const needGrassFallback = !grassTurfRough;
@@ -417,6 +422,7 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     chiseledMountainNormal,
     heroPropsAtlas,
     heroPropsAtlasNormal,
+    heroPropsAtlasMask,
   };
 }
 
@@ -621,6 +627,191 @@ function applyFoliageWindSway(
   mat.needsUpdate = true;
 }
 
+// ---- Per-Phase & 5-Act Spatial Color Grading --------------------------------
+
+interface ActPalette {
+  turf: THREE.Color;
+  brick: THREE.Color;
+  moss: THREE.Color;
+  foliage: THREE.Color;
+  hill: THREE.Color;
+  mountain: THREE.Color;
+}
+
+interface PhaseVisualProfile {
+  phaseCode: string;
+  biome: string;
+  isGrandGauntlet: boolean;
+  base: ActPalette;
+  acts: readonly [ActPalette, ActPalette, ActPalette, ActPalette, ActPalette];
+  mistNear: string;
+  mistFar: string;
+  sunShaft: string;
+  sunShaftOpacity: number;
+  petalTint: string;
+  fireGapXs: number[];
+}
+
+function makeActPalette(
+  turf: string,
+  brick: string,
+  moss: string,
+  foliage: string,
+  hill: string,
+  mountain: string
+): ActPalette {
+  return {
+    turf: new THREE.Color(turf),
+    brick: new THREE.Color(brick),
+    moss: new THREE.Color(moss),
+    foliage: new THREE.Color(foliage),
+    hill: new THREE.Color(hill),
+    mountain: new THREE.Color(mountain),
+  };
+}
+
+const PALETTE_ACT1_SUNLIT = makeActPalette('#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF');
+const PALETTE_ACT2_CEDAR = makeActPalette('#E4F5E8', '#E9C8B0', '#CBEED0', '#D6ECD6', '#D8EEDC', '#DCEAF6');
+const PALETTE_ACT3_SLATE = makeActPalette('#DDF2EC', '#AEBCCE', '#BDE2DA', '#C8E4DA', '#CEE6EC', '#D6E4F4');
+const PALETTE_ACT4_TWILIGHT = makeActPalette('#AAE2D6', '#9D93C4', '#7AE8D6', '#9AD0E6', '#8B9AD6', '#8894CE');
+const PALETTE_ACT5_SKYFORGE = makeActPalette('#F0E4B6', '#F2C488', '#CEE0A6', '#EADAA2', '#E2D8A6', '#E8D8C8');
+const FIRE_SCORCH_TINT = new THREE.Color('#865646');
+
+function buildPhaseVisualProfile(level: Partial<LevelData> | null | undefined): PhaseVisualProfile {
+  const code = String(level?.phaseCode || '1-5').trim();
+  const fireGapXs = (level?.fire_flames || []).map((f) => wx(Number(f.x ?? 0) + FLOOR_GAP_W * 0.5));
+  const acts: readonly [ActPalette, ActPalette, ActPalette, ActPalette, ActPalette] = [
+    PALETTE_ACT1_SUNLIT,
+    PALETTE_ACT2_CEDAR,
+    PALETTE_ACT3_SLATE,
+    PALETTE_ACT4_TWILIGHT,
+    PALETTE_ACT5_SKYFORGE,
+  ];
+
+  if (code === '1-1') {
+    return {
+      phaseCode: code,
+      biome: 'sunny',
+      isGrandGauntlet: false,
+      base: PALETTE_ACT1_SUNLIT,
+      acts,
+      mistNear: '#C2EBFF',
+      mistFar: '#B2E2FF',
+      sunShaft: '#FFF4CE',
+      sunShaftOpacity: 0.105,
+      petalTint: '#FFF3F8',
+      fireGapXs,
+    };
+  }
+  if (code === '1-2') {
+    return {
+      phaseCode: code,
+      biome: 'misty_cedar_gorge',
+      isGrandGauntlet: false,
+      base: PALETTE_ACT2_CEDAR,
+      acts,
+      mistNear: '#D2EFEA',
+      mistFar: '#BBE2EA',
+      sunShaft: '#FFEFE0',
+      sunShaftOpacity: 0.115,
+      petalTint: '#F4FFF8',
+      fireGapXs,
+    };
+  }
+  if (code === '1-3') {
+    return {
+      phaseCode: code,
+      biome: 'alpine_slate_spires',
+      isGrandGauntlet: false,
+      base: PALETTE_ACT3_SLATE,
+      acts,
+      mistNear: '#CDE6FA',
+      mistFar: '#B6D6F6',
+      sunShaft: '#FFF4DA',
+      sunShaftOpacity: 0.105,
+      petalTint: '#EEF8FF',
+      fireGapXs,
+    };
+  }
+  if (code === '1-4') {
+    return {
+      phaseCode: code,
+      biome: 'twilight_crystal_canyon',
+      isGrandGauntlet: false,
+      base: PALETTE_ACT4_TWILIGHT,
+      acts,
+      mistNear: '#9B94E0',
+      mistFar: '#7E78C6',
+      sunShaft: '#FFCFA0',
+      sunShaftOpacity: 0.095,
+      petalTint: '#D8F6FF',
+      fireGapXs,
+    };
+  }
+  return {
+    phaseCode: code,
+    biome: 'grand_gauntlet',
+    isGrandGauntlet: true,
+    base: PALETTE_ACT1_SUNLIT,
+    acts,
+    mistNear: '#C2EBFF',
+    mistFar: '#B2E2FF',
+    sunShaft: '#FFF4CE',
+    sunShaftOpacity: 0.105,
+    petalTint: '#FFF3F8',
+    fireGapXs,
+  };
+}
+
+function sampleActColorAtX(
+  profile: PhaseVisualProfile,
+  channel: keyof ActPalette,
+  x3: number,
+  worldW3d: number,
+  out: THREE.Color = new THREE.Color()
+): THREE.Color {
+  if (!profile.isGrandGauntlet) {
+    return out.copy(profile.base[channel]);
+  }
+  const scale = Math.max(0.5, worldW3d / (4000 / TILE_SIZE));
+  const cuts = [18.5 * scale, 32.5 * scale, 48.0 * scale, 66.5 * scale];
+  const blendHalf = 2.6;
+  const acts = profile.acts;
+  if (x3 <= cuts[0] - blendHalf) return out.copy(acts[0][channel]);
+  if (x3 < cuts[0] + blendHalf) {
+    const t = clamp((x3 - (cuts[0] - blendHalf)) / (2 * blendHalf), 0, 1);
+    return out.copy(acts[0][channel]).lerp(acts[1][channel], t);
+  }
+  if (x3 <= cuts[1] - blendHalf) return out.copy(acts[1][channel]);
+  if (x3 < cuts[1] + blendHalf) {
+    const t = clamp((x3 - (cuts[1] - blendHalf)) / (2 * blendHalf), 0, 1);
+    return out.copy(acts[1][channel]).lerp(acts[2][channel], t);
+  }
+  if (x3 <= cuts[2] - blendHalf) return out.copy(acts[2][channel]);
+  if (x3 < cuts[2] + blendHalf) {
+    const t = clamp((x3 - (cuts[2] - blendHalf)) / (2 * blendHalf), 0, 1);
+    return out.copy(acts[2][channel]).lerp(acts[3][channel], t);
+  }
+  if (x3 <= cuts[3] - blendHalf) return out.copy(acts[3][channel]);
+  if (x3 < cuts[3] + blendHalf) {
+    const t = clamp((x3 - (cuts[3] - blendHalf)) / (2 * blendHalf), 0, 1);
+    return out.copy(acts[3][channel]).lerp(acts[4][channel], t);
+  }
+  return out.copy(acts[4][channel]);
+}
+
+function computeFireScorchWeight(x3: number, fireGapXs: number[]): number {
+  let maxW = 0;
+  for (let i = 0; i < fireGapXs.length; i++) {
+    const d = Math.abs(x3 - fireGapXs[i]);
+    if (d < 2.6) {
+      const w = 1.0 - clamp((d - 0.6) / 2.0, 0, 1);
+      if (w > maxW) maxW = w;
+    }
+  }
+  return maxW;
+}
+
 // ---- Alpine Prototype Material Enhancement (Ultra-Fast Stylized Clay) -------
 
 function enhanceRiverCliffPrototype(
@@ -648,6 +839,9 @@ function enhanceRiverCliffPrototype(
       vertexColors: hasColor,
       side: THREE.FrontSide,
     });
+    if (textures.riverBouldersRough) {
+      mat.userData.clayRoughnessMap = textures.riverBouldersRough;
+    }
     applyStylizedClayShading(mat, {
       mode: 'river',
       wrap: 0.30,
@@ -699,6 +893,9 @@ function enhanceTerrainPrototype(
         vertexColors: hasColor,
         side: THREE.FrontSide,
       });
+      if (textures.grassTurfRough) {
+        mat.userData.clayRoughnessMap = textures.grassTurfRough;
+      }
       applyStylizedClayShading(mat, {
         mode: 'grass',
         wrap: 0.34,
@@ -735,6 +932,9 @@ function enhanceTerrainPrototype(
         normalScale: new THREE.Vector2(hasClayMap ? 0.52 : 0.32, hasClayMap ? 0.52 : 0.32),
         side: THREE.FrontSide,
       });
+      if (textures.terracottaRough) {
+        mat.userData.clayRoughnessMap = textures.terracottaRough;
+      }
       applyStylizedClayShading(mat, {
         mode: 'terracotta',
         wrap: 0.32,
@@ -877,7 +1077,7 @@ function enhancePropPrototype(
     playerVelUniform?: { value: THREE.Vector3 } | null;
     impulseUniform?: { value: THREE.Vector4 } | null;
     windOpts?: WindOptions | null;
-    pbrKind?: 'clay' | 'wood' | 'stone' | 'foliage' | 'hero_atlas';
+    pbrKind?: 'clay' | 'wood' | 'stone' | 'boulder' | 'terracotta' | 'foliage' | 'hero_atlas';
     usePbrAlbedo?: boolean;
     atlasDisableVertexColors?: boolean;
     allowDoubleSide?: boolean;
@@ -943,6 +1143,8 @@ function enhancePropPrototype(
       let specSharpness = 0.32;
       let bevelSpec = 0.0;
       let foliageSss = 0.0;
+      let roughTex: THREE.Texture | null = null;
+      let maskTex: THREE.Texture | null = null;
 
       if (pbrKind === 'hero_atlas' && textures.heroPropsAtlas) {
         mapTex = textures.heroPropsAtlas;
@@ -951,6 +1153,7 @@ function enhancePropPrototype(
           normalTex = textures.heroPropsAtlasNormal;
           normalScaleVal = 0.58;
         }
+        maskTex = textures.heroPropsAtlasMask || null;
         envFill = 0.42;
         specStrength = 0.05;
       } else if (pbrKind === 'foliage' && textures.feltWoolNormal) {
@@ -969,6 +1172,7 @@ function enhancePropPrototype(
           baseColor = new THREE.Color('#FFF6EA');
         }
         normalTex = textures.carvedWoodNormal;
+        roughTex = textures.carvedWoodRough;
         normalScaleVal = 0.38;
         envFill = 0.46;
         specStrength = 0.055;
@@ -978,10 +1182,33 @@ function enhancePropPrototype(
           baseColor = new THREE.Color('#FFFDF6');
         }
         normalTex = textures.mossyStoneNormal;
+        roughTex = textures.mossyStoneRough;
         normalScaleVal = 0.42;
         envFill = 0.52;
         specStrength = 0.055;
         bevelSpec = 0.35;
+      } else if (pbrKind === 'boulder' && (textures.riverBouldersNormal || textures.clayNormal)) {
+        if (usePbrAlbedo && textures.riverBouldersAlbedo && !mapTex) {
+          mapTex = textures.riverBouldersAlbedo;
+          baseColor = new THREE.Color('#FFFFFF');
+        }
+        normalTex = textures.riverBouldersNormal || textures.clayNormal;
+        roughTex = textures.riverBouldersRough;
+        normalScaleVal = 0.56;
+        envFill = 0.62;
+        specStrength = 0.065;
+        bevelSpec = 0.40;
+      } else if (pbrKind === 'terracotta' && (textures.terracottaNormal || textures.clayNormal)) {
+        if (usePbrAlbedo && textures.terracottaAlbedo && !mapTex) {
+          mapTex = textures.terracottaAlbedo;
+          baseColor = new THREE.Color('#FFF8F0');
+        }
+        normalTex = textures.terracottaNormal || textures.clayNormal;
+        roughTex = textures.terracottaRough;
+        normalScaleVal = 0.48;
+        envFill = 0.52;
+        specStrength = 0.07;
+        bevelSpec = 0.85;
       } else {
         if (textures.clayNormal && !normalTex) {
           normalTex = textures.clayNormal;
@@ -1048,9 +1275,11 @@ function enhancePropPrototype(
         side: isThinLeafOrPetal ? (m?.side ?? THREE.DoubleSide) : THREE.FrontSide,
       });
       clayMat.name = m?.name || 'ClayPropMat';
+      if (roughTex) clayMat.userData.clayRoughnessMap = roughTex;
+      if (maskTex) clayMat.userData.clayMaskMap = maskTex;
 
       applyStylizedClayShading(clayMat, {
-        mode: 'standard',
+        mode: pbrKind === 'terracotta' ? 'terracotta' : 'standard',
         wrap: 0.36,
         shadowTint: '#56BFE8',
         shadowTintStrength: 0.16,
@@ -1087,6 +1316,968 @@ function enhancePropPrototype(
     else prevMat?.dispose?.();
   });
   return proto;
+}
+
+// ---- Procedural Clay Geometry, Flush Brick & Landmark Prototypes ----------
+
+interface ProceduralPartSpec {
+  geo: THREE.BufferGeometry;
+  color: string;
+  bottomShade?: number;
+  topLift?: number;
+  uvScale?: number;
+  atlasQuad?: 'tl' | 'tr' | 'bl' | 'br';
+}
+
+function applyBoxOrAtlasUvs(
+  geo: THREE.BufferGeometry,
+  uvScale: number,
+  atlasQuad?: 'tl' | 'tr' | 'bl' | 'br'
+): void {
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  if (!pos || !norm) return;
+  const uvArr = new Float32Array(pos.count * 2);
+  let u0 = 0, uSpan = 1, v0 = 0, vSpan = 1;
+  if (atlasQuad === 'tl') { u0 = 0.04; uSpan = 0.42; v0 = 0.54; vSpan = 0.42; }
+  else if (atlasQuad === 'tr') { u0 = 0.54; uSpan = 0.42; v0 = 0.54; vSpan = 0.42; }
+  else if (atlasQuad === 'bl') { u0 = 0.04; uSpan = 0.42; v0 = 0.04; vSpan = 0.42; }
+  else if (atlasQuad === 'br') { u0 = 0.54; uSpan = 0.42; v0 = 0.04; vSpan = 0.42; }
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const ax = Math.abs(norm.getX(i)), ay = Math.abs(norm.getY(i)), az = Math.abs(norm.getZ(i));
+    let u = 0, v = 0;
+    if (az >= ax && az >= ay) { u = x * uvScale; v = y * uvScale; }
+    else if (ax >= ay) { u = z * uvScale; v = y * uvScale; }
+    else { u = x * uvScale; v = z * uvScale; }
+    if (atlasQuad) {
+      const fu = ((u % 1) + 1) % 1;
+      const fv = ((v % 1) + 1) % 1;
+      uvArr[i * 2] = u0 + fu * uSpan;
+      uvArr[i * 2 + 1] = v0 + fv * vSpan;
+    } else {
+      uvArr[i * 2] = u + 0.5;
+      uvArr[i * 2 + 1] = v + 0.5;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+}
+
+function mergeProceduralParts(parts: ProceduralPartSpec[]): THREE.BufferGeometry {
+  const ready: THREE.BufferGeometry[] = [];
+  const baseCol = new THREE.Color();
+  const darkCol = new THREE.Color();
+  const hiCol = new THREE.Color();
+  const outCol = new THREE.Color();
+
+  for (let pi = 0; pi < parts.length; pi++) {
+    const spec = parts[pi];
+    const g = spec.geo.index ? spec.geo.toNonIndexed() : spec.geo.clone();
+    spec.geo.dispose();
+    if (g.attributes.tangent) g.deleteAttribute('tangent');
+    if (g.attributes.color_1) g.deleteAttribute('color_1');
+    if (g.attributes._color_1) g.deleteAttribute('_color_1');
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (spec.atlasQuad || !g.attributes.uv || spec.uvScale !== undefined) {
+      applyBoxOrAtlasUvs(g, spec.uvScale ?? 1.0, spec.atlasQuad);
+    }
+
+    const pos = g.attributes.position;
+    const norm = g.attributes.normal;
+    const count = pos.count;
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const y = pos.getY(i);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const spanY = Math.max(0.05, maxY - minY);
+    baseCol.set(spec.color);
+    darkCol.copy(baseCol).multiplyScalar(1.0 - (spec.bottomShade ?? 0.28));
+    hiCol.copy(baseCol).multiplyScalar(1.0 + (spec.topLift ?? 0.08));
+
+    const cols = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const tY = clamp((pos.getY(i) - minY) / spanY, 0, 1);
+      const ny = norm ? norm.getY(i) : 0;
+      const shadeT = clamp(tY * 0.65 + (ny * 0.5 + 0.5) * 0.35, 0, 1);
+      if (shadeT < 0.55) {
+        outCol.copy(darkCol).lerp(baseCol, shadeT / 0.55);
+      } else {
+        outCol.copy(baseCol).lerp(hiCol, (shadeT - 0.55) / 0.45);
+      }
+      cols[i * 3] = outCol.r;
+      cols[i * 3 + 1] = outCol.g;
+      cols[i * 3 + 2] = outCol.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    ready.push(g);
+  }
+
+  const merged = ready.length === 1 ? ready[0] : mergeGeometries(ready, false);
+  if (ready.length > 1) {
+    for (const g of ready) g.dispose();
+  }
+  if (!merged) {
+    const fb = new THREE.BoxGeometry(0.4, 0.4, 0.4);
+    ensureWhiteVertexColors(fb);
+    return fb;
+  }
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function makeTransformedBox(
+  w: number,
+  h: number,
+  d: number,
+  x = 0,
+  y = 0,
+  z = 0,
+  rx = 0,
+  ry = 0,
+  rz = 0
+): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(w, h, d);
+  if (rx || ry || rz) g.applyMatrix4(composeMatrix(0, 0, 0, rx, ry, rz, 1, 1, 1));
+  if (x || y || z) g.translate(x, y, z);
+  return g;
+}
+
+function makeTransformedCyl(
+  rt: number,
+  rb: number,
+  h: number,
+  segs: number,
+  x = 0,
+  y = 0,
+  z = 0,
+  rx = 0,
+  ry = 0,
+  rz = 0
+): THREE.BufferGeometry {
+  const g = new THREE.CylinderGeometry(rt, rb, h, segs);
+  if (rx || ry || rz) g.applyMatrix4(composeMatrix(0, 0, 0, rx, ry, rz, 1, 1, 1));
+  if (x || y || z) g.translate(x, y, z);
+  return g;
+}
+
+function makeProtoGroup(name: string, geo: THREE.BufferGeometry, matOpts: {
+  color?: string;
+  emissive?: string;
+  emissiveIntensity?: number;
+} = {}): THREE.Group {
+  const grp = new THREE.Group();
+  grp.name = name;
+  const mat = new THREE.MeshStandardMaterial({
+    name: `${name}Mat`,
+    color: matOpts.color ?? '#FFFFFF',
+    roughness: 0.72,
+    metalness: 0.0,
+    ...(matOpts.emissive ? { emissive: matOpts.emissive, emissiveIntensity: matOpts.emissiveIntensity ?? 1.0 } : {}),
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = name;
+  grp.add(mesh);
+  return grp;
+}
+
+function buildFlushBrickPrototype(
+  srcProto: THREE.Group | null | undefined,
+  {
+    flushLeft,
+    flushRight,
+    softenBottom = false,
+    softenTop = false,
+  }: { flushLeft: boolean; flushRight: boolean; softenBottom?: boolean; softenTop?: boolean }
+): THREE.Group | null {
+  if (!srcProto) return null;
+  const clone = srcProto.clone(true);
+  clone.traverse((child: any) => {
+    if (!child.isMesh || !child.geometry) return;
+    const geom = (child.geometry as THREE.BufferGeometry).clone();
+    promoteBakedAoAttribute(geom);
+    ensureWhiteVertexColors(geom);
+
+    const pos = geom.attributes.position as THREE.BufferAttribute;
+    const norm = geom.attributes.normal as THREE.BufferAttribute | undefined;
+    const col = geom.attributes.color as THREE.BufferAttribute;
+
+    const BINS = 16;
+    const refZ = new Float32Array(BINS).fill(0.695);
+    const refR = new Float32Array(BINS);
+    const refG = new Float32Array(BINS);
+    const refB = new Float32Array(BINS);
+    const refCount = new Int32Array(BINS);
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      if (Math.abs(x) < 0.28 && z > 0.22) {
+        const bi = clamp(Math.floor((y + 1.0) * BINS), 0, BINS - 1);
+        if (z > refZ[bi]) refZ[bi] = z;
+        if (refCount[bi] === 0 || z > 0.55) {
+          refR[bi] += col.getX(i);
+          refG[bi] += col.getY(i);
+          refB[bi] += col.getZ(i);
+          refCount[bi]++;
+        }
+      }
+    }
+    const midBin = Math.floor(BINS * 0.5);
+    const midR = refCount[midBin] > 0 ? refR[midBin] / refCount[midBin] : 0.92;
+    const midG = refCount[midBin] > 0 ? refG[midBin] / refCount[midBin] : 0.88;
+    const midB = refCount[midBin] > 0 ? refB[midBin] / refCount[midBin] : 0.84;
+
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const bi = clamp(Math.floor((y + 1.0) * BINS), 0, BINS - 1);
+      const targetZ = refZ[bi];
+      const tr = refCount[bi] > 0 ? refR[bi] / refCount[bi] : midR;
+      const tg = refCount[bi] > 0 ? refG[bi] / refCount[bi] : midG;
+      const tb = refCount[bi] > 0 ? refB[bi] / refCount[bi] : midB;
+
+      let r = col.getX(i), g = col.getY(i), b = col.getZ(i);
+      const txL = flushLeft && x < -0.35 ? clamp((-x - 0.35) / 0.15, 0, 1) : 0;
+      const txR = flushRight && x > 0.35 ? clamp((x - 0.35) / 0.15, 0, 1) : 0;
+      const tx = Math.max(txL, txR);
+
+      if (tx > 0) {
+        const smoothT = tx * tx * (3 - 2 * tx);
+        if (z > -0.58) {
+          x = Math.sign(x) * lerp(Math.abs(x), 0.501, Math.pow(smoothT, 1.1));
+          if (z > 0.08) {
+            z = lerp(z, targetZ, smoothT * 0.92);
+          }
+        }
+        if (norm) {
+          let nx = norm.getX(i) * (1 - smoothT * 0.94);
+          const ny = norm.getY(i);
+          const nz = norm.getZ(i);
+          const len = Math.hypot(nx, ny, nz) || 1;
+          norm.setXYZ(i, nx / len, ny / len, nz / len);
+        }
+        r = lerp(r, tr, smoothT * 0.90);
+        g = lerp(g, tg, smoothT * 0.90);
+        b = lerp(b, tb, smoothT * 0.90);
+      }
+
+      if (softenBottom && y < -0.84) {
+        const ty = clamp((-0.84 - y) / 0.16, 0, 1);
+        r = lerp(r, midR * 0.92, ty * 0.58);
+        g = lerp(g, midG * 0.92, ty * 0.58);
+        b = lerp(b, midB * 0.92, ty * 0.58);
+        if (z > 0.18) y = lerp(y, -1.004, ty * 0.65);
+      }
+      if (softenTop && y > -0.16) {
+        const ty = clamp((y + 0.16) / 0.16, 0, 1);
+        r = lerp(r, midR * 0.94, ty * 0.58);
+        g = lerp(g, midG * 0.94, ty * 0.58);
+        b = lerp(b, midB * 0.94, ty * 0.58);
+        if (z > 0.18) y = lerp(y, 0.004, ty * 0.65);
+      }
+
+      pos.setXYZ(i, x, y, z);
+      col.setXYZ(i, r, g, b);
+    }
+
+    pos.needsUpdate = true;
+    if (norm) norm.needsUpdate = true;
+    col.needsUpdate = true;
+    geom.computeBoundingSphere();
+    child.geometry = geom;
+  });
+  return clone;
+}
+
+function buildProceduralStoneInlayProto(srcDeepProto: THREE.Group | null | undefined): THREE.Group {
+  const parts: ProceduralPartSpec[] = [];
+  let addedBase = false;
+  if (srcDeepProto) {
+    const baseClone = buildFlushBrickPrototype(srcDeepProto, {
+      flushLeft: true,
+      flushRight: true,
+      softenBottom: true,
+      softenTop: true,
+    });
+    baseClone?.traverse((c: any) => {
+      if (!addedBase && c.isMesh && c.geometry) {
+        const g = (c.geometry as THREE.BufferGeometry).index
+          ? (c.geometry as THREE.BufferGeometry).toNonIndexed()
+          : (c.geometry as THREE.BufferGeometry).clone();
+        if (g.attributes.tangent) g.deleteAttribute('tangent');
+        if (g.attributes.color_1) g.deleteAttribute('color_1');
+        if (g.attributes._color_1) g.deleteAttribute('_color_1');
+        // Keep existing clay UVs; bright warm-ivory vertex color matches terracottaAlbedo 1:1
+        parts.push({ geo: g, color: '#F6EFE8', bottomShade: 0.14, topLift: 0.05 });
+        addedBase = true;
+      }
+    });
+  }
+  if (!addedBase) {
+    parts.push({
+      geo: makeTransformedBox(1.002, 1.004, 1.42, 0, -0.5, 0),
+      color: '#F6EFE8',
+      bottomShade: 0.18,
+      topLift: 0.06,
+    });
+  }
+
+  // Sculpted embedded rounded river cobbles & mossy seam cushions protruding subtly on +Z face
+  const cobbles: Array<[number, number, number, number, number, number, string]> = [
+    [-0.22, -0.32, 0.68, 0.17, 0.13, 0.055, '#9CB2C8'],
+    [ 0.19, -0.46, 0.68, 0.19, 0.15, 0.060, '#8FA6BC'],
+    [-0.06, -0.74, 0.68, 0.15, 0.12, 0.052, '#A8BDD0'],
+    [ 0.24, -0.78, 0.67, 0.12, 0.10, 0.045, '#869BB0'],
+  ];
+  for (const [cx, cy, cz, rx, ry, rz, cHex] of cobbles) {
+    const cg = new THREE.IcosahedronGeometry(1.0, 1);
+    cg.scale(rx, ry, rz);
+    cg.translate(cx, cy, cz);
+    parts.push({ geo: cg, color: cHex, bottomShade: 0.34, topLift: 0.12, uvScale: 1.4 });
+  }
+  const mossPads: Array<[number, number, number, number, number]> = [
+    [-0.22, -0.20, 0.69, 0.12, 0.045],
+    [ 0.18, -0.33, 0.69, 0.14, 0.048],
+  ];
+  for (const [mx, my, mz, r, h] of mossPads) {
+    const mg = new THREE.IcosahedronGeometry(1.0, 1);
+    mg.scale(r, h, 0.048);
+    mg.translate(mx, my, mz);
+    parts.push({ geo: mg, color: '#5EBA42', bottomShade: 0.25, topLift: 0.15, uvScale: 1.8 });
+  }
+
+  return makeProtoGroup('DirtStoneInlay', mergeProceduralParts(parts));
+}
+
+function buildForegroundBoughProto(): THREE.Group {
+  const parts: ProceduralPartSpec[] = [];
+  // Arching cedar bough extending downward from top frustum corner (pivot y=0, stem climbs to +0.98)
+  const branchPts = [
+    new THREE.Vector3(-0.08, 0.98, 0.0),
+    new THREE.Vector3( 0.12, 0.62, 0.04),
+    new THREE.Vector3( 0.42, 0.32, 0.06),
+    new THREE.Vector3( 0.78, 0.10, 0.02),
+    new THREE.Vector3( 1.08, -0.06, -0.02),
+  ];
+  const branchCurve = new THREE.CatmullRomCurve3(branchPts);
+  parts.push({
+    geo: new THREE.TubeGeometry(branchCurve, 12, 0.042, 6, false),
+    color: '#6C4226',
+    bottomShade: 0.38,
+    topLift: 0.08,
+  });
+
+  // Plump layered drooping clay leaf clusters catching soft near-plane DoF blur
+  const leaves: Array<[number, number, number, number, number, number, number, string]> = [
+    [0.24,  0.34, 0.05, 0.22, 0.14, 0.10, -0.45, '#3E9E3C'],
+    [0.42,  0.22, 0.07, 0.26, 0.16, 0.11, -0.58, '#4EB646'],
+    [0.58,  0.10, 0.05, 0.24, 0.15, 0.10, -0.72, '#5CC44E'],
+    [0.76, -0.04, 0.03, 0.28, 0.16, 0.11, -0.82, '#4BAE44'],
+    [0.94, -0.14, 0.00, 0.24, 0.14, 0.09, -0.95, '#66CE52'],
+    [1.10, -0.22, -0.02, 0.18, 0.11, 0.08, -1.08, '#72D85A'],
+    [0.36,  0.46, 0.02, 0.20, 0.12, 0.09, -0.35, '#48B042'],
+  ];
+  for (const [lx, ly, lz, sx, sy, sz, rz, hex] of leaves) {
+    const lg = new THREE.SphereGeometry(1.0, 8, 6);
+    lg.scale(sx, sy, sz);
+    lg.rotateZ(rz);
+    lg.translate(lx, ly, lz);
+    parts.push({ geo: lg, color: hex, bottomShade: 0.32, topLift: 0.16, uvScale: 1.5 });
+  }
+  return makeProtoGroup('FgBoughDrape', mergeProceduralParts(parts));
+}
+
+function buildSpillwayCulvertProto(): THREE.Group {
+  const parts: ProceduralPartSpec[] = [];
+  // Wet carved limestone chute backing visible behind translucent waterfall sheet (y in [-2.1..+0.78])
+  parts.push({
+    geo: makeTransformedBox(0.92, 2.86, 0.22, 0, -0.66, -0.66),
+    color: '#627382',
+    bottomShade: 0.42,
+    topLift: 0.05,
+    uvScale: 0.85,
+  });
+  // Cheek stone walls lining left & right brick cuts along the gap
+  for (const side of [-1, 1]) {
+    parts.push({
+      geo: makeTransformedBox(0.14, 1.06, 1.54, side * 0.46, 0.38, 0.0),
+      color: '#7E8D9B',
+      bottomShade: 0.32,
+      topLift: 0.10,
+      uvScale: 0.9,
+    });
+    // Rear spillway arch pier
+    parts.push({
+      geo: makeTransformedBox(0.22, 0.96, 0.32, side * 0.42, 0.44, -0.78),
+      color: '#B6B4A6',
+      bottomShade: 0.28,
+      topLift: 0.12,
+      uvScale: 1.0,
+    });
+  }
+  // Curved stone arch lintel & mossy crest bridging the rear spillway mouth
+  for (let i = 0; i < 5; i++) {
+    const u = i / 4;
+    const ang = lerp(Math.PI * 0.82, Math.PI * 0.18, u);
+    const vx = Math.cos(ang) * 0.42;
+    const vy = 0.82 + Math.sin(ang) * 0.34;
+    parts.push({
+      geo: makeTransformedBox(0.24, 0.18, 0.30, vx, vy, -0.78, 0, 0, ang - Math.PI * 0.5),
+      color: i === 2 ? '#CFCAB8' : '#BAB8AA',
+      bottomShade: 0.22,
+      topLift: 0.14,
+      uvScale: 1.1,
+    });
+  }
+  // Moss cushions crowning spillway cheeks
+  for (const side of [-1, 1]) {
+    const mg = new THREE.SphereGeometry(0.15, 7, 5);
+    mg.scale(1.1, 0.55, 1.3);
+    mg.translate(side * 0.44, 0.94, -0.68);
+    parts.push({ geo: mg, color: '#64BC44', bottomShade: 0.24, topLift: 0.14 });
+  }
+  return makeProtoGroup('SpillwayCulvert', mergeProceduralParts(parts));
+}
+
+function buildTimberMillGableProto(): THREE.Group {
+  const parts: ProceduralPartSpec[] = [];
+  // 4 sturdy cedar stilt posts grounded at y=0 up to deck beam y=1.82
+  for (const px of [-1.05, 1.05]) {
+    for (const pz of [-0.46, 0.46]) {
+      parts.push({
+        geo: makeTransformedBox(0.16, 1.88, 0.16, px, 0.94, pz),
+        color: '#D6B898',
+        bottomShade: 0.30,
+        topLift: 0.06,
+        uvScale: 1.2,
+      });
+    }
+    // Cross diagonal braces
+    parts.push({
+      geo: makeTransformedBox(0.10, 1.25, 0.10, px * 0.65, 1.12, 0.44, 0, 0, px > 0 ? 0.55 : -0.55),
+      color: '#E6CCB0',
+      bottomShade: 0.24,
+      topLift: 0.08,
+    });
+  }
+  // Main loft deck girder & fascia
+  parts.push({
+    geo: makeTransformedBox(2.44, 0.18, 1.12, 0, 1.82, 0),
+    color: '#EAD4BC',
+    bottomShade: 0.24,
+    topLift: 0.10,
+  });
+  // Planked timber attic gable triangle wall
+  for (let row = 0; row < 5; row++) {
+    const y = 2.02 + row * 0.24;
+    const rowW = Math.max(0.32, 2.15 - row * 0.40);
+    parts.push({
+      geo: makeTransformedBox(rowW, 0.22, 0.88, 0, y, -0.02),
+      color: row % 2 === 0 ? '#F4E4D2' : '#E8D2BC',
+      bottomShade: 0.18,
+      topLift: 0.08,
+    });
+  }
+  // Pitched A-frame roof slabs with overhanging eaves
+  for (const side of [-1, 1]) {
+    parts.push({
+      geo: makeTransformedBox(1.58, 0.13, 1.32, side * 0.66, 2.66, 0.0, 0, 0, -side * 0.72),
+      color: '#B89072',
+      bottomShade: 0.20,
+      topLift: 0.12,
+    });
+    // Lighter cedar gable bargeboard trim
+    parts.push({
+      geo: makeTransformedBox(1.64, 0.09, 0.14, side * 0.66, 2.67, 0.62, 0, 0, -side * 0.72),
+      color: '#FFF0D8',
+      bottomShade: 0.14,
+      topLift: 0.12,
+    });
+  }
+  // Ridge beam extending forward with pulley bracket
+  parts.push({
+    geo: makeTransformedBox(0.14, 0.16, 1.62, 0, 3.24, 0.14),
+    color: '#D8BC9E',
+    bottomShade: 0.22,
+    topLift: 0.12,
+  });
+  // Attic circular shutter vent
+  parts.push({
+    geo: makeTransformedCyl(0.20, 0.20, 0.12, 10, 0, 2.46, 0.45, Math.PI * 0.5, 0, 0),
+    color: '#462818',
+    bottomShade: 0.15,
+    topLift: 0.05,
+  });
+  return makeProtoGroup('TimberMillGable', mergeProceduralParts(parts));
+}
+
+function buildLogPileProto(): THREE.Group {
+  const parts: ProceduralPartSpec[] = [];
+  const positions: Array<[number, number]> = [
+    [-0.26, 0.10], [0.0, 0.10], [0.26, 0.10],
+    [-0.13, 0.30], [0.13, 0.30],
+    [0.0, 0.49],
+  ];
+  for (let i = 0; i < positions.length; i++) {
+    const [lx, ly] = positions[i];
+    parts.push({
+      geo: makeTransformedCyl(0.105, 0.105, 0.88, 9, lx, ly, 0, Math.PI * 0.5, (i % 3 - 1) * 0.03, 0),
+      color: '#B48864',
+      bottomShade: 0.30,
+      topLift: 0.08,
+    });
+    // Light sawn end-grain discs front & back
+    parts.push({
+      geo: makeTransformedCyl(0.088, 0.088, 0.90, 9, lx, ly, 0, Math.PI * 0.5, (i % 3 - 1) * 0.03, 0),
+      color: '#FFF0DA',
+      bottomShade: 0.12,
+      topLift: 0.10,
+    });
+  }
+  return makeProtoGroup('LogPile', mergeProceduralParts(parts));
+}
+
+function buildSpireBelfryProto(): { brick: THREE.Group; stone: THREE.Group } {
+  const brickParts: ProceduralPartSpec[] = [];
+  const stoneParts: ProceduralPartSpec[] = [];
+
+  // Main brick tower rising above spireTopY (local y=0 sits at spireTopY = 3.417)
+  brickParts.push({
+    geo: makeTransformedBox(1.06, 2.25, 0.86, 0, 0.02, 0),
+    color: '#F8ECE2',
+    bottomShade: 0.22,
+    topLift: 0.08,
+    uvScale: 1.0,
+  });
+  // Dark arched belfry niche backing
+  stoneParts.push({
+    geo: makeTransformedBox(0.36, 0.56, 0.12, 0, 0.62, 0.40),
+    color: '#34303A',
+    bottomShade: 0.15,
+    topLift: 0.0,
+  });
+  // Stone stringcourse cornice & arch trim
+  stoneParts.push({
+    geo: makeTransformedBox(1.18, 0.14, 0.96, 0, 1.14, 0),
+    color: '#E4DCD0',
+    bottomShade: 0.20,
+    topLift: 0.12,
+  });
+  stoneParts.push({
+    geo: makeTransformedBox(1.14, 0.11, 0.92, 0, 0.24, 0),
+    color: '#D6CEC2',
+    bottomShade: 0.22,
+    topLift: 0.10,
+  });
+  // 4 crenellated brick battlements
+  for (const bx of [-0.40, -0.14, 0.14, 0.40]) {
+    for (const bz of [-0.34, 0.34]) {
+      brickParts.push({
+        geo: makeTransformedBox(0.20, 0.26, 0.18, bx, 1.34, bz),
+        color: '#FFF4EA',
+        bottomShade: 0.16,
+        topLift: 0.10,
+      });
+    }
+  }
+  // Steep pyramidal spire belfry turret cap
+  const cone = new THREE.ConeGeometry(0.62, 0.95, 4);
+  cone.rotateY(Math.PI * 0.25);
+  cone.translate(0, 1.78, 0);
+  brickParts.push({ geo: cone, color: '#E8BC9E', bottomShade: 0.20, topLift: 0.14 });
+  // Brass/stone finial & side clockwork gear collar
+  stoneParts.push({
+    geo: makeTransformedCyl(0.03, 0.06, 0.30, 8, 0, 2.34, 0),
+    color: '#E6C272',
+    bottomShade: 0.15,
+    topLift: 0.20,
+  });
+  stoneParts.push({
+    geo: makeTransformedCyl(0.24, 0.24, 0.14, 12, -0.46, 0.72, 0.12, Math.PI * 0.5, 0, 0),
+    color: '#707C8C',
+    bottomShade: 0.24,
+    topLift: 0.16,
+  });
+
+  return {
+    brick: makeProtoGroup('SpireBelfryBrick', mergeProceduralParts(brickParts)),
+    stone: makeProtoGroup('SpireBelfryStone', mergeProceduralParts(stoneParts)),
+  };
+}
+
+function buildAxeCantileverProto(): THREE.Group {
+  const parts: ProceduralPartSpec[] = [];
+  // Unit span X in [0..1]: x=1.0 sockets into adjacent spire face, x=0.0 cradles the axe pivot hub!
+  parts.push({
+    geo: makeTransformedBox(1.06, 0.12, 0.12, 0.50, 0.0, 0.0),
+    color: '#E2C8AE',
+    bottomShade: 0.24,
+    topLift: 0.10,
+  });
+  // Diagonal timber brace downward to spire wall
+  parts.push({
+    geo: makeTransformedBox(0.84, 0.09, 0.10, 0.62, -0.24, 0.0, 0, 0, 0.62),
+    color: '#CCA888',
+    bottomShade: 0.28,
+    topLift: 0.08,
+  });
+  // Forged iron axle collar boss at x=0 + wall bracket flange at x=0.98
+  parts.push({
+    geo: makeTransformedCyl(0.14, 0.14, 0.16, 12, 0.0, 0.0, 0.0, Math.PI * 0.5, 0, 0),
+    color: '#5C6878',
+    bottomShade: 0.24,
+    topLift: 0.16,
+  });
+  parts.push({
+    geo: makeTransformedBox(0.12, 0.64, 0.22, 0.98, -0.22, 0.0),
+    color: '#525E6E',
+    bottomShade: 0.26,
+    topLift: 0.14,
+  });
+  return makeProtoGroup('AxeCantilever', mergeProceduralParts(parts));
+}
+
+function buildAxeGantryProto(): THREE.Group {
+  const parts: ProceduralPartSpec[] = [];
+  // Recessed timber/stone A-frame arch gantry behind bridge/mid-air axes (local z=0, axle arm reaches +0.58)
+  for (const side of [-1, 1]) {
+    parts.push({
+      geo: makeTransformedBox(0.18, 2.75, 0.20, side * 0.92, -1.32, 0.0, 0, 0, side * 0.08),
+      color: '#DCC0A2',
+      bottomShade: 0.32,
+      topLift: 0.08,
+    });
+    // Stone pier footing
+    parts.push({
+      geo: makeTransformedBox(0.32, 0.34, 0.32, side * 1.02, -2.56, 0.0),
+      color: '#A8B2BE',
+      bottomShade: 0.24,
+      topLift: 0.10,
+    });
+  }
+  // Overhead timber lintel beam + iron axle bracket projecting forward to AXE_Z
+  parts.push({
+    geo: makeTransformedBox(2.04, 0.18, 0.22, 0.0, 0.08, 0.0),
+    color: '#E8CEB2',
+    bottomShade: 0.22,
+    topLift: 0.12,
+  });
+  parts.push({
+    geo: makeTransformedCyl(0.08, 0.11, 0.62, 10, 0.0, 0.0, 0.30, Math.PI * 0.5, 0, 0),
+    color: '#5C6878',
+    bottomShade: 0.22,
+    topLift: 0.16,
+  });
+  return makeProtoGroup('AxeGantry', mergeProceduralParts(parts));
+}
+
+function buildShrinePortalProto(): { stone: THREE.Group; rune: THREE.Group } {
+  const stoneParts: ProceduralPartSpec[] = [];
+  const runeParts: ProceduralPartSpec[] = [];
+
+  // Supporting masonry dais descending -1.90m below sill y=0 so shrine grounds cleanly to Tier A
+  stoneParts.push({
+    geo: makeTransformedBox(1.86, 1.92, 0.68, 0, -0.96, 0),
+    color: '#B6B4A6',
+    bottomShade: 0.32,
+    topLift: 0.08,
+  });
+  // Stepped shrine threshold
+  stoneParts.push({
+    geo: makeTransformedBox(1.96, 0.16, 0.78, 0, 0.08, 0.02),
+    color: '#CFCBB8',
+    bottomShade: 0.20,
+    topLift: 0.12,
+  });
+  // Twin carved stone pillars
+  for (const side of [-1, 1]) {
+    stoneParts.push({
+      geo: makeTransformedBox(0.30, 1.24, 0.44, side * 0.72, 0.74, 0),
+      color: '#C8C6B8',
+      bottomShade: 0.24,
+      topLift: 0.10,
+    });
+    stoneParts.push({
+      geo: makeTransformedBox(0.38, 0.14, 0.52, side * 0.72, 1.38, 0),
+      color: '#DCD8C6',
+      bottomShade: 0.18,
+      topLift: 0.14,
+    });
+    // Glowing cyan rune strip inlaid on each pillar front face
+    runeParts.push({
+      geo: makeTransformedBox(0.08, 0.66, 0.06, side * 0.72, 0.78, 0.22),
+      color: '#88FFFF',
+      bottomShade: 0.0,
+      topLift: 0.15,
+    });
+  }
+  // Beveled stone arch voussoirs + tall keystone
+  for (let i = 0; i < 7; i++) {
+    const u = i / 6;
+    const ang = lerp(Math.PI * 0.88, Math.PI * 0.12, u);
+    const isKey = i === 3;
+    const r = isKey ? 0.76 : 0.72;
+    stoneParts.push({
+      geo: makeTransformedBox(
+        isKey ? 0.28 : 0.24,
+        isKey ? 0.36 : 0.26,
+        isKey ? 0.50 : 0.44,
+        Math.cos(ang) * r,
+        1.32 + Math.sin(ang) * r,
+        0,
+        0,
+        0,
+        ang - Math.PI * 0.5
+      ),
+      color: isKey ? '#E4E0CE' : '#CFCBB8',
+      bottomShade: 0.20,
+      topLift: 0.14,
+    });
+  }
+  // Glowing keystone diamond crystal
+  const gem = new THREE.OctahedronGeometry(0.14, 0);
+  gem.scale(0.85, 1.25, 0.55);
+  gem.translate(0, 2.08, 0.25);
+  runeParts.push({ geo: gem, color: '#98FFFF', bottomShade: 0.0, topLift: 0.20 });
+
+  // Moss cushion shoulders on shrine crown
+  for (const mx of [-0.52, 0.48]) {
+    const mg = new THREE.SphereGeometry(0.18, 7, 5);
+    mg.scale(1.2, 0.55, 1.1);
+    mg.translate(mx, 1.92, 0.05);
+    stoneParts.push({ geo: mg, color: '#64C248', bottomShade: 0.24, topLift: 0.14 });
+  }
+
+  return {
+    stone: makeProtoGroup('ShrinePortalStone', mergeProceduralParts(stoneParts)),
+    rune: makeProtoGroup('ShrinePortalRune', mergeProceduralParts(runeParts), {
+      color: '#46F4FF',
+      emissive: '#22E8FF',
+      emissiveIntensity: 1.18,
+    }),
+  };
+}
+
+function buildViaductFinaleProtos(): { arch: THREE.Group; trim: THREE.Group } {
+  const archParts: ProceduralPartSpec[] = [];
+  // Supporting viaduct base plinth descending down to Tier A
+  archParts.push({
+    geo: makeTransformedBox(3.40, 2.10, 0.64, 0, -1.05, 0),
+    color: '#C2BA9E',
+    bottomShade: 0.34,
+    topLift: 0.06,
+  });
+  // Celebratory limestone deck cornice
+  archParts.push({
+    geo: makeTransformedBox(3.56, 0.18, 0.72, 0, 0.04, 0),
+    color: '#DDD6C0',
+    bottomShade: 0.18,
+    topLift: 0.14,
+  });
+  // Tall central triumphal viaduct arch piers + flanking lower bay piers
+  for (const px of [-0.82, 0.82]) {
+    archParts.push({
+      geo: makeTransformedBox(0.32, 1.48, 0.48, px, 0.86, 0),
+      color: '#D4CEB8',
+      bottomShade: 0.22,
+      topLift: 0.10,
+    });
+    // Celebratory stone obelisk turret finial
+    archParts.push({
+      geo: makeTransformedBox(0.38, 0.20, 0.52, px, 1.66, 0),
+      color: '#E6E0CA',
+      bottomShade: 0.14,
+      topLift: 0.16,
+    });
+  }
+  for (const px of [-1.52, 1.52]) {
+    archParts.push({
+      geo: makeTransformedBox(0.26, 1.05, 0.42, px, 0.64, 0),
+      color: '#C6C0AA',
+      bottomShade: 0.24,
+      topLift: 0.08,
+    });
+    archParts.push({
+      geo: makeTransformedBox(0.92, 0.20, 0.44, px * 0.77, 1.24, 0),
+      color: '#D8D2BC',
+      bottomShade: 0.20,
+      topLift: 0.12,
+    });
+  }
+  // Central viaduct arch voussoirs framing the Goal Star
+  for (let i = 0; i < 7; i++) {
+    const u = i / 6;
+    const ang = lerp(Math.PI * 0.88, Math.PI * 0.12, u);
+    const isKey = i === 3;
+    const r = isKey ? 0.84 : 0.80;
+    archParts.push({
+      geo: makeTransformedBox(
+        isKey ? 0.30 : 0.26,
+        isKey ? 0.36 : 0.26,
+        isKey ? 0.50 : 0.44,
+        Math.cos(ang) * r,
+        1.52 + Math.sin(ang) * r,
+        0,
+        0,
+        0,
+        ang - Math.PI * 0.5
+      ),
+      color: isKey ? '#F2E4AE' : '#DCD6C0',
+      bottomShade: 0.18,
+      topLift: 0.16,
+    });
+  }
+
+  // Carved stair riser & rear limestone balustrade trim for Finale stairs
+  const trimParts: ProceduralPartSpec[] = [
+    {
+      geo: makeTransformedBox(1.06, 0.18, 0.24, 0, 0.06, 0),
+      color: '#DCD6C0',
+      bottomShade: 0.20,
+      topLift: 0.12,
+    },
+    {
+      geo: makeTransformedBox(0.22, 0.44, 0.26, -0.40, 0.28, 0),
+      color: '#E6E0CC',
+      bottomShade: 0.18,
+      topLift: 0.14,
+    },
+    {
+      geo: makeTransformedBox(0.22, 0.44, 0.26, 0.40, 0.28, 0),
+      color: '#E6E0CC',
+      bottomShade: 0.18,
+      topLift: 0.14,
+    },
+  ];
+
+  return {
+    arch: makeProtoGroup('ViaductArchFinale', mergeProceduralParts(archParts)),
+    trim: makeProtoGroup('ViaductStairTrim', mergeProceduralParts(trimParts)),
+  };
+}
+
+function buildSpikeHangerProto(): THREE.Group {
+  const parts: ProceduralPartSpec[] = [];
+  // Local origin at spike_platform rear center (z = -0.44, y = spikeTop):
+  // Twin recessed forged-iron & stone columns descending -1.85m onto Saw Terrace rear edge
+  for (const side of [-1, 1]) {
+    parts.push({
+      geo: makeTransformedBox(0.14, 1.98, 0.16, side * 0.58, -0.82, 0.0),
+      color: '#525E6C',
+      bottomShade: 0.30,
+      topLift: 0.12,
+    });
+    // Masonry footing collar on terrace
+    parts.push({
+      geo: makeTransformedBox(0.26, 0.22, 0.28, side * 0.58, -1.70, 0.0),
+      color: '#88929E',
+      bottomShade: 0.24,
+      topLift: 0.10,
+    });
+    // Forward iron cantilever arm clamping into the rear of the spike bar (z = 0..+0.52)
+    parts.push({
+      geo: makeTransformedBox(0.12, 0.14, 0.58, side * 0.58, -0.14, 0.26),
+      color: '#465260',
+      bottomShade: 0.22,
+      topLift: 0.14,
+    });
+  }
+  // Top structural iron lintel beam joining columns
+  parts.push({
+    geo: makeTransformedBox(1.32, 0.16, 0.20, 0, 0.12, 0.0),
+    color: '#5E6B7B',
+    bottomShade: 0.22,
+    topLift: 0.14,
+  });
+  return makeProtoGroup('SpikeHanger', mergeProceduralParts(parts));
+}
+
+function buildEmberBedrockProtos(): { rock: THREE.Group; glow: THREE.Group } {
+  const rockParts: ProceduralPartSpec[] = [];
+  const glowParts: ProceduralPartSpec[] = [];
+  // Flanking scorched volcanic basalt chunks framing fire_flames chasms
+  for (const side of [-1, 1]) {
+    rockParts.push({
+      geo: makeTransformedBox(0.24, 2.75, 1.38, side * 0.44, -0.42, 0),
+      color: '#4E3B36',
+      bottomShade: 0.38,
+      topLift: 0.06,
+    });
+    for (let k = 0; k < 3; k++) {
+      const rGeo = new THREE.DodecahedronGeometry(0.16, 0);
+      rGeo.scale(1.0, 0.72, 1.15);
+      rGeo.translate(side * 0.44, 0.88 - k * 0.46, 0.56 - k * 0.18);
+      rockParts.push({ geo: rGeo, color: '#5E443B', bottomShade: 0.32, topLift: 0.10 });
+    }
+    // Glowing molten magma fissure ribs
+    for (let k = 0; k < 2; k++) {
+      glowParts.push({
+        geo: makeTransformedBox(0.06, 0.52, 0.08, side * 0.34, 0.35 - k * 0.75, 0.66, 0, 0, side * 0.18),
+        color: '#FF7818',
+        bottomShade: 0.0,
+        topLift: 0.20,
+      });
+    }
+  }
+  // Glowing deep fissure sill beneath fire gap
+  glowParts.push({
+    geo: makeTransformedBox(0.76, 0.14, 1.10, 0, -1.65, 0),
+    color: '#FF6A14',
+    bottomShade: 0.0,
+    topLift: 0.20,
+  });
+
+  return {
+    rock: makeProtoGroup('EmberBedrock', mergeProceduralParts(rockParts)),
+    glow: makeProtoGroup('EmberBedrockGlow', mergeProceduralParts(glowParts), {
+      color: '#FF7A20',
+      emissive: '#FF5810',
+      emissiveIntensity: 1.48,
+    }),
+  };
+}
+
+function buildStoryVignetteProtos(): {
+  crate: THREE.Group;
+  barrel: THREE.Group;
+  lantern: THREE.Group;
+  lanternGlow: THREE.Group;
+} {
+  // Crate mapped to BR cedar planks + TR brass corners in hero_props_atlas
+  const crateParts: ProceduralPartSpec[] = [
+    { geo: makeTransformedBox(0.38, 0.38, 0.38, 0, 0.19, 0), color: '#FFFFFF', bottomShade: 0.22, topLift: 0.08, atlasQuad: 'br' },
+    { geo: makeTransformedBox(0.41, 0.06, 0.41, 0, 0.03, 0), color: '#E8D2BA', bottomShade: 0.20, topLift: 0.08, atlasQuad: 'tr' },
+    { geo: makeTransformedBox(0.41, 0.06, 0.41, 0, 0.35, 0), color: '#E8D2BA', bottomShade: 0.16, topLift: 0.10, atlasQuad: 'tr' },
+  ];
+  const barrelParts: ProceduralPartSpec[] = [
+    { geo: makeTransformedCyl(0.16, 0.16, 0.46, 12, 0, 0.23, 0), color: '#FFFFFF', bottomShade: 0.24, topLift: 0.08, atlasQuad: 'br' },
+    { geo: makeTransformedCyl(0.19, 0.19, 0.24, 12, 0, 0.23, 0), color: '#F6E8D8', bottomShade: 0.20, topLift: 0.10, atlasQuad: 'br' },
+    { geo: makeTransformedCyl(0.175, 0.175, 0.045, 12, 0, 0.08, 0), color: '#6E7A88', bottomShade: 0.22, topLift: 0.12, atlasQuad: 'tr' },
+    { geo: makeTransformedCyl(0.175, 0.175, 0.045, 12, 0, 0.38, 0), color: '#6E7A88', bottomShade: 0.20, topLift: 0.14, atlasQuad: 'tr' },
+  ];
+  const lanternParts: ProceduralPartSpec[] = [
+    { geo: makeTransformedCyl(0.045, 0.055, 0.62, 8, 0, 0.31, 0), color: '#E8D0B4', bottomShade: 0.28, topLift: 0.08, atlasQuad: 'br' },
+    { geo: makeTransformedBox(0.24, 0.05, 0.06, 0.10, 0.60, 0), color: '#E8D0B4', bottomShade: 0.20, topLift: 0.10, atlasQuad: 'br' },
+    { geo: makeTransformedBox(0.14, 0.04, 0.14, 0.18, 0.53, 0), color: '#647080', bottomShade: 0.20, topLift: 0.14, atlasQuad: 'tr' },
+    { geo: makeTransformedBox(0.12, 0.03, 0.12, 0.18, 0.37, 0), color: '#647080', bottomShade: 0.24, topLift: 0.10, atlasQuad: 'tr' },
+  ];
+  const lanternGlowParts: ProceduralPartSpec[] = [
+    { geo: makeTransformedBox(0.10, 0.13, 0.10, 0.18, 0.45, 0), color: '#FFE8A0', bottomShade: 0.0, topLift: 0.15 },
+  ];
+
+  return {
+    crate: makeProtoGroup('StoryCrate', mergeProceduralParts(crateParts)),
+    barrel: makeProtoGroup('StoryBarrel', mergeProceduralParts(barrelParts)),
+    lantern: makeProtoGroup('StoryLantern', mergeProceduralParts(lanternParts)),
+    lanternGlow: makeProtoGroup('StoryLanternGlow', mergeProceduralParts(lanternGlowParts), {
+      color: '#FFDA70',
+      emissive: '#FFB434',
+      emissiveIntensity: 1.38,
+    }),
+  };
 }
 
 // ---- Lightweight Fallback Factory (only if a .glb fails to load) ------------
@@ -1191,7 +2382,14 @@ const CHUNKED_MODEL_KEYS = new Set<string>([
   'grass_cap_mid',
   'grass_cap_right',
   'dirt_zigzag_block',
+  'dirt_zigzag_flush_left',
+  'dirt_zigzag_flush_mid',
+  'dirt_zigzag_flush_right',
   'dirt_deep_block',
+  'dirt_deep_flush_left',
+  'dirt_deep_flush_mid',
+  'dirt_deep_flush_right',
+  'dirt_stone_inlay',
   'dirt_slab_wide',
   'grass_tuft',
   'pine_tree',
@@ -1473,6 +2671,10 @@ function enqueueTerrainSpan(
     hasWideSlab,
     hasMossDrape = false,
     hasWonderFlora = false,
+    hasFlushBricks = false,
+    hasStoneInlay = false,
+    phaseProfile = null,
+    worldW3d = 84,
     seed,
     isFloor = true,
     castShadows = true,
@@ -1492,6 +2694,10 @@ function enqueueTerrainSpan(
     hasWideSlab: boolean;
     hasMossDrape?: boolean;
     hasWonderFlora?: boolean;
+    hasFlushBricks?: boolean;
+    hasStoneInlay?: boolean;
+    phaseProfile?: PhaseVisualProfile | null;
+    worldW3d?: number;
     seed: number;
     isFloor?: boolean;
     castShadows?: boolean;
@@ -1512,8 +2718,20 @@ function enqueueTerrainSpan(
   const capY = topY - GRASS_CAP_TOP_OFFSET;
   const blockTopY = capY - 0.04;
   const floorGroundY = wy(FLOOR_Y);
-  const capColor =
-    valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
+  const tmpGrade = new THREE.Color();
+
+  const makeBrickCol = (cx: number, bSeedA: number, bSeedB: number, rowDarken: number): THREE.Color => {
+    const col = computeBrickColor(seed, bSeedA, bSeedB, rowDarken, valleyBlend);
+    if (phaseProfile) {
+      sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d, tmpGrade);
+      col.multiply(tmpGrade);
+      const scorch = computeFireScorchWeight(cx, phaseProfile.fireGapXs);
+      if (scorch > 0.001) {
+        col.lerp(FIRE_SCORCH_TINT, scorch * 0.72);
+      }
+    }
+    return col;
+  };
 
   for (let ci = 0; ci < nCols; ci++) {
     const cx = x0 + (ci + 0.5) * colW;
@@ -1523,6 +2741,16 @@ function enqueueTerrainSpan(
       else if (ci === nCols - 1) capName = 'grass_cap_right';
       else capName = 'grass_cap_mid';
     }
+    let capColor: THREE.Color | null = null;
+    if (phaseProfile || valleyBlend > 0) {
+      capColor = new THREE.Color('#FFFFFF');
+      if (phaseProfile) {
+        sampleActColorAtX(phaseProfile, 'turf', cx, worldW3d, tmpGrade);
+        capColor.multiply(tmpGrade);
+      }
+      if (valleyBlend > 0) capColor.lerp(VALLEY_COOL_ALPINE, valleyBlend);
+    }
+
     // Elevated platforms cast crisp grass-overhang shadows onto the floor below;
     // floor-level caps sit at ground bottom and share the castShadow=0 bucket (-70K shadow tris!)
     batcher.add(capName, composeMatrix(cx, capY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
@@ -1531,13 +2759,21 @@ function enqueueTerrainSpan(
       receiveShadow: receiveShadows,
     });
 
-    // Keep one-sided sculpted chevron relief facing +Z toward the camera; use subtle depth-scale + hue variation!
-    const zigKey = 'dirt_zigzag_block';
-    const zigScaleZ = scaleZ * (0.985 + hashUnit(seed, ci, 577) * 0.03);
-    const zJit = (hashUnit(seed, ci, 602) - 0.5) * 0.028;
-    const tilt = (hashUnit(seed, ci, 603) - 0.5) * 0.014;
+    // Seamless running-bond Row-0 brick selection: flush interior X edges + interleaved mossy stone inlays!
+    let zigKey = 'dirt_zigzag_block';
+    let isFlushZig = false;
+    if (hasFlushBricks && nCols >= 2) {
+      isFlushZig = true;
+      if (ci === 0) zigKey = 'dirt_zigzag_flush_left';
+      else if (ci === nCols - 1) zigKey = 'dirt_zigzag_flush_right';
+      else if (hasStoneInlay && hashUnit(seed, ci, 643) > 0.78) zigKey = 'dirt_stone_inlay';
+      else zigKey = 'dirt_zigzag_flush_mid';
+    }
+    const zigScaleZ = isFlushZig ? scaleZ : scaleZ * (0.985 + hashUnit(seed, ci, 577) * 0.03);
+    const zJit = isFlushZig ? 0 : (hashUnit(seed, ci, 602) - 0.5) * 0.028;
+    const tilt = isFlushZig ? 0 : (hashUnit(seed, ci, 603) - 0.5) * 0.014;
     batcher.add(zigKey, composeMatrix(cx, blockTopY, zCenter + zJit, 0, 0, tilt, colW, 1, zigScaleZ), {
-      color: computeBrickColor(seed, ci, 601, 1.0, valleyBlend),
+      color: makeBrickCol(cx, ci, 601, 1.0),
       castShadow: castShadows && !isFloor && blockTopY > floorGroundY + 0.05,
       receiveShadow: receiveShadows,
     });
@@ -1547,13 +2783,16 @@ function enqueueTerrainSpan(
       hasMossDrape &&
       valleyBlend === 0 &&
       scatterProps &&
-      (nCols <= 2 || (ci > 0 && ci < nCols - 1)) &&
-      hashUnit(seed, ci, 619) > 0.68
+      ((nCols >= 2 && hashUnit(seed, ci, 619) > 0.42) || (nCols === 1 && hashUnit(seed, ci, 619) > 0.64))
     ) {
       const mx = cx + (hashUnit(seed, ci, 621) - 0.5) * colW * 0.34;
       const mz = zCenter + 0.68 * scaleZ;
-      const ms = 0.82 + hashUnit(seed, ci, 627) * 0.32;
+      const ms = 0.82 + hashUnit(seed, ci, 627) * 0.34;
+      const mossCol = phaseProfile
+        ? sampleActColorAtX(phaseProfile, 'moss', mx, worldW3d, new THREE.Color())
+        : null;
       batcher.add('cliff_moss_drape', composeMatrix(mx, capY - 0.09, mz, 0, 0, 0, ms, ms, ms), {
+        color: mossCol,
         castShadow: false,
         receiveShadow: true,
       });
@@ -1568,80 +2807,124 @@ function enqueueTerrainSpan(
     idx: number,
     rowDarken: number,
     rowCastShadow: boolean,
-    targetBatcher: ModelInstanceBatcher = batcher
+    targetBatcher: ModelInstanceBatcher = batcher,
+    flushSeam = false
   ) => {
-    const zJit = (hashUnit(seed, idx, 702) - 0.5) * 0.028;
-    const tilt = (hashUnit(seed, idx, 703) - 0.5) * 0.014;
+    const zJit = flushSeam ? 0 : (hashUnit(seed, idx, 702) - 0.5) * 0.028;
+    const tilt = flushSeam ? 0 : (hashUnit(seed, idx, 703) - 0.5) * 0.014;
     // Keep one-sided sculpted clay relief facing +Z toward the camera; vary depth-scale & color subtly instead!
-    const brickScaleZ = scaleZ * (0.985 + hashUnit(seed, idx, 704) * 0.03);
+    const brickScaleZ = flushSeam ? scaleZ : scaleZ * (0.985 + hashUnit(seed, idx, 704) * 0.03);
     targetBatcher.add(key, composeMatrix(cx, rowY, zCenter + zJit, 0, 0, tilt, sx, 1, brickScaleZ), {
-      color: computeBrickColor(seed, idx, 701, rowDarken, valleyBlend),
+      color: makeBrickCol(cx, idx, 701, rowDarken),
       castShadow: rowCastShadow,
       receiveShadow: receiveShadows,
     });
   };
 
   for (let r = 1; r < rows; r++) {
-    const rowY = blockTopY - r;
-    const rowDarken = Math.max(0.76, 1.0 - r * 0.055);
+    // Interlock stacked courses by +0.024m on platforms to eliminate dark horizontal cube grooves!
+    const rowY = blockTopY - r + (isFloor ? 0 : 0.024 * Math.min(r, 2));
+    const rowDarken = Math.max(0.80, 1.0 - r * 0.045);
     const isSlabRow = r % 2 === 1 && nCols >= 2;
     const isStaggeredRow = r % 2 === 0 && nCols >= 2;
     // Row 0 zigzag bricks & grass caps cast crisp platform shadows; lower rows (r >= 1) merge cleanly into castShadow=0 buckets (-6 calls!)
     const rowCastShadow = false;
 
     if (isFloor && r >= 3) {
-      // Deep portrait-only subterranean masonry (rows 4..6): routed to PortraitSubterraneanMasonry (culled on landscape desktop!)
-      const subTarget = deepBatcher || batcher;
-      const stride = 6;
-      const offset = r % 2 === 0 ? 1 : 0;
-      let ci = 0;
-      if (offset > 0 && nCols > 2) {
-        enqueueBrick('dirt_slab_wide', x0 + colW, rowY, colW, r * 47, rowDarken, false, subTarget);
-        ci = 2;
-      }
-      while (ci < nCols) {
-        const take = Math.min(stride, nCols - ci);
-        const cx = x0 + (ci + take * 0.5) * colW;
-        if (hasWideSlab && take >= 2) {
-          enqueueBrick('dirt_slab_wide', cx, rowY, (take * colW) * 0.5, r * 47 + ci + 1, rowDarken, false, subTarget);
-        } else {
-          enqueueBrick('dirt_deep_block', cx, rowY, take * colW, r * 47 + ci + 1, rowDarken, false, subTarget);
-        }
-        ci += take;
-      }
+      // Deep portrait-only subterranean masonry (unused since PortraitSubterraneanMasonry trims below Y = -2.5m)
+      void deepBatcher;
     } else if (isSlabRow) {
       let ci = 0;
       if (nCols >= 3 && hashUnit(seed, r, 503) > 0.5) {
-        enqueueBrick('dirt_deep_block', x0 + 0.5 * colW, rowY, colW, r * 41, rowDarken, rowCastShadow);
+        const k0 = hasFlushBricks ? 'dirt_deep_flush_left' : 'dirt_deep_block';
+        enqueueBrick(k0, x0 + 0.5 * colW, rowY, colW, r * 41, rowDarken, rowCastShadow, batcher, hasFlushBricks);
         ci = 1;
       }
       while (ci < nCols) {
         if (ci + 1 < nCols) {
-          enqueueBrick(
-            hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block',
-            x0 + (ci + 1) * colW,
-            rowY,
-            hasWideSlab ? colW : colW * 2,
-            r * 41 + ci + 1,
-            rowDarken,
-            rowCastShadow
-          );
+          const cx = x0 + (ci + 1) * colW;
+          const useInlay = hasStoneInlay && !isFloor && hashUnit(seed, r * 41 + ci, 731) > 0.72;
+          if (useInlay) {
+            enqueueBrick(
+              hasFlushBricks ? 'dirt_deep_flush_mid' : 'dirt_deep_block',
+              x0 + (ci + 0.5) * colW,
+              rowY,
+              colW,
+              r * 41 + ci + 1,
+              rowDarken,
+              rowCastShadow,
+              batcher,
+              hasFlushBricks
+            );
+            enqueueBrick(
+              'dirt_stone_inlay',
+              x0 + (ci + 1.5) * colW,
+              rowY,
+              colW,
+              r * 41 + ci + 2,
+              rowDarken,
+              rowCastShadow,
+              batcher,
+              hasFlushBricks
+            );
+          } else {
+            enqueueBrick(
+              hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block',
+              cx,
+              rowY,
+              hasWideSlab ? colW : colW * 2,
+              r * 41 + ci + 1,
+              rowDarken,
+              rowCastShadow,
+              batcher,
+              hasFlushBricks
+            );
+          }
           ci += 2;
         } else {
-          enqueueBrick('dirt_deep_block', x0 + (ci + 0.5) * colW, rowY, colW, r * 41 + ci + 1, rowDarken, rowCastShadow);
+          const kEnd = hasFlushBricks ? 'dirt_deep_flush_right' : 'dirt_deep_block';
+          enqueueBrick(kEnd, x0 + (ci + 0.5) * colW, rowY, colW, r * 41 + ci + 1, rowDarken, rowCastShadow, batcher, hasFlushBricks);
           ci += 1;
         }
       }
     } else if (isStaggeredRow) {
       const halfW = colW * 0.5;
-      enqueueBrick('dirt_deep_block', x0 + halfW * 0.5, rowY, halfW, r * 37, rowDarken, rowCastShadow);
+      enqueueBrick(
+        hasFlushBricks ? 'dirt_deep_flush_left' : 'dirt_deep_block',
+        x0 + halfW * 0.5,
+        rowY,
+        halfW,
+        r * 37,
+        rowDarken,
+        rowCastShadow,
+        batcher,
+        hasFlushBricks
+      );
       for (let ci = 0; ci < nCols - 1; ci++) {
-        enqueueBrick('dirt_deep_block', x0 + halfW + (ci + 0.5) * colW, rowY, colW, r * 37 + ci + 1, rowDarken, rowCastShadow);
+        const useInlay = hasStoneInlay && hashUnit(seed, r * 37 + ci, 757) > 0.76;
+        const mKey = useInlay ? 'dirt_stone_inlay' : hasFlushBricks ? 'dirt_deep_flush_mid' : 'dirt_deep_block';
+        enqueueBrick(mKey, x0 + halfW + (ci + 0.5) * colW, rowY, colW, r * 37 + ci + 1, rowDarken, rowCastShadow, batcher, hasFlushBricks);
       }
-      enqueueBrick('dirt_deep_block', x1 - halfW * 0.5, rowY, halfW, r * 37 + nCols, rowDarken, rowCastShadow);
+      enqueueBrick(
+        hasFlushBricks ? 'dirt_deep_flush_right' : 'dirt_deep_block',
+        x1 - halfW * 0.5,
+        rowY,
+        halfW,
+        r * 37 + nCols,
+        rowDarken,
+        rowCastShadow,
+        batcher,
+        hasFlushBricks
+      );
     } else {
       for (let ci = 0; ci < nCols; ci++) {
-        enqueueBrick('dirt_deep_block', x0 + (ci + 0.5) * colW, rowY, colW, r * 43 + ci, rowDarken, rowCastShadow);
+        let dKey = 'dirt_deep_block';
+        if (hasFlushBricks && nCols >= 2) {
+          if (ci === 0) dKey = 'dirt_deep_flush_left';
+          else if (ci === nCols - 1) dKey = 'dirt_deep_flush_right';
+          else dKey = hasStoneInlay && hashUnit(seed, r * 43 + ci, 769) > 0.78 ? 'dirt_stone_inlay' : 'dirt_deep_flush_mid';
+        }
+        enqueueBrick(dKey, x0 + (ci + 0.5) * colW, rowY, colW, r * 43 + ci, rowDarken, rowCastShadow, batcher, hasFlushBricks);
       }
     }
   }
@@ -1656,6 +2939,8 @@ function enqueueTerrainSpan(
       seed,
       isFloor,
       hasWonderFlora,
+      phaseProfile,
+      worldW3d,
       excludeX,
       contactAoSpecs,
     });
@@ -1843,6 +3128,8 @@ function enqueueSurfaceProps(
     hasWonderFlora = false,
     excludeX = [],
     contactAoSpecs = null,
+    phaseProfile = null,
+    worldW3d = 66.67,
   }: {
     x0: number;
     x1: number;
@@ -1854,6 +3141,8 @@ function enqueueSurfaceProps(
     hasWonderFlora?: boolean;
     excludeX?: Array<{ x0: number; x1: number }>;
     contactAoSpecs?: ContactAoSpec[] | null;
+    phaseProfile?: PhaseVisualProfile | null;
+    worldW3d?: number;
   }
 ): void {
   const margin = isFloor ? 0.28 : 0.22;
@@ -1865,6 +3154,15 @@ function enqueueSurfaceProps(
       if (x + pad >= excludeX[i].x0 && x - pad <= excludeX[i].x1) return true;
     }
     return false;
+  };
+  const whiteColor = new THREE.Color('#FFFFFF');
+  const getActTint = (channel: keyof ActPalette, x: number, subtleMix = 1.0): THREE.Color | null => {
+    if (!phaseProfile) return null;
+    const sampled = sampleActColorAtX(phaseProfile, channel, x, worldW3d);
+    if (subtleMix < 0.999) {
+      return whiteColor.clone().lerp(sampled, subtleMix);
+    }
+    return sampled;
   };
 
   // 1. Lush multi-bloom flower clusters, dewdrop clovers, mushrooms & pebbles
@@ -1883,14 +3181,17 @@ function enqueueSurfaceProps(
     const sc = 0.84 + hashUnit(seed, s, 43) * 0.34;
 
     if (hasWonderFlora && hKind < 0.28) {
-      // Multi-bloom Whimsy flower & clover patch (pink/butter/sky blossoms!)
+      // Multi-bloom Whimsy flower & clover patch (tinted subtly per phase so blooms keep vivid pastels)
       batcher.add('flower_cluster', composeMatrix(px, topY + 0.002, pz, 0, yaw, 0, sc * 0.90, sc * 0.90, sc * 0.90), {
+        color: getActTint('foliage', px, 0.35),
         castShadow: false,
         receiveShadow: true,
       });
     } else if (hKind < 0.78) {
       const mKey = hKind < 0.54 ? 'mushroom_tan' : 'mushroom_red';
+      const mushColor = getActTint('foliage', px, 0.22);
       batcher.add(mKey, composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
+        color: mushColor,
         castShadow: false,
         receiveShadow: true,
       });
@@ -1910,6 +3211,7 @@ function enqueueSurfaceProps(
         if (!isExcludedX(bx, 0.14)) {
           const bs = sc * 0.6;
           batcher.add(mKey, composeMatrix(bx, topY + 0.004, pz + 0.06, 0, yaw + 1.15, 0, bs, bs, bs), {
+            color: mushColor,
             castShadow: false,
             receiveShadow: true,
           });
@@ -1917,6 +3219,7 @@ function enqueueSurfaceProps(
       }
     } else {
       batcher.add('pebble', composeMatrix(px, topY + 0.004, pz, 0, yaw, 0, sc, sc, sc), {
+        color: getActTint('brick', px, 0.45),
         castShadow: false,
         receiveShadow: true,
       });
@@ -1941,6 +3244,7 @@ function enqueueSurfaceProps(
       const bz = clamp(zCenter - halfDepth * (0.74 + hashUnit(seed, bi, 331) * 0.14), zCenter - 0.62, -0.44);
       const bs = (isFloor ? 0.84 : 0.70) + hashUnit(seed, bi, 337) * 0.26;
       batcher.add('meadow_bush', composeMatrix(bx, topY, bz, 0, hashUnit(seed, bi, 347) * Math.PI * 2, 0, bs, bs * 0.94, bs), {
+        color: getActTint('foliage', bx, 0.85),
         castShadow: false,
         receiveShadow: true,
       });
@@ -1974,6 +3278,7 @@ function enqueueSurfaceProps(
         const pz = zCenter - halfDepth * (0.56 + hashUnit(seed, s, 227) * 0.34);
         const sc = 0.92 + hashUnit(seed, s, 233) * 0.36;
         batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 229) * Math.PI * 2, 0, sc, sc * 1.06, sc), {
+          color: getActTint('turf', px, 0.9),
           castShadow: false,
           receiveShadow: true,
         });
@@ -1985,6 +3290,7 @@ function enqueueSurfaceProps(
         const pz = zCenter + halfDepth * (0.86 + hashUnit(seed, s, 251) * 0.12);
         const sc = isFloor ? 0.60 + hashUnit(seed, s, 263) * 0.22 : 0.46 + hashUnit(seed, s, 263) * 0.16;
         batcher.add('grass_tuft', composeMatrix(px, ty, pz, 0, hashUnit(seed, s, 257) * Math.PI * 2, 0, sc, sc * 1.02, sc), {
+          color: getActTint('turf', px, 0.9),
           castShadow: false,
           receiveShadow: true,
         });
@@ -1998,7 +3304,10 @@ function enqueueCuratedHeroProps(
   level: LevelData,
   models: Record<string, THREE.Group | null>,
   platformExclusions: PropExclusionInterval[][] = [],
-  contactAoSpecs: ContactAoSpec[] | null = null
+  contactAoSpecs: ContactAoSpec[] | null = null,
+  floorSpans: Array<{ x0: number; x1: number; excludeX: Array<{ x0: number; x1: number }> }> = [],
+  phaseProfile: PhaseVisualProfile | null = null,
+  worldW3d = 66.67
 ): void {
   const floorTopY = wy(FLOOR_Y);
   const maxX = wx(worldWidthPx(level));
@@ -2045,8 +3354,8 @@ function enqueueCuratedHeroProps(
 
   // Charming wooden signpost landmark welcoming players into Act 1 Sunpetal Meadow
   // Seated cleanly BEHIND Mango's spawn (wx(54), Z = -0.62) so zero overlap with coins, fences, or Mango!
+  const signX = wx(54);
   if (models.signpost && maxX > 3.5) {
-    const signX = wx(54);
     batcher.add('signpost', composeMatrix(signX, floorTopY, -0.62, 0, 0.26, 0, 1.0, 1.0, 1.0), {
       castShadow: false,
       receiveShadow: true,
@@ -2061,6 +3370,118 @@ function enqueueCuratedHeroProps(
         strength: 0.44,
         isPill: false,
       });
+    }
+  }
+
+  // Hero-props-atlas storytelling vignette clusters (crates, barrels, warm lanterns)
+  // seated strictly behind Mango's corridor (Z = -0.58..-0.66) on clear solid floor spans
+  if (models.story_crate && models.story_barrel && models.story_lantern && floorSpans.length > 0) {
+    const usedVignetteXs: number[] = [];
+    const whiteTint = new THREE.Color('#FFFFFF');
+    const isSlotClear = (span: { x0: number; x1: number; excludeX: Array<{ x0: number; x1: number }> }, x: number): boolean => {
+      if (x < span.x0 + 0.56 || x > span.x1 - 0.56) return false;
+      if (Math.abs(x - signX) < 0.78) return false;
+      for (const ux of usedVignetteXs) {
+        if (Math.abs(x - ux) < 2.6) return false;
+      }
+      for (let ei = 0; ei < span.excludeX.length; ei++) {
+        const ex = span.excludeX[ei];
+        if (x + 0.44 >= ex.x0 && x - 0.44 <= ex.x1) return false;
+      }
+      return true;
+    };
+    const findCleanFloorSlot = (targetX: number, maxRadius = 2.0): number | null => {
+      let bestX: number | null = null;
+      let bestDist = Infinity;
+      for (let si = 0; si < floorSpans.length; si++) {
+        const sp = floorSpans[si];
+        if (sp.x1 - sp.x0 < 1.25) continue;
+        for (let step = 0; step <= 12; step++) {
+          const offset = (step === 0 ? 0 : Math.ceil(step / 2) * 0.28 * (step % 2 === 1 ? 1 : -1));
+          if (Math.abs(offset) > maxRadius) continue;
+          const cx = targetX + offset;
+          if (!isSlotClear(sp, cx)) continue;
+          const d = Math.abs(cx - targetX);
+          if (d < bestDist) {
+            bestDist = d;
+            bestX = cx;
+          }
+        }
+      }
+      return bestX;
+    };
+    const placeStoryVignette = (vx: number, seed: number, variant: 'spawn' | 'mill' | 'checkpoint') => {
+      usedVignetteXs.push(vx);
+      const vz = -0.60;
+      const woodTint = phaseProfile
+        ? whiteTint.clone().lerp(sampleActColorAtX(phaseProfile, 'brick', vx, worldW3d), 0.25)
+        : null;
+      if (variant !== 'checkpoint') {
+        const crateYaw = (hashUnit(seed, 1, 13) - 0.5) * 0.55 + 0.28;
+        batcher.add('story_crate', composeMatrix(vx - 0.16, floorTopY, vz - 0.02, 0, crateYaw, 0, 0.94, 0.94, 0.94), {
+          color: woodTint,
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      if (variant !== 'checkpoint' || hashUnit(seed, 2, 17) > 0.35) {
+        const barrelYaw = hashUnit(seed, 3, 19) * Math.PI * 2;
+        batcher.add('story_barrel', composeMatrix(vx + 0.16, floorTopY, vz - 0.03, 0, barrelYaw, 0, 0.95, 0.95, 0.95), {
+          color: woodTint,
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      const lx = variant === 'checkpoint' ? vx - 0.04 : vx + 0.01;
+      const lz = vz + 0.11;
+      const lyaw = (hashUnit(seed, 5, 23) - 0.5) * 0.4;
+      const lanternM = composeMatrix(lx, floorTopY, lz, 0, lyaw, 0, 0.98, 0.98, 0.98);
+      batcher.add('story_lantern', lanternM, { color: woodTint, castShadow: false, receiveShadow: true });
+      if (models.story_lantern_glow) {
+        batcher.add('story_lantern_glow', lanternM, { castShadow: false, receiveShadow: false });
+      }
+      if (contactAoSpecs) {
+        contactAoSpecs.push({
+          x: vx,
+          y: sampleGrassCapWorldTopY(floorTopY, vz, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
+          z: vz,
+          rx: 0.42,
+          rz: 0.28,
+          strength: 0.40,
+          isPill: false,
+        });
+      }
+    };
+
+    const spawnVx = findCleanFloorSlot(wx(86), 1.8) ?? findCleanFloorSlot(wx(32), 1.2);
+    if (spawnVx !== null) placeStoryVignette(spawnVx, 101, 'spawn');
+
+    // Mill / saw-terrace supply vignettes on adjacent solid floor
+    if (Array.isArray(level?.platforms)) {
+      for (let pi = 0; pi < level.platforms.length; pi++) {
+        const p = level.platforms[pi];
+        if (!p) continue;
+        const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+        const th = Math.max(1, Math.round(Number(p.tile_height ?? 1)));
+        if (tw < 3 || th !== 2) continue;
+        const tx0 = wx(Number(p.x ?? 0));
+        const millVx = findCleanFloorSlot(tx0 - 0.95, 2.2) ?? findCleanFloorSlot(tx0 + tw + 0.95, 2.2);
+        if (millVx !== null) placeStoryVignette(millVx, 307 + pi * 29, 'mill');
+      }
+    }
+
+    // Checkpoint lanterns + mid-world storytelling waystations
+    const cpTargets: number[] = [];
+    for (const cp of level?.checkpoints || []) {
+      const cpY = Number(cp.y ?? FLOOR_Y);
+      if (cpY >= FLOOR_Y - 12) cpTargets.push(wx(Number(cp.x ?? 0)) + 0.72);
+    }
+    if (cpTargets.length === 0) {
+      cpTargets.push(worldW3d * 0.36, worldW3d * 0.68);
+    }
+    for (let ci = 0; ci < cpTargets.length; ci++) {
+      const cpVx = findCleanFloorSlot(cpTargets[ci], 2.4);
+      if (cpVx !== null) placeStoryVignette(cpVx, 509 + ci * 43, 'checkpoint');
     }
   }
 
@@ -2125,44 +3546,82 @@ function buildSteelRailsInstanced(
   parent: THREE.Object3D,
   rawRails: RailData[] | undefined,
   textures: ClayTextures,
-  disposables: Disposable[]
+  disposables: Disposable[],
+  platforms: NonNullable<LevelData['platforms']> = []
 ): BuiltRail[] {
   const railsData: BuiltRail[] = [];
   if (!Array.isArray(rawRails) || rawRails.length === 0) return railsData;
 
-  const boxMatrices: THREE.Matrix4[] = [];
-  const hubMatrices: THREE.Matrix4[] = [];
+  const tubeMatrices: THREE.Matrix4[] = [];
+  const elbowMatrices: THREE.Matrix4[] = [];
+  const tieMatrices: THREE.Matrix4[] = [];
+  const flangeMatrices: THREE.Matrix4[] = [];
   const rivetMatrices: THREE.Matrix4[] = [];
 
-  const barThick = 0.12;
-  const barDepth = 0.14;
+  const tubeR = 0.026;
+  const twinOffsetZ = 0.044;
+  const elbowR = 0.14;
   const halfPx = RAIL_TILE_W * 0.5;
-  const rearAnchorZ = -1.52;
-  const terraceFootY = wy(FLOOR_Y) - 0.34;
+  const floorTopY = wy(FLOOR_Y);
 
-  // Ground each rail cleanly into the stepped rear hillside terrace with dark-iron struts,
-  // stanchion posts, angled gusset braces & cast-iron footing plates (0 extra draw calls!)
-  const addRearAnchor = (ax: number, ayTop: number, ayBot: number) => {
-    const strutDepth = Math.abs(RAIL_Z - rearAnchorZ);
-    const midZ = (RAIL_Z + rearAnchorZ) * 0.5;
-    // Upper rear strut arm
-    boxMatrices.push(composeMatrix(ax, ayTop, midZ, 0, 0, 0, 0.095, 0.095, strutDepth));
-    rivetMatrices.push(composeMatrix(ax, ayTop, rearAnchorZ + 0.06));
-    if (Math.abs(ayTop - ayBot) > 0.15) {
-      // Lower rear strut arm for RECT frames
-      boxMatrices.push(composeMatrix(ax, ayBot, midZ, 0, 0, 0, 0.095, 0.095, strutDepth));
-      rivetMatrices.push(composeMatrix(ax, ayBot, rearAnchorZ + 0.06));
+  // Precompute flanking solid platform & wall boxes so open ends socket cleanly sideways/rearward
+  // into adjacent terrain without dark vertical stanchion poles bisecting midground hills.
+  const wallBoxes = (platforms || [])
+    .filter((p) => p && typeof p === 'object')
+    .map((p) => {
+      const px0 = wx(Number(p.x ?? 0));
+      const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
+      return { x0: px0, x1: px0 + tw, yTop: wy(platformTopY(th)), yBot: floorTopY };
+    });
+
+  const addHorizontalRailPair = (cx: number, cy: number, lenX: number) => {
+    if (lenX <= 0.02) return;
+    tubeMatrices.push(
+      composeMatrix(cx, cy, RAIL_Z + twinOffsetZ, 0, 0, Math.PI * 0.5, 1, lenX, 1),
+      composeMatrix(cx, cy, RAIL_Z - twinOffsetZ, 0, 0, Math.PI * 0.5, 1, lenX, 1)
+    );
+  };
+
+  const addVerticalRailPair = (cx: number, cy: number, lenY: number) => {
+    if (lenY <= 0.02) return;
+    tubeMatrices.push(
+      composeMatrix(cx, cy, RAIL_Z + twinOffsetZ, 0, 0, 0, 1, lenY, 1),
+      composeMatrix(cx, cy, RAIL_Z - twinOffsetZ, 0, 0, 0, 1, lenY, 1)
+    );
+  };
+
+  const addCrossTie = (tx: number, ty: number, rz = 0) => {
+    // Rotate sleeve cylinder along Z axis to bridge twin tubes seamlessly
+    tieMatrices.push(composeMatrix(tx, ty, RAIL_Z, Math.PI * 0.5, 0, rz, 1, 1, 1));
+  };
+
+  const tryWallSocket = (endX: number, endY: number, dirSign: -1 | 1) => {
+    // Socket horizontally if a solid terrace wall flanks within 1.15m; otherwise terminate cleanly
+    // with a compact chrome U-collar & subtle short Z lug (never a long vertical gallows pole!)
+    let targetX: number | null = null;
+    for (let i = 0; i < wallBoxes.length; i++) {
+      const wb = wallBoxes[i];
+      if (endY > wb.yTop + 0.08 || endY < wb.yBot - 0.18) continue;
+      if (dirSign < 0 && wb.x1 <= endX + 0.08 && endX - wb.x1 <= 1.25) {
+        const cand = wb.x1 - 0.06;
+        if (targetX === null || Math.abs(endX - cand) < Math.abs(endX - targetX)) targetX = cand;
+      } else if (dirSign > 0 && wb.x0 >= endX - 0.08 && wb.x0 - endX <= 1.25) {
+        const cand = wb.x0 + 0.06;
+        if (targetX === null || Math.abs(cand - endX) < Math.abs(targetX - endX)) targetX = cand;
+      }
     }
-    // Vertical iron stanchion descending from top strut straight into the rear hillside terrace
-    const postTop = ayTop + 0.06;
-    const postH = Math.max(0.4, postTop - terraceFootY);
-    const postMidY = (postTop + terraceFootY) * 0.5;
-    boxMatrices.push(composeMatrix(ax, postMidY, rearAnchorZ, 0, 0, 0, 0.12, postH, 0.12));
-    // Diagonal structural knee brace under lower strut
-    const braceY = ayBot - 0.26;
-    boxMatrices.push(composeMatrix(ax, braceY, midZ - 0.14, 0.68, 0, 0, 0.075, 0.075, 0.78));
-    // Cast-iron footing anchor plate embedded in rear terrace grass
-    boxMatrices.push(composeMatrix(ax, terraceFootY + 0.08, rearAnchorZ, 0, 0, 0, 0.28, 0.14, 0.28));
+    if (targetX !== null) {
+      const armLen = Math.max(0.14, Math.abs(targetX - endX));
+      const midArmX = (endX + targetX) * 0.5;
+      addHorizontalRailPair(midArmX, endY, armLen);
+      flangeMatrices.push(composeMatrix(targetX, endY, RAIL_Z, 0, 0, Math.PI * 0.5, 1, 1, 1));
+      rivetMatrices.push(composeMatrix(targetX - dirSign * 0.04, endY, RAIL_Z + twinOffsetZ + 0.015));
+    } else {
+      // Compact brushed end-flange collar + short rear strut arm (0.28m) anchored cleanly at track Z
+      flangeMatrices.push(composeMatrix(endX, endY, RAIL_Z, 0, 0, Math.PI * 0.5, 0.85, 0.85, 0.85));
+      tieMatrices.push(composeMatrix(endX, endY, RAIL_Z - 0.14, Math.PI * 0.5, 0, 0, 0.9, 2.2, 0.9));
+    }
   };
 
   for (let rIdx = 0; rIdx < rawRails.length; rIdx++) {
@@ -2187,51 +3646,65 @@ function buildSteelRailsInstanced(
       const xR = wx(rx + (rw - 1) * RAIL_TILE_W + halfPx);
       const yT = wy(ry + halfPx);
       const yB = wy(ry + (rh - 1) * RAIL_TILE_W + halfPx);
-      const spanX = Math.max(0.1, xR - xL);
-      const spanY = Math.max(0.1, yT - yB);
+      const spanX = Math.max(0.30, xR - xL);
+      const spanY = Math.max(0.30, yT - yB);
+      const rCorner = Math.min(elbowR, spanX * 0.36, spanY * 0.36);
+      const rScale = rCorner / elbowR;
       const midX = (xL + xR) * 0.5;
       const midY = (yT + yB) * 0.5;
 
-      boxMatrices.push(
-        composeMatrix(midX, yT, RAIL_Z, 0, 0, 0, spanX, barThick, barDepth),
-        composeMatrix(midX, yB, RAIL_Z, 0, 0, 0, spanX, barThick, barDepth),
-        composeMatrix(xL, midY, RAIL_Z, 0, 0, 0, barThick, spanY, barDepth),
-        composeMatrix(xR, midY, RAIL_Z, 0, 0, 0, barThick, spanY, barDepth)
-      );
-      for (const [cx, cy] of [
-        [xL, yT],
-        [xR, yT],
-        [xR, yB],
-        [xL, yB],
-      ]) {
-        hubMatrices.push(composeMatrix(cx, cy, RAIL_Z, 0, 0, 0, 1, 1, 1));
+      // Twin chrome straight segments tangent to the 4 rounded TorusGeometry corner elbows
+      addHorizontalRailPair(midX, yT, Math.max(0.04, spanX - 2 * rCorner));
+      addHorizontalRailPair(midX, yB, Math.max(0.04, spanX - 2 * rCorner));
+      addVerticalRailPair(xL, midY, Math.max(0.04, spanY - 2 * rCorner));
+      addVerticalRailPair(xR, midY, Math.max(0.04, spanY - 2 * rCorner));
+
+      // Rounded 90-deg cylindrical Torus elbows on front & back tubes
+      const elbowSpecs: Array<[number, number, number]> = [
+        [xR - rCorner, yT - rCorner, 0],
+        [xL + rCorner, yT - rCorner, Math.PI * 0.5],
+        [xL + rCorner, yB + rCorner, Math.PI],
+        [xR - rCorner, yB + rCorner, -Math.PI * 0.5],
+      ];
+      for (const [ex, ey, rz] of elbowSpecs) {
+        elbowMatrices.push(
+          composeMatrix(ex, ey, RAIL_Z + twinOffsetZ, 0, 0, rz, rScale, rScale, 1),
+          composeMatrix(ex, ey, RAIL_Z - twinOffsetZ, 0, 0, rz, rScale, rScale, 1)
+        );
       }
-      addRearAnchor(xL, yT, yB);
-      addRearAnchor(xR, yT, yB);
+
+      // Flanking horizontal wall-sockets on left/right corners if nearby platform/pillar exists,
+      // plus subtle rear tie-rings (no vertical gallows posts!)
+      tryWallSocket(xL, yB, -1);
+      tryWallSocket(xR, yB, 1);
+      flangeMatrices.push(
+        composeMatrix(xL, yT, RAIL_Z - twinOffsetZ - 0.04, Math.PI * 0.5, 0, 0, 0.85, 0.85, 0.85),
+        composeMatrix(xR, yT, RAIL_Z - twinOffsetZ - 0.04, Math.PI * 0.5, 0, 0, 0.85, 0.85, 0.85)
+      );
     } else {
       for (let i = 0; i < rw; i++) tiles.push({ x: rx + i * RAIL_TILE_W, y: ry });
       const xL = wx(rx + halfPx);
       const xR = wx(rx + (rw - 1) * RAIL_TILE_W + halfPx);
       const yM = wy(ry + halfPx);
-      const spanX = Math.max(0.1, xR - xL);
-      boxMatrices.push(
-        composeMatrix((xL + xR) * 0.5, yM, RAIL_Z, 0, 0, 0, spanX + 0.14, barThick, barDepth),
-        composeMatrix(xL - 0.08, yM, RAIL_Z, 0, 0, 0, 0.11, 0.24, barDepth + 0.05)
-      );
-      if (endCap === 1) {
-        boxMatrices.push(composeMatrix(xR + 0.08, yM, RAIL_Z, 0, 0, 0, 0.11, 0.24, barDepth + 0.05));
+      const spanX = Math.max(0.16, xR - xL);
+      addHorizontalRailPair((xL + xR) * 0.5, yM, spanX + 0.08);
+      tryWallSocket(xL - 0.04, yM, -1);
+      if (endCap === 1 || spanX > 0.6) {
+        tryWallSocket(xR + 0.04, yM, 1);
       }
-      addRearAnchor(xL + 0.08, yM, yM);
-      if (spanX > 2.2) {
-        addRearAnchor((xL + xR) * 0.5, yM, yM);
-      }
-      addRearAnchor(xR - 0.08, yM, yM);
     }
 
-    for (const tile of tiles) {
-      rivetMatrices.push(
-        composeMatrix(wx(tile.x + halfPx), wy(tile.y + halfPx), RAIL_Z + barDepth * 0.5 + 0.012)
-      );
+    for (let ti = 0; ti < tiles.length; ti++) {
+      const tile = tiles[ti];
+      const tx = wx(tile.x + halfPx);
+      const ty = wy(tile.y + halfPx);
+      addCrossTie(tx, ty);
+      if (ti % 2 === 0 || ti === tiles.length - 1) {
+        rivetMatrices.push(
+          composeMatrix(tx, ty, RAIL_Z + twinOffsetZ + tubeR * 0.85),
+          composeMatrix(tx, ty, RAIL_Z - twinOffsetZ - tubeR * 0.85)
+        );
+      }
     }
 
     const railInfo: BuiltRail = {
@@ -2249,22 +3722,28 @@ function buildSteelRailsInstanced(
     railsData.push(railInfo);
   }
 
-  // Warm sculpted Pixar satin cast-iron rails + burnished brass rivets (0 extra draw calls)
-  const steelMat = new THREE.MeshStandardMaterial({
-    color: '#46566A',
-    metalness: 0.42,
-    roughness: 0.36,
+  // Bright satin brushed chrome tubes + anodized slate cross-ties/flanges + burnished brass rivets
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: '#D6DFE8',
+    metalness: 0.74,
+    roughness: 0.24,
     normalMap: textures.clayNormal || null,
-    normalScale: new THREE.Vector2(0.14, 0.14),
-    envMapIntensity: 1.05,
+    normalScale: new THREE.Vector2(0.08, 0.08),
+    envMapIntensity: 1.35,
+  });
+  const tieMat = new THREE.MeshStandardMaterial({
+    color: '#5C6D82',
+    metalness: 0.52,
+    roughness: 0.34,
+    envMapIntensity: 1.1,
   });
   const rivetMat = new THREE.MeshStandardMaterial({
-    color: '#E6B96E',
-    metalness: 0.72,
-    roughness: 0.26,
-    envMapIntensity: 1.15,
+    color: '#E8BD70',
+    metalness: 0.76,
+    roughness: 0.24,
+    envMapIntensity: 1.2,
   });
-  disposables.push(steelMat, rivetMat);
+  disposables.push(chromeMat, tieMat, rivetMat);
 
   const addInst = (
     geo: THREE.BufferGeometry,
@@ -2286,11 +3765,11 @@ function buildSteelRailsInstanced(
     disposables.push(geo, inst);
   };
 
-  addInst(new THREE.BoxGeometry(1, 1, 1), steelMat, boxMatrices, true);
-  const hubGeo = new THREE.CylinderGeometry(0.095, 0.095, barDepth + 0.03, 12);
-  hubGeo.rotateX(Math.PI * 0.5);
-  addInst(hubGeo, steelMat, hubMatrices, true);
-  addInst(new THREE.SphereGeometry(0.032, 8, 6), rivetMat, rivetMatrices, false);
+  addInst(new THREE.CylinderGeometry(tubeR, tubeR, 1, 10, 1), chromeMat, tubeMatrices, true);
+  addInst(new THREE.TorusGeometry(elbowR, tubeR, 8, 10, Math.PI * 0.5), chromeMat, elbowMatrices, true);
+  addInst(new THREE.CylinderGeometry(0.019, 0.019, twinOffsetZ * 2 + 0.036, 8, 1), tieMat, tieMatrices, true);
+  addInst(new THREE.CylinderGeometry(0.068, 0.078, 0.09, 10, 1), tieMat, flangeMatrices, true);
+  addInst(new THREE.SphereGeometry(0.022, 8, 6), rivetMat, rivetMatrices, false);
 
   return railsData;
 }
@@ -2655,7 +4134,8 @@ function createVolumetricSunShafts(
   parent: THREE.Object3D,
   worldW3d: number,
   disposables: Disposable[],
-  mistMaterials: THREE.ShaderMaterial[]
+  mistMaterials: THREE.ShaderMaterial[],
+  { colorHex = '#FFF4CE', opacity = 0.105 }: { colorHex?: string; opacity?: number } = {}
 ): void {
   const shaftMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -2666,8 +4146,8 @@ function createVolumetricSunShafts(
     forceSinglePass: true,
     uniforms: {
       uTime: { value: 0 },
-      uColor: { value: new THREE.Color('#FFF4CE') },
-      uOpacity: { value: 0.105 },
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -2747,6 +4227,7 @@ interface FluffyGrassSpan {
   zCenter: number;
   scaleZ: number;
   valleyBlend: number;
+  turfTint?: THREE.Color;
 }
 
 interface ContactAoSpec {
@@ -2916,15 +4397,18 @@ function buildFluffyGrassShells(
     },
     vertexShader: /* glsl */ `
       attribute vec2 aShell;
+      attribute vec3 aSpanTint;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec2 vUv;
       varying vec2 vShell;
+      varying vec3 vSpanTint;
       varying float vValleyBlend;
 
       void main() {
         vUv = uv;
         vShell = aShell;
+        vSpanTint = aSpanTint;
         #ifdef USE_INSTANCING
           mat4 instModel = modelMatrix * instanceMatrix;
         #else
@@ -2964,6 +4448,7 @@ function buildFluffyGrassShells(
       varying vec3 vWorldNormal;
       varying vec2 vUv;
       varying vec2 vShell;
+      varying vec3 vSpanTint;
       varying float vValleyBlend;
 
       float computeWetEdge(vec3 wp) {
@@ -3077,9 +4562,10 @@ function buildFluffyGrassShells(
         vec3 lushEmeraldDip = mix(vec3(0.88, 0.97, 0.90), vec3(0.74, 0.88, 0.98), uWonderMode * 0.75);
         bladeAlbedo *= mix(lushEmeraldDip, warmSunPatch, smoothstep(0.14, 0.86, gn));
 
-        // Wet waterfall-edge darkening
+        // Wet waterfall-edge darkening + phase turf tint harmonization
         float wetEdge = computeWetEdge(vWorldPos);
         bladeAlbedo *= mix(1.0, 0.84, wetEdge);
+        bladeAlbedo *= vSpanTint;
 
         // Stylized Pixar sunlit wrap + gentle backlit tip translucency + silky velvet Fresnel sheen
         vec3 N = normalize(vWorldNormal);
@@ -3122,6 +4608,7 @@ function buildFluffyGrassShells(
   inst.renderOrder = 1;
   inst.userData = { excludeFromAO: true, isFluffyGrassShells: true };
 
+  const spanTintArr = new Float32Array(spans.length * 3);
   const tmpTint = new THREE.Color();
   for (let i = 0; i < spans.length; i++) {
     const sp = spans[i];
@@ -3142,7 +4629,12 @@ function buildFluffyGrassShells(
     inst.setMatrixAt(i, _tmpMat);
     tmpTint.setRGB(sp.valleyBlend, 0, 0);
     inst.setColorAt(i, tmpTint);
+    const tint = sp.turfTint ?? _whiteColor;
+    spanTintArr[i * 3] = tint.r;
+    spanTintArr[i * 3 + 1] = tint.g;
+    spanTintArr[i * 3 + 2] = tint.b;
   }
+  geo.setAttribute('aSpanTint', new THREE.InstancedBufferAttribute(spanTintArr, 3));
   inst.instanceMatrix.needsUpdate = true;
   if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
   inst.computeBoundingSphere();
@@ -3256,12 +4748,13 @@ function buildWetRiverStoneFoundation(
   floorTopY: number,
   riverCliffProto: THREE.Group | null | undefined,
   textures: ClayTextures,
-  disposables: Disposable[]
+  disposables: Disposable[],
+  phaseProfile: PhaseVisualProfile | null = null,
+  worldW3d = 66.67,
+  mistMaterials: THREE.ShaderMaterial[] | null = null
 ): void {
   const upperMatrices: THREE.Matrix4[] = [];
   const upperColors: THREE.Color[] = [];
-  const deepMatrices: THREE.Matrix4[] = [];
-  const deepColors: THREE.Color[] = [];
 
   // Subtle warm/mossy stone tint variation layered over Nano Banana river_boulders_albedo.webp
   const stonePalette = [
@@ -3271,99 +4764,44 @@ function buildWetRiverStoneFoundation(
     new THREE.Color('#E8EFE6'),
     new THREE.Color('#F3ECE3'),
   ];
-  const deepShadowTint = new THREE.Color('#8A827A');
 
   // Row 0 terracotta brick ends at brickBaseY = floorTopY - 0.045 - 0.04 - 1.0 = floorTopY - 1.085 (~ -0.085m).
   // Tuck river_cliff_base top 3.5cm into Row 0 brick bottom bevel -> ZERO horizontal seam crack!
-  // Exact local bounds of river_cliff_base.glb: X in [-0.5..0.5], Y in [-1.0..0.0], Z in [-0.86..0.86] (z_edge = +0.775).
+  // Trimmed cleanly at Y = -2.40m (~2.5m depth) so mobile portrait frames soft gorge river + mist below!
   const brickBaseY = floorTopY - GRASS_CAP_TOP_OFFSET - 0.04 - 1.0;
   const course0TopY = brickBaseY + 0.035;
   const courseHeight = 2.35;
-  const courseStepY = 2.32; // 3cm vertical overlap between deep courses -> ZERO horizontal cracks!
-  const cliffScaleZ = 1.12; // z_edge world = 0.08 + 0.775*1.12 = +0.948m (chunky 3D stone ledge under Row 0 brick!)
-  const targetTileW = 2.38; // Matches chunky hand-carved river-boulder scale in vision_act1_sunlit 1:1 (-38% cliff tris!)
-
-  const enqueueAbuttedCourse = (
-    x0: number,
-    x1: number,
-    topY: number,
-    seedBase: number,
-    staggered: boolean,
-    darkenBlend: number,
-    outMatrices: THREE.Matrix4[],
-    outColors: THREE.Color[]
-  ) => {
-    const w = x1 - x0;
-    if (w <= 0.04) return;
-    const nCols = Math.max(1, Math.round(w / targetTileW));
-    const colW = w / nCols;
-
-    if (staggered && nCols >= 2) {
-      const halfW = colW * 0.5;
-      // Left half-slab flush at x0 (never intrudes into waterfall gap!)
-      outMatrices.push(composeMatrix(x0 + halfW * 0.5, topY, FLOOR_Z_CENTER, 0, 0, 0, halfW, courseHeight, cliffScaleZ));
-      const cL = stonePalette[Math.floor(hashUnit(seedBase, 0, 29) * stonePalette.length)].clone();
-      if (darkenBlend > 0) cL.lerp(deepShadowTint, darkenBlend);
-      outColors.push(cL);
-
-      for (let ci = 0; ci < nCols - 1; ci++) {
-        const cx = x0 + halfW + (ci + 0.5) * colW;
-        outMatrices.push(composeMatrix(cx, topY, FLOOR_Z_CENTER, 0, 0, 0, colW, courseHeight, cliffScaleZ));
-        const cM = stonePalette[Math.floor(hashUnit(seedBase, ci + 1, 29) * stonePalette.length)].clone();
-        if (darkenBlend > 0) cM.lerp(deepShadowTint, darkenBlend);
-        outColors.push(cM);
-      }
-
-      // Right half-slab flush at x1 (never intrudes into waterfall gap!)
-      outMatrices.push(composeMatrix(x1 - halfW * 0.5, topY, FLOOR_Z_CENTER, 0, 0, 0, halfW, courseHeight, cliffScaleZ));
-      const cR = stonePalette[Math.floor(hashUnit(seedBase, nCols, 29) * stonePalette.length)].clone();
-      if (darkenBlend > 0) cR.lerp(deepShadowTint, darkenBlend);
-      outColors.push(cR);
-    } else {
-      for (let ci = 0; ci < nCols; ci++) {
-        const cx = x0 + (ci + 0.5) * colW;
-        outMatrices.push(composeMatrix(cx, topY, FLOOR_Z_CENTER, 0, 0, 0, colW, courseHeight, cliffScaleZ));
-        const c = stonePalette[Math.floor(hashUnit(seedBase, ci, 29) * stonePalette.length)].clone();
-        if (darkenBlend > 0) c.lerp(deepShadowTint, darkenBlend);
-        outColors.push(c);
-      }
-    }
-  };
+  const cliffScaleZ = 1.12;
+  const targetTileW = 2.38;
 
   for (let si = 0; si < floorSpans.length; si++) {
     const sp = floorSpans[si];
-    // Strictly align to Row 0 solid floor spans [wx(sp.a), wx(sp.b)] — 100% disjoint from waterfall gaps!
     const x0 = wx(sp.a);
     const x1 = wx(sp.b);
-    if (x1 - x0 <= 0.04) continue;
+    const w = x1 - x0;
+    if (w <= 0.04) continue;
+    const nCols = Math.max(1, Math.round(w / targetTileW));
+    const colW = w / nCols;
+    const seedBase = 3100 + si * 97;
 
-    // Course 0 (Desktop + Portrait): spans Y = -0.050m down to -2.400m right beneath Row 0 terracotta bricks
-    enqueueAbuttedCourse(x0, x1, course0TopY, 3100 + si * 97, false, 0.0, upperMatrices, upperColors);
-
-    // Courses 1..3 (Portrait subterranean bedrock, culled on desktop landscape): Y = -2.37m down to -9.36m
-    const deepDarkens = [0.10, 0.22, 0.34];
-    for (let ri = 0; ri < deepDarkens.length; ri++) {
-      const topY = course0TopY - (ri + 1) * courseStepY;
-      enqueueAbuttedCourse(
-        x0,
-        x1,
-        topY,
-        3700 + si * 89 + ri * 41,
-        ri % 2 === 0,
-        deepDarkens[ri],
-        deepMatrices,
-        deepColors
-      );
+    for (let ci = 0; ci < nCols; ci++) {
+      const cx = x0 + (ci + 0.5) * colW;
+      upperMatrices.push(composeMatrix(cx, course0TopY, FLOOR_Z_CENTER, 0, 0, 0, colW, courseHeight, cliffScaleZ));
+      const c = stonePalette[Math.floor(hashUnit(seedBase, ci, 29) * stonePalette.length)].clone();
+      if (phaseProfile) {
+        const stoneTint = sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d);
+        c.lerp(stoneTint, 0.55);
+        const scorch = computeFireScorchWeight(cx, phaseProfile.fireGapXs);
+        if (scorch > 0) c.lerp(FIRE_SCORCH_TINT, scorch * 0.72);
+      }
+      upperColors.push(c);
     }
   }
-
-  if (upperMatrices.length === 0 && deepMatrices.length === 0) return;
 
   // Extract enhanced river_cliff_base.glb geometry & material (or clean rectangular box fallback if missing)
   let srcGeo: THREE.BufferGeometry | null = null;
   let srcMat: THREE.Material | null = null;
   let srcLocalMat: THREE.Matrix4 | null = null;
-  let ownedFallback = false;
 
   if (riverCliffProto) {
     riverCliffProto.updateMatrixWorld(true);
@@ -3389,27 +4827,20 @@ function buildWetRiverStoneFoundation(
     });
     srcGeo = fbGeo;
     srcMat = fbMat;
-    ownedFallback = true;
     disposables.push(fbGeo, fbMat);
   }
 
-  const commitCourse = (
-    targetParent: THREE.Object3D,
-    name: string,
-    matrices: THREE.Matrix4[],
-    colors: THREE.Color[]
-  ) => {
-    if (matrices.length === 0 || !srcGeo || !srcMat) return;
+  if (upperMatrices.length > 0 && srcGeo && srcMat) {
     // Spatially chunk high-tri world-spanning river_cliff_base at ~10.8m width so off-screen boulders frustum-cull!
     const byBin = new Map<number, Array<{ m: THREE.Matrix4; c: THREE.Color }>>();
-    for (let i = 0; i < matrices.length; i++) {
-      const bin = Math.floor((matrices[i].elements[12] - SPATIAL_CHUNK_ORIGIN_X) / SPATIAL_CHUNK_WIDTH);
+    for (let i = 0; i < upperMatrices.length; i++) {
+      const bin = Math.floor((upperMatrices[i].elements[12] - SPATIAL_CHUNK_ORIGIN_X) / SPATIAL_CHUNK_WIDTH);
       let list = byBin.get(bin);
       if (!list) {
         list = [];
         byBin.set(bin, list);
       }
-      list.push({ m: matrices[i], c: colors[i] });
+      list.push({ m: upperMatrices[i], c: upperColors[i] });
     }
     const sortedBins = [...byBin.entries()].sort((a, b) => a[0] - b[0]);
     const chunks: Array<Array<{ m: THREE.Matrix4; c: THREE.Color }>> = [];
@@ -3426,7 +4857,7 @@ function buildWetRiverStoneFoundation(
     for (let ci = 0; ci < chunks.length; ci++) {
       const chunk = chunks[ci];
       const inst = new THREE.InstancedMesh(srcGeo, srcMat, chunk.length);
-      inst.name = chunks.length > 1 ? `${name}_c${ci}` : name;
+      inst.name = chunks.length > 1 ? `WetRiverStoneFoundation_c${ci}` : 'WetRiverStoneFoundation';
       inst.castShadow = false;
       inst.receiveShadow = true;
       inst.userData = { excludeFromAO: true };
@@ -3442,14 +4873,66 @@ function buildWetRiverStoneFoundation(
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere();
-      targetParent.add(inst);
+      mainParent.add(inst);
       disposables.push(inst);
     }
-  };
+  }
 
-  commitCourse(mainParent, 'WetRiverStoneFoundation', upperMatrices, upperColors);
-  commitCourse(subterraneanParent, 'WetRiverStoneSubterranean', deepMatrices, deepColors);
-  void ownedFallback;
+  // Portrait-only lower gorge mist & calm river-reflection apron below Y = -2.40m (replaces 42% cobblestone!)
+  const gorgeSpanW = worldW3d + 28.0;
+  const gorgeCenterX = worldW3d * 0.5;
+  const gorgeBasinGeo = new THREE.PlaneGeometry(gorgeSpanW, 8.2);
+  const gorgeBasinMat = createBackdropClayMaterial({
+    mode: 'mountain',
+    color: phaseProfile?.phaseCode === '1-4' ? '#2A335C' : '#3E7E98',
+    map: null,
+    normalMap: null,
+    wrap: 0.45,
+    shadowTint: phaseProfile?.mistFar ?? '#709EC4',
+    shadowTintStrength: 0.35,
+    rimColor: phaseProfile?.mistNear ?? '#BCE8FA',
+    rimStrength: 0.14,
+    envFill: 0.35,
+  });
+  const gorgeBasinInst = new THREE.InstancedMesh(gorgeBasinGeo, gorgeBasinMat, 1);
+  gorgeBasinInst.name = 'PortraitGorgeWaterApron';
+  gorgeBasinInst.userData = { excludeFromAO: true };
+  composeMatrixInto(_tmpMat, gorgeCenterX, -6.35, -0.35, 0, 0, 0, 1, 1, 1);
+  gorgeBasinInst.setMatrixAt(0, _tmpMat);
+  gorgeBasinInst.setColorAt(0, _whiteColor);
+  gorgeBasinInst.instanceMatrix.needsUpdate = true;
+  if (gorgeBasinInst.instanceColor) gorgeBasinInst.instanceColor.needsUpdate = true;
+  gorgeBasinInst.computeBoundingSphere();
+  subterraneanParent.add(gorgeBasinInst);
+  disposables.push(gorgeBasinGeo, gorgeBasinMat, gorgeBasinInst);
+
+  const upperGorgeMist = createValleyMistPlane({
+    width: gorgeSpanW,
+    height: 3.4,
+    centerX: gorgeCenterX,
+    centerY: -2.65,
+    z: 0.55,
+    colorHex: phaseProfile?.mistNear ?? '#C8ECFF',
+    opacity: 0.52,
+    driftSpeed: 0.11,
+    tier: 'near',
+  });
+  const deepGorgeMist = createValleyMistPlane({
+    width: gorgeSpanW,
+    height: 5.2,
+    centerX: gorgeCenterX,
+    centerY: -4.85,
+    z: 0.15,
+    colorHex: phaseProfile?.mistFar ?? '#A8DAF8',
+    opacity: 0.64,
+    driftSpeed: 0.08,
+    tier: 'far',
+  });
+  subterraneanParent.add(upperGorgeMist.mesh, deepGorgeMist.mesh);
+  disposables.push(upperGorgeMist.geo, upperGorgeMist.mat, deepGorgeMist.geo, deepGorgeMist.mat);
+  if (mistMaterials) {
+    mistMaterials.push(upperGorgeMist.mat, deepGorgeMist.mat);
+  }
 }
 
 // ---- Nano Banana MeadowFloraCards (+1 draw call) & WaterfallPlungeFoam (+1 draw call) ----
@@ -3465,6 +4948,7 @@ interface FloraCardSpec {
   quadrant: 0 | 1 | 2; // 0 = TL clover, 1 = TR white daisies, 2 = BL yellow buttercups+tuft
   phase: number;
   flipX: number;
+  floraTint?: THREE.Color;
 }
 
 function buildMeadowFloraCards(
@@ -3480,7 +4964,9 @@ function buildMeadowFloraCards(
   playerVelUniform: { value: THREE.Vector3 },
   impulseUniform: { value: THREE.Vector4 },
   scene: THREE.Scene | null,
-  disposables: Disposable[]
+  disposables: Disposable[],
+  phaseProfile: PhaseVisualProfile | null = null,
+  worldW3d = 66.67
 ): THREE.ShaderMaterial | null {
   if (!atlasTex) return null;
 
@@ -3556,6 +5042,9 @@ function buildMeadowFloraCards(
     const tiltX = -0.20 + (hashUnit(seed, idx, 79) - 0.5) * 0.06; // faces elevated camera cleanly
     const phase = hashUnit(seed, idx, 83) * Math.PI * 2;
     const flipX = hashUnit(seed, idx, 89) > 0.5 ? 1.0 : -1.0;
+    const floraTint = phaseProfile
+      ? _whiteColor.clone().lerp(sampleActColorAtX(phaseProfile, 'foliage', x, worldW3d), 0.48)
+      : undefined;
     specs.push({
       x,
       y,
@@ -3567,6 +5056,7 @@ function buildMeadowFloraCards(
       quadrant,
       phase,
       flipX,
+      floraTint,
     });
   };
 
@@ -3654,6 +5144,7 @@ function buildMeadowFloraCards(
   geo.translate(0, 0.44, 0);
 
   const floraAttr = new Float32Array(specs.length * 4);
+  const tintAttr = new Float32Array(specs.length * 3);
   for (let i = 0; i < specs.length; i++) {
     const s = specs[i];
     // Three.js flipY=true: TL (clover) -> u[0..0.5], v[0.5..1.0]; TR (daisies) -> u[0.5..1], v[0.5..1]; BL (buttercups) -> u[0..0.5], v[0..0.5]
@@ -3663,8 +5154,13 @@ function buildMeadowFloraCards(
     floraAttr[i * 4 + 1] = offY;
     floraAttr[i * 4 + 2] = s.phase;
     floraAttr[i * 4 + 3] = s.flipX;
+    const fc = s.floraTint ?? _whiteColor;
+    tintAttr[i * 3] = fc.r;
+    tintAttr[i * 3 + 1] = fc.g;
+    tintAttr[i * 3 + 2] = fc.b;
   }
   geo.setAttribute('aFloraSpec', new THREE.InstancedBufferAttribute(floraAttr, 4));
+  geo.setAttribute('aFloraTint', new THREE.InstancedBufferAttribute(tintAttr, 3));
 
   const initPresetKey = extractLightingPresetKey(scene?.userData?.lightingPreset);
   const initPreset = LIGHTING_PRESETS[initPresetKey] || LIGHTING_PRESETS.sunny;
@@ -3693,6 +5189,7 @@ function buildMeadowFloraCards(
     },
     vertexShader: /* glsl */ `
       attribute vec4 aFloraSpec;
+      attribute vec3 aFloraTint;
       uniform float uWindTime;
       uniform vec4 uPlayerPos;
       uniform vec3 uPlayerVel;
@@ -3701,10 +5198,12 @@ function buildMeadowFloraCards(
       varying vec2 vLocalUv;
       varying vec2 vAtlasUv;
       varying float vPhase;
+      varying vec3 vFloraTint;
 
       void main() {
         vLocalUv = uv;
         vPhase = aFloraSpec.z;
+        vFloraTint = aFloraTint;
         float flipU = aFloraSpec.w < 0.0 ? (1.0 - uv.x) : uv.x;
         // Inset 0.008 inside each 0.5x0.5 atlas quadrant so linear mipmaps never bleed neighbors!
         const float pad = 0.008;
@@ -3761,6 +5260,7 @@ function buildMeadowFloraCards(
       varying vec2 vLocalUv;
       varying vec2 vAtlasUv;
       varying float vPhase;
+      varying vec3 vFloraTint;
 
       void main() {
         vec4 tex = texture2D(uAtlas, vAtlasUv);
@@ -3770,7 +5270,7 @@ function buildMeadowFloraCards(
         // Soft base grass contact AO + sunlit top crown lift
         float vertLight = mix(0.74, 1.08, smoothstep(0.06, 0.66, vLocalUv.y));
         vec3 envLight = uSunColor * 0.86 + uShadowTint * 0.26;
-        vec3 col = tex.rgb * envLight * vertLight;
+        vec3 col = tex.rgb * envLight * vertLight * vFloraTint;
 
         // Act 4 Golden Hour warm amber rim kiss
         col *= mix(vec3(1.0), vec3(1.16, 1.02, 0.78), uMoodWarmth * (0.25 + 0.55 * vLocalUv.y));
@@ -4017,13 +5517,47 @@ interface SetpieceState {
   lastSyncedPreset: string;
 }
 
+function selectWaterwheelGapXs(
+  gapIntervals: SpanInterval[],
+  worldW3d: number,
+  phaseProfile: PhaseVisualProfile | null
+): number[] {
+  const waterCenters: number[] = [];
+  const fireGapXs = phaseProfile?.fireGapXs || [];
+  for (let i = 0; i < gapIntervals.length; i++) {
+    const g = gapIntervals[i];
+    const x0 = wx(g.a);
+    const x1 = wx(g.b);
+    const cx = (x0 + x1) * 0.5;
+    if (cx < 2.2 || cx > worldW3d - 2.2) continue;
+    if (fireGapXs.some((fx) => Math.abs(fx - cx) < 1.35)) continue;
+    waterCenters.push(cx);
+  }
+  if (waterCenters.length === 0) return [];
+  const pCode = phaseProfile?.phaseCode || '1-5';
+  if (pCode === '1-2') {
+    return waterCenters.slice(0, 4);
+  }
+  if (pCode === '1-5') {
+    const act123 = waterCenters.filter((cx) => cx < worldW3d * 0.66);
+    if (act123.length >= 2) return act123.slice(0, 4);
+    return waterCenters.slice(0, 4);
+  }
+  if (pCode === '1-4') {
+    return waterCenters.slice(0, 2);
+  }
+  if (waterCenters.length <= 2) return waterCenters;
+  return [waterCenters[0], waterCenters[Math.min(waterCenters.length - 1, 2)]];
+}
+
 function buildWildlifeAndSetpieces(
   parent: THREE.Object3D,
   worldW3d: number,
   gapIntervals: SpanInterval[],
   models: Record<string, THREE.Group | null>,
   animations: Record<string, THREE.AnimationClip[]>,
-  disposables: Disposable[]
+  disposables: Disposable[],
+  phaseProfile: PhaseVisualProfile | null = null
 ): SetpieceState {
   const petalTimeUniform = { value: 0 };
   const petalWonderUniform = { value: 0 };
@@ -4051,7 +5585,7 @@ function buildWildlifeAndSetpieces(
   const petalMetaArr = new Float32Array(petalCount * 2);
 
   const petalMat = new THREE.MeshBasicMaterial({
-    color: '#FFF3F8',
+    color: phaseProfile?.petalTint ?? '#FFF3F8',
     transparent: true,
     opacity: 0.72,
     side: THREE.DoubleSide,
@@ -4144,16 +5678,16 @@ function buildWildlifeAndSetpieces(
   disposables.push(petalGeo, petalMat, petalInst);
   setpieces.petalMesh = petalInst;
 
-  // 2. Fluttering Butterflies (3 iconic butterflies across Screen 1, mid-level & Screen 4 bridge)
-  const bCount = Math.min(3, Math.max(2, Math.round(worldW3d / 11.0)));
+  // 2. Fluttering Butterflies (8-12 lively butterflies spaced smoothly across the course!)
+  const bCount = Math.min(12, Math.max(8, Math.round(worldW3d / 6.2)));
   const wingGeo = new THREE.CircleGeometry(0.068, 7);
   const bColors = ['#FFE066', '#FF99B8', '#8EE6FF', '#C4A6FF'];
   disposables.push(wingGeo);
 
   for (let i = 0; i < bCount; i++) {
-    const cx = 2.2 + i * (worldW3d / bCount) + (hashUnit(977, i, 3) - 0.5) * 2.0;
-    const cy = 1.65 + hashUnit(977, i, 5) * 1.45;
-    const cz = -0.8 - hashUnit(977, i, 7) * 2.2;
+    const cx = 1.6 + ((i + 0.5) / bCount) * Math.max(8.0, worldW3d - 3.2) + (hashUnit(977, i, 3) - 0.5) * 1.6;
+    const cy = 1.55 + hashUnit(977, i, 5) * 1.65;
+    const cz = -0.35 - hashUnit(977, i, 7) * 2.05;
     const phase = hashUnit(977, i, 11) * Math.PI * 2;
 
     let bNode: THREE.Object3D;
@@ -4161,7 +5695,7 @@ function buildWildlifeAndSetpieces(
     let wingR: THREE.Mesh | null = null;
     if (models.butterfly) {
       bNode = models.butterfly.clone(true);
-      bNode.scale.setScalar(0.72 + hashUnit(977, i, 13) * 0.28);
+      bNode.scale.setScalar(0.68 + hashUnit(977, i, 13) * 0.36);
       if (animations.butterfly && animations.butterfly.length > 0) {
         const mixer = new THREE.AnimationMixer(bNode);
         const clip = animations.butterfly.find((c) => /flutter/i.test(c.name)) || animations.butterfly[0];
@@ -4192,25 +5726,26 @@ function buildWildlifeAndSetpieces(
     setpieces.butterflies.push(bNode);
   }
 
-  // 3. Rustic Spinning Waterwheels tucked beside canyon streams across short & long courses
+  // 3. Rustic Spinning Waterwheels anchored directly at real canyon river water gaps!
   if (models.waterwheel) {
+    const anchoredXs = selectWaterwheelGapXs(gapIntervals, worldW3d, phaseProfile);
     const wheelXs =
-      worldW3d > 72
-        ? [8.4, 24.5, 48.0, 68.5]
-        : worldW3d > 54
-          ? [8.4, 24.5, 48.0]
-          : worldW3d > 36
-            ? [8.4, 24.5]
-            : worldW3d > 20
-              ? [8.4, 18.8]
-              : [worldW3d * 0.5];
+      anchoredXs.length > 0
+        ? anchoredXs
+        : worldW3d > 36
+          ? [worldW3d * 0.25, worldW3d * 0.62]
+          : [worldW3d * 0.5];
     const _idMat = new THREE.Matrix4();
     for (let i = 0; i < wheelXs.length; i++) {
+      const wxPos = wheelXs[i];
+      const wheelTint = phaseProfile
+        ? sampleActColorAtX(phaseProfile, 'brick', wxPos, worldW3d)
+        : _whiteColor;
       const wheel = models.waterwheel.clone(true);
       wheel.name = `CanyonWaterwheel_${i}`;
-      wheel.position.set(wheelXs[i], 0.14, -4.15);
-      wheel.rotation.y = 0.16;
-      wheel.scale.setScalar(0.88);
+      wheel.position.set(wxPos + (i % 2 === 0 ? 0.16 : -0.16), 0.44, -2.28);
+      wheel.rotation.y = i % 2 === 0 ? 0.12 : -0.12;
+      wheel.scale.setScalar(0.95);
       const replaceMeshes: Array<{ parent: THREE.Object3D; mesh: THREE.Mesh }> = [];
       wheel.traverse((c: any) => {
         if (c.isMesh) {
@@ -4230,7 +5765,7 @@ function buildWildlifeAndSetpieces(
         inst.quaternion.copy(mesh.quaternion);
         inst.scale.copy(mesh.scale);
         inst.setMatrixAt(0, _idMat);
-        inst.setColorAt(0, _whiteColor);
+        inst.setColorAt(0, wheelTint);
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
         inst.castShadow = false;
@@ -4288,7 +5823,8 @@ function enqueuePanoramicBackdrop(
   mistMaterials: THREE.ShaderMaterial[],
   disposables: Disposable[],
   gapCentersX: number[] = [],
-  cloudTimeUniform: { value: number } = { value: 0 }
+  cloudTimeUniform: { value: number } = { value: 0 },
+  phaseProfile: PhaseVisualProfile | null = null
 ): void {
   const minX = -10.0;
   const maxX = worldW3d + 10.0;
@@ -4297,24 +5833,35 @@ function enqueuePanoramicBackdrop(
   const hasStripedHill = Boolean(models.hill_mound_striped);
   const hasStoneArch = Boolean(models.stone_arch);
 
-  // 1. Broad Faceted Snow-Capped Alpine Peaks across 2 Staggered Depth Planes
+  // 1. Multi-Scale Snow-Capped Alpine Peaks + Foothill Shoulders across Varied Depth Planes
   const heroXs: number[] = [];
-  let curX = -3.4;
+  let curX = -4.2;
   let idxA = 0;
   while (curX <= maxX + 6.0) {
     heroXs.push(curX);
-    const zA = -17.6 - hashUnit(401, idxA, 3) * 2.2;
-    const syA = 7.0 + hashUnit(401, idxA, 7) * 1.1;
-    const sxA = 6.0 + hashUnit(401, idxA, 11) * 1.3;
-    const baseYA = -5.3 + hashUnit(401, idxA, 13) * 0.4;
-    // Unified alpine peak InstancedMesh with varied yaw & aspect silhouette (-2 draw calls behind DoF!)
-    const mKey = 'mountain_alpine';
+    const zA = -16.4 - hashUnit(401, idxA, 3) * 4.4;
+    const syA = 5.8 + hashUnit(401, idxA, 7) * 3.4;
+    const sxA = 5.0 + hashUnit(401, idxA, 11) * 2.8;
+    const baseYA = -5.7 + hashUnit(401, idxA, 13) * 0.65;
+    const mColA = phaseProfile ? sampleActColorAtX(phaseProfile, 'mountain', curX, worldW3d) : null;
     batcher.add(
-      mKey,
-      composeMatrix(curX, baseYA, zA, 0, (hashUnit(401, idxA, 19) - 0.5) * Math.PI * 2, 0, sxA, syA, sxA * 0.92),
-      { castShadow: false, receiveShadow: false }
+      'mountain_alpine',
+      composeMatrix(curX, baseYA, zA, 0, (hashUnit(401, idxA, 19) - 0.5) * Math.PI * 2, 0, sxA, syA, sxA * 0.90),
+      { color: mColA, castShadow: false, receiveShadow: false }
     );
-    curX += 12.8 + hashUnit(401, idxA, 23) * 1.6;
+    // Companion asymmetrical shoulder foothill breaking repetitive peak silhouettes
+    if (hashUnit(401, idxA, 27) > 0.36) {
+      const fSide = idxA % 2 === 0 ? 1 : -1;
+      const fx = curX + fSide * (2.6 + hashUnit(401, idxA, 31) * 1.4);
+      const fsx = sxA * (0.58 + hashUnit(401, idxA, 37) * 0.16);
+      const fsy = syA * (0.56 + hashUnit(401, idxA, 41) * 0.18);
+      batcher.add(
+        'mountain_alpine',
+        composeMatrix(fx, baseYA - 0.55, zA + 1.8, 0, hashUnit(401, idxA, 43) * Math.PI * 2, 0, fsx, fsy, fsx * 0.88),
+        { color: mColA, castShadow: false, receiveShadow: false }
+      );
+    }
+    curX += 11.4 + hashUnit(401, idxA, 23) * 3.4;
     idxA++;
   }
 
@@ -4323,15 +5870,16 @@ function enqueuePanoramicBackdrop(
   valleyPeakXs.push(heroXs[heroXs.length - 1] + 6.8);
 
   for (let idxB = 0; idxB < valleyPeakXs.length; idxB++) {
-    const zB = -26.5 - hashUnit(509, idxB, 5) * 3.0;
-    const syB = 5.6 + hashUnit(509, idxB, 9) * 1.3;
-    const sxB = 5.8 + hashUnit(509, idxB, 15) * 1.3;
-    const baseYB = -8.1 + hashUnit(509, idxB, 21) * 0.55;
-    const mKey = 'mountain_alpine';
+    const pxB = valleyPeakXs[idxB] + (hashUnit(509, idxB, 25) - 0.5) * 1.4;
+    const zB = -24.5 - hashUnit(509, idxB, 5) * 5.2;
+    const syB = 5.4 + hashUnit(509, idxB, 9) * 3.0;
+    const sxB = 5.4 + hashUnit(509, idxB, 15) * 2.4;
+    const baseYB = -8.3 + hashUnit(509, idxB, 21) * 0.75;
+    const mColB = phaseProfile ? sampleActColorAtX(phaseProfile, 'mountain', pxB, worldW3d) : null;
     batcher.add(
-      mKey,
+      'mountain_alpine',
       composeMatrix(
-        valleyPeakXs[idxB] + (hashUnit(509, idxB, 25) - 0.5) * 0.9,
+        pxB,
         baseYB,
         zB,
         0,
@@ -4341,11 +5889,11 @@ function enqueuePanoramicBackdrop(
         syB,
         sxB * 0.94
       ),
-      { castShadow: false, receiveShadow: false }
+      { color: mColB, castShadow: false, receiveShadow: false }
     );
   }
 
-  // 2. Soft Translucent Valley Mist Planes (Z = -6.5 & Z = -13.5) + Golden Sun Shafts
+  // 2. Soft Translucent Valley Mist Planes (Z = -6.5 & Z = -13.5) + Phase-Tuned Sun Shafts
   const mistSpanW = worldW3d + 36.0;
   const mistCenterX = worldW3d * 0.5;
   const nearMist = createValleyMistPlane({
@@ -4354,7 +5902,7 @@ function enqueuePanoramicBackdrop(
     centerX: mistCenterX,
     centerY: -1.1,
     z: -6.5,
-    colorHex: '#C2EBFF',
+    colorHex: phaseProfile?.mistNear ?? '#C2EBFF',
     opacity: 0.36,
     driftSpeed: 0.14,
     tier: 'near',
@@ -4365,7 +5913,7 @@ function enqueuePanoramicBackdrop(
     centerX: mistCenterX,
     centerY: -0.7,
     z: -13.5,
-    colorHex: '#B2E2FF',
+    colorHex: phaseProfile?.mistFar ?? '#B2E2FF',
     opacity: 0.44,
     driftSpeed: 0.09,
     tier: 'far',
@@ -4374,53 +5922,80 @@ function enqueuePanoramicBackdrop(
   disposables.push(nearMist.geo, nearMist.mat, farMist.geo, farMist.mat);
   mistMaterials.push(nearMist.mat, farMist.mat);
 
-  createVolumetricSunShafts(parent, worldW3d, disposables, mistMaterials);
+  createVolumetricSunShafts(parent, worldW3d, disposables, mistMaterials, {
+    colorHex: phaseProfile?.sunShaft ?? '#FFF4CE',
+    opacity: phaseProfile?.sunShaftOpacity ?? 0.105,
+  });
 
-  // 3. Multi-Plane Wonder Midground: Iconic Rounded Striped Hills, Viaduct Stone Arches & Selective Pine/Canopy Islands
-  // 3a. Iconic Super Mario Bros. Wonder pastel striped hills (replaces boxy background cube clutter!)
+  // 3. Multi-Plane Wonder Midground: Overlapping Multi-Scale Striped Ridges with Saddle/Flank Tree Groves
   if (hasStripedHill) {
-    let xH = minX + 0.8;
+    let xH = minX + 0.6;
     let idxH = 0;
-    while (xH <= maxX + 1.5) {
-      const farTier = idxH % 2 === 1;
-      const hz = farTier
-        ? -10.4 - hashUnit(641, idxH, 3) * 2.8
-        : -6.8 - hashUnit(641, idxH, 5) * 2.2;
-      const hy = farTier
-        ? -2.35 + hashUnit(641, idxH, 7) * 0.65
-        : -2.55 + hashUnit(641, idxH, 11) * 0.55;
-      const hs = farTier
-        ? 2.25 + hashUnit(641, idxH, 13) * 0.95
-        : 1.65 + hashUnit(641, idxH, 17) * 0.72;
+    while (xH <= maxX + 1.8) {
+      const band = idxH % 3;
+      const hz =
+        band === 0
+          ? -6.4 - hashUnit(641, idxH, 5) * 1.9
+          : band === 1
+            ? -9.4 - hashUnit(641, idxH, 3) * 2.4
+            : -11.8 - hashUnit(641, idxH, 3) * 2.8;
+      const hy =
+        band === 0
+          ? -2.72 + hashUnit(641, idxH, 11) * 0.42
+          : band === 1
+            ? -2.42 + hashUnit(641, idxH, 7) * 0.56
+            : -2.18 + hashUnit(641, idxH, 7) * 0.68;
+      // Vary ridge width & height independently so silhouette breaks into rhythmic sweeps, never picket domes
+      const hsX =
+        band === 0
+          ? 2.25 + hashUnit(641, idxH, 17) * 0.95
+          : band === 1
+            ? 1.85 + hashUnit(641, idxH, 13) * 1.15
+            : 2.55 + hashUnit(641, idxH, 13) * 1.25;
+      const hsY =
+        band === 0
+          ? 1.32 + hashUnit(641, idxH, 23) * 0.62
+          : band === 1
+            ? 1.92 + hashUnit(641, idxH, 23) * 0.78
+            : 2.28 + hashUnit(641, idxH, 23) * 0.96;
       const valleyBlend = clamp((Math.abs(hz) - 4.0) / 10.0, 0, 1) * 0.18 + 0.06;
-      const hCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend);
+      const hBaseTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'hill', xH, worldW3d) : _whiteColor;
+      const hCol = hBaseTint.clone().lerp(VALLEY_COOL_ALPINE, valleyBlend);
       batcher.add(
         'hill_mound_striped',
-        composeMatrix(xH, hy, hz, 0, (hashUnit(641, idxH, 19) - 0.5) * 0.45, 0, hs * 1.08, hs * (0.92 + hashUnit(641, idxH, 23) * 0.34), hs),
+        composeMatrix(xH, hy, hz, 0, (hashUnit(641, idxH, 19) - 0.5) * 0.55, 0, hsX, hsY, hsX * 0.92),
         { color: hCol, castShadow: false, receiveShadow: false }
       );
-      // Crown select striped hills with a joyful broadleaf canopy tree / pine + perched pastel meadow bushes!
-      const hScaleY = hs * (0.92 + hashUnit(641, idxH, 23) * 0.34);
-      const crownY = hy + 1.18 * hScaleY - 0.08;
-      if (hashUnit(641, idxH, 29) > 0.34) {
-        const tKey = hasRoundTree && idxH % 2 === 0 ? 'tree_round_canopy' : 'pine_tree';
-        const ts = 0.92 + hashUnit(641, idxH, 31) * 0.42;
-        const tx = xH + (hashUnit(641, idxH, 37) - 0.5) * 0.35;
-        batcher.add(
-          tKey,
-          composeMatrix(tx, crownY, hz + 0.12, 0, hashUnit(641, idxH, 41) * Math.PI * 2, 0, ts, ts, ts),
-          { color: hCol, castShadow: false, receiveShadow: false }
-        );
-        if (models.meadow_bush && hashUnit(641, idxH, 47) > 0.45) {
-          const bs = 0.88 + hashUnit(641, idxH, 53) * 0.36;
+
+      // Place organic flank & saddle tree groves (offset onto shoulder slope / saddle between ridges, NOT single summit lollipop!)
+      if (hashUnit(641, idxH, 29) > 0.28) {
+        const flankSign = idxH % 2 === 0 ? 1 : -1;
+        const clusterCount = hashUnit(641, idxH, 31) > 0.45 ? 2 : 1;
+        for (let ci = 0; ci < clusterCount; ci++) {
+          const offsetFrac = 0.42 + ci * 0.26 + hashUnit(641, idxH, 37 + ci) * 0.14;
+          const tx = xH + flankSign * hsX * offsetFrac;
+          // Parabolic height along hill dome flank
+          const slopeY = hy + 1.16 * hsY * Math.max(0.42, 1.0 - offsetFrac * offsetFrac * 0.85) - 0.14;
+          const tKey = hasRoundTree && (idxH + ci) % 2 === 0 ? 'tree_round_canopy' : 'pine_tree';
+          const ts = (0.76 + hashUnit(641, idxH, 41 + ci) * 0.46) * (ci === 0 ? 1.0 : 0.82);
+          const fBaseTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'foliage', tx, worldW3d) : _whiteColor;
+          const treeCol = fBaseTint.clone().lerp(VALLEY_COOL_ALPINE, valleyBlend);
           batcher.add(
-            'meadow_bush',
-            composeMatrix(tx + (idxH % 2 === 0 ? 0.52 : -0.52), crownY - 0.08, hz + 0.24, 0, idxH * 1.3, 0, bs, bs * 0.92, bs),
-            { color: hCol, castShadow: false, receiveShadow: true }
+            tKey,
+            composeMatrix(tx, slopeY, hz + 0.18 + ci * 0.14, 0, hashUnit(641, idxH, 43 + ci) * Math.PI * 2, 0, ts, ts, ts),
+            { color: treeCol, castShadow: false, receiveShadow: false }
           );
+          if (ci === 0 && models.meadow_bush && hashUnit(641, idxH, 47) > 0.42) {
+            const bs = 0.82 + hashUnit(641, idxH, 53) * 0.34;
+            batcher.add(
+              'meadow_bush',
+              composeMatrix(tx + flankSign * 0.44, slopeY - 0.08, hz + 0.28, 0, idxH * 1.3, 0, bs, bs * 0.90, bs),
+              { color: treeCol, castShadow: false, receiveShadow: true }
+            );
+          }
         }
       }
-      xH += 3.9 + hashUnit(641, idxH, 43) * 1.9;
+      xH += 3.0 + hashUnit(641, idxH, 43) * 2.4;
       idxH++;
     }
   }
@@ -4435,7 +6010,8 @@ function enqueuePanoramicBackdrop(
       const ax = archXs[ai] + (ai % 2 === 0 ? 0.35 : -0.35);
       const az = -4.8 - (ai % 2) * 1.55;
       const asc = 1.55 + (ai % 2) * 0.28;
-      const aCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, 0.10 + (ai % 2) * 0.05);
+      const archBase = phaseProfile ? sampleActColorAtX(phaseProfile, 'brick', ax, worldW3d) : _whiteColor;
+      const aCol = archBase.clone().lerp(VALLEY_COOL_ALPINE, 0.10 + (ai % 2) * 0.05);
       batcher.add(
         'stone_arch',
         composeMatrix(ax, -2.18, az, 0, (ai % 2 === 0 ? 0.08 : -0.08), 0, asc * 1.08, asc, asc * 0.95),
@@ -4462,8 +6038,11 @@ function enqueuePanoramicBackdrop(
     const x0 = xI - widthU * 0.5;
     const x1 = xI + widthU * 0.5;
     const valleyBlend = cz <= -3.8 ? clamp((Math.abs(cz) - 3.6) / 7.8, 0, 1) * 0.14 + 0.08 : 0;
-    const vCol =
-      valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
+    const turfTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'turf', xI, worldW3d) : _whiteColor;
+    const foliageTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'foliage', xI, worldW3d) : _whiteColor;
+    const brickTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'brick', xI, worldW3d) : null;
+    const vCol = turfTint.clone().lerp(VALLEY_COOL_ALPINE, valleyBlend);
+    const vFoliageCol = foliageTint.clone().lerp(VALLEY_COOL_ALPINE, valleyBlend);
 
     // Lean single-bucket valley island ledge (shares rear Tier A/B grass_cap_mid + dirt_slab_wide -> saves 3 draw calls!)
     const islandCapY = topY - GRASS_CAP_TOP_OFFSET;
@@ -4475,8 +6054,10 @@ function enqueuePanoramicBackdrop(
     const islandBrickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
     const islandBrickSx = hasWideSlab ? widthU * 0.5 : widthU;
     const islandBrickSz = 0.92 * (0.985 + hashUnit(seed, idxI, 604) * 0.03);
+    const islandBrickColor = computeBrickColor(seed, idxI, 601, 0.94, valleyBlend);
+    if (brickTint) islandBrickColor.multiply(brickTint);
     batcher.add(islandBrickKey, composeMatrix(xI, islandCapY - 0.04, cz, 0, 0, 0, islandBrickSx, 1, islandBrickSz), {
-      color: computeBrickColor(seed, idxI, 601, 0.94, valleyBlend),
+      color: islandBrickColor,
       castShadow: false,
       receiveShadow: true,
     });
@@ -4501,7 +6082,7 @@ function enqueuePanoramicBackdrop(
           ps * (0.95 + hashUnit(seed, ti, 19) * 0.20),
           ps
         ),
-        { color: vCol, castShadow: false, receiveShadow: false }
+        { color: vFoliageCol, castShadow: false, receiveShadow: false }
       );
     }
 
@@ -4531,14 +6112,14 @@ function enqueuePanoramicBackdrop(
     idxI++;
   }
 
-  // 4. Spatially-Chunked GPU-Animated Cumulus Clouds (~10.8m chunks -> frustum-culled + 0 gl.bufferSubData/frame!)
+  // 4. Multi-Scale Clustered GPU-Animated Cumulus Clouds (~10.8m chunks -> frustum-culled + companion puffs)
   const cloudGroup = new THREE.Group();
   cloudGroup.name = 'DioramaClouds';
   parent.add(cloudGroup);
   const cloudAspectProfiles: Array<[number, number]> = [
-    [1.0, 0.94],
-    [1.26, 0.80],
-    [0.88, 1.12],
+    [1.06, 0.92],
+    [1.34, 0.78],
+    [0.86, 1.14],
   ];
 
   const cloudSpecs: Array<{
@@ -4552,22 +6133,41 @@ function enqueuePanoramicBackdrop(
     phase: number;
   }> = [];
 
-  let xC = minX - 1.8;
+  let xC = minX - 1.5;
   let idxC = 0;
-  while (xC <= maxX + 2.0) {
+  while (xC <= maxX + 2.5) {
     const [ax, ay] = cloudAspectProfiles[idxC % cloudAspectProfiles.length];
-    const baseS = 0.72 + hashUnit(727, idxC, 11) * 0.46;
+    const baseS = 0.78 + hashUnit(727, idxC, 11) * 0.56;
+    const cy = 3.75 + hashUnit(727, idxC, 7) * 1.55;
+    const cz = -9.6 - hashUnit(727, idxC, 3) * 7.2;
+    const driftSpeed = 0.10 + hashUnit(727, idxC, 13) * 0.14;
+    const phase = hashUnit(727, idxC, 19) * Math.PI * 2;
     cloudSpecs.push({
       x: xC,
-      y: 3.85 + hashUnit(727, idxC, 7) * 1.38,
-      z: -9.2 - hashUnit(727, idxC, 3) * 6.4,
+      y: cy,
+      z: cz,
       sx: baseS * ax,
       sy: baseS * ay,
       sz: baseS,
-      driftSpeed: 0.10 + hashUnit(727, idxC, 13) * 0.14,
-      phase: hashUnit(727, idxC, 19) * Math.PI * 2,
+      driftSpeed,
+      phase,
     });
-    xC += 4.4 + hashUnit(727, idxC, 23) * 2.1;
+    // Tucked smaller companion cloudlets at varied scale & depth for layered sky rhythm
+    if (hashUnit(727, idxC, 29) > 0.34) {
+      const subSign = idxC % 2 === 0 ? 1 : -1;
+      const subS = baseS * (0.48 + hashUnit(727, idxC, 31) * 0.24);
+      cloudSpecs.push({
+        x: xC + subSign * (1.05 + hashUnit(727, idxC, 37) * 0.75),
+        y: cy + (hashUnit(727, idxC, 41) - 0.55) * 0.52,
+        z: cz + (idxC % 2 === 0 ? 1.15 : -1.25),
+        sx: subS * 1.15,
+        sy: subS * 0.86,
+        sz: subS,
+        driftSpeed,
+        phase,
+      });
+    }
+    xC += 5.1 + hashUnit(727, idxC, 23) * 2.6;
     idxC++;
   }
 
@@ -4915,6 +6515,8 @@ export async function buildSandboxWorld(
   const mistMaterials: THREE.ShaderMaterial[] = [];
 
   const worldWPx = worldWidthPx(level);
+  const worldW3d = wsize(worldWPx);
+  const phaseProfile = buildPhaseVisualProfile(level);
   const gapIntervals = computeGapIntervals(level?.floor_gaps, worldWPx);
   const waterGapUniforms = createWaterGapUniforms(
     gapIntervals.map((g) => (wx(g.a) + wx(g.b)) * 0.5)
@@ -4936,6 +6538,54 @@ export async function buildSandboxWorld(
   enhanceTerrainPrototype(models.dirt_deep_block, 'deep', textures, waterGapUniforms);
   enhanceTerrainPrototype(models.dirt_slab_wide, 'slab', textures, waterGapUniforms);
   enhanceRiverCliffPrototype(models.river_cliff_base, textures, waterGapUniforms, floorBrickBaseY);
+
+  // Procedural flush Row-0 brick clones (smooth interior vertical seams, preserve outer corner chamfers)
+  // + procedurally sculpted mossy-stone inlay brick variants (0 extra GLB files or shaders!)
+  if (models.dirt_zigzag_block) {
+    models.dirt_zigzag_flush_left = buildFlushBrickPrototype(models.dirt_zigzag_block, {
+      flushLeft: false,
+      flushRight: true,
+      softenBottom: true,
+    });
+    models.dirt_zigzag_flush_mid = buildFlushBrickPrototype(models.dirt_zigzag_block, {
+      flushLeft: true,
+      flushRight: true,
+      softenBottom: true,
+    });
+    models.dirt_zigzag_flush_right = buildFlushBrickPrototype(models.dirt_zigzag_block, {
+      flushLeft: true,
+      flushRight: false,
+      softenBottom: true,
+    });
+    enhanceTerrainPrototype(models.dirt_zigzag_flush_left, 'zigzag', textures, waterGapUniforms);
+    enhanceTerrainPrototype(models.dirt_zigzag_flush_mid, 'zigzag', textures, waterGapUniforms);
+    enhanceTerrainPrototype(models.dirt_zigzag_flush_right, 'zigzag', textures, waterGapUniforms);
+  }
+  if (models.dirt_deep_block) {
+    models.dirt_deep_flush_left = buildFlushBrickPrototype(models.dirt_deep_block, {
+      flushLeft: false,
+      flushRight: true,
+      softenTop: true,
+      softenBottom: true,
+    });
+    models.dirt_deep_flush_mid = buildFlushBrickPrototype(models.dirt_deep_block, {
+      flushLeft: true,
+      flushRight: true,
+      softenTop: true,
+      softenBottom: true,
+    });
+    models.dirt_deep_flush_right = buildFlushBrickPrototype(models.dirt_deep_block, {
+      flushLeft: true,
+      flushRight: false,
+      softenTop: true,
+      softenBottom: true,
+    });
+    enhanceTerrainPrototype(models.dirt_deep_flush_left, 'deep', textures, waterGapUniforms);
+    enhanceTerrainPrototype(models.dirt_deep_flush_mid, 'deep', textures, waterGapUniforms);
+    enhanceTerrainPrototype(models.dirt_deep_flush_right, 'deep', textures, waterGapUniforms);
+  }
+  models.dirt_stone_inlay = buildProceduralStoneInlayProto(models.dirt_deep_block);
+  enhancePropPrototype(models.dirt_stone_inlay, textures, { pbrKind: 'stone', usePbrAlbedo: true });
   enhanceCloudPrototype(models.cloud_puff, textures, cloudTimeUniform);
   enhanceMountainPrototype(models.mountain_alpine, textures);
   enhancePropPrototype(models.grass_tuft, textures, {
@@ -5030,8 +6680,8 @@ export async function buildSandboxWorld(
     });
   }
   enhancePropPrototype(models.stone_arch, textures, { pbrKind: 'stone', usePbrAlbedo: true });
-  enhancePropPrototype(models.waterfall_rocks, textures, { pbrKind: 'stone', usePbrAlbedo: false });
-  enhancePropPrototype(models.pebble, textures, { pbrKind: 'stone', usePbrAlbedo: false });
+  enhancePropPrototype(models.waterfall_rocks, textures, { pbrKind: 'boulder', usePbrAlbedo: false });
+  enhancePropPrototype(models.pebble, textures, { pbrKind: 'boulder', usePbrAlbedo: false });
   enhancePropPrototype(models.ladder_rung, textures, { pbrKind: 'wood', usePbrAlbedo: true });
   enhancePropPrototype(models.ladder_rail_post, textures, { pbrKind: 'wood', usePbrAlbedo: true });
   enhancePropPrototype(models.wooden_fence, textures, { pbrKind: 'wood', usePbrAlbedo: true });
@@ -5047,17 +6697,70 @@ export async function buildSandboxWorld(
     enhancePropPrototype(models[optKey], textures, { allowDoubleSide: true });
   }
 
+  // Procedural clay-shaded diorama landmarks, upper DoF framing boughs, spillway chutes,
+  // structural hazard anchors, molten ember bedrock & hero_props_atlas storytelling vignettes (0 new shaders!)
+  models.fg_bough_drape = buildForegroundBoughProto();
+  enhancePropPrototype(models.fg_bough_drape, textures, {
+    windUniform,
+    playerUniform,
+    playerVelUniform,
+    impulseUniform,
+    windOpts: { height: 0.90, amp: 0.025, freq: 1.25, reactive: false },
+  });
+  models.spillway_culvert = buildSpillwayCulvertProto();
+  enhancePropPrototype(models.spillway_culvert, textures, { pbrKind: 'stone', usePbrAlbedo: true });
+  models.timber_mill_gable = buildTimberMillGableProto();
+  enhancePropPrototype(models.timber_mill_gable, textures, { pbrKind: 'wood', usePbrAlbedo: true });
+  models.log_pile = buildLogPileProto();
+  enhancePropPrototype(models.log_pile, textures, { pbrKind: 'wood', usePbrAlbedo: true });
+  const belfryProtos = buildSpireBelfryProto();
+  models.spire_belfry = belfryProtos.brick;
+  models.spire_belfry_stone = belfryProtos.stone;
+  enhancePropPrototype(models.spire_belfry, textures, { pbrKind: 'terracotta', usePbrAlbedo: true });
+  enhancePropPrototype(models.spire_belfry_stone, textures, { pbrKind: 'stone', usePbrAlbedo: true });
+  models.axe_cantilever = buildAxeCantileverProto();
+  enhancePropPrototype(models.axe_cantilever, textures, { pbrKind: 'wood', usePbrAlbedo: true });
+  models.axe_gantry = buildAxeGantryProto();
+  enhancePropPrototype(models.axe_gantry, textures, { pbrKind: 'wood', usePbrAlbedo: true });
+  const shrineProtos = buildShrinePortalProto();
+  models.shrine_portal = shrineProtos.stone;
+  models.shrine_portal_rune = shrineProtos.rune;
+  enhancePropPrototype(models.shrine_portal, textures, { pbrKind: 'stone', usePbrAlbedo: true });
+  enhancePropPrototype(models.shrine_portal_rune, textures);
+  const viaductProtos = buildViaductFinaleProtos();
+  models.viaduct_arch_finale = viaductProtos.arch;
+  models.viaduct_stair_trim = viaductProtos.trim;
+  enhancePropPrototype(models.viaduct_arch_finale, textures, { pbrKind: 'stone', usePbrAlbedo: true });
+  enhancePropPrototype(models.viaduct_stair_trim, textures, { pbrKind: 'stone', usePbrAlbedo: true });
+  models.spike_hanger = buildSpikeHangerProto();
+  enhancePropPrototype(models.spike_hanger, textures, { pbrKind: 'stone', usePbrAlbedo: false });
+  const emberProtos = buildEmberBedrockProtos();
+  models.ember_bedrock = emberProtos.rock;
+  models.ember_bedrock_glow = emberProtos.glow;
+  enhancePropPrototype(models.ember_bedrock, textures, { pbrKind: 'boulder', usePbrAlbedo: true });
+  enhancePropPrototype(models.ember_bedrock_glow, textures);
+  const vignetteProtos = buildStoryVignetteProtos();
+  models.story_crate = vignetteProtos.crate;
+  models.story_barrel = vignetteProtos.barrel;
+  models.story_lantern = vignetteProtos.lantern;
+  models.story_lantern_glow = vignetteProtos.lanternGlow;
+  enhancePropPrototype(models.story_crate, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: false });
+  enhancePropPrototype(models.story_barrel, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: false });
+  enhancePropPrototype(models.story_lantern, textures, { pbrKind: 'hero_atlas', atlasDisableVertexColors: false });
+  enhancePropPrototype(models.story_lantern_glow, textures);
+
   const worldGroup = new THREE.Group();
   worldGroup.name = 'SandboxDioramaWorld';
   if (scene) scene.add(worldGroup);
 
-  const worldW3d = wsize(worldWPx);
   const clouds: THREE.Object3D[] = [];
   const waterMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
   const batcher = new ModelInstanceBatcher();
   const fluffyGrassSpans: FluffyGrassSpan[] = [];
   const contactAoSpecs: ContactAoSpec[] = [];
   const hasWideSlab = Boolean(models.dirt_slab_wide);
+  const hasFlushBricks = Boolean(models.dirt_zigzag_flush_mid && models.dirt_deep_flush_mid);
+  const hasStoneInlay = Boolean(models.dirt_stone_inlay);
   const hasMossDrape = Boolean(models.cliff_moss_drape);
   const hasWonderFlora = Boolean(models.flower_cluster && models.meadow_bush);
 
@@ -5067,11 +6770,13 @@ export async function buildSandboxWorld(
   // Build strict physics-aligned X exclusion intervals so zero decorative floor flora spawn inside
   // solid terraces, pillars, bouncepads, Whimsy buds, checkpoints, ladders, stars, or the Act 1 signpost!
   const floorPropExclusions = computeFloorPropExclusions(level);
+  const storyFloorSpans: Array<{ x0: number; x1: number; excludeX: Array<{ x0: number; x1: number }> }> = [];
 
   for (let i = 0; i < floorSpans.length; i++) {
     const span = floorSpans[i];
     const sx0 = wx(span.a);
     const sx1 = wx(span.b);
+    storyFloorSpans.push({ x0: sx0, x1: sx1, excludeX: floorPropExclusions });
     enqueueTerrainSpan(batcher, {
       x0: sx0,
       x1: sx1,
@@ -5080,6 +6785,8 @@ export async function buildSandboxWorld(
       zCenter: FLOOR_Z_CENTER,
       scaleZ: FLOOR_SCALE_Z,
       hasWideSlab,
+      hasFlushBricks,
+      hasStoneInlay,
       hasMossDrape,
       hasWonderFlora,
       seed: 100 + i * 37,
@@ -5090,6 +6797,8 @@ export async function buildSandboxWorld(
       excludeX: floorPropExclusions,
       deepBatcher: null,
       contactAoSpecs,
+      phaseProfile,
+      worldW3d,
     });
     // Fluffy velvet micro-blade grass strictly seated over solid foreground floor spans (zero waterfall overhang!)
     const gx0 = clamp(sx0, -3.6, worldW3d + 3.6) + 0.02;
@@ -5102,13 +6811,12 @@ export async function buildSandboxWorld(
         zCenter: FLOOR_Z_CENTER,
         scaleZ: FLOOR_SCALE_Z,
         valleyBlend: 0,
+        turfTint: sampleActColorAtX(phaseProfile, 'turf', (gx0 + gx1) * 0.5, worldW3d),
       });
     }
   }
 
-  // ---- 1b. Stepped Rear Grassy Hillside Terraces (Z = -1.2..-3.6) --
-  // Uses lean 2u-wide stretched grass caps + single wide clay masonry band anchored onto a
-  // low-poly retaining skirt (+1 call, ~90K tris total) while leaving waterfall troughs open!
+  // ---- 1b. Stepped Rear Grassy Hillside Terraces (Z = -1.2..-3.6) with Carved Gorge Overlook Notches --
   const enqueueRearTerraceLedge = (
     tx0: number,
     tx1: number,
@@ -5122,43 +6830,236 @@ export async function buildSandboxWorld(
     if (spanW < 0.6) return;
     const nCols = Math.max(1, Math.round(spanW * 0.34));
     const colW = spanW / nCols;
-    const capColor =
-      valleyBlend > 0 ? new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, valleyBlend) : null;
     for (let ci = 0; ci < nCols; ci++) {
       const cx = tx0 + (ci + 0.5) * colW;
-      // Unify rear hillside ledges onto grass_cap_mid (eliminates 3 extra castShadow=0 cap buckets!)
+      const capColor = sampleActColorAtX(phaseProfile, 'turf', cx, worldW3d).lerp(
+        VALLEY_COOL_ALPINE,
+        valleyBlend
+      );
       batcher.add('grass_cap_mid', composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET, zCenter, 0, 0, 0, colW, 1, scaleZ), {
         color: capColor,
         castShadow: false,
         receiveShadow: true,
       });
-      // Lean wide clay block directly under the plush grass overhang (keep sculpted relief facing +Z!)
       const brickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
       const brickScaleX = hasWideSlab ? colW * 0.5 : colW;
       const brickScaleZ = scaleZ * (0.985 + hashUnit(seed, ci, 604) * 0.03);
+      const brickCol = computeBrickColor(seed, ci, 601, 0.94, valleyBlend);
+      brickCol.multiply(sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d));
       batcher.add(brickKey, composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET - 0.04, zCenter, 0, 0, 0, brickScaleX, 1, brickScaleZ), {
-        color: computeBrickColor(seed, ci, 601, 0.94, valleyBlend),
+        color: brickCol,
         castShadow: false,
         receiveShadow: true,
       });
     }
   };
 
-  // Curated Act 1–4 Storybook Environmental Storytelling Landmarks on Tier A Rear Shelf (Z = -1.56..-1.92)
-  // Safely behind the Z = 0..+0.44 front walk lane & strictly anchored on solid floorSpans (+0 draw calls!).
+  // Curated Storybook Environmental Storytelling & Architectural Landmarks on Tier A Rear Shelf
   const tierATopY = floorTopY - 0.16;
   const tierAExclusions: PropExclusionInterval[] = [];
+  const waterwheelGapXs = selectWaterwheelGapXs(gapIntervals, worldW3d, phaseProfile);
+  const gorgeNotchWindows = waterwheelGapXs.slice(0, 3).map((gx) => ({
+    x0: gx - 1.35,
+    x1: gx + 1.35,
+    cx: gx,
+  }));
+  const isInGorgeNotch = (x3: number, pad = 0.25): boolean =>
+    gorgeNotchWindows.some((n) => x3 + pad >= n.x0 && x3 - pad <= n.x1);
   const isOnSolidTierASpan = (x3: number, halfSpan = 0.55): boolean =>
+    !isInGorgeNotch(x3, halfSpan) &&
     floorSpans.some((sp) => {
       const sx0 = clamp(wx(sp.a), -3.5, worldW3d + 3.5);
       const sx1 = clamp(wx(sp.b), -3.5, worldW3d + 3.5);
       return x3 - halfSpan >= sx0 + 0.18 && x3 + halfSpan <= sx1 - 0.18;
     });
   const isExcludedTierA = (x3: number, pad = 0.45): boolean =>
-    tierAExclusions.some((ex) => x3 + pad >= ex.x0 && x3 - pad <= ex.x1);
+    isInGorgeNotch(x3, pad) || tierAExclusions.some((ex) => x3 + pad >= ex.x0 && x3 - pad <= ex.x1);
+
+  const actFoliageCol = (x3: number): THREE.Color =>
+    sampleActColorAtX(phaseProfile, 'foliage', x3, worldW3d);
+  const actBrickCol = (x3: number): THREE.Color =>
+    sampleActColorAtX(phaseProfile, 'brick', x3, worldW3d);
+
+  // Landmarks: Timber Mill A-Frame Gable & Log Piles behind Saw Terraces (1-2 / Act 2 / Saw Terraces)
+  if (Array.isArray(level?.platforms) && models.timber_mill_gable) {
+    for (let pi = 0; pi < level.platforms.length; pi++) {
+      const p = level.platforms[pi];
+      if (!p) continue;
+      const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      const th = Math.max(1, Math.round(Number(p.tile_height ?? 1)));
+      if (tw < 3 || th !== 2) continue;
+      const tx0 = wx(Number(p.x ?? 0));
+      const txMid = tx0 + tw * 0.5;
+      if (isInGorgeNotch(txMid, 1.0)) continue;
+      const millTint = actBrickCol(txMid);
+      batcher.add('timber_mill_gable', composeMatrix(txMid, tierATopY, -1.62, 0, 0, 0, 1.0, 1.0, 1.0), {
+        color: millTint,
+        castShadow: false,
+        receiveShadow: true,
+      });
+      tierAExclusions.push({ x0: txMid - 1.35, x1: txMid + 1.35 });
+      if (models.log_pile) {
+        const logLeftX = tx0 - 0.62;
+        const logRightX = tx0 + tw + 0.62;
+        if (isOnSolidTierASpan(logLeftX, 0.45)) {
+          batcher.add('log_pile', composeMatrix(logLeftX, tierATopY, -1.48, 0, 0.14, 0, 0.96, 0.96, 0.96), {
+            color: millTint,
+            castShadow: false,
+            receiveShadow: true,
+          });
+          tierAExclusions.push({ x0: logLeftX - 0.52, x1: logLeftX + 0.52 });
+        } else if (isOnSolidTierASpan(logRightX, 0.45)) {
+          batcher.add('log_pile', composeMatrix(logRightX, tierATopY, -1.48, 0, -0.18, 0, 0.96, 0.96, 0.96), {
+            color: millTint,
+            castShadow: false,
+            receiveShadow: true,
+          });
+          tierAExclusions.push({ x0: logRightX - 0.52, x1: logRightX + 0.52 });
+        }
+      }
+    }
+  }
+
+  // Whimsy Shrine Portal framing wonder_flower & wonder_seed across Twilight & Finale acts
+  let framedWonderSeedWithPortal = false;
+  if (models.shrine_portal && level?.wonder_flower) {
+    const wfX = wx(Number(level.wonder_flower.x ?? 0) + 13);
+    const wfY = wy(Number(level.wonder_flower.y ?? FLOOR_Y));
+    const isNearFloor = wfY <= floorTopY + 0.45;
+    if (!isInGorgeNotch(wfX, 0.9)) {
+      const shrineZ = isNearFloor ? -1.34 : -0.96;
+      const shrineY = isNearFloor ? floorTopY + 0.04 : wfY - 0.16;
+      const shrineM = composeMatrix(wfX, shrineY, shrineZ, 0, 0, 0, 0.96, 0.96, 0.96);
+      batcher.add('shrine_portal', shrineM, {
+        color: actBrickCol(wfX),
+        castShadow: false,
+        receiveShadow: true,
+      });
+      if (models.shrine_portal_rune) {
+        batcher.add('shrine_portal_rune', shrineM, { castShadow: false, receiveShadow: false });
+      }
+      tierAExclusions.push({ x0: wfX - 1.25, x1: wfX + 1.25 });
+    }
+  }
+  if (models.shrine_portal && level?.wonder_seed && isOnSolidTierASpan(wx(level.wonder_seed.x + 12), 1.0)) {
+    const wsX = wx(Number(level.wonder_seed.x ?? 0) + 12);
+    const wsM = composeMatrix(wsX, tierATopY + 0.28, -1.66, 0, 0, 0, 1.12, 1.12, 1.06);
+    batcher.add('shrine_portal', wsM, {
+      color: actBrickCol(wsX),
+      castShadow: false,
+      receiveShadow: true,
+    });
+    if (models.shrine_portal_rune) {
+      batcher.add('shrine_portal_rune', wsM, { castShadow: false, receiveShadow: false });
+    }
+    const wsAoY = sampleGrassCapWorldTopY(tierATopY, -1.66, -1.56, 0.90) + 0.012;
+    contactAoSpecs.push(
+      { x: wsX - 0.78, y: wsAoY, z: -1.66, rx: 0.42, rz: 0.34, strength: 0.42, isPill: false },
+      { x: wsX + 0.78, y: wsAoY, z: -1.66, rx: 0.42, rz: 0.34, strength: 0.42, isPill: false }
+    );
+    tierAExclusions.push({ x0: wsX - 1.55, x1: wsX + 1.55 });
+    framedWonderSeedWithPortal = true;
+  }
+
+  // Celebratory Stepped Stone Viaduct Arch Finale behind last_star + Stair Balusters
+  let framedGoalWithViaduct = false;
+  if (models.viaduct_arch_finale && level?.last_star && isOnSolidTierASpan(wx(level.last_star.x + 16), 1.4)) {
+    const goalX = wx(Number(level.last_star.x ?? 0) + 16);
+    batcher.add('viaduct_arch_finale', composeMatrix(goalX, tierATopY + 0.34, -1.78, 0, -0.01, 0, 1.04, 1.04, 1.04), {
+      color: actBrickCol(goalX),
+      castShadow: false,
+      receiveShadow: true,
+    });
+    const goalAoY = sampleGrassCapWorldTopY(tierATopY, -1.78, -1.56, 0.90) + 0.012;
+    contactAoSpecs.push(
+      { x: goalX - 0.95, y: goalAoY, z: -1.78, rx: 0.50, rz: 0.38, strength: 0.44, isPill: false },
+      { x: goalX + 0.95, y: goalAoY, z: -1.78, rx: 0.50, rz: 0.38, strength: 0.44, isPill: false }
+    );
+    if (models.viaduct_stair_trim && Array.isArray(level?.platforms)) {
+      for (const p of level.platforms) {
+        if (!p || isTerracePlatform(p)) continue;
+        const pMid = wx(Number(p.x ?? 0)) + Math.max(1, Math.round(Number(p.tile_width ?? 1))) * 0.5;
+        if (Math.abs(pMid - goalX) > 4.2) continue;
+        const th = Math.max(1, Math.round(Number(p.tile_height ?? 1)));
+        const pTop = wy(platformTopY(th));
+        batcher.add('viaduct_stair_trim', composeMatrix(pMid, pTop - 0.02, PILLAR_RENDER_Z_CENTER - 0.12, 0, 0, 0, 0.94, 0.94, 0.94), {
+          color: actBrickCol(pMid),
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+    }
+    tierAExclusions.push({ x0: goalX - 2.35, x1: goalX + 2.35 });
+    framedGoalWithViaduct = true;
+  }
+
+  // Grand Spire Belfry Turrets (on tall th >= 3 spires) + Sculpted Axe Cantilevers / Gantries
+  const tallSpires: Array<{ x0: number; x1: number; cx: number; topY: number }> = [];
+  if (Array.isArray(level?.platforms)) {
+    for (const p of level.platforms) {
+      if (!p) continue;
+      const th = Math.max(1, Math.round(Number(p.tile_height ?? 1)));
+      const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      if (th < 3) continue;
+      const x0 = wx(Number(p.x ?? 0));
+      const x1 = x0 + tw;
+      const cx = (x0 + x1) * 0.5;
+      const topY = wy(platformTopY(th));
+      tallSpires.push({ x0, x1, cx, topY });
+      if (models.spire_belfry && !isTerracePlatform(p)) {
+        const belfryM = composeMatrix(cx, topY - 0.04, PILLAR_RENDER_Z_CENTER - 0.44, 0, 0, 0, 0.92, 0.92, 0.92);
+        batcher.add('spire_belfry', belfryM, { color: actBrickCol(cx), castShadow: false, receiveShadow: true });
+        if (models.spire_belfry_stone) {
+          batcher.add('spire_belfry_stone', belfryM, { color: actBrickCol(cx), castShadow: false, receiveShadow: true });
+        }
+      }
+    }
+  }
+  if (Array.isArray(level?.axe_traps)) {
+    for (const trap of level.axe_traps) {
+      if (!trap) continue;
+      const ax = wx(Number(trap.pillar_x ?? 0) + 24);
+      const ay = wy(Number(trap.y ?? 108) + 4);
+      const nearestSpire = tallSpires.find((sp) => Math.abs(sp.cx - ax) <= 2.4 && sp.topY >= ay - 0.8);
+      if (nearestSpire && models.axe_cantilever) {
+        const reach = nearestSpire.cx - ax;
+        const scaleX = Math.abs(reach) >= 0.35 ? reach : reach >= 0 ? 0.45 : -0.45;
+        const yaw = scaleX >= 0 ? 0 : Math.PI;
+        batcher.add(
+          'axe_cantilever',
+          composeMatrix(ax, ay, 0.08, 0, yaw, 0, Math.abs(scaleX), 1.0, 1.0),
+          { color: actBrickCol(ax), castShadow: false, receiveShadow: true }
+        );
+      } else if (models.axe_gantry) {
+        const gantryHScale = Math.max(0.95, (ay - (floorTopY - 0.35)) / 2.65);
+        batcher.add(
+          'axe_gantry',
+          composeMatrix(ax, ay, -0.44, 0, 0, 0, 1.0, gantryHScale, 1.0),
+          { color: actBrickCol(ax), castShadow: false, receiveShadow: true }
+        );
+      }
+    }
+  }
+
+  // Structural masonry/iron hangers anchoring overhead floating spike_platforms onto saw terraces below
+  if (models.spike_hanger && Array.isArray(level?.spike_platforms)) {
+    for (const sp of level.spike_platforms) {
+      if (!sp) continue;
+      const tc = Math.max(1, Math.round(Number(sp.tile_count ?? 3)));
+      const cx = wx(Number(sp.x ?? 0) + tc * 8);
+      const topY = wy(Number(sp.y ?? 84));
+      const baseTerraceY = wy(platformTopY(2));
+      const sy = Math.max(1.0, (topY - baseTerraceY + 0.08) / 1.78);
+      batcher.add('spike_hanger', composeMatrix(cx, topY, -0.02, 0, 0, 0, 1.0, sy, 1.0), {
+        color: actBrickCol(cx),
+        castShadow: false,
+        receiveShadow: true,
+      });
+    }
+  }
 
   if (worldW3d >= 38) {
-    // Act 1 — Cozy Sunpetal Meadow Entrance: welcome mushrooms/daisy behind signpost, bouquet & storybook broadleaf framing
+    // Act 1 — Cozy Sunpetal Meadow Entrance
     if (models.mushroom_red && isOnSolidTierASpan(wx(46), 0.35)) {
       batcher.add('mushroom_red', composeMatrix(wx(46), tierATopY + 0.004, -1.56, 0, 0.7, 0, 1.08, 1.08, 1.08), {
         castShadow: false,
@@ -5177,6 +7078,7 @@ export async function buildSandboxWorld(
     }
     if (models.flower_cluster && isOnSolidTierASpan(wx(92), 0.35)) {
       batcher.add('flower_cluster', composeMatrix(wx(92), tierATopY + 0.004, -1.58, 0, 0.4, 0, 1.05, 1.05, 1.05), {
+        color: _whiteColor.clone().lerp(actFoliageCol(wx(92)), 0.35),
         castShadow: false,
         receiveShadow: true,
       });
@@ -5184,6 +7086,7 @@ export async function buildSandboxWorld(
     }
     if (models.tree_round_canopy && isOnSolidTierASpan(wx(262), 0.65)) {
       batcher.add('tree_round_canopy', composeMatrix(wx(262), tierATopY + 0.004, -1.94, 0, 0.55, 0, 0.96, 1.02, 0.96), {
+        color: actFoliageCol(wx(262)),
         castShadow: false,
         receiveShadow: false,
       });
@@ -5199,21 +7102,24 @@ export async function buildSandboxWorld(
       tierAExclusions.push({ x0: wx(262) - 0.72, x1: wx(262) + 0.72 });
     }
 
-    // Act 2 — Sightline Craft: stepped blossoms, Vista Terrace framing & Checkpoint welcome grove
+    // Act 2 — Sightline Craft
     if (models.flower_cluster && isOnSolidTierASpan(wx(726), 0.35)) {
       batcher.add('flower_cluster', composeMatrix(wx(726), tierATopY + 0.004, -1.56, 0, 1.1, 0, 1.02, 1.02, 1.02), {
+        color: _whiteColor.clone().lerp(actFoliageCol(wx(726)), 0.35),
         castShadow: false,
         receiveShadow: true,
       });
       tierAExclusions.push({ x0: wx(726) - 0.45, x1: wx(726) + 0.45 });
     }
-    if (models.flower_cluster && isOnSolidTierASpan(wx(804), 0.40)) {
+    if (models.flower_cluster && isOnSolidTierASpan(wx(804), 0.40) && !isExcludedTierA(wx(804), 0.4)) {
       batcher.add('flower_cluster', composeMatrix(wx(804), tierATopY + 0.004, -1.58, 0, 2.0, 0, 1.06, 1.06, 1.06), {
+        color: _whiteColor.clone().lerp(actFoliageCol(wx(804)), 0.35),
         castShadow: false,
         receiveShadow: true,
       });
       if (models.wooden_fence) {
         batcher.add('wooden_fence', composeMatrix(wx(804), tierATopY + 0.002, -1.86, 0, -0.02, 0, 1.0, 1.0, 1.0), {
+          color: actBrickCol(wx(804)),
           castShadow: false,
           receiveShadow: true,
         });
@@ -5225,8 +7131,9 @@ export async function buildSandboxWorld(
       }
       tierAExclusions.push({ x0: wx(804) - 0.60, x1: wx(804) + 0.60 });
     }
-    if (models.tree_round_canopy && isOnSolidTierASpan(wx(836), 0.65)) {
+    if (models.tree_round_canopy && isOnSolidTierASpan(wx(836), 0.65) && !isExcludedTierA(wx(836), 0.4)) {
       batcher.add('tree_round_canopy', composeMatrix(wx(836), tierATopY + 0.004, -1.92, 0, -0.45, 0, 1.04, 1.08, 1.04), {
+        color: actFoliageCol(wx(836)),
         castShadow: false,
         receiveShadow: false,
       });
@@ -5242,18 +7149,19 @@ export async function buildSandboxWorld(
       tierAExclusions.push({ x0: wx(836) - 0.72, x1: wx(836) + 0.72 });
     }
 
-    // Extended World 1 Tier A framing (scaled cleanly by course width + extra checkpoint arches)
-    if (models.wooden_fence && wx(1490) < worldW3d - 3.5 && isOnSolidTierASpan(wx(1490), 0.45)) {
+    // Extended World 1 Tier A framing
+    if (models.wooden_fence && wx(1490) < worldW3d - 3.5 && isOnSolidTierASpan(wx(1490), 0.45) && !isExcludedTierA(wx(1490), 0.3)) {
       batcher.add('wooden_fence', composeMatrix(wx(1490), tierATopY + 0.002, -1.86, 0, 0.03, 0, 1.0, 1.0, 1.0), {
+        color: actBrickCol(wx(1490)),
         castShadow: false,
         receiveShadow: true,
       });
     }
     if (models.stone_arch && Array.isArray(level?.checkpoints) && level.checkpoints.length > 1) {
-      const cpArchCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, 0.06);
       for (let ci = 1; ci < level.checkpoints.length; ci++) {
         const cpX = wx(level.checkpoints[ci].x);
-        if (cpX >= worldW3d - 3.5 || !isOnSolidTierASpan(cpX, 1.15)) continue;
+        if (cpX >= worldW3d - 3.5 || !isOnSolidTierASpan(cpX, 1.15) || isExcludedTierA(cpX, 0.8)) continue;
+        const cpArchCol = actBrickCol(cpX).lerp(VALLEY_COOL_ALPINE, 0.06);
         batcher.add('stone_arch', composeMatrix(cpX, tierATopY - 0.04, -1.86, 0, 0.02, 0, 1.32, 1.30, 1.18), {
           color: cpArchCol,
           castShadow: false,
@@ -5262,8 +7170,9 @@ export async function buildSandboxWorld(
         tierAExclusions.push({ x0: cpX - 1.35, x1: cpX + 1.35 });
       }
     }
-    if (models.tree_round_canopy && wx(3436) < worldW3d - 3.5 && isOnSolidTierASpan(wx(3436), 0.65)) {
+    if (models.tree_round_canopy && wx(3436) < worldW3d - 3.5 && isOnSolidTierASpan(wx(3436), 0.65) && !isExcludedTierA(wx(3436), 0.4)) {
       batcher.add('tree_round_canopy', composeMatrix(wx(3436), tierATopY + 0.004, -1.94, 0, 0.42, 0, 1.04, 1.08, 1.04), {
+        color: actFoliageCol(wx(3436)),
         castShadow: false,
         receiveShadow: false,
       });
@@ -5279,28 +7188,34 @@ export async function buildSandboxWorld(
       tierAExclusions.push({ x0: wx(3436) - 0.72, x1: wx(3436) + 0.72 });
     }
 
-    // Act 3 — Whimsy Shrine Framing: botanical sanctuary behind Whimsy Flower + mossy stone arch behind Whimsy Seed
+    // Act 3 — Whimsy Shrine Botanical Framing
     if (level?.wonder_flower && isOnSolidTierASpan(wx(level.wonder_flower.x + 13), 0.65)) {
       const wfX = wx(level.wonder_flower.x + 13);
       if (models.flower_cluster) {
+        const flC = _whiteColor.clone().lerp(actFoliageCol(wfX), 0.35);
         batcher.add('flower_cluster', composeMatrix(wfX - 0.42, tierATopY + 0.004, -1.54, 0, 0.3, 0, 1.06, 1.06, 1.06), {
+          color: flC,
           castShadow: false,
           receiveShadow: true,
         });
         batcher.add('flower_cluster', composeMatrix(wfX + 0.42, tierATopY + 0.004, -1.54, 0, 2.2, 0, 1.02, 1.02, 1.02), {
+          color: flC,
           castShadow: false,
           receiveShadow: true,
         });
       }
       if (models.meadow_bush) {
+        const bC = actFoliageCol(wfX);
         if (isOnSolidTierASpan(wfX - 0.94, 0.35)) {
           batcher.add('meadow_bush', composeMatrix(wfX - 0.94, tierATopY - 0.02, -1.78, 0, 0.8, 0, 0.86, 0.82, 0.86), {
+            color: bC,
             castShadow: false,
             receiveShadow: true,
           });
         }
         if (isOnSolidTierASpan(wfX + 0.94, 0.35)) {
           batcher.add('meadow_bush', composeMatrix(wfX + 0.94, tierATopY - 0.02, -1.78, 0, 2.4, 0, 0.84, 0.80, 0.84), {
+            color: bC,
             castShadow: false,
             receiveShadow: true,
           });
@@ -5308,9 +7223,9 @@ export async function buildSandboxWorld(
       }
       tierAExclusions.push({ x0: wfX - 1.25, x1: wfX + 1.25 });
     }
-    if (level?.wonder_seed && models.stone_arch && isOnSolidTierASpan(wx(level.wonder_seed.x + 12), 1.3)) {
+    if (!framedWonderSeedWithPortal && level?.wonder_seed && models.stone_arch && isOnSolidTierASpan(wx(level.wonder_seed.x + 12), 1.3)) {
       const wsX = wx(level.wonder_seed.x + 12);
-      const shrineArchCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, 0.05);
+      const shrineArchCol = actBrickCol(wsX).lerp(VALLEY_COOL_ALPINE, 0.05);
       batcher.add('stone_arch', composeMatrix(wsX, tierATopY - 0.04, -1.86, 0, 0.02, 0, 1.48, 1.46, 1.25), {
         color: shrineArchCol,
         castShadow: false,
@@ -5322,11 +7237,14 @@ export async function buildSandboxWorld(
         { x: wsX + 0.94, y: wsArchAoY, z: -1.86, rx: 0.44, rz: 0.36, strength: 0.44, isPill: false }
       );
       if (models.flower_cluster) {
+        const wsFl = _whiteColor.clone().lerp(actFoliageCol(wsX), 0.35);
         batcher.add('flower_cluster', composeMatrix(wsX - 1.18, tierATopY + 0.004, -1.60, 0, 0.6, 0, 1.08, 1.08, 1.08), {
+          color: wsFl,
           castShadow: false,
           receiveShadow: true,
         });
         batcher.add('flower_cluster', composeMatrix(wsX + 1.18, tierATopY + 0.004, -1.60, 0, 2.5, 0, 1.08, 1.08, 1.08), {
+          color: wsFl,
           castShadow: false,
           receiveShadow: true,
         });
@@ -5334,11 +7252,11 @@ export async function buildSandboxWorld(
       tierAExclusions.push({ x0: wsX - 1.55, x1: wsX + 1.55 });
     }
 
-    // Act 4 — Celebratory Viaduct -> Crowned Goal Star Finale Shrine!
+    // Act 4 — Celebratory Goal Star Finale Shrine Foliage Framing
     if (level?.last_star && isOnSolidTierASpan(wx(level.last_star.x + 16), 1.5)) {
       const goalX = wx(level.last_star.x + 16);
-      const finaleArchCol = new THREE.Color('#FFFFFF').lerp(VALLEY_COOL_ALPINE, 0.04);
-      if (models.stone_arch) {
+      if (!framedGoalWithViaduct && models.stone_arch) {
+        const finaleArchCol = actBrickCol(goalX).lerp(VALLEY_COOL_ALPINE, 0.04);
         batcher.add('stone_arch', composeMatrix(goalX, tierATopY - 0.04, -1.86, 0, -0.02, 0, 1.62, 1.62, 1.32), {
           color: finaleArchCol,
           castShadow: false,
@@ -5354,6 +7272,7 @@ export async function buildSandboxWorld(
         const treeAoY = sampleGrassCapWorldTopY(tierATopY, -1.94, -1.56, 0.90) + 0.012;
         if (isOnSolidTierASpan(goalX - 1.95, 0.6)) {
           batcher.add('tree_round_canopy', composeMatrix(goalX - 1.95, tierATopY + 0.004, -1.94, 0, 0.4, 0, 1.04, 1.10, 1.04), {
+            color: actFoliageCol(goalX - 1.95),
             castShadow: false,
             receiveShadow: false,
           });
@@ -5361,6 +7280,7 @@ export async function buildSandboxWorld(
         }
         if (isOnSolidTierASpan(goalX + 1.95, 0.6)) {
           batcher.add('tree_round_canopy', composeMatrix(goalX + 1.95, tierATopY + 0.004, -1.94, 0, 2.1, 0, 1.08, 1.14, 1.08), {
+            color: actFoliageCol(goalX + 1.95),
             castShadow: false,
             receiveShadow: false,
           });
@@ -5368,11 +7288,14 @@ export async function buildSandboxWorld(
         }
       }
       if (models.flower_cluster) {
+        const gFl = _whiteColor.clone().lerp(actFoliageCol(goalX), 0.35);
         batcher.add('flower_cluster', composeMatrix(goalX - 1.35, tierATopY + 0.004, -1.58, 0, 0.9, 0, 1.12, 1.12, 1.12), {
+          color: gFl,
           castShadow: false,
           receiveShadow: true,
         });
         batcher.add('flower_cluster', composeMatrix(goalX + 1.35, tierATopY + 0.004, -1.58, 0, 2.6, 0, 1.12, 1.12, 1.12), {
+          color: gFl,
           castShadow: false,
           receiveShadow: true,
         });
@@ -5381,101 +7304,127 @@ export async function buildSandboxWorld(
     }
   }
 
-  const skirtMatrices: THREE.Matrix4[] = [];
+  const skirtSpecs: Array<{ m: THREE.Matrix4; cx: number }> = [];
+  const subtractNotches = (a0: number, a1: number): Array<{ a: number; b: number }> => {
+    let segs = [{ a: a0, b: a1 }];
+    for (const notch of gorgeNotchWindows) {
+      const next: Array<{ a: number; b: number }> = [];
+      for (const seg of segs) {
+        if (notch.x1 <= seg.a + 0.05 || notch.x0 >= seg.b - 0.05) {
+          next.push(seg);
+        } else {
+          if (notch.x0 - seg.a >= 0.7) next.push({ a: seg.a, b: notch.x0 });
+          if (seg.b - notch.x1 >= 0.7) next.push({ a: notch.x1, b: seg.b });
+        }
+      }
+      segs = next;
+    }
+    return segs;
+  };
   for (let i = 0; i < floorSpans.length; i++) {
     const span = floorSpans[i];
-    const rx0 = clamp(wx(span.a), -3.5, worldW3d + 3.5);
-    const rx1 = clamp(wx(span.b), -3.5, worldW3d + 3.5);
-    const rw = rx1 - rx0;
-    if (rw < 0.8) continue;
+    const spanRx0 = clamp(wx(span.a), -3.5, worldW3d + 3.5);
+    const spanRx1 = clamp(wx(span.b), -3.5, worldW3d + 3.5);
+    const carvedTierASpans = subtractNotches(spanRx0, spanRx1);
+    for (let ci = 0; ci < carvedTierASpans.length; ci++) {
+      const rx0 = carvedTierASpans[ci].a;
+      const rx1 = carvedTierASpans[ci].b;
+      const rw = rx1 - rx0;
+      if (rw < 0.8) continue;
 
-    // Tier A: Immediate rear grassy tabletop shelf seamlessly backing the foreground floor track
-    enqueueRearTerraceLedge(rx0 + 0.08, rx1 - 0.08, tierATopY, -1.56, 0.90, 1400 + i * 71, 0.04);
-    if (rx1 - rx0 > 0.4) {
-      fluffyGrassSpans.push({
-        x0: rx0 + 0.12,
-        x1: rx1 - 0.12,
-        topY: tierATopY,
-        zCenter: -1.56,
-        scaleZ: 0.90,
-        valleyBlend: 0.04,
+      // Tier A: Immediate rear grassy tabletop shelf backing the foreground floor track
+      enqueueRearTerraceLedge(rx0 + 0.08, rx1 - 0.08, tierATopY, -1.56, 0.90, 1400 + i * 71 + ci * 19, 0.04);
+      if (rx1 - rx0 > 0.4) {
+        fluffyGrassSpans.push({
+          x0: rx0 + 0.12,
+          x1: rx1 - 0.12,
+          topY: tierATopY,
+          zCenter: -1.56,
+          scaleZ: 0.90,
+          valleyBlend: 0.04,
+          turfTint: sampleActColorAtX(phaseProfile, 'turf', (rx0 + rx1) * 0.5, worldW3d),
+        });
+      }
+      skirtSpecs.push({
+        cx: (rx0 + rx1) * 0.5,
+        m: composeMatrix((rx0 + rx1) * 0.5, -0.92, -1.50, 0, 0, 0, Math.max(0.2, rw - 0.12), 3.3, 1.38),
       });
-    }
-    // Solid clay-stone retaining foundation skirt anchoring Tier A down into the river gorge
-    skirtMatrices.push(
-      composeMatrix((rx0 + rx1) * 0.5, -0.92, -1.50, 0, 0, 0, Math.max(0.2, rw - 0.12), 3.3, 1.38)
-    );
 
-    // Sparse surface pebbles, tufts, meadow bushes & rustic pasture fences along Tier A terrace!
-    const tSlots = Math.max(1, Math.floor(rw / 2.35));
-    for (let s = 0; s < tSlots; s++) {
-      const px = lerp(rx0 + 0.35, rx1 - 0.35, (s + 0.5) / tSlots);
-      if (isExcludedTierA(px, 0.36)) continue;
-      const pz = -1.54 + (hashUnit(1410 + i, s, 3) - 0.5) * 0.42;
-      const ts = 0.80 + hashUnit(1410 + i, s, 7) * 0.38;
-      batcher.add('grass_tuft', composeMatrix(px, tierATopY - 0.004, pz, 0, hashUnit(1410 + i, s, 11) * Math.PI * 2, 0, ts, ts, ts), {
-        castShadow: false,
-        receiveShadow: true,
-      });
-      if (models.meadow_bush && hashUnit(1410 + i, s, 13) > 0.72 && !isExcludedTierA(px, 0.62)) {
-        const bs = 0.82 + hashUnit(1410 + i, s, 15) * 0.34;
-        batcher.add('meadow_bush', composeMatrix(px, tierATopY - 0.02, -1.78, 0, s * 1.3, 0, bs, bs, bs), {
+      const tSlots = Math.max(1, Math.floor(rw / 2.35));
+      for (let s = 0; s < tSlots; s++) {
+        const px = lerp(rx0 + 0.35, rx1 - 0.35, (s + 0.5) / tSlots);
+        if (isExcludedTierA(px, 0.36)) continue;
+        const pz = -1.54 + (hashUnit(1410 + i * 17 + ci, s, 3) - 0.5) * 0.42;
+        const ts = 0.80 + hashUnit(1410 + i * 17 + ci, s, 7) * 0.38;
+        batcher.add('grass_tuft', composeMatrix(px, tierATopY - 0.004, pz, 0, hashUnit(1410 + i, s, 11) * Math.PI * 2, 0, ts, ts, ts), {
+          color: sampleActColorAtX(phaseProfile, 'turf', px, worldW3d),
           castShadow: false,
           receiveShadow: true,
         });
-        contactAoSpecs.push({
-          x: px,
-          y: sampleGrassCapWorldTopY(tierATopY, -1.78, -1.56, 0.90) + 0.012,
-          z: -1.78,
-          rx: 0.42 * bs,
-          rz: 0.34 * bs,
-          strength: 0.32,
-          isPill: false,
-        });
+        if (models.meadow_bush && hashUnit(1410 + i, s, 13) > 0.72 && !isExcludedTierA(px, 0.62)) {
+          const bs = 0.82 + hashUnit(1410 + i, s, 15) * 0.34;
+          batcher.add('meadow_bush', composeMatrix(px, tierATopY - 0.02, -1.78, 0, s * 1.3, 0, bs, bs, bs), {
+            color: actFoliageCol(px),
+            castShadow: false,
+            receiveShadow: true,
+          });
+          contactAoSpecs.push({
+            x: px,
+            y: sampleGrassCapWorldTopY(tierATopY, -1.78, -1.56, 0.90) + 0.012,
+            z: -1.78,
+            rx: 0.42 * bs,
+            rz: 0.34 * bs,
+            strength: 0.32,
+            isPill: false,
+          });
+        }
+        if (hashUnit(1410 + i, s, 17) > 0.68) {
+          const ps = 0.72 + hashUnit(1410 + i, s, 19) * 0.45;
+          batcher.add('pebble', composeMatrix(px + 0.22, tierATopY + 0.004, pz - 0.14, 0, s * 1.1, 0, ps, ps, ps), {
+            color: actBrickCol(px),
+            castShadow: false,
+            receiveShadow: true,
+          });
+        }
       }
-      if (hashUnit(1410 + i, s, 17) > 0.68) {
-        const ps = 0.72 + hashUnit(1410 + i, s, 19) * 0.45;
-        batcher.add('pebble', composeMatrix(px + 0.22, tierATopY + 0.004, pz - 0.14, 0, s * 1.1, 0, ps, ps, ps), {
-          castShadow: false,
-          receiveShadow: true,
-        });
-      }
-    }
-    if (models.wooden_fence && rw >= 3.2) {
-      const fStart = rx0 + 0.85;
-      const fCount = Math.min(3, Math.floor((rw - 1.5) / 1.0));
-      for (let fi = 0; fi < fCount; fi++) {
-        const fx = fStart + fi * 0.98;
-        if (isExcludedTierA(fx, 0.58)) continue;
-        batcher.add(
-          'wooden_fence',
-          composeMatrix(fx, tierATopY + 0.002, -1.86, 0, 0.03 * (fi % 2 === 0 ? 1 : -1), 0, 1.0, 1.0, 1.0),
-          { castShadow: false, receiveShadow: true }
-        );
-        const fAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, -1.56, 0.90) + 0.012;
-        contactAoSpecs.push(
-          { x: fx - 0.38, y: fAoY, z: -1.86, rx: 0.20, rz: 0.16, strength: 0.34, isPill: false },
-          { x: fx + 0.38, y: fAoY, z: -1.86, rx: 0.20, rz: 0.16, strength: 0.34, isPill: false }
-        );
+      if (models.wooden_fence && rw >= 3.2) {
+        const fStart = rx0 + 0.85;
+        const fCount = Math.min(3, Math.floor((rw - 1.5) / 1.0));
+        for (let fi = 0; fi < fCount; fi++) {
+          const fx = fStart + fi * 0.98;
+          if (isExcludedTierA(fx, 0.58)) continue;
+          batcher.add(
+            'wooden_fence',
+            composeMatrix(fx, tierATopY + 0.002, -1.86, 0, 0.03 * (fi % 2 === 0 ? 1 : -1), 0, 1.0, 1.0, 1.0),
+            { color: actBrickCol(fx), castShadow: false, receiveShadow: true }
+          );
+          const fAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, -1.56, 0.90) + 0.012;
+          contactAoSpecs.push(
+            { x: fx - 0.38, y: fAoY, z: -1.86, rx: 0.20, rz: 0.16, strength: 0.34, isPill: false },
+            { x: fx + 0.38, y: fAoY, z: -1.86, rx: 0.20, rz: 0.16, strength: 0.34, isPill: false }
+          );
+        }
       }
     }
 
     // Tier B: Staggered mid-hillside retaining ledges stepping down into the alpine river gorge (Z ~ -2.65)
-    if (rw >= 2.4) {
-      const nSub = Math.max(1, Math.floor(rw / 4.2));
-      const subW = rw / nSub;
+    const rwFull = spanRx1 - spanRx0;
+    if (rwFull >= 2.4) {
+      const nSub = Math.max(1, Math.floor(rwFull / 4.2));
+      const subW = rwFull / nSub;
       for (let j = 0; j < nSub; j++) {
-        const sx0 = rx0 + j * subW + 0.22;
-        const sx1 = rx0 + (j + 1) * subW - 0.22;
-        if (sx1 - sx0 < 1.2) continue;
+        const sx0 = spanRx0 + j * subW + 0.22;
+        const sx1 = spanRx0 + (j + 1) * subW - 0.22;
+        const subMidX = (sx0 + sx1) * 0.5;
+        if (sx1 - sx0 < 1.2 || isInGorgeNotch(subMidX, 0.65)) continue;
         const tSeed = 1700 + i * 97 + j * 31;
         const tierBTopY = floorTopY - 0.56 - hashUnit(tSeed, 1, 3) * 0.42;
         const tierBZ = -2.58 - hashUnit(tSeed, 2, 5) * 0.46;
         enqueueRearTerraceLedge(sx0, sx1, tierBTopY, tierBZ, 0.90, tSeed, 0.08);
-        skirtMatrices.push(
-          composeMatrix((sx0 + sx1) * 0.5, -1.28, tierBZ, 0, 0, 0, Math.max(0.2, sx1 - sx0 - 0.08), 2.5, 1.16)
-        );
-        // Rooted broadleaf canopy tree or alpine pine on alternating hillside shelves
+        skirtSpecs.push({
+          cx: subMidX,
+          m: composeMatrix(subMidX, -1.28, tierBZ, 0, 0, 0, Math.max(0.2, sx1 - sx0 - 0.08), 2.5, 1.16),
+        });
         if (hashUnit(tSeed, 3, 7) > 0.42) {
           const pScale = 0.78 + hashUnit(tSeed, 4, 11) * 0.34;
           const tKey = models.tree_round_canopy && (i + j) % 2 === 0 ? 'tree_round_canopy' : 'pine_tree';
@@ -5493,7 +7442,7 @@ export async function buildSandboxWorld(
               pScale,
               pScale
             ),
-            { castShadow: false, receiveShadow: false }
+            { color: actFoliageCol(treeX), castShadow: false, receiveShadow: false }
           );
           contactAoSpecs.push({
             x: treeX,
@@ -5509,7 +7458,7 @@ export async function buildSandboxWorld(
     }
   }
 
-  if (skirtMatrices.length > 0) {
+  if (skirtSpecs.length > 0) {
     const skirtGeo = new THREE.BoxGeometry(1, 1, 1);
     const hasSkirtColor = ensureWhiteVertexColors(skirtGeo);
     const skirtMat = new THREE.MeshLambertMaterial({
@@ -5520,6 +7469,9 @@ export async function buildSandboxWorld(
       vertexColors: hasSkirtColor,
       side: THREE.FrontSide,
     });
+    if (textures.terracottaRough) {
+      skirtMat.userData.clayRoughnessMap = textures.terracottaRough;
+    }
     applyStylizedClayShading(skirtMat, {
       mode: 'standard',
       wrap: 0.30,
@@ -5529,11 +7481,11 @@ export async function buildSandboxWorld(
       envFill: 0.42,
       specStrength: 0.0,
     });
-    const skirtInst = new THREE.InstancedMesh(skirtGeo, skirtMat, skirtMatrices.length);
+    const skirtInst = new THREE.InstancedMesh(skirtGeo, skirtMat, skirtSpecs.length);
     skirtInst.name = 'Inst_RearHillsideFoundation';
-    for (let i = 0; i < skirtMatrices.length; i++) {
-      skirtInst.setMatrixAt(i, skirtMatrices[i]);
-      skirtInst.setColorAt(i, _whiteColor);
+    for (let i = 0; i < skirtSpecs.length; i++) {
+      skirtInst.setMatrixAt(i, skirtSpecs[i].m);
+      skirtInst.setColorAt(i, actBrickCol(skirtSpecs[i].cx));
     }
     skirtInst.instanceMatrix.needsUpdate = true;
     if (skirtInst.instanceColor) skirtInst.instanceColor.needsUpdate = true;
@@ -5544,7 +7496,7 @@ export async function buildSandboxWorld(
     disposables.push(skirtGeo, skirtMat, skirtInst);
   }
 
-  // ---- 2. Translucent Crystal Water in Floor Gaps + Mossy Waterfall Rocks + River Gorge --
+  // ---- 2. Translucent Crystal Water in Floor Gaps + Spillway Culverts + Ember Bedrock --
   const waterGroup = new THREE.Group();
   waterGroup.name = 'WaterGaps';
   worldGroup.add(waterGroup);
@@ -5558,30 +7510,54 @@ export async function buildSandboxWorld(
     const cx = (x0 + x1) * 0.5;
     gapCentersX.push(cx);
     const w = Math.max(0.3, x1 - x0);
+    const isFireGap = phaseProfile.fireGapXs.some((fx) => Math.abs(fx - cx) < 0.85);
     waterGapAnchors.push({ x: cx, y: WATER_SURFACE_Y, z: FLOOR_Z_CENTER, width: w });
     // Match foreground tabletop Z depth centered on FLOOR_Z_CENTER
     const liquidMesh = createWaterMesh(w, WATER_BODY_H, 1.68);
     liquidMesh.position.set(cx, WATER_SURFACE_Y - WATER_BODY_H * 0.5, FLOOR_Z_CENTER);
+    liquidMesh.userData.rainbowStrength = isFireGap
+      ? 0.0
+      : phaseProfile.phaseCode === '1-4'
+        ? 0.16
+        : i % 2 === 1 || i === 0
+          ? 1.0
+          : 0.25;
     waterGroup.add(liquidMesh);
     waterMeshes.push(liquidMesh);
     disposables.push(liquidMesh.geometry, liquidMesh.material);
 
-    // Sculpted mossy river boulders framing both cliff lips & rear gorge plunge of every waterfall!
-    if (models.waterfall_rocks) {
+    if (isFireGap && models.ember_bedrock) {
+      const eMat = composeMatrix(cx, WATER_SURFACE_Y, FLOOR_Z_CENTER, 0, 0, 0, w, 1.0, 1.0);
+      batcher.add('ember_bedrock', eMat, { castShadow: false, receiveShadow: true });
+      if (models.ember_bedrock_glow) {
+        batcher.add('ember_bedrock_glow', eMat, { castShadow: false, receiveShadow: false });
+      }
+    } else if (models.spillway_culvert) {
+      batcher.add(
+        'spillway_culvert',
+        composeMatrix(cx, WATER_SURFACE_Y, FLOOR_Z_CENTER, 0, 0, 0, w, 1.0, 1.0),
+        { color: actBrickCol(cx), castShadow: false, receiveShadow: true }
+      );
+    }
+
+    // Raised mossy waterfall rocks crowning cliff spill lips & gorge plunge (y = 0.78..0.90!)
+    if (models.waterfall_rocks && !isFireGap) {
+      const rockColor = actBrickCol(cx);
+      const lipY = 0.80 + (i % 2) * 0.06;
       batcher.add(
         'waterfall_rocks',
-        composeMatrix(x0 - 0.06, WATER_SURFACE_Y - 0.10, FLOOR_Z_CENTER + 0.62, 0, 0.25 + i * 0.8, 0, 0.72, 0.78, 0.72),
-        { castShadow: false, receiveShadow: true }
+        composeMatrix(x0 - 0.06, lipY, FLOOR_Z_CENTER + 0.60, 0, 0.25 + i * 0.8, 0, 0.74, 0.84, 0.74),
+        { color: rockColor, castShadow: false, receiveShadow: true }
       );
       batcher.add(
         'waterfall_rocks',
-        composeMatrix(x1 + 0.06, WATER_SURFACE_Y - 0.10, FLOOR_Z_CENTER + 0.62, 0, Math.PI - 0.3 + i * 0.7, 0, 0.72, 0.78, 0.72),
-        { castShadow: false, receiveShadow: true }
+        composeMatrix(x1 + 0.06, lipY, FLOOR_Z_CENTER + 0.60, 0, Math.PI - 0.3 + i * 0.7, 0, 0.74, 0.84, 0.74),
+        { color: rockColor, castShadow: false, receiveShadow: true }
       );
       batcher.add(
         'waterfall_rocks',
-        composeMatrix(cx, WATER_SURFACE_Y - 0.18, FLOOR_Z_CENTER - 0.78, 0, i * 1.1, 0, 0.96, 0.88, 0.85),
-        { castShadow: false, receiveShadow: true }
+        composeMatrix(cx, 0.88, FLOOR_Z_CENTER - 0.74, 0, i * 1.1, 0, 0.98, 0.92, 0.88),
+        { color: rockColor, castShadow: false, receiveShadow: true }
       );
     }
   }
@@ -5633,6 +7609,8 @@ export async function buildSandboxWorld(
         zCenter: platZCenter,
         scaleZ: platScaleZ,
         hasWideSlab,
+        hasFlushBricks,
+        hasStoneInlay,
         hasMossDrape,
         hasWonderFlora,
         seed: 900 + i * 53,
@@ -5642,6 +7620,8 @@ export async function buildSandboxWorld(
         scatterProps: true,
         excludeX: pEx,
         contactAoSpecs,
+        phaseProfile,
+        worldW3d,
       });
 
       // Fluffy velvet micro-blade grass seated cleanly atop every solid elevated terrace & recessed pillar
@@ -5652,6 +7632,7 @@ export async function buildSandboxWorld(
         zCenter: platZCenter,
         scaleZ: platScaleZ,
         valleyBlend: 0,
+        turfTint: sampleActColorAtX(phaseProfile, 'turf', (platX0 + platX1) * 0.5, worldW3d),
       });
 
       // Grounding brick base seam Contact-AO decal where every solid terrace/pillar meets the meadow floor!
@@ -5733,14 +7714,17 @@ export async function buildSandboxWorld(
     level,
     models,
     (level?.platforms || []).map((_, i) => computePlatformPropExclusions(level, i)),
-    contactAoSpecs
+    contactAoSpecs,
+    storyFloorSpans,
+    phaseProfile,
+    worldW3d
   );
 
-  // ---- 4. Instanced 3D Riveted Steel Rails ----------------------------------
+  // ---- 4. Instanced 3D Satin-Chrome Cylindrical Rails ------------------------
   const railsGroup = new THREE.Group();
   railsGroup.name = 'SteelRails';
   worldGroup.add(railsGroup);
-  const railsData = buildSteelRailsInstanced(railsGroup, level?.rails, textures, disposables);
+  const railsData = buildSteelRailsInstanced(railsGroup, level?.rails, textures, disposables, level?.platforms || []);
 
   // ---- 5. Sculpted & Instanced 3D Climbables --------------------------------
   const climbGroup = new THREE.Group();
@@ -5761,7 +7745,8 @@ export async function buildSandboxWorld(
     mistMaterials,
     disposables,
     gapCentersX,
-    cloudTimeUniform
+    cloudTimeUniform,
+    phaseProfile
   );
 
   // Commit ALL static terrain, flora, pines, mountains, and props into compact InstancedMeshes!
@@ -5770,7 +7755,7 @@ export async function buildSandboxWorld(
   worldGroup.add(instancedGroup);
   batcher.build(instancedGroup, models, disposables);
 
-  // Portrait-only subterranean river-cliff masonry: hidden on landscape desktop (>= 1.0) to save tris!
+  // Portrait-only subterranean gorge apron & soft mist (hidden on landscape desktop >= 1.0)
   const subterraneanGroup = new THREE.Group();
   subterraneanGroup.name = 'PortraitSubterraneanMasonry';
   const initAspect =
@@ -5802,7 +7787,10 @@ export async function buildSandboxWorld(
     floorTopY,
     models.river_cliff_base,
     textures,
-    disposables
+    disposables,
+    phaseProfile,
+    worldW3d,
+    mistMaterials
   );
   const floraCardsMat = buildMeadowFloraCards(
     worldGroup,
@@ -5817,7 +7805,9 @@ export async function buildSandboxWorld(
     playerVelUniform,
     impulseUniform,
     scene,
-    disposables
+    disposables,
+    phaseProfile,
+    worldW3d
   );
   const plungeFoamMat = buildWaterfallPlungeFoam(
     worldGroup,
@@ -5828,8 +7818,8 @@ export async function buildSandboxWorld(
     disposables
   );
 
-  // ---- 6b. Foreground Soft-Focus Diorama Framing (1 lean InstancedMesh blurred by bilateral DoF!) --
-  if (models.fg_fern_frond) {
+  // ---- 6b. Foreground Soft-Focus Diorama Framing Silhouettes (clusters framing gaps + upper corner boughs!) --
+  if (models.fg_fern_frond || models.fg_bough_drape) {
     const fgGroup = new THREE.Group();
     fgGroup.name = 'ForegroundFraming';
     fgGroup.userData.isForegroundFraming = true;
@@ -5837,30 +7827,62 @@ export async function buildSandboxWorld(
     const isCompactViewport = typeof window !== 'undefined' && window.innerWidth <= 640;
     fgGroup.visible = !isCompactViewport;
     const fgBatcher = new ModelInstanceBatcher(false);
-    const isNearWaterGap = (x3: number): boolean => {
-      for (let gi = 0; gi < gapIntervals.length; gi++) {
-        const g0 = wx(gapIntervals[gi].a) - 1.35;
-        const g1 = wx(gapIntervals[gi].b) + 1.35;
-        if (x3 >= g0 && x3 <= g1) return true;
+
+    if (models.fg_fern_frond) {
+      const snapOutsideGapCenter = (cx: number): number => {
+        for (let gi = 0; gi < gapIntervals.length; gi++) {
+          const g0 = wx(gapIntervals[gi].a);
+          const g1 = wx(gapIntervals[gi].b);
+          const mid = (g0 + g1) * 0.5;
+          if (cx >= g0 - 0.15 && cx <= g1 + 0.15) {
+            return cx <= mid ? g0 - 0.34 : g1 + 0.34;
+          }
+        }
+        return cx;
+      };
+      let xF = -1.0;
+      let idxF = 0;
+      while (xF <= worldW3d + 2.4) {
+        const anchorX = snapOutsideGapCenter(xF);
+        const clusterSize = 2 + (idxF % 2);
+        const fernTint = actFoliageCol(anchorX);
+        for (let k = 0; k < clusterSize; k++) {
+          const subX = anchorX + (k - (clusterSize - 1) * 0.5) * 0.38 + (hashUnit(863, idxF * 5 + k, 2) - 0.5) * 0.12;
+          const fy = 0.10 + hashUnit(863, idxF * 5 + k, 5) * 0.18;
+          const fz = 2.55 + hashUnit(863, idxF * 5 + k, 3) * 0.55;
+          const fs = 0.96 + hashUnit(863, idxF * 5 + k, 7) * 0.38;
+          const yaw = (k % 2 === 0 ? 0.24 : -0.28) + (hashUnit(863, idxF * 5 + k, 11) - 0.5) * 0.20;
+          const rz = (k - (clusterSize - 1) * 0.5) * 0.16;
+          fgBatcher.add('fg_fern_frond', composeMatrix(subX, fy, fz, 0.10, yaw, rz, fs, fs, fs), {
+            color: fernTint,
+            castShadow: false,
+            receiveShadow: false,
+          });
+        }
+        xF += 4.5 + hashUnit(863, idxF, 13) * 2.0;
+        idxF++;
       }
-      return false;
-    };
-    let xF = -1.2;
-    let idxF = 0;
-    while (xF <= worldW3d + 2.5) {
-      if (!isNearWaterGap(xF)) {
-        const fz = 2.42 + hashUnit(863, idxF, 3) * 0.44;
-        const fy = -0.56 + hashUnit(863, idxF, 5) * 0.18;
-        const fs = 1.02 + hashUnit(863, idxF, 7) * 0.34;
-        const yaw = (idxF % 2 === 0 ? 0.28 : -0.32) + (hashUnit(863, idxF, 11) - 0.5) * 0.22;
-        fgBatcher.add('fg_fern_frond', composeMatrix(xF, fy, fz, 0.10, yaw, 0, fs, fs, fs), {
+    }
+
+    if (models.fg_bough_drape) {
+      let xB = 1.6;
+      let idxB = 0;
+      while (xB <= worldW3d + 1.5) {
+        const fy = 4.65 + hashUnit(881, idxB, 5) * 0.45;
+        const fz = 2.65 + hashUnit(881, idxB, 3) * 0.50;
+        const bs = 1.05 + hashUnit(881, idxB, 7) * 0.28;
+        const flipYaw = idxB % 2 === 1 ? Math.PI : 0.0;
+        const rz = (idxB % 2 === 0 ? -0.06 : 0.06) + (hashUnit(881, idxB, 11) - 0.5) * 0.08;
+        fgBatcher.add('fg_bough_drape', composeMatrix(xB, fy, fz, 0.04, flipYaw, rz, bs, bs, bs), {
+          color: actFoliageCol(xB),
           castShadow: false,
           receiveShadow: false,
         });
+        xB += 12.2 + hashUnit(881, idxB, 13) * 3.6;
+        idxB++;
       }
-      xF += 7.2 + hashUnit(863, idxF, 13) * 2.4;
-      idxF++;
     }
+
     fgBatcher.build(fgGroup, models, disposables);
     fgGroup.traverse((c: any) => {
       c.userData = c.userData || {};
@@ -5879,7 +7901,8 @@ export async function buildSandboxWorld(
     gapIntervals,
     models,
     animations,
-    disposables
+    disposables,
+    phaseProfile
   );
   setpieces.grassShellMat = grassShellMat;
   setpieces.contactAoMat = contactAoMat;
@@ -5925,7 +7948,7 @@ export async function buildSandboxWorld(
     waterGapAnchors,
     railsData,
     worldW3d,
-    biome: 'sunny',
+    biome: phaseProfile.biome,
     foliageHandles,
     updateFoliage(t: number) {
       updateWorldFoliage(foliageHandles, t);
