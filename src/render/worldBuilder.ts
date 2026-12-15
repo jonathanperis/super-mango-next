@@ -45,6 +45,8 @@ import {
 
 const FLOOR_Z_CENTER = 0.08;
 const FLOOR_SCALE_Z = 1.18;
+const TIER_A_Z_CENTER = -1.42;
+const TIER_A_SCALE_Z = 1.06;
 const PLATFORM_Z_CENTER = FLOOR_Z_CENTER - 0.014;
 const PLATFORM_SCALE_Z = FLOOR_SCALE_Z - 0.02;
 // Recessed climbable pillars (`surface: 'pillar'`): centered at PILLAR_Z_CENTER (-0.34), scaleZ=0.56 so
@@ -1368,10 +1370,10 @@ function buildForegroundBoughProto(): THREE.Group {
     new THREE.Vector3( 0.88, -0.06, -0.01),
   ]);
   parts.push({
-    geo: new THREE.TubeGeometry(mainTwig, 10, 0.016, 5, false),
-    color: '#5C3D26',
-    bottomShade: 0.34,
-    topLift: 0.08,
+    geo: new THREE.TubeGeometry(mainTwig, 10, 0.017, 5, false),
+    color: '#6E4A2E',
+    bottomShade: 0.30,
+    topLift: 0.10,
   });
   const subTwig = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0.24, 0.28, 0.02),
@@ -1379,13 +1381,13 @@ function buildForegroundBoughProto(): THREE.Group {
     new THREE.Vector3(0.56, -0.18, 0.02),
   ]);
   parts.push({
-    geo: new THREE.TubeGeometry(subTwig, 8, 0.011, 5, false),
-    color: '#5C3D26',
-    bottomShade: 0.34,
-    topLift: 0.08,
+    geo: new THREE.TubeGeometry(subTwig, 8, 0.012, 5, false),
+    color: '#6E4A2E',
+    bottomShade: 0.30,
+    topLift: 0.10,
   });
 
-  // Slender fanned multi-leaf botanical spray (flattened diamond blades, never sphere chains)
+  // Plump sculpted clay teardrop leaf pads with gentle arching cup
   const makeLeafBlade = (
     lx: number,
     ly: number,
@@ -1397,73 +1399,86 @@ function buildForegroundBoughProto(): THREE.Group {
     roll: number,
     hex: string
   ) => {
-    const blade = new THREE.OctahedronGeometry(1.0, 0);
-    blade.scale(wid, 0.016, len);
-    blade.translate(0, 0, len * 0.82);
+    const blade = new THREE.SphereGeometry(1.0, 7, 5);
+    const pos = blade.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const tZ = clamp((z + 1.0) * 0.5, 0, 1);
+      const teardrop = 0.45 + 0.65 * Math.sin(tZ * Math.PI * 0.78) * (1.0 - tZ * 0.52);
+      const cup = -0.22 * tZ * tZ;
+      x *= wid * teardrop;
+      y = y * 0.032 + cup * 0.045;
+      z *= len;
+      pos.setXYZ(i, x, y, z);
+    }
+    pos.needsUpdate = true;
+    blade.computeVertexNormals();
+    blade.translate(0, 0, len * 0.80);
     blade.rotateX(pitch);
     blade.rotateZ(roll);
     blade.rotateY(yaw);
     blade.translate(lx, ly, lz);
-    parts.push({ geo: blade, color: hex, bottomShade: 0.26, topLift: 0.16, uvScale: 1.4 });
+    parts.push({ geo: blade, color: hex, bottomShade: 0.24, topLift: 0.16, uvScale: 1.4 });
   };
 
-  // Upper main spray fan
-  makeLeafBlade(0.22, 0.28, 0.02, 0.19, 0.068,  0.55, 0.28, -0.18, '#46AD42');
-  makeLeafBlade(0.30, 0.24, 0.02, 0.17, 0.060, -0.62, 0.24,  0.22, '#54BC4A');
-  makeLeafBlade(0.46, 0.13, 0.02, 0.21, 0.072,  0.48, 0.32, -0.14, '#5EC650');
-  makeLeafBlade(0.54, 0.10, 0.01, 0.18, 0.062, -0.52, 0.28,  0.16, '#4BAE44');
-  makeLeafBlade(0.70, 0.01, 0.00, 0.20, 0.066,  0.42, 0.36, -0.12, '#68D056');
-  makeLeafBlade(0.76,-0.01, 0.00, 0.17, 0.056, -0.45, 0.34,  0.14, '#58C04C');
-  makeLeafBlade(0.88,-0.06,-0.01, 0.18, 0.058,  0.04, 0.38,  0.02, '#72D85A');
+  makeLeafBlade(0.22, 0.28, 0.02, 0.19, 0.072,  0.55, 0.28, -0.18, '#48AE42');
+  makeLeafBlade(0.30, 0.24, 0.02, 0.17, 0.064, -0.62, 0.24,  0.22, '#58C04E');
+  makeLeafBlade(0.46, 0.13, 0.02, 0.21, 0.076,  0.48, 0.32, -0.14, '#62CA54');
+  makeLeafBlade(0.54, 0.10, 0.01, 0.18, 0.066, -0.52, 0.28,  0.16, '#4EB246');
+  makeLeafBlade(0.70, 0.01, 0.00, 0.20, 0.070,  0.42, 0.36, -0.12, '#6CD45A');
+  makeLeafBlade(0.76,-0.01, 0.00, 0.17, 0.060, -0.45, 0.34,  0.14, '#5CC450');
+  makeLeafBlade(0.88,-0.06,-0.01, 0.18, 0.062,  0.04, 0.38,  0.02, '#78DC5C');
 
-  // Delicate secondary hanging vine frond leaves
-  makeLeafBlade(0.36, 0.08, 0.03, 0.16, 0.056,  0.66, 0.48, -0.22, '#4AB246');
-  makeLeafBlade(0.42,-0.02, 0.04, 0.17, 0.058, -0.58, 0.52,  0.20, '#5AC44E');
-  makeLeafBlade(0.50,-0.12, 0.03, 0.15, 0.052,  0.48, 0.56, -0.16, '#64CE54');
-  makeLeafBlade(0.56,-0.18, 0.02, 0.16, 0.050,  0.05, 0.62,  0.00, '#70D65C');
+  makeLeafBlade(0.36, 0.08, 0.03, 0.16, 0.060,  0.66, 0.48, -0.22, '#4EB448');
+  makeLeafBlade(0.42,-0.02, 0.04, 0.17, 0.062, -0.58, 0.52,  0.20, '#5EC852');
+  makeLeafBlade(0.50,-0.12, 0.03, 0.15, 0.056,  0.48, 0.56, -0.16, '#68D058');
+  makeLeafBlade(0.56,-0.18, 0.02, 0.16, 0.054,  0.05, 0.62,  0.00, '#74DA5E');
 
   return makeProtoGroup('FgBoughDrape', mergeProceduralParts(parts));
 }
 
 function buildSpillwayCulvertProto(): THREE.Group {
   const parts: ProceduralPartSpec[] = [];
-  // Wet carved limestone chute backing strictly tucked below grass line (y in [-2.1..+0.74])
+  // Sunlit recessed carved limestone chute backing (bright mineral slate-sandstone, never black!)
   parts.push({
-    geo: makeTransformedBox(0.94, 2.84, 0.22, 0, -0.68, -0.66),
-    color: '#627382',
-    bottomShade: 0.42,
-    topLift: 0.05,
+    geo: makeTransformedBox(0.92, 2.78, 0.20, 0, -0.70, -0.66),
+    color: '#98AAB8',
+    bottomShade: 0.32,
+    topLift: 0.10,
     uvScale: 0.85,
   });
-  // Natural mossy stone weir sill & creek lip tucked below grass line (never blocking waterwheels!)
-  parts.push({
-    geo: makeTransformedBox(0.98, 0.24, 0.24, 0, 0.56, -0.60),
-    color: '#7D8B98',
-    bottomShade: 0.28,
-    topLift: 0.10,
-    uvScale: 0.9,
-  });
-  // Low organic mossy creek-bank stones nested strictly at y <= 0.74 so bank grass stays lush
+  // Curved pale limestone spillway weir lip & rounded side stones framing the cataract cleanly
+  const weirSill = new THREE.CylinderGeometry(0.13, 0.14, 0.96, 8);
+  weirSill.rotateZ(Math.PI * 0.5);
+  weirSill.scale(1.0, 0.82, 1.15);
+  weirSill.translate(0, 0.55, -0.56);
+  weirSill.computeVertexNormals();
+  parts.push({ geo: weirSill, color: '#BCC6CF', bottomShade: 0.22, topLift: 0.14, uvScale: 0.95 });
+
+  // Sculpted smooth river-rounded sandstone/slate creek-bank boulders & plush moss cushions
   const bankStones: Array<[number, number, number, number, number, number, string]> = [
-    [-0.44, 0.52, -0.56, 0.18, 0.16, 0.22, '#788894'],
-    [ 0.44, 0.52, -0.56, 0.18, 0.16, 0.22, '#788894'],
-    [-0.46, 0.34,  0.18, 0.16, 0.24, 0.42, '#6E7D8A'],
-    [ 0.46, 0.34,  0.18, 0.16, 0.24, 0.42, '#6E7D8A'],
-    [-0.45, 0.58,  0.48, 0.14, 0.12, 0.18, '#82909C'],
-    [ 0.45, 0.58,  0.48, 0.14, 0.12, 0.18, '#82909C'],
+    [-0.44, 0.52, -0.54, 0.19, 0.16, 0.22, '#92A0AC'],
+    [ 0.44, 0.52, -0.54, 0.19, 0.16, 0.22, '#9AA6B0'],
+    [-0.46, 0.34,  0.18, 0.16, 0.24, 0.40, '#8A96A2'],
+    [ 0.46, 0.34,  0.18, 0.16, 0.24, 0.40, '#9AA29E'],
+    [-0.45, 0.58,  0.48, 0.15, 0.12, 0.19, '#9AA8B4'],
+    [ 0.45, 0.58,  0.48, 0.15, 0.12, 0.19, '#92A09C'],
   ];
   for (const [sx, sy, sz, rx, ry, rz, hex] of bankStones) {
-    const sg = new THREE.DodecahedronGeometry(1.0, 0);
-    sg.scale(rx, ry, rz);
+    const sg = new THREE.SphereGeometry(1.0, 9, 6);
+    sg.scale(rx, ry * 0.92, rz);
     sg.translate(sx, sy, sz);
-    parts.push({ geo: sg, color: hex, bottomShade: 0.30, topLift: 0.12, uvScale: 1.0 });
+    sg.computeVertexNormals();
+    parts.push({ geo: sg, color: hex, bottomShade: 0.24, topLift: 0.14, uvScale: 1.0 });
   }
-  // Soft low moss cushions tucked at bank shoulders (y <= 0.72)
   for (const side of [-1, 1]) {
-    const mg = new THREE.SphereGeometry(0.14, 7, 5);
-    mg.scale(1.15, 0.48, 1.35);
-    mg.translate(side * 0.42, 0.67, -0.56);
-    parts.push({ geo: mg, color: '#64BC44', bottomShade: 0.24, topLift: 0.14 });
+    const mg = new THREE.SphereGeometry(0.15, 8, 5);
+    mg.scale(1.18, 0.50, 1.38);
+    mg.translate(side * 0.42, 0.67, -0.54);
+    mg.computeVertexNormals();
+    parts.push({ geo: mg, color: '#62BE44', bottomShade: 0.20, topLift: 0.16 });
   }
   return makeProtoGroup('SpillwayCulvert', mergeProceduralParts(parts));
 }
@@ -1481,7 +1496,6 @@ function buildTimberMillGableProto(): THREE.Group {
         uvScale: 1.2,
       });
     }
-    // Cross diagonal braces
     parts.push({
       geo: makeTransformedBox(0.10, 1.25, 0.10, px * 0.65, 1.12, 0.44, 0, 0, px > 0 ? 0.55 : -0.55),
       color: '#E6CCB0',
@@ -1507,35 +1521,59 @@ function buildTimberMillGableProto(): THREE.Group {
       topLift: 0.08,
     });
   }
-  // Pitched A-frame roof slabs with overhanging eaves
+  // Warm honey-cedar shingled eaves + beveled bargeboard rafters
   for (const side of [-1, 1]) {
     parts.push({
       geo: makeTransformedBox(1.58, 0.13, 1.32, side * 0.66, 2.66, 0.0, 0, 0, -side * 0.72),
-      color: '#B89072',
+      color: '#C69262',
       bottomShade: 0.20,
-      topLift: 0.12,
+      topLift: 0.14,
     });
-    // Lighter cedar gable bargeboard trim
     parts.push({
-      geo: makeTransformedBox(1.64, 0.09, 0.14, side * 0.66, 2.67, 0.62, 0, 0, -side * 0.72),
-      color: '#FFF0D8',
+      geo: makeTransformedBox(1.50, 0.06, 1.35, side * 0.61, 2.74, 0.0, 0, 0, -side * 0.72),
+      color: '#D8A876',
+      bottomShade: 0.16,
+      topLift: 0.14,
+    });
+    parts.push({
+      geo: makeTransformedBox(1.66, 0.095, 0.15, side * 0.66, 2.67, 0.62, 0, 0, -side * 0.72),
+      color: '#FFF0D4',
       bottomShade: 0.14,
-      topLift: 0.12,
+      topLift: 0.14,
     });
   }
-  // Ridge beam extending forward with pulley bracket
+  // Ridge beam + carved decorative finial spire
   parts.push({
     geo: makeTransformedBox(0.14, 0.16, 1.62, 0, 3.24, 0.14),
     color: '#D8BC9E',
     bottomShade: 0.22,
     topLift: 0.12,
   });
-  // Attic circular shutter vent
   parts.push({
-    geo: makeTransformedCyl(0.20, 0.20, 0.12, 10, 0, 2.46, 0.45, Math.PI * 0.5, 0, 0),
-    color: '#462818',
-    bottomShade: 0.15,
-    topLift: 0.05,
+    geo: makeTransformedCyl(0.06, 0.11, 0.22, 8, 0, 3.38, 0.74, 0, 0, 0),
+    color: '#FFF0D4',
+    bottomShade: 0.16,
+    topLift: 0.18,
+  });
+  // Warm cozy circular mullion attic window replacing dark black shutter vent
+  const winGlow = new THREE.CylinderGeometry(0.19, 0.19, 0.10, 12);
+  winGlow.rotateX(Math.PI * 0.5);
+  winGlow.translate(0, 2.46, 0.43);
+  parts.push({ geo: winGlow, color: '#FFCF74', bottomShade: 0.04, topLift: 0.28 });
+  const winFrame = new THREE.TorusGeometry(0.20, 0.036, 7, 14);
+  winFrame.translate(0, 2.46, 0.48);
+  parts.push({ geo: winFrame, color: '#5E3A22', bottomShade: 0.20, topLift: 0.10 });
+  parts.push({
+    geo: makeTransformedBox(0.38, 0.032, 0.04, 0, 2.46, 0.49),
+    color: '#5E3A22',
+    bottomShade: 0.18,
+    topLift: 0.10,
+  });
+  parts.push({
+    geo: makeTransformedBox(0.032, 0.38, 0.04, 0, 2.46, 0.49),
+    color: '#5E3A22',
+    bottomShade: 0.18,
+    topLift: 0.10,
   });
   return makeProtoGroup('TimberMillGable', mergeProceduralParts(parts));
 }
@@ -1789,95 +1827,110 @@ function buildShrinePortalProto(): { stone: THREE.Group; rune: THREE.Group } {
 
 function buildViaductFinaleProtos(): { arch: THREE.Group; trim: THREE.Group } {
   const archParts: ProceduralPartSpec[] = [];
-  // Supporting viaduct base plinth descending down to Tier A
-  archParts.push({
-    geo: makeTransformedBox(3.40, 2.10, 0.64, 0, -1.05, 0),
-    color: '#C2BA9E',
-    bottomShade: 0.34,
-    topLift: 0.06,
-  });
-  // Celebratory limestone deck cornice
-  archParts.push({
-    geo: makeTransformedBox(3.56, 0.18, 0.72, 0, 0.04, 0),
-    color: '#DDD6C0',
-    bottomShade: 0.18,
-    topLift: 0.14,
-  });
-  // Tall central triumphal viaduct arch piers + flanking lower bay piers
-  for (const px of [-0.82, 0.82]) {
+  // Sculpted sandstone plinth & curved storybook viaduct arch crown (zero blocky cubes)
+  const plinth = new THREE.CylinderGeometry(1.74, 1.84, 2.08, 12);
+  plinth.scale(1.0, 1.0, 0.22);
+  plinth.translate(0, -1.04, 0);
+  plinth.computeVertexNormals();
+  archParts.push({ geo: plinth, color: '#CEC5AC', bottomShade: 0.30, topLift: 0.08 });
+
+  // Rounded sandstone threshold sill slab
+  const sill = new THREE.CylinderGeometry(0.14, 0.15, 3.44, 8);
+  sill.rotateZ(Math.PI * 0.5);
+  sill.scale(1.0, 0.68, 2.65);
+  sill.translate(0, 0.04, 0);
+  sill.computeVertexNormals();
+  archParts.push({ geo: sill, color: '#E4DCC6', bottomShade: 0.16, topLift: 0.14 });
+
+  // Fluted tapered main arch piers with molded bases & capitals
+  for (const px of [-0.88, 0.88]) {
     archParts.push({
-      geo: makeTransformedBox(0.32, 1.48, 0.48, px, 0.86, 0),
-      color: '#D4CEB8',
-      bottomShade: 0.22,
-      topLift: 0.10,
+      geo: makeTransformedCyl(0.22, 0.26, 0.20, 10, px, 0.16, 0),
+      color: '#DCD4BC',
+      bottomShade: 0.20,
+      topLift: 0.12,
     });
-    // Celebratory stone obelisk turret finial
     archParts.push({
-      geo: makeTransformedBox(0.38, 0.20, 0.52, px, 1.66, 0),
-      color: '#E6E0CA',
+      geo: makeTransformedCyl(0.16, 0.20, 1.24, 10, px, 0.86, 0),
+      color: '#E6DEC6',
+      bottomShade: 0.20,
+      topLift: 0.12,
+    });
+    archParts.push({
+      geo: makeTransformedCyl(0.24, 0.18, 0.20, 10, px, 1.54, 0),
+      color: '#EFE7D2',
       bottomShade: 0.14,
       topLift: 0.16,
     });
   }
-  for (const px of [-1.52, 1.52]) {
+
+  // Low sculpted sandstone wing piers + mossy pillow caps
+  for (const px of [-1.54, 1.54]) {
+    const sideDir = Math.sign(px);
     archParts.push({
-      geo: makeTransformedBox(0.26, 1.05, 0.42, px, 0.64, 0),
-      color: '#C6C0AA',
-      bottomShade: 0.24,
-      topLift: 0.08,
+      geo: makeTransformedCyl(0.16, 0.22, 0.92, 10, px, 0.54, 0),
+      color: '#D4CCB4',
+      bottomShade: 0.22,
+      topLift: 0.10,
     });
     archParts.push({
-      geo: makeTransformedBox(0.92, 0.20, 0.44, px * 0.77, 1.24, 0),
-      color: '#D8D2BC',
-      bottomShade: 0.20,
+      geo: makeTransformedBox(0.72, 0.14, 0.34, px - sideDir * 0.28, 1.06, 0),
+      color: '#DFD7BF',
+      bottomShade: 0.18,
       topLift: 0.12,
     });
+    const mossCap = new THREE.SphereGeometry(0.18, 8, 5);
+    mossCap.scale(1.12, 0.38, 0.95);
+    mossCap.translate(px, 1.15, 0);
+    mossCap.computeVertexNormals();
+    archParts.push({ geo: mossCap, color: '#64BC46', bottomShade: 0.20, topLift: 0.16 });
   }
-  // Central viaduct arch voussoirs framing the Goal Star
-  for (let i = 0; i < 7; i++) {
-    const u = i / 6;
-    const ang = lerp(Math.PI * 0.88, Math.PI * 0.12, u);
-    const isKey = i === 3;
-    const r = isKey ? 0.84 : 0.80;
+
+  // Smooth 12-segment curved stone archway ring with oversized sunlit-gold keystone
+  for (let i = 0; i < 11; i++) {
+    const u = i / 10;
+    const ang = lerp(Math.PI * 0.92, Math.PI * 0.08, u);
+    const isKey = i === 5;
+    const r = isKey ? 0.90 : 0.86;
+    const seg = new THREE.CylinderGeometry(
+      isKey ? 0.17 : 0.135,
+      isKey ? 0.14 : 0.125,
+      isKey ? 0.32 : 0.26,
+      8
+    );
+    seg.scale(1.0, 1.0, isKey ? 1.55 : 1.35);
+    seg.rotateZ(ang - Math.PI * 0.5);
+    seg.translate(Math.cos(ang) * r, 1.54 + Math.sin(ang) * r, 0);
+    seg.computeVertexNormals();
     archParts.push({
-      geo: makeTransformedBox(
-        isKey ? 0.30 : 0.26,
-        isKey ? 0.36 : 0.26,
-        isKey ? 0.50 : 0.44,
-        Math.cos(ang) * r,
-        1.52 + Math.sin(ang) * r,
-        0,
-        0,
-        0,
-        ang - Math.PI * 0.5
-      ),
-      color: isKey ? '#F2E4AE' : '#DCD6C0',
-      bottomShade: 0.18,
+      geo: seg,
+      color: isKey ? '#F5DE96' : '#E2DAC4',
+      bottomShade: 0.16,
       topLift: 0.16,
     });
   }
 
-  // Carved stair riser & rear limestone balustrade trim for Finale stairs
-  const trimParts: ProceduralPartSpec[] = [
-    {
-      geo: makeTransformedBox(1.06, 0.18, 0.24, 0, 0.06, 0),
-      color: '#DCD6C0',
-      bottomShade: 0.20,
-      topLift: 0.12,
-    },
-    {
-      geo: makeTransformedBox(0.22, 0.44, 0.26, -0.40, 0.28, 0),
-      color: '#E6E0CC',
-      bottomShade: 0.18,
+  // Curved beveled sandstone stair pedestals & bollards for Finale stairs
+  const trimParts: ProceduralPartSpec[] = [];
+  const baseStep = new THREE.CylinderGeometry(0.11, 0.12, 1.02, 8);
+  baseStep.rotateZ(Math.PI * 0.5);
+  baseStep.scale(1.0, 0.72, 1.15);
+  baseStep.translate(0, 0.06, 0);
+  baseStep.computeVertexNormals();
+  trimParts.push({ geo: baseStep, color: '#E2DAC4', bottomShade: 0.18, topLift: 0.14 });
+  for (const bx of [-0.40, 0.40]) {
+    trimParts.push({
+      geo: makeTransformedCyl(0.115, 0.135, 0.40, 10, bx, 0.24, 0),
+      color: '#EAE2CE',
+      bottomShade: 0.16,
       topLift: 0.14,
-    },
-    {
-      geo: makeTransformedBox(0.22, 0.44, 0.26, 0.40, 0.28, 0),
-      color: '#E6E0CC',
-      bottomShade: 0.18,
-      topLift: 0.14,
-    },
-  ];
+    });
+    const cap = new THREE.SphereGeometry(0.125, 8, 6);
+    cap.scale(1.0, 0.64, 1.0);
+    cap.translate(bx, 0.45, 0);
+    cap.computeVertexNormals();
+    trimParts.push({ geo: cap, color: '#F5EBC8', bottomShade: 0.12, topLift: 0.16 });
+  }
 
   return {
     arch: makeProtoGroup('ViaductArchFinale', mergeProceduralParts(archParts)),
@@ -2635,7 +2688,7 @@ function buildSculptedTurfCapGeo(spec: SculptedTurfSpec): THREE.BufferGeometry {
   // 9 closed profile rings: medial spine -> flat/pillowed walkable top -> rolled edge -> lush scalloped pillow lobes -> inward tuck
   const PROFILE_N = 9;
   const tInward = [0.0, 0.52, 0.80, 0.94, 1.0, 1.0, 1.0, 0.96, 0.82];
-  const outMeters = [0.0, 0.0, 0.0, 0.0, 0.032, 0.048, 0.034, 0.004, -0.072];
+  const outMeters = [0.0, 0.0, 0.0, 0.0, 0.038, 0.056, 0.040, 0.006, -0.072];
   const ringRgb: Array<[number, number, number]> = [
     [1.00, 1.00, 0.88],
     [1.00, 1.00, 0.88],
@@ -2665,7 +2718,7 @@ function buildSculptedTurfCapGeo(spec: SculptedTurfSpec): THREE.BufferGeometry {
       const p = ring[i];
       const isFrontOrSide = p.nz > -0.35;
       const drop =
-        scallopDropAt(p.x + p.z * 0.45, seed, 0.095, 0.215) *
+        scallopDropAt(p.x + p.z * 0.45, seed, 0.12, 0.245) *
         dropScale *
         (isFrontOrSide ? 1.0 : 0.58);
       const pillowOut =
@@ -3101,18 +3154,18 @@ function createOrganicGrassMaterial(
     wrap: 0.34,
     shadowTint: '#55C4E8',
     shadowTintStrength: 0.16,
-    rimColor: '#FFF7C8',
-    coolRimColor: '#8AE4FF',
-    rimStrength: 0.24,
-    rimPower: 2.7,
+    rimColor: '#D6F57E',
+    coolRimColor: '#7ADCA8',
+    rimStrength: 0.14,
+    rimPower: 2.8,
     bottomBounceColor: '#66C84E',
     bottomBounceStrength: 0.05,
     envFill: 0.34,
-    specStrength: 0.05,
+    specStrength: 0.04,
     specSharpness: 0.28,
-    bevelSpec: 0.35,
+    bevelSpec: 0.22,
     foliageSss: 1.0,
-    velvetSheen: 1.0,
+    velvetSheen: 0.76,
     waterGapUniforms,
   });
   disposables.push(mat);
@@ -3308,12 +3361,12 @@ function buildCurledRootGeo(): THREE.BufferGeometry {
   const parts: ProceduralPartSpec[] = [];
   const makeTaperedBranch = (pts: THREE.Vector3[], baseR: number, tipR: number, hex: string) => {
     const curve = new THREE.CatmullRomCurve3(pts);
-    const tube = new THREE.TubeGeometry(curve, 9, 1.0, 5, false);
+    const tube = new THREE.TubeGeometry(curve, 10, 1.0, 6, false);
     const pos = tube.attributes.position as THREE.BufferAttribute;
     const tmpP = new THREE.Vector3();
     for (let i = 0; i < pos.count; i++) {
-      const segIdx = Math.floor(i / 6);
-      const t = clamp(segIdx / 9, 0, 1);
+      const segIdx = Math.floor(i / 7);
+      const t = clamp(segIdx / 10, 0, 1);
       const center = curve.getPointAt(t);
       const rad = lerp(baseR, tipR, Math.pow(t, 0.72));
       tmpP.set(pos.getX(i), pos.getY(i), pos.getZ(i)).sub(center).multiplyScalar(rad).add(center);
@@ -3321,40 +3374,50 @@ function buildCurledRootGeo(): THREE.BufferGeometry {
     }
     pos.needsUpdate = true;
     tube.computeVertexNormals();
-    parts.push({ geo: tube, color: hex, bottomShade: 0.26, topLift: 0.10, uvScale: 1.3 });
+    parts.push({ geo: tube, color: hex, bottomShade: 0.24, topLift: 0.12, uvScale: 1.3 });
   };
 
   makeTaperedBranch(
     [
-      new THREE.Vector3(0.0, 0.05, -0.05),
-      new THREE.Vector3(-0.06, -0.09, 0.06),
-      new THREE.Vector3(-0.17, -0.23, 0.03),
-      new THREE.Vector3(-0.25, -0.38, -0.01),
+      new THREE.Vector3(0.0, 0.06, -0.04),
+      new THREE.Vector3(-0.10, -0.11, 0.07),
+      new THREE.Vector3(-0.26, -0.31, 0.04),
+      new THREE.Vector3(-0.42, -0.54, -0.01),
+    ],
+    0.084,
+    0.016,
+    '#8C5834'
+  );
+  makeTaperedBranch(
+    [
+      new THREE.Vector3(-0.02, 0.04, -0.01),
+      new THREE.Vector3(0.14, -0.12, 0.07),
+      new THREE.Vector3(0.28, -0.34, 0.04),
+      new THREE.Vector3(0.40, -0.52, -0.01),
     ],
     0.068,
     0.014,
-    '#724729'
+    '#9E6840'
   );
   makeTaperedBranch(
     [
-      new THREE.Vector3(-0.02, 0.02, -0.01),
-      new THREE.Vector3(0.10, -0.10, 0.06),
-      new THREE.Vector3(0.19, -0.25, 0.03),
-      new THREE.Vector3(0.23, -0.36, 0.0),
+      new THREE.Vector3(-0.04, -0.10, 0.05),
+      new THREE.Vector3(0.04, -0.30, 0.08),
+      new THREE.Vector3(-0.04, -0.58, 0.02),
     ],
-    0.052,
+    0.054,
     0.012,
-    '#825332'
+    '#724426'
   );
   makeTaperedBranch(
     [
-      new THREE.Vector3(-0.04, -0.09, 0.05),
-      new THREE.Vector3(0.02, -0.26, 0.07),
-      new THREE.Vector3(-0.02, -0.42, 0.02),
+      new THREE.Vector3(-0.16, -0.22, 0.05),
+      new THREE.Vector3(-0.22, -0.40, 0.06),
+      new THREE.Vector3(-0.18, -0.56, 0.01),
     ],
-    0.040,
-    0.010,
-    '#5E381E'
+    0.048,
+    0.011,
+    '#62391E'
   );
   return mergeProceduralParts(parts);
 }
@@ -4729,7 +4792,7 @@ function createVolumetricSunShafts(
       }
     `,
   });
-  const shaftGeo = new THREE.PlaneGeometry(3.2, 9.6);
+  const shaftGeo = new THREE.PlaneGeometry(4.4, 10.2);
   disposables.push(shaftGeo, shaftMat);
   mistMaterials.push(shaftMat);
 
@@ -6367,23 +6430,23 @@ function enqueuePanoramicBackdrop(
             : -11.8 - hashUnit(641, idxH, 3) * 2.8;
       const hy =
         band === 0
-          ? -2.72 + hashUnit(641, idxH, 11) * 0.42
+          ? -2.84 + hashUnit(641, idxH, 11) * 0.42
           : band === 1
-            ? -2.42 + hashUnit(641, idxH, 7) * 0.56
-            : -2.18 + hashUnit(641, idxH, 7) * 0.68;
-      // Vary ridge width & height independently so silhouette breaks into rhythmic sweeps, never picket domes
+            ? -2.54 + hashUnit(641, idxH, 7) * 0.54
+            : -2.28 + hashUnit(641, idxH, 7) * 0.64;
+      // Sweeping overlapping pastoral slopes (wider width ratios so hills form continuous alpine valleys!)
       const hsX =
         band === 0
-          ? 2.25 + hashUnit(641, idxH, 17) * 0.95
+          ? 3.20 + hashUnit(641, idxH, 17) * 1.15
           : band === 1
-            ? 1.85 + hashUnit(641, idxH, 13) * 1.15
-            : 2.55 + hashUnit(641, idxH, 13) * 1.25;
+            ? 3.45 + hashUnit(641, idxH, 13) * 1.35
+            : 3.70 + hashUnit(641, idxH, 13) * 1.30;
       const hsY =
         band === 0
-          ? 1.32 + hashUnit(641, idxH, 23) * 0.62
+          ? 1.38 + hashUnit(641, idxH, 23) * 0.48
           : band === 1
-            ? 1.92 + hashUnit(641, idxH, 23) * 0.78
-            : 2.28 + hashUnit(641, idxH, 23) * 0.96;
+            ? 1.62 + hashUnit(641, idxH, 23) * 0.56
+            : 1.72 + hashUnit(641, idxH, 23) * 0.50;
       const valleyBlend = clamp((Math.abs(hz) - 4.0) / 10.0, 0, 1) * 0.18 + 0.06;
       const hBaseTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'hill', xH, worldW3d) : _whiteColor;
       const hCol = hBaseTint.clone().lerp(VALLEY_COOL_ALPINE, valleyBlend);
@@ -6393,17 +6456,16 @@ function enqueuePanoramicBackdrop(
         { color: hCol, castShadow: false, receiveShadow: false }
       );
 
-      // Place organic flank & saddle tree groves (offset onto shoulder slope / saddle between ridges, NOT single summit lollipop!)
-      if (hashUnit(641, idxH, 29) > 0.28) {
+      // Enriched ridge flank & saddle tree groves (varied cluster heights anchoring sweeping slopes)
+      if (hashUnit(641, idxH, 29) > 0.22) {
         const flankSign = idxH % 2 === 0 ? 1 : -1;
-        const clusterCount = hashUnit(641, idxH, 31) > 0.45 ? 2 : 1;
+        const clusterCount = hashUnit(641, idxH, 31) > 0.32 ? 3 : 2;
         for (let ci = 0; ci < clusterCount; ci++) {
-          const offsetFrac = 0.42 + ci * 0.26 + hashUnit(641, idxH, 37 + ci) * 0.14;
+          const offsetFrac = 0.26 + ci * 0.22 + hashUnit(641, idxH, 37 + ci) * 0.12;
           const tx = xH + flankSign * hsX * offsetFrac;
-          // Parabolic height along hill dome flank
           const slopeY = hy + 1.16 * hsY * Math.max(0.42, 1.0 - offsetFrac * offsetFrac * 0.85) - 0.14;
           const tKey = hasRoundTree && (idxH + ci) % 2 === 0 ? 'tree_round_canopy' : 'pine_tree';
-          const ts = (0.76 + hashUnit(641, idxH, 41 + ci) * 0.46) * (ci === 0 ? 1.0 : 0.82);
+          const ts = (0.74 + hashUnit(641, idxH, 41 + ci) * 0.48) * (ci === 0 ? 1.0 : 0.82);
           const fBaseTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'foliage', tx, worldW3d) : _whiteColor;
           const treeCol = fBaseTint.clone().lerp(VALLEY_COOL_ALPINE, valleyBlend);
           batcher.add(
@@ -6421,7 +6483,7 @@ function enqueuePanoramicBackdrop(
           }
         }
       }
-      xH += 3.0 + hashUnit(641, idxH, 43) * 2.4;
+      xH += 3.8 + hashUnit(641, idxH, 43) * 2.0;
       idxH++;
     }
   }
@@ -7161,11 +7223,11 @@ export async function buildSandboxWorld(
   const crystalItems: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
 
   const cobblePalette = [
-    new THREE.Color('#7C6450'),
-    new THREE.Color('#6D5848'),
-    new THREE.Color('#8A725E'),
-    new THREE.Color('#645F5A'),
-    new THREE.Color('#766959'),
+    new THREE.Color('#9A7D62'),
+    new THREE.Color('#866D58'),
+    new THREE.Color('#AA8E74'),
+    new THREE.Color('#78726C'),
+    new THREE.Color('#92806A'),
   ];
   const cobbleNeutral = new THREE.Color('#D4C6B6');
   const blendCobbleTint = (base: THREE.Color, x: number): THREE.Color => {
@@ -7272,14 +7334,14 @@ export async function buildSandboxWorld(
     const cliffTopRef = floorTopY - 0.05;
     if (spanW >= 1.1) {
       // Lower riverbed cobblestone skirt + sparse low-strata pebbles
-      const skirtSlots = Math.max(2, Math.floor(spanW / 0.72));
+      const skirtSlots = Math.max(2, Math.floor(spanW / 0.68));
       for (let si = 0; si < skirtSlots; si++) {
         const bx = sx0 + 0.24 + ((si + 0.5) / skirtSlots) * (spanW - 0.48) + (hashUnit(spanSeed, si, 11) - 0.5) * 0.16;
-        const bRowY = si % 2 === 0 ? -0.86 - hashUnit(spanSeed, si, 13) * 0.44 : -1.78 - hashUnit(spanSeed, si, 17) * 0.34;
-        const bz = floorFrontBaseZ + evalCliffBellyOffset(bx, bRowY, cliffTopRef, spanSeed, 'floor') + 0.022;
-        const bsx = 0.24 + hashUnit(spanSeed, si, 19) * 0.15;
+        const bRowY = si % 2 === 0 ? -0.68 - hashUnit(spanSeed, si, 13) * 0.28 : -1.26 - hashUnit(spanSeed, si, 17) * 0.34;
+        const bz = floorFrontBaseZ + evalCliffBellyOffset(bx, bRowY, cliffTopRef, spanSeed, 'floor') + 0.024;
+        const bsx = 0.26 + hashUnit(spanSeed, si, 19) * 0.16;
         const bsy = bsx * (0.64 + hashUnit(spanSeed, si, 23) * 0.16);
-        const bsz = bsx * 0.76;
+        const bsz = bsx * 0.78;
         const cCol = blendCobbleTint(cobblePalette[Math.floor(hashUnit(spanSeed, si, 29) * cobblePalette.length)], bx);
         cobbleItems.push({
           m: composeMatrix(bx, bRowY, bz, 0.08, hashUnit(spanSeed, si, 31) * Math.PI * 2, (hashUnit(spanSeed, si, 37) - 0.5) * 0.24, bsx, bsy, bsz),
@@ -7299,18 +7361,18 @@ export async function buildSandboxWorld(
         }
       }
 
-      // Curled gnarly tree roots emerging beneath front grass overhang lips
-      const rootSlots = Math.max(1, Math.floor(spanW / 2.45));
+      // Sculptural branching tree roots cascading cleanly out beneath front grass overhang lips
+      const rootSlots = Math.max(1, Math.floor(spanW / 2.25));
       for (let ri = 0; ri < rootSlots; ri++) {
-        if (hashUnit(spanSeed, ri, 71) < 0.22) continue;
+        if (hashUnit(spanSeed, ri, 71) < 0.18) continue;
         const rx = clamp(sx0 + 0.55 + ((ri + 0.5) / rootSlots) * Math.max(0.2, spanW - 1.1) + (hashUnit(spanSeed, ri, 73) - 0.5) * 0.35, sx0 + 0.45, sx1 - 0.45);
         const rBiome = resolveBiomeIdxAtX(phaseProfile, rx, worldW3d);
-        const ry = floorTopY - 0.11;
-        const rz = floorFrontBaseZ + evalCliffBellyOffset(rx, ry, cliffTopRef, spanSeed, 'floor') + 0.042;
-        const rs = (rBiome === 3 ? 1.18 : 0.98) + hashUnit(spanSeed, ri, 79) * 0.26;
-        const rCol = new THREE.Color(rBiome === 3 ? '#9A8474' : '#FFFFFF');
+        const ry = floorTopY - 0.14;
+        const rz = floorFrontBaseZ + evalCliffBellyOffset(rx, ry, cliffTopRef, spanSeed, 'floor') + 0.052;
+        const rs = (rBiome === 3 ? 1.22 : 1.05) + hashUnit(spanSeed, ri, 79) * 0.23;
+        const rCol = new THREE.Color(rBiome === 3 ? '#A89080' : '#FFFFFF');
         rootItems.push({
-          m: composeMatrix(rx, ry, rz, 0.04, (hashUnit(spanSeed, ri, 83) - 0.5) * 0.28, (hashUnit(spanSeed, ri, 89) - 0.5) * 0.16, rs * (ri % 2 === 0 ? 1 : -1), rs, rs),
+          m: composeMatrix(rx, ry, rz, 0.04, (ri % 2 === 0 ? 0.14 : -0.14) + (hashUnit(spanSeed, ri, 83) - 0.5) * 0.22, (ri % 2 === 0 ? 0.08 : -0.08) + (hashUnit(spanSeed, ri, 89) - 0.5) * 0.10, rs, rs, rs),
           c: rCol,
         });
       }
@@ -7487,7 +7549,7 @@ export async function buildSandboxWorld(
     if (models.shrine_portal_rune) {
       batcher.add('shrine_portal_rune', wsM, { castShadow: false, receiveShadow: false });
     }
-    const wsAoY = sampleGrassCapWorldTopY(tierATopY, -1.66, -1.56, 0.90) + 0.012;
+    const wsAoY = sampleGrassCapWorldTopY(tierATopY, -1.66, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012;
     contactAoSpecs.push(
       { x: wsX - 0.78, y: wsAoY, z: -1.66, rx: 0.42, rz: 0.34, strength: 0.42, isPill: false },
       { x: wsX + 0.78, y: wsAoY, z: -1.66, rx: 0.42, rz: 0.34, strength: 0.42, isPill: false }
@@ -7505,7 +7567,7 @@ export async function buildSandboxWorld(
       castShadow: false,
       receiveShadow: true,
     });
-    const goalAoY = sampleGrassCapWorldTopY(tierATopY, -1.78, -1.56, 0.90) + 0.012;
+    const goalAoY = sampleGrassCapWorldTopY(tierATopY, -1.78, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012;
     contactAoSpecs.push(
       { x: goalX - 0.95, y: goalAoY, z: -1.78, rx: 0.50, rz: 0.38, strength: 0.44, isPill: false },
       { x: goalX + 0.95, y: goalAoY, z: -1.78, rx: 0.50, rz: 0.38, strength: 0.44, isPill: false }
@@ -7602,7 +7664,7 @@ export async function buildSandboxWorld(
       });
       contactAoSpecs.push({
         x: wx(46),
-        y: sampleGrassCapWorldTopY(tierATopY, -1.56, -1.56, 0.90) + 0.012,
+        y: sampleGrassCapWorldTopY(tierATopY, -1.56, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012,
         z: -1.56,
         rx: 0.22,
         rz: 0.18,
@@ -7627,7 +7689,7 @@ export async function buildSandboxWorld(
       });
       contactAoSpecs.push({
         x: wx(262),
-        y: sampleGrassCapWorldTopY(tierATopY, -1.94, -1.56, 0.90) + 0.012,
+        y: sampleGrassCapWorldTopY(tierATopY, -1.94, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012,
         z: -1.94,
         rx: 0.48,
         rz: 0.38,
@@ -7658,7 +7720,7 @@ export async function buildSandboxWorld(
           castShadow: false,
           receiveShadow: true,
         });
-        const fenceAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, -1.56, 0.90) + 0.012;
+        const fenceAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012;
         contactAoSpecs.push(
           { x: wx(804) - 0.38, y: fenceAoY, z: -1.86, rx: 0.20, rz: 0.16, strength: 0.34, isPill: false },
           { x: wx(804) + 0.38, y: fenceAoY, z: -1.86, rx: 0.20, rz: 0.16, strength: 0.34, isPill: false }
@@ -7674,7 +7736,7 @@ export async function buildSandboxWorld(
       });
       contactAoSpecs.push({
         x: wx(836),
-        y: sampleGrassCapWorldTopY(tierATopY, -1.92, -1.56, 0.90) + 0.012,
+        y: sampleGrassCapWorldTopY(tierATopY, -1.92, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012,
         z: -1.92,
         rx: 0.50,
         rz: 0.40,
@@ -7713,7 +7775,7 @@ export async function buildSandboxWorld(
       });
       contactAoSpecs.push({
         x: wx(3436),
-        y: sampleGrassCapWorldTopY(tierATopY, -1.94, -1.56, 0.90) + 0.012,
+        y: sampleGrassCapWorldTopY(tierATopY, -1.94, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012,
         z: -1.94,
         rx: 0.50,
         rz: 0.40,
@@ -7766,7 +7828,7 @@ export async function buildSandboxWorld(
         castShadow: false,
         receiveShadow: true,
       });
-      const wsArchAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, -1.56, 0.90) + 0.012;
+      const wsArchAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012;
       contactAoSpecs.push(
         { x: wsX - 0.94, y: wsArchAoY, z: -1.86, rx: 0.44, rz: 0.36, strength: 0.44, isPill: false },
         { x: wsX + 0.94, y: wsArchAoY, z: -1.86, rx: 0.44, rz: 0.36, strength: 0.44, isPill: false }
@@ -7797,14 +7859,14 @@ export async function buildSandboxWorld(
           castShadow: false,
           receiveShadow: true,
         });
-        const goalArchAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, -1.56, 0.90) + 0.012;
+        const goalArchAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012;
         contactAoSpecs.push(
           { x: goalX - 1.04, y: goalArchAoY, z: -1.86, rx: 0.48, rz: 0.38, strength: 0.44, isPill: false },
           { x: goalX + 1.04, y: goalArchAoY, z: -1.86, rx: 0.48, rz: 0.38, strength: 0.44, isPill: false }
         );
       }
       if (models.tree_round_canopy) {
-        const treeAoY = sampleGrassCapWorldTopY(tierATopY, -1.94, -1.56, 0.90) + 0.012;
+        const treeAoY = sampleGrassCapWorldTopY(tierATopY, -1.94, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012;
         if (isOnSolidTierASpan(goalX - 1.95, 0.6)) {
           batcher.add('tree_round_canopy', composeMatrix(goalX - 1.95, tierATopY + 0.004, -1.94, 0, 0.4, 0, 1.04, 1.10, 1.04), {
             color: actFoliageCol(goalX - 1.95),
@@ -7866,15 +7928,15 @@ export async function buildSandboxWorld(
       const rw = rx1 - rx0;
       if (rw < 0.8) continue;
 
-      // Tier A: Immediate rear grassy tabletop shelf backing the foreground floor track
-      enqueueRearTerraceLedge(rx0 + 0.08, rx1 - 0.08, tierATopY, -1.56, 0.90, 1400 + i * 71 + ci * 19, 0.04);
+      // Tier A: Immediate rear grassy tabletop shelf overlapping cleanly beneath front floor lip
+      enqueueRearTerraceLedge(rx0 + 0.08, rx1 - 0.08, tierATopY, TIER_A_Z_CENTER, TIER_A_SCALE_Z, 1400 + i * 71 + ci * 19, 0.04);
       if (rx1 - rx0 > 0.4) {
         fluffyGrassSpans.push({
           x0: rx0 + 0.12,
           x1: rx1 - 0.12,
           topY: tierATopY,
-          zCenter: -1.56,
-          scaleZ: 0.90,
+          zCenter: TIER_A_Z_CENTER,
+          scaleZ: TIER_A_SCALE_Z,
           valleyBlend: 0.04,
           turfTint: sampleActColorAtX(phaseProfile, 'turf', (rx0 + rx1) * 0.5, worldW3d),
         });
@@ -7900,7 +7962,7 @@ export async function buildSandboxWorld(
           });
           contactAoSpecs.push({
             x: px,
-            y: sampleGrassCapWorldTopY(tierATopY, -1.78, -1.56, 0.90) + 0.012,
+            y: sampleGrassCapWorldTopY(tierATopY, -1.78, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012,
             z: -1.78,
             rx: 0.42 * bs,
             rz: 0.34 * bs,
@@ -7928,7 +7990,7 @@ export async function buildSandboxWorld(
             composeMatrix(fx, tierATopY + 0.002, -1.86, 0, 0.03 * (fi % 2 === 0 ? 1 : -1), 0, 1.0, 1.0, 1.0),
             { color: actBrickCol(fx), castShadow: false, receiveShadow: true }
           );
-          const fAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, -1.56, 0.90) + 0.012;
+          const fAoY = sampleGrassCapWorldTopY(tierATopY, -1.86, TIER_A_Z_CENTER, TIER_A_SCALE_Z) + 0.012;
           contactAoSpecs.push(
             { x: fx - 0.38, y: fAoY, z: -1.86, rx: 0.20, rz: 0.16, strength: 0.34, isPill: false },
             { x: fx + 0.38, y: fAoY, z: -1.86, rx: 0.20, rz: 0.16, strength: 0.34, isPill: false }
@@ -8240,7 +8302,7 @@ export async function buildSandboxWorld(
     // Platform Cross-Section Details (pebbles, flared skirt cobbles, roots, cedar cribbing, rock buttresses, crystal seams)
     const platCliffTop = platTopY - 0.05;
     if (isTerrace) {
-      // Skirt cobblestones hugging the flared base of elevated terraces (Concept 1 spider mound!)
+      // Skirt cobblestones & mossy shoulder boulders cradling elevated terraces cleanly into the floor!
       if (tw >= 2) {
         const toeCols = Math.max(2, tw + 1);
         for (let ti = 0; ti < toeCols; ti++) {
@@ -8253,15 +8315,28 @@ export async function buildSandboxWorld(
             c: cCol,
           });
         }
-        // Curled tree roots under front overhanging terrace turf lip
+        const knollButtressTint = sampleActColorAtX(phaseProfile, 'brick', platMidX, worldW3d);
+        if (clearLeft) {
+          buttressItems.push({
+            m: composeMatrix(platX0 + 0.04, floorTopY - 0.03, platFrontBaseZ - 0.16, 0, 0.28, 0, 0.64, 0.62, 0.68),
+            c: knollButtressTint,
+          });
+        }
+        if (clearRight) {
+          buttressItems.push({
+            m: composeMatrix(platX1 - 0.04, floorTopY - 0.03, platFrontBaseZ - 0.16, 0, -0.32, 0, 0.64, 0.58, 0.68),
+            c: knollButtressTint,
+          });
+        }
+        // Branching tree roots descending beneath front overhanging terrace turf lip
         const rootCount = tw >= 3 ? 2 : 1;
         for (let ri = 0; ri < rootCount; ri++) {
           const rx = rootCount === 1 ? platMidX - 0.18 : lerp(platX0 + 0.62, platX1 - 0.62, ri);
-          const ry = platTopY - 0.11;
-          const rz = platFrontBaseZ + evalCliffBellyOffset(rx, ry, platCliffTop, platSeed, cliffKind) + 0.040;
-          const rs = (platBiome === 3 ? 1.10 : 0.90) + hashUnit(platSeed, ri, 19) * 0.22;
+          const ry = platTopY - 0.14;
+          const rz = platFrontBaseZ + evalCliffBellyOffset(rx, ry, platCliffTop, platSeed, cliffKind) + 0.052;
+          const rs = (platBiome === 3 ? 1.18 : 1.02) + hashUnit(platSeed, ri, 19) * 0.22;
           rootItems.push({
-            m: composeMatrix(rx, ry, rz, 0.04, (hashUnit(platSeed, ri, 23) - 0.5) * 0.25, 0, rs * (ri % 2 === 0 ? 1 : -1), rs, rs),
+            m: composeMatrix(rx, ry, rz, 0.04, (ri % 2 === 0 ? 0.14 : -0.14) + (hashUnit(platSeed, ri, 23) - 0.5) * 0.20, ri % 2 === 0 ? 0.06 : -0.06, rs, rs, rs),
             c: new THREE.Color(platBiome === 3 ? '#B4BFE0' : '#FFFFFF'),
           });
         }
@@ -8664,22 +8739,22 @@ export async function buildSandboxWorld(
       let idxF = 0;
       while (xF <= worldW3d + 2.4) {
         const anchorX = snapOutsideGapCenter(xF);
-        const clusterSize = 2 + (idxF % 2);
+        const clusterSize = 2;
         const fernTint = actFoliageCol(anchorX);
         for (let k = 0; k < clusterSize; k++) {
-          const subX = anchorX + (k - (clusterSize - 1) * 0.5) * 0.38 + (hashUnit(863, idxF * 5 + k, 2) - 0.5) * 0.12;
-          const fy = 0.10 + hashUnit(863, idxF * 5 + k, 5) * 0.18;
-          const fz = 2.55 + hashUnit(863, idxF * 5 + k, 3) * 0.55;
-          const fs = 0.96 + hashUnit(863, idxF * 5 + k, 7) * 0.38;
+          const subX = anchorX + (k - (clusterSize - 1) * 0.5) * 0.42 + (hashUnit(863, idxF * 5 + k, 2) - 0.5) * 0.12;
+          const fy = -0.54 + hashUnit(863, idxF * 5 + k, 5) * 0.20;
+          const fz = 3.18 + hashUnit(863, idxF * 5 + k, 3) * 0.40;
+          const fs = 0.88 + hashUnit(863, idxF * 5 + k, 7) * 0.30;
           const yaw = (k % 2 === 0 ? 0.24 : -0.28) + (hashUnit(863, idxF * 5 + k, 11) - 0.5) * 0.20;
-          const rz = (k - (clusterSize - 1) * 0.5) * 0.16;
+          const rz = (k - (clusterSize - 1) * 0.5) * 0.18;
           fgBatcher.add('fg_fern_frond', composeMatrix(subX, fy, fz, 0.10, yaw, rz, fs, fs, fs), {
             color: fernTint,
             castShadow: false,
             receiveShadow: false,
           });
         }
-        xF += 4.5 + hashUnit(863, idxF, 13) * 2.0;
+        xF += 7.4 + hashUnit(863, idxF, 13) * 3.0;
         idxF++;
       }
     }
@@ -8688,9 +8763,9 @@ export async function buildSandboxWorld(
       let xB = 1.6;
       let idxB = 0;
       while (xB <= worldW3d + 1.5) {
-        const fy = 5.18 + hashUnit(881, idxB, 5) * 0.37;
-        const fz = 2.68 + hashUnit(881, idxB, 3) * 0.44;
-        const bs = 0.96 + hashUnit(881, idxB, 7) * 0.24;
+        const fy = 5.42 + hashUnit(881, idxB, 5) * 0.32;
+        const fz = 2.72 + hashUnit(881, idxB, 3) * 0.42;
+        const bs = 0.94 + hashUnit(881, idxB, 7) * 0.22;
         const flipYaw = idxB % 2 === 1 ? Math.PI : 0.0;
         const rz = (idxB % 2 === 0 ? -0.05 : 0.05) + (hashUnit(881, idxB, 11) - 0.5) * 0.06;
         fgBatcher.add('fg_bough_drape', composeMatrix(xB, fy, fz, 0.04, flipYaw, rz, bs, bs, bs), {
@@ -8698,7 +8773,7 @@ export async function buildSandboxWorld(
           castShadow: false,
           receiveShadow: false,
         });
-        xB += 12.2 + hashUnit(881, idxB, 13) * 3.6;
+        xB += 14.5 + hashUnit(881, idxB, 13) * 4.0;
         idxB++;
       }
     }

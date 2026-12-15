@@ -1,9 +1,9 @@
 {
   "id": "./",
   "lang": "en",
-  "name": "Super Mango Whimsy — 3D Clay Diorama",
+  "name": "Super Mango Whimsy — Sunpetal Meadow",
   "short_name": "Super Mango",
-  "description": "Playable Pixar/storybook-inspired 3D miniature clay diorama platformer with Blender skeletal animation, pure-TypeScript 2.5D physics, and adaptive Web Audio.",
+  "description": "Hand-sculpted 3D miniature clay diorama platformer across five escalating phases and five signature day-to-dusk lighting moods in Sunpetal Meadow, with aurora Whimsy Blooms and adaptive studio audio.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -49,7 +49,7 @@
       "sizes": "1200x630",
       "type": "image/jpeg",
       "form_factor": "wide",
-      "label": "Super Mango Whimsy — Sunpetal Meadow sunlit 3D clay miniature diorama"
+      "label": "Super Mango Whimsy — Theatrical 3D clay miniature diorama across World 1: Sunpetal Meadow"
     }
   ]
 }
