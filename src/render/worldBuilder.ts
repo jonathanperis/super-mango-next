@@ -163,6 +163,9 @@ interface ClayTextures {
   terracottaAlbedo: THREE.Texture | null;
   terracottaNormal: THREE.Texture | null;
   terracottaRough: THREE.Texture | null;
+  organicEarthAlbedo: THREE.Texture | null;
+  organicEarthNormal: THREE.Texture | null;
+  organicEarthRough: THREE.Texture | null;
   carvedWoodAlbedo: THREE.Texture | null;
   carvedWoodNormal: THREE.Texture | null;
   carvedWoodRough: THREE.Texture | null;
@@ -345,6 +348,9 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     terracottaAlbedo,
     terracottaNormal,
     terracottaRough,
+    organicEarthAlbedo,
+    organicEarthNormal,
+    organicEarthRough,
     carvedWoodAlbedo,
     carvedWoodNormal,
     carvedWoodRough,
@@ -366,6 +372,9 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     loadTextureSafe(texLoader, ['./textures/terracotta_clay_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
     loadTextureSafe(texLoader, ['./textures/terracotta_clay_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
     loadTextureSafe(texLoader, ['./textures/terracotta_clay_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, ['./textures/organic_earth_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }).catch(() => null),
+    loadTextureSafe(texLoader, ['./textures/organic_earth_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }).catch(() => null),
+    loadTextureSafe(texLoader, ['./textures/organic_earth_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }).catch(() => null),
     loadTextureSafe(texLoader, ['./textures/carved_wood_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
     loadTextureSafe(texLoader, ['./textures/carved_wood_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
     loadTextureSafe(texLoader, ['./textures/carved_wood_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
@@ -407,6 +416,9 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     terracottaAlbedo,
     terracottaNormal,
     terracottaRough,
+    organicEarthAlbedo,
+    organicEarthNormal,
+    organicEarthRough,
     carvedWoodAlbedo,
     carvedWoodNormal,
     carvedWoodRough,
@@ -812,152 +824,7 @@ function computeFireScorchWeight(x3: number, fireGapXs: number[]): number {
   return maxW;
 }
 
-// ---- Alpine Prototype Material Enhancement (Ultra-Fast Stylized Clay) -------
-
-function enhanceRiverCliffPrototype(
-  proto: THREE.Group | null | undefined,
-  textures: ClayTextures,
-  waterGapUniforms: WaterGapUniforms,
-  brickBaseY: number
-): THREE.Group | null {
-  if (!proto) return null;
-  const hasRiverMap = Boolean(textures.riverBouldersAlbedo);
-  proto.traverse((child: any) => {
-    if (!child.isMesh) return;
-    const geom = child.geometry as THREE.BufferGeometry;
-    promoteBakedAoAttribute(geom);
-    const hasColor = ensureWhiteVertexColors(geom);
-    const hasUv = Boolean(geom?.attributes?.uv);
-    const origMat = child.material as THREE.Material | undefined;
-
-    const mat = new THREE.MeshLambertMaterial({
-      // Full neutral white base so Nano Banana warm-grey mossy river boulders stay rich & readable (never dark blobs!)
-      color: new THREE.Color(hasRiverMap ? '#FFFFFF' : '#968B7E'),
-      map: textures.riverBouldersAlbedo || (hasUv ? getSharedWhiteClayMap() : null),
-      normalMap: textures.riverBouldersNormal || textures.clayNormal || (hasUv ? getSharedFlatNormalMap() : null),
-      normalScale: new THREE.Vector2(hasRiverMap ? 0.82 : 0.45, hasRiverMap ? 0.82 : 0.45),
-      vertexColors: hasColor,
-      side: THREE.FrontSide,
-    });
-    if (textures.riverBouldersRough) {
-      mat.userData.clayRoughnessMap = textures.riverBouldersRough;
-    }
-    applyStylizedClayShading(mat, {
-      mode: 'river',
-      wrap: 0.30,
-      shadowTint: '#528CC0',
-      shadowTintStrength: 0.16,
-      rimColor: '#F5EFE2',
-      coolRimColor: '#8ED4FF',
-      rimStrength: 0.22,
-      rimPower: 2.8,
-      bottomBounceColor: '#485E4B',
-      bottomBounceStrength: 0.06,
-      envFill: 0.72,
-      specStrength: 0.07,
-      specSharpness: 0.38,
-      bevelSpec: 0.45,
-      waterGapUniforms,
-      brickBaseY,
-    });
-    child.material = mat;
-    if (origMat && origMat !== mat) origMat.dispose();
-  });
-  return proto;
-}
-
-function enhanceTerrainPrototype(
-  proto: THREE.Group | null | undefined,
-  kind: 'grass' | 'zigzag' | 'deep' | 'slab',
-  textures: ClayTextures,
-  waterGapUniforms: WaterGapUniforms
-): THREE.Group | null {
-  if (!proto) return null;
-  proto.traverse((child: any) => {
-    if (!child.isMesh) return;
-    const geom = child.geometry as THREE.BufferGeometry;
-    promoteBakedAoAttribute(geom);
-    const hasColor = ensureWhiteVertexColors(geom);
-    const hasUv = Boolean(geom?.attributes?.uv);
-    const origMat = child.material as (THREE.Material & { color?: THREE.Color }) | undefined;
-
-    let mat: THREE.MeshLambertMaterial;
-    if (kind === 'grass') {
-      const hasTurfMap = Boolean(textures.grassTurfAlbedo);
-      mat = new THREE.MeshLambertMaterial({
-        // Calibrated sunlit neutral-lime tint when Nano Banana 3 turf albedo is bound (never double-darkened!)
-        color: new THREE.Color(hasTurfMap ? '#EEFFE0' : '#6EC034'),
-        map: textures.grassTurfAlbedo || (hasUv ? getSharedWhiteClayMap() : null),
-        normalMap: textures.grassTurfNormal || textures.clayNormal || (hasUv ? getSharedFlatNormalMap() : null),
-        normalScale: new THREE.Vector2(hasTurfMap ? 0.52 : 0.42, hasTurfMap ? 0.52 : 0.42),
-        vertexColors: hasColor,
-        side: THREE.FrontSide,
-      });
-      if (textures.grassTurfRough) {
-        mat.userData.clayRoughnessMap = textures.grassTurfRough;
-      }
-      applyStylizedClayShading(mat, {
-        mode: 'grass',
-        wrap: 0.34,
-        shadowTint: '#55C4E8',
-        shadowTintStrength: 0.16,
-        rimColor: '#FFF7C8',
-        coolRimColor: '#8AE4FF',
-        rimStrength: 0.24,
-        rimPower: 2.7,
-        bottomBounceColor: '#66C84E',
-        bottomBounceStrength: 0.05,
-        envFill: 0.34,
-        specStrength: 0.05,
-        specSharpness: 0.28,
-        bevelSpec: 0.35,
-        foliageSss: 1.0,
-        velvetSheen: 1.0,
-        waterGapUniforms,
-      });
-    } else {
-      const hasClayMap = Boolean(textures.terracottaAlbedo);
-      const defaultCol = kind === 'zigzag' ? '#DF9356' : '#CC804B';
-      const useClayAlbedo = hasClayMap;
-      const baseCol = useClayAlbedo
-        ? new THREE.Color(kind === 'zigzag' ? '#FFF8F0' : '#F6EAE0')
-        : origMat?.color
-          ? origMat.color.clone()
-          : new THREE.Color(defaultCol);
-      mat = new THREE.MeshLambertMaterial({
-        color: baseCol,
-        map: useClayAlbedo ? textures.terracottaAlbedo : (hasUv ? getSharedWhiteClayMap() : null),
-        vertexColors: hasColor,
-        normalMap: textures.terracottaNormal || textures.clayNormal || (hasUv ? getSharedFlatNormalMap() : null),
-        normalScale: new THREE.Vector2(hasClayMap ? 0.52 : 0.32, hasClayMap ? 0.52 : 0.32),
-        side: THREE.FrontSide,
-      });
-      if (textures.terracottaRough) {
-        mat.userData.clayRoughnessMap = textures.terracottaRough;
-      }
-      applyStylizedClayShading(mat, {
-        mode: 'terracotta',
-        wrap: 0.32,
-        shadowTint: '#64B2EC',
-        shadowTintStrength: 0.18,
-        rimColor: '#FFE8B8',
-        coolRimColor: '#8ED0FF',
-        rimStrength: 0.21,
-        rimPower: 2.9,
-        bottomBounceColor: '#C87E4E',
-        bottomBounceStrength: 0.06,
-        envFill: 0.56,
-        specStrength: 0.075,
-        specSharpness: 0.42,
-        bevelSpec: 1.0,
-        waterGapUniforms,
-      });
-    }
-    child.material = mat;
-    if (origMat && origMat !== mat) origMat.dispose();
-  });
-  return proto;
-}
+// ---- Continuous Hand-Sculpted Organic 2.5D Terrain & Cross-Sections --------
 
 function enhanceCloudPrototype(
   proto: THREE.Group | null | undefined,
@@ -1481,175 +1348,6 @@ function makeProtoGroup(name: string, geo: THREE.BufferGeometry, matOpts: {
   mesh.name = name;
   grp.add(mesh);
   return grp;
-}
-
-function buildFlushBrickPrototype(
-  srcProto: THREE.Group | null | undefined,
-  {
-    flushLeft,
-    flushRight,
-    softenBottom = false,
-    softenTop = false,
-  }: { flushLeft: boolean; flushRight: boolean; softenBottom?: boolean; softenTop?: boolean }
-): THREE.Group | null {
-  if (!srcProto) return null;
-  const clone = srcProto.clone(true);
-  clone.traverse((child: any) => {
-    if (!child.isMesh || !child.geometry) return;
-    const geom = (child.geometry as THREE.BufferGeometry).clone();
-    promoteBakedAoAttribute(geom);
-    ensureWhiteVertexColors(geom);
-
-    const pos = geom.attributes.position as THREE.BufferAttribute;
-    const norm = geom.attributes.normal as THREE.BufferAttribute | undefined;
-    const col = geom.attributes.color as THREE.BufferAttribute;
-
-    const BINS = 16;
-    const refZ = new Float32Array(BINS).fill(0.695);
-    const refR = new Float32Array(BINS);
-    const refG = new Float32Array(BINS);
-    const refB = new Float32Array(BINS);
-    const refCount = new Int32Array(BINS);
-
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      if (Math.abs(x) < 0.28 && z > 0.22) {
-        const bi = clamp(Math.floor((y + 1.0) * BINS), 0, BINS - 1);
-        if (z > refZ[bi]) refZ[bi] = z;
-        if (refCount[bi] === 0 || z > 0.55) {
-          refR[bi] += col.getX(i);
-          refG[bi] += col.getY(i);
-          refB[bi] += col.getZ(i);
-          refCount[bi]++;
-        }
-      }
-    }
-    const midBin = Math.floor(BINS * 0.5);
-    const midR = refCount[midBin] > 0 ? refR[midBin] / refCount[midBin] : 0.92;
-    const midG = refCount[midBin] > 0 ? refG[midBin] / refCount[midBin] : 0.88;
-    const midB = refCount[midBin] > 0 ? refB[midBin] / refCount[midBin] : 0.84;
-
-    for (let i = 0; i < pos.count; i++) {
-      let x = pos.getX(i);
-      let y = pos.getY(i);
-      let z = pos.getZ(i);
-      const bi = clamp(Math.floor((y + 1.0) * BINS), 0, BINS - 1);
-      const targetZ = refZ[bi];
-      const tr = refCount[bi] > 0 ? refR[bi] / refCount[bi] : midR;
-      const tg = refCount[bi] > 0 ? refG[bi] / refCount[bi] : midG;
-      const tb = refCount[bi] > 0 ? refB[bi] / refCount[bi] : midB;
-
-      let r = col.getX(i), g = col.getY(i), b = col.getZ(i);
-      const txL = flushLeft && x < -0.35 ? clamp((-x - 0.35) / 0.15, 0, 1) : 0;
-      const txR = flushRight && x > 0.35 ? clamp((x - 0.35) / 0.15, 0, 1) : 0;
-      const tx = Math.max(txL, txR);
-
-      if (tx > 0) {
-        const smoothT = tx * tx * (3 - 2 * tx);
-        if (z > -0.58) {
-          x = Math.sign(x) * lerp(Math.abs(x), 0.501, Math.pow(smoothT, 1.1));
-          if (z > 0.08) {
-            z = lerp(z, targetZ, smoothT * 0.92);
-          }
-        }
-        if (norm) {
-          let nx = norm.getX(i) * (1 - smoothT * 0.94);
-          const ny = norm.getY(i);
-          const nz = norm.getZ(i);
-          const len = Math.hypot(nx, ny, nz) || 1;
-          norm.setXYZ(i, nx / len, ny / len, nz / len);
-        }
-        r = lerp(r, tr, smoothT * 0.90);
-        g = lerp(g, tg, smoothT * 0.90);
-        b = lerp(b, tb, smoothT * 0.90);
-      }
-
-      if (softenBottom && y < -0.84) {
-        const ty = clamp((-0.84 - y) / 0.16, 0, 1);
-        r = lerp(r, midR * 0.92, ty * 0.58);
-        g = lerp(g, midG * 0.92, ty * 0.58);
-        b = lerp(b, midB * 0.92, ty * 0.58);
-        if (z > 0.18) y = lerp(y, -1.004, ty * 0.65);
-      }
-      if (softenTop && y > -0.16) {
-        const ty = clamp((y + 0.16) / 0.16, 0, 1);
-        r = lerp(r, midR * 0.94, ty * 0.58);
-        g = lerp(g, midG * 0.94, ty * 0.58);
-        b = lerp(b, midB * 0.94, ty * 0.58);
-        if (z > 0.18) y = lerp(y, 0.004, ty * 0.65);
-      }
-
-      pos.setXYZ(i, x, y, z);
-      col.setXYZ(i, r, g, b);
-    }
-
-    pos.needsUpdate = true;
-    if (norm) norm.needsUpdate = true;
-    col.needsUpdate = true;
-    geom.computeBoundingSphere();
-    child.geometry = geom;
-  });
-  return clone;
-}
-
-function buildProceduralStoneInlayProto(srcDeepProto: THREE.Group | null | undefined): THREE.Group {
-  const parts: ProceduralPartSpec[] = [];
-  let addedBase = false;
-  if (srcDeepProto) {
-    const baseClone = buildFlushBrickPrototype(srcDeepProto, {
-      flushLeft: true,
-      flushRight: true,
-      softenBottom: true,
-      softenTop: true,
-    });
-    baseClone?.traverse((c: any) => {
-      if (!addedBase && c.isMesh && c.geometry) {
-        const g = (c.geometry as THREE.BufferGeometry).index
-          ? (c.geometry as THREE.BufferGeometry).toNonIndexed()
-          : (c.geometry as THREE.BufferGeometry).clone();
-        if (g.attributes.tangent) g.deleteAttribute('tangent');
-        if (g.attributes.color_1) g.deleteAttribute('color_1');
-        if (g.attributes._color_1) g.deleteAttribute('_color_1');
-        // Keep existing clay UVs; bright warm-ivory vertex color matches terracottaAlbedo 1:1
-        parts.push({ geo: g, color: '#F6EFE8', bottomShade: 0.14, topLift: 0.05 });
-        addedBase = true;
-      }
-    });
-  }
-  if (!addedBase) {
-    parts.push({
-      geo: makeTransformedBox(1.002, 1.004, 1.42, 0, -0.5, 0),
-      color: '#F6EFE8',
-      bottomShade: 0.18,
-      topLift: 0.06,
-    });
-  }
-
-  // Sculpted embedded rounded river cobbles & mossy seam cushions protruding subtly on +Z face
-  const cobbles: Array<[number, number, number, number, number, number, string]> = [
-    [-0.22, -0.32, 0.68, 0.17, 0.13, 0.055, '#9CB2C8'],
-    [ 0.19, -0.46, 0.68, 0.19, 0.15, 0.060, '#8FA6BC'],
-    [-0.06, -0.74, 0.68, 0.15, 0.12, 0.052, '#A8BDD0'],
-    [ 0.24, -0.78, 0.67, 0.12, 0.10, 0.045, '#869BB0'],
-  ];
-  for (const [cx, cy, cz, rx, ry, rz, cHex] of cobbles) {
-    const cg = new THREE.IcosahedronGeometry(1.0, 1);
-    cg.scale(rx, ry, rz);
-    cg.translate(cx, cy, cz);
-    parts.push({ geo: cg, color: cHex, bottomShade: 0.34, topLift: 0.12, uvScale: 1.4 });
-  }
-  const mossPads: Array<[number, number, number, number, number]> = [
-    [-0.22, -0.20, 0.69, 0.12, 0.045],
-    [ 0.18, -0.33, 0.69, 0.14, 0.048],
-  ];
-  for (const [mx, my, mz, r, h] of mossPads) {
-    const mg = new THREE.IcosahedronGeometry(1.0, 1);
-    mg.scale(r, h, 0.048);
-    mg.translate(mx, my, mz);
-    parts.push({ geo: mg, color: '#5EBA42', bottomShade: 0.25, topLift: 0.15, uvScale: 1.8 });
-  }
-
-  return makeProtoGroup('DirtStoneInlay', mergeProceduralParts(parts));
 }
 
 function buildForegroundBoughProto(): THREE.Group {
@@ -2669,312 +2367,1031 @@ function computeFloorSpans(gapIntervals: SpanInterval[], worldWPx: number): Span
   return spans;
 }
 
-// ---- Per-Brick Warm Variation & Valley Cool Atmosphere Tints ----------------
+// ---- Continuous Hand-Sculpted Organic 2.5D Terrain & Cross-Sections --------
 
-const BRICK_TONES = [0.945, 0.975, 1.005, 1.032, 1.055];
 const VALLEY_COOL_ALPINE = new THREE.Color('#8FC4E8');
 
-function computeBrickColor(
-  seed: number,
-  a: number,
-  b: number,
-  rowDarken = 1.0,
-  valleyBlend = 0
-): THREE.Color {
-  const k = Math.min(BRICK_TONES.length - 1, Math.floor(hashUnit(seed, a, b) * BRICK_TONES.length));
-  const f = BRICK_TONES[k] * rowDarken;
-  const col = new THREE.Color(f, f, f);
-  if (valleyBlend > 0) {
-    col.lerp(VALLEY_COOL_ALPINE, valleyBlend);
-  }
-  return col;
+type SculptCliffKind = 'floor' | 'terrace' | 'pillar' | 'spire' | 'rear' | 'island';
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const span = edge1 - edge0;
+  if (Math.abs(span) < 1e-6) return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / span, 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
-function enqueueTerrainSpan(
-  batcher: ModelInstanceBatcher,
-  {
+function resolveBiomeIdxAtX(
+  profile: PhaseVisualProfile | null,
+  x3: number,
+  worldW3d: number
+): 0 | 1 | 2 | 3 {
+  if (!profile) return 0;
+  if (!profile.isGrandGauntlet) {
+    if (profile.phaseCode === '1-2') return 1;
+    if (profile.phaseCode === '1-3') return 2;
+    if (profile.phaseCode === '1-4') return 3;
+    return 0;
+  }
+  const scale = Math.max(0.5, worldW3d / (4000 / TILE_SIZE));
+  if (x3 < 18.5 * scale) return 0;
+  if (x3 < 32.5 * scale) return 1;
+  if (x3 < 48.0 * scale) return 2;
+  if (x3 < 66.5 * scale) return 3;
+  return 0;
+}
+
+function scallopDropAt(wxPos: number, seed: number, baseDrop = 0.095, amp = 0.215): number {
+  const p = wxPos * 1.04 + seed * 0.37;
+  const wA = 0.5 + 0.5 * Math.sin(p * 3.1 + 0.65 * Math.sin(p * 1.37 + 0.4));
+  const wB = 0.5 + 0.5 * Math.cos(p * 5.3 - 0.55 * Math.cos(p * 2.13 - 0.9));
+  const wC = 0.5 + 0.5 * Math.sin(p * 8.9 + seed * 1.1);
+  const macro = 0.80 + 0.20 * Math.sin(wxPos * 0.68 + seed * 0.51);
+  const lobe = Math.pow(clamp(wA * 0.56 + wB * 0.30 + wC * 0.14, 0, 1), 1.35);
+  return baseDrop + amp * lobe * macro;
+}
+
+function evalCliffBellyOffset(wxPos: number, wyPos: number, topY: number, seed: number, kind: SculptCliffKind): number {
+  const depth = Math.max(0, topY - wyPos);
+  const neckT = smoothstep(0.03, 0.24, depth);
+  const neckRecess = lerp(-0.092, 0.036, neckT);
+  const bellyMask = smoothstep(0.08, 0.32, depth);
+  const strataScale = kind === 'rear' || kind === 'island' ? 0.65 : 1.0;
+  const strataWave = 0.018 * Math.sin(wyPos * 5.1 + 0.85 * Math.sin(wxPos * 0.92 + seed * 0.3));
+  const claySwell =
+    0.040 * Math.sin(wxPos * 1.14 + wyPos * 1.48 + seed * 0.71) +
+    0.022 * Math.cos(wxPos * 2.42 - wyPos * 2.15 + seed * 1.37);
+  return neckRecess + bellyMask * strataScale * (strataWave + claySwell);
+}
+
+interface PerimeterPt {
+  x: number;
+  z: number;
+  sx: number;
+  sz: number;
+  nx: number;
+  nz: number;
+  arcU: number;
+  isBack: boolean;
+}
+
+function sampleRoundedRectRing(
+  cx: number,
+  cz: number,
+  hx: number,
+  hz: number,
+  cornerR: number,
+  stepFront: number,
+  stepSide: number,
+  stepBack: number
+): PerimeterPt[] {
+  const cr = Math.min(cornerR, hx * 0.45, hz * 0.45);
+  const ihx = Math.max(0.002, hx - cr);
+  const ihz = Math.max(0.002, hz - cr);
+  const xSpineMode = hx >= hz;
+  const spineHx = xSpineMode ? Math.max(0, hx - hz) : 0;
+  const spineHz = xSpineMode ? 0 : Math.max(0, hz - hx);
+
+  const pts: PerimeterPt[] = [];
+  let arcAccum = 0;
+
+  const pushPt = (lx: number, lz: number, nx: number, nz: number, isBack: boolean) => {
+    const sx = cx + (xSpineMode ? clamp(lx, -spineHx, spineHx) : 0);
+    const sz = cz + (xSpineMode ? 0 : clamp(lz, -spineHz, spineHz));
+    const wxP = cx + lx;
+    const wzP = cz + lz;
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      arcAccum += Math.hypot(wxP - prev.x, wzP - prev.z);
+    }
+    pts.push({ x: wxP, z: wzP, sx, sz, nx, nz, arcU: arcAccum, isBack });
+  };
+
+  const addSeg = (
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    nx: number,
+    nz: number,
+    step: number,
+    isBack: boolean,
+    includeStart: boolean
+  ) => {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    const nSeg = Math.max(1, Math.round(len / Math.max(0.06, step)));
+    for (let k = includeStart ? 0 : 1; k <= nSeg; k++) {
+      const t = k / nSeg;
+      pushPt(lerp(x0, x1, t), lerp(z0, z1, t), nx, nz, isBack);
+    }
+  };
+
+  const addArc = (ax: number, az: number, a0: number, a1: number, nArc: number, isBack: boolean) => {
+    for (let k = 1; k <= nArc; k++) {
+      const ang = lerp(a0, a1, k / nArc);
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      pushPt(ax + ca * cr, az + sa * cr, ca, sa, isBack && sa < -0.35);
+    }
+  };
+
+  // Start & end at rear center (0, -hz) moving CCW (back -> left -> front -> right -> back)
+  // so front (+Z) sweeps left-to-right (+X) and all FrontSide normals face outward!
+  const nArc = 4;
+  addSeg(0, -hz, -ihx, -hz, 0, -1, stepBack, true, true);
+  addArc(-ihx, -ihz, -Math.PI * 0.5, -Math.PI, nArc, true);
+  addSeg(-hx, -ihz, -hx, ihz, -1, 0, stepSide, false, false);
+  addArc(-ihx, ihz, Math.PI, Math.PI * 0.5, nArc, false);
+  addSeg(-ihx, hz, ihx, hz, 0, 1, stepFront, false, false);
+  addArc(ihx, ihz, Math.PI * 0.5, 0, nArc, false);
+  addSeg(hx, ihz, hx, -ihz, 1, 0, stepSide, false, false);
+  addArc(ihx, -ihz, 0, -Math.PI * 0.5, nArc, true);
+  addSeg(ihx, -hz, 0, -hz, 0, -1, stepBack, true, false);
+
+  return pts;
+}
+
+function stitchGridNormalsSeam(geo: THREE.BufferGeometry, cols: number, rows: number): void {
+  const norm = geo.attributes.normal as THREE.BufferAttribute | undefined;
+  if (!norm || cols < 2) return;
+  for (let r = 0; r < rows; r++) {
+    const iA = r * cols;
+    const iB = r * cols + (cols - 1);
+    const nx = norm.getX(iA) + norm.getX(iB);
+    const ny = norm.getY(iA) + norm.getY(iB);
+    const nz = norm.getZ(iA) + norm.getZ(iB);
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-5) {
+      const inv = 1 / len;
+      norm.setXYZ(iA, nx * inv, ny * inv, nz * inv);
+      norm.setXYZ(iB, nx * inv, ny * inv, nz * inv);
+    }
+  }
+  norm.needsUpdate = true;
+}
+
+function mergeIndexedBufferGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  if (geos.length === 1) return geos[0];
+  let totalVerts = 0;
+  let totalIdx = 0;
+  for (let i = 0; i < geos.length; i++) {
+    const g = geos[i];
+    totalVerts += g.attributes.position.count;
+    totalIdx += g.index ? g.index.count : 0;
+  }
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
+  const indices = totalVerts > 65535 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
+
+  let vOff = 0;
+  let iOff = 0;
+  for (let gi = 0; gi < geos.length; gi++) {
+    const g = geos[gi];
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    const u = g.attributes.uv as THREE.BufferAttribute;
+    const c = g.attributes.color as THREE.BufferAttribute;
+    const idx = g.index as THREE.BufferAttribute;
+    const vc = p.count;
+
+    positions.set(p.array as Float32Array, vOff * 3);
+    normals.set(n.array as Float32Array, vOff * 3);
+    uvs.set(u.array as Float32Array, vOff * 2);
+    colors.set(c.array as Float32Array, vOff * 3);
+
+    for (let k = 0; k < idx.count; k++) {
+      indices[iOff + k] = idx.getX(k) + vOff;
+    }
+    vOff += vc;
+    iOff += idx.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  merged.computeBoundingBox();
+  return merged;
+}
+
+interface SculptedTurfSpec {
+  x0: number;
+  x1: number;
+  topY: number;
+  zCenter: number;
+  scaleZ: number;
+  overhangX: number;
+  cornerR: number;
+  dropScale: number;
+  stepFront: number;
+  stepBack: number;
+  isMound?: boolean;
+  seed: number;
+  phaseProfile: PhaseVisualProfile | null;
+  worldW3d: number;
+  valleyBlend?: number;
+  localOriginY?: number;
+}
+
+function buildSculptedTurfCapGeo(spec: SculptedTurfSpec): THREE.BufferGeometry {
+  const {
     x0,
     x1,
     topY,
-    rows,
     zCenter,
     scaleZ,
-    hasWideSlab,
-    hasMossDrape = false,
-    hasWonderFlora = false,
-    hasFlushBricks = false,
-    hasStoneInlay = false,
-    phaseProfile = null,
-    worldW3d = 84,
+    overhangX,
+    cornerR,
+    dropScale,
+    stepFront,
+    stepBack,
+    isMound = false,
     seed,
-    isFloor = true,
-    castShadows = true,
-    receiveShadows = true,
-    scatterProps = true,
+    phaseProfile,
+    worldW3d,
     valleyBlend = 0,
-    excludeX = [],
-    deepBatcher = null,
-    contactAoSpecs = null,
-  }: {
-    x0: number;
-    x1: number;
-    topY: number;
-    rows: number;
-    zCenter: number;
-    scaleZ: number;
-    hasWideSlab: boolean;
-    hasMossDrape?: boolean;
-    hasWonderFlora?: boolean;
-    hasFlushBricks?: boolean;
-    hasStoneInlay?: boolean;
-    phaseProfile?: PhaseVisualProfile | null;
-    worldW3d?: number;
-    seed: number;
-    isFloor?: boolean;
-    castShadows?: boolean;
-    receiveShadows?: boolean;
-    scatterProps?: boolean;
-    valleyBlend?: number;
-    excludeX?: Array<{ x0: number; x1: number }>;
-    deepBatcher?: ModelInstanceBatcher | null;
-    contactAoSpecs?: ContactAoSpec[] | null;
+    localOriginY = 0,
+  } = spec;
+
+  const cx = (x0 + x1) * 0.5;
+  const hx = Math.max(0.24, (x1 - x0) * 0.5 + overhangX);
+  const hz = GRASS_CAP_HALF_Z * scaleZ;
+  const ring = sampleRoundedRectRing(cx, zCenter, hx, hz, cornerR, stepFront, 0.22, stepBack);
+  const cols = ring.length;
+
+  // 9 closed profile rings: medial spine -> flat/pillowed walkable top -> rolled edge -> lush scalloped pillow lobes -> inward tuck
+  const PROFILE_N = 9;
+  const tInward = [0.0, 0.52, 0.80, 0.94, 1.0, 1.0, 1.0, 0.96, 0.82];
+  const outMeters = [0.0, 0.0, 0.0, 0.0, 0.032, 0.048, 0.034, 0.004, -0.072];
+  const ringRgb: Array<[number, number, number]> = [
+    [1.00, 1.00, 0.88],
+    [1.00, 1.00, 0.88],
+    [0.98, 1.00, 0.84],
+    [0.90, 0.96, 0.70],
+    [0.80, 0.93, 0.56],
+    [0.68, 0.87, 0.44],
+    [0.54, 0.78, 0.34],
+    [0.42, 0.66, 0.25],
+    [0.24, 0.44, 0.16],
+  ];
+
+  const totalVerts = cols * PROFILE_N;
+  const positions = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
+  const indices = new Uint16Array((cols - 1) * (PROFILE_N - 1) * 6);
+  const tmpAct = new THREE.Color();
+  const tmpCol = new THREE.Color();
+
+  for (let j = 0; j < PROFILE_N; j++) {
+    const tIn = tInward[j];
+    const outBase = outMeters[j];
+    const [baseR, baseG, baseB] = ringRgb[j];
+
+    for (let i = 0; i < cols; i++) {
+      const p = ring[i];
+      const isFrontOrSide = p.nz > -0.35;
+      const drop =
+        scallopDropAt(p.x + p.z * 0.45, seed, 0.095, 0.215) *
+        dropScale *
+        (isFrontOrSide ? 1.0 : 0.58);
+      const pillowOut =
+        j >= 4 && j <= 6
+          ? (0.018 + 0.028 * clamp((drop - 0.095) / 0.215, 0, 1)) * (j === 6 ? 0.65 : 1.0)
+          : 0.0;
+
+      const outM = outBase + pillowOut;
+      const wxP = lerp(p.sx, p.x, tIn) + p.nx * outM;
+      const wzP = lerp(p.sz, p.z, tIn) + p.nz * outM;
+
+      const localGz = (wzP - zCenter) / Math.max(0.01, scaleZ);
+      const rollX =
+        0.016 * Math.pow(smoothstep(hx - 0.16, hx, Math.abs(wxP - cx)), 2.0);
+      const topSurfY =
+        topY - GRASS_CAP_TOP_OFFSET + sampleGrassCapLocalTopY(localGz) - rollX;
+      const moundLift =
+        isMound && j <= 2 && localGz < 0.04
+          ? 0.018 * smoothstep(0.04, -0.58, localGz)
+          : 0.0;
+
+      let wyP: number;
+      if (j <= 2) wyP = topSurfY + moundLift;
+      else if (j === 3) wyP = topSurfY - 0.014;
+      else if (j === 4) wyP = topY - 0.036 - rollX * 0.5;
+      else if (j === 5) wyP = topY - 0.044 - drop * 0.46;
+      else if (j === 6) wyP = topY - 0.044 - drop * 0.84;
+      else if (j === 7) wyP = topY - 0.044 - drop;
+      else wyP = topY - 0.044 - drop * 0.86;
+
+      const vIdx = j * cols + i;
+      positions[vIdx * 3] = wxP;
+      positions[vIdx * 3 + 1] = wyP - localOriginY;
+      positions[vIdx * 3 + 2] = wzP;
+
+      uvs[vIdx * 2] = wxP * 0.42;
+      uvs[vIdx * 2 + 1] = wzP * 0.42;
+
+      tmpCol.setRGB(baseR, baseG, baseB);
+      if (phaseProfile) {
+        sampleActColorAtX(phaseProfile, 'turf', wxP, worldW3d, tmpAct);
+        tmpCol.multiply(tmpAct);
+      }
+      if (valleyBlend > 0) {
+        tmpCol.lerp(VALLEY_COOL_ALPINE, valleyBlend);
+      }
+      colors[vIdx * 3] = tmpCol.r;
+      colors[vIdx * 3 + 1] = tmpCol.g;
+      colors[vIdx * 3 + 2] = tmpCol.b;
+    }
   }
-): void {
-  const spanW = x1 - x0;
-  if (spanW <= 0.02) return;
 
-  const nCols = Math.max(1, Math.round(spanW));
-  const colW = spanW / nCols;
-  // Offset grass cap downward by its +0.045m domed peak so the highest rendered turf pixel matches PhysicsWorld's topY 1:1!
-  const capY = topY - GRASS_CAP_TOP_OFFSET;
-  const blockTopY = capY - 0.04;
-  const floorGroundY = wy(FLOOR_Y);
-  const tmpGrade = new THREE.Color();
+  let ic = 0;
+  for (let j = 0; j < PROFILE_N - 1; j++) {
+    for (let i = 0; i < cols - 1; i++) {
+      const a = j * cols + i;
+      const b = a + 1;
+      const c = a + cols;
+      const d = c + 1;
+      indices[ic++] = a;
+      indices[ic++] = c;
+      indices[ic++] = b;
+      indices[ic++] = b;
+      indices[ic++] = c;
+      indices[ic++] = d;
+    }
+  }
 
-  const makeBrickCol = (cx: number, bSeedA: number, bSeedB: number, rowDarken: number): THREE.Color => {
-    const col = computeBrickColor(seed, bSeedA, bSeedB, rowDarken, valleyBlend);
-    if (phaseProfile) {
-      sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d, tmpGrade);
-      col.multiply(tmpGrade);
-      const scorch = computeFireScorchWeight(cx, phaseProfile.fireGapXs);
-      if (scorch > 0.001) {
-        col.lerp(FIRE_SCORCH_TINT, scorch * 0.72);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+  stitchGridNormalsSeam(geo, cols, PROFILE_N);
+  // Ensure medial spine normals point cleanly +Y when multiple perimeter vertices share spine coords
+  const normAttr = geo.attributes.normal as THREE.BufferAttribute;
+  for (let i = 0; i < cols; i++) {
+    const ny = normAttr.getY(i);
+    if (!Number.isFinite(ny) || ny < 0.7) {
+      normAttr.setXYZ(i, 0, 1, 0);
+    }
+  }
+  normAttr.needsUpdate = true;
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+interface SculptedCliffSpec {
+  x0: number;
+  x1: number;
+  surfTopY: number;
+  botY: number;
+  floorTopY: number;
+  zCenter: number;
+  scaleZ: number;
+  cornerR: number;
+  kind: SculptCliffKind;
+  clearLeft?: boolean;
+  clearRight?: boolean;
+  stepFront: number;
+  stepBack: number;
+  seed: number;
+  phaseProfile: PhaseVisualProfile | null;
+  worldW3d: number;
+  valleyBlend?: number;
+  localOriginY?: number;
+}
+
+function buildSculptedCliffGeo(spec: SculptedCliffSpec): THREE.BufferGeometry {
+  const {
+    x0,
+    x1,
+    surfTopY,
+    botY,
+    floorTopY,
+    zCenter,
+    scaleZ,
+    cornerR,
+    kind,
+    clearLeft = false,
+    clearRight = false,
+    stepFront,
+    stepBack,
+    seed,
+    phaseProfile,
+    worldW3d,
+    valleyBlend = 0,
+    localOriginY = 0,
+  } = spec;
+
+  const topY = surfTopY - 0.05;
+  const cx = (x0 + x1) * 0.5;
+  const baseHx = Math.max(0.20, (x1 - x0) * 0.5 - (kind === 'floor' ? 0.015 : 0.01));
+  const baseHz =
+    kind === 'pillar'
+      ? Math.min(0.39, (GRASS_CAP_HALF_Z - 0.05) * scaleZ)
+      : (GRASS_CAP_HALF_Z - 0.045) * scaleZ;
+
+  const ring = sampleRoundedRectRing(cx, zCenter, baseHx, baseHz, cornerR, stepFront, 0.22, stepBack);
+  const cols = ring.length;
+
+  const rowFracs =
+    kind === 'floor'
+      ? [0.0, 0.025, 0.06, 0.11, 0.18, 0.27, 0.38, 0.50, 0.62, 0.74, 0.87, 1.0]
+      : kind === 'rear' || kind === 'island'
+        ? [0.0, 0.10, 0.26, 0.48, 0.74, 1.0]
+        : [0.0, 0.045, 0.11, 0.20, 0.34, 0.50, 0.68, 0.85, 1.0];
+  const rows = rowFracs.length;
+  const closeBottom = kind === 'island';
+  const totalVerts = cols * rows + (closeBottom ? 1 : 0);
+  const positions = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
+  const totalTriIndices = (cols - 1) * (rows - 1) * 6 + (closeBottom ? (cols - 1) * 3 : 0);
+  const indices = new Uint16Array(totalTriIndices);
+
+  const tmpAct = new THREE.Color();
+  const tmpCol = new THREE.Color();
+  const rockTint = new THREE.Color('#CDD5DE');
+  const uvScale = 0.55;
+  const uvSeedOff = (seed % 97) * 0.13;
+
+  for (let r = 0; r < rows; r++) {
+    const fY = rowFracs[r];
+    const wyP = lerp(topY, botY, fY);
+    const depth = Math.max(0, topY - wyP);
+    const hFromFloor = Math.max(0, surfTopY - floorTopY);
+    const hFrac = hFromFloor > 0.05 ? clamp((wyP - floorTopY) / hFromFloor, 0, 1) : 1 - fY;
+
+    for (let i = 0; i < cols; i++) {
+      const p = ring[i];
+      const belly = evalCliffBellyOffset(p.x, wyP, topY, seed, kind);
+      let wxP = p.x + p.nx * belly;
+      let wzP = p.z + p.nz * belly;
+
+      if (kind === 'floor') {
+        // Gentle rounded flare at lower boulder skirt (y < -1.35) to nestle into bottom riverbed cobbles
+        const footFlare = smoothstep(-1.35, -2.35, wyP) * 0.075;
+        wxP += p.nx * footFlare * 0.52;
+        wzP += p.nz * footFlare;
+      } else if (kind === 'terrace') {
+        // Sculpted sloping knoll / hillock profile with flared meadow skirt (keeping front ladders clear!)
+        const moundSlope = lerp(0.036, -0.042, smoothstep(0.08, 0.94, hFrac));
+        const baseToe = 1.0 - smoothstep(floorTopY - 0.04, floorTopY + 0.68, wyP);
+        if (p.nz < -0.25) wzP += p.nz * 0.28 * baseToe;
+        else if (p.nz > 0.25) wzP += p.nz * (0.055 * baseToe + Math.max(-0.04, moundSlope * 0.55));
+        if (p.nx < -0.30) {
+          wxP += p.nx * (moundSlope + (clearLeft ? 0.24 * baseToe : 0.03 * baseToe));
+        } else if (p.nx > 0.30) {
+          wxP += p.nx * (moundSlope + (clearRight ? 0.24 * baseToe : 0.03 * baseToe));
+        }
+      } else if (kind === 'pillar') {
+        // Sculpted stacked-monolith rock ribs recessed strictly behind PILLAR_VISUAL_FRONT_Z (+0.12)
+        const waist = -0.062 * Math.sin(Math.PI * hFrac) + 0.045 * (1.0 - hFrac);
+        const theta = Math.atan2(p.z - zCenter, p.x - cx);
+        const strataRib = 0.024 * Math.sin(hFrac * Math.PI * 5.0);
+        const rockRib = 0.028 * Math.cos(theta * 4.0 + wyP * 2.2 + seed * 0.5) + strataRib;
+        wxP += p.nx * (waist + rockRib);
+        wzP += p.nz * (waist + rockRib * 0.65);
+        wzP = Math.min(wzP, PILLAR_VISUAL_FRONT_Z - 0.022);
+      } else if (kind === 'spire') {
+        // Dramatic Concept 2 highland rock bluff: broad flared craggy base tapering strongly up beneath lush crown!
+        const taperShift = lerp(0.24, -0.062, smoothstep(0.02, 0.90, hFrac));
+        const theta = Math.atan2(p.z - zCenter, p.x - cx);
+        const strataLedge = 0.030 * Math.sin(hFrac * Math.PI * 3.5);
+        const rockRib = 0.034 * Math.cos(theta * 3.0 + wyP * 1.45 + seed * 0.7) + strataLedge;
+        const sideGain =
+          p.nx < -0.30 && !clearLeft ? 0.24 : p.nx > 0.30 && !clearRight ? 0.24 : 1.0;
+        const flareAmt = taperShift > 0 ? taperShift * sideGain : taperShift;
+        wxP += p.nx * (flareAmt + rockRib);
+        const frontCap = p.nz > 0.25 ? Math.min(0.065, taperShift * 0.36) : taperShift * 0.78;
+        wzP += p.nz * (frontCap + rockRib * 0.65);
+      } else if (kind === 'rear') {
+        // Sloping organic hillside embankment descending cleanly down to gorge apron
+        if (p.nz > 0.25) wzP += fY * 0.26;
+        else if (p.nz < -0.25) wzP -= fY * 0.14;
+      } else if (kind === 'island') {
+        // Tapered rounded mossy-rock floating island bowl
+        const radScale = lerp(0.94, 0.22, Math.pow(fY, 1.25));
+        const theta = Math.atan2(p.z - zCenter, p.x - cx);
+        const facet = 1.0 + 0.06 * Math.cos(theta * 5.0 + wyP * 3.0 + seed);
+        wxP = cx + (wxP - cx) * radScale * facet;
+        wzP = zCenter + (wzP - zCenter) * radScale * facet;
+      }
+
+      const vIdx = r * cols + i;
+      positions[vIdx * 3] = wxP;
+      positions[vIdx * 3 + 1] = wyP - localOriginY;
+      positions[vIdx * 3 + 2] = wzP;
+
+      uvs[vIdx * 2] = (p.arcU + uvSeedOff) * uvScale;
+      uvs[vIdx * 2 + 1] = wyP * uvScale;
+
+      // Humus dark crease under grass lip + organic depth shade + rock stone tone on pillars/spires
+      const neckAO = lerp(0.58, 0.98, smoothstep(0.02, 0.24, depth));
+      const deepShade = lerp(1.0, 0.82, smoothstep(0.62, 1.0, fY));
+      const microTone = 0.97 + 0.04 * Math.sin(wxP * 1.7 + wyP * 2.3 + seed);
+      const shade = neckAO * deepShade * microTone;
+      tmpCol.setRGB(shade, shade, shade);
+
+      if (kind === 'pillar' || kind === 'spire') {
+        tmpCol.lerp(rockTint, kind === 'pillar' ? 0.36 : 0.28);
+      }
+      if (phaseProfile) {
+        sampleActColorAtX(phaseProfile, 'brick', wxP, worldW3d, tmpAct);
+        tmpCol.multiply(tmpAct);
+        const scorch = computeFireScorchWeight(wxP, phaseProfile.fireGapXs);
+        if (scorch > 0.001) {
+          tmpCol.lerp(FIRE_SCORCH_TINT, scorch * 0.72);
+        }
+      }
+      if (valleyBlend > 0) {
+        tmpCol.lerp(VALLEY_COOL_ALPINE, valleyBlend);
+      }
+      colors[vIdx * 3] = tmpCol.r;
+      colors[vIdx * 3 + 1] = tmpCol.g;
+      colors[vIdx * 3 + 2] = tmpCol.b;
+    }
+  }
+
+  let ic = 0;
+  for (let r = 0; r < rows - 1; r++) {
+    for (let i = 0; i < cols - 1; i++) {
+      const a = r * cols + i;
+      const b = a + 1;
+      const c = a + cols;
+      const d = c + 1;
+      indices[ic++] = a;
+      indices[ic++] = c;
+      indices[ic++] = b;
+      indices[ic++] = b;
+      indices[ic++] = c;
+      indices[ic++] = d;
+    }
+  }
+
+  if (closeBottom) {
+    const botCenterIdx = cols * rows;
+    positions[botCenterIdx * 3] = cx;
+    positions[botCenterIdx * 3 + 1] = botY - 0.06 - localOriginY;
+    positions[botCenterIdx * 3 + 2] = zCenter;
+    uvs[botCenterIdx * 2] = cx * uvScale;
+    uvs[botCenterIdx * 2 + 1] = botY * uvScale;
+    const cLast = (rows - 1) * cols;
+    colors[botCenterIdx * 3] = colors[cLast * 3] * 0.85;
+    colors[botCenterIdx * 3 + 1] = colors[cLast * 3 + 1] * 0.85;
+    colors[botCenterIdx * 3 + 2] = colors[cLast * 3 + 2] * 0.85;
+    for (let i = 0; i < cols - 1; i++) {
+      const a = cLast + i;
+      const b = a + 1;
+      indices[ic++] = a;
+      indices[ic++] = botCenterIdx;
+      indices[ic++] = b;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+  stitchGridNormalsSeam(geo, cols, rows);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createOrganicGrassMaterial(
+  textures: ClayTextures,
+  waterGapUniforms: WaterGapUniforms,
+  disposables: Disposable[]
+): THREE.MeshLambertMaterial {
+  const hasTurfMap = Boolean(textures.grassTurfAlbedo);
+  const mat = new THREE.MeshLambertMaterial({
+    color: new THREE.Color(hasTurfMap ? '#EEFFE0' : '#6EC034'),
+    map: textures.grassTurfAlbedo || getSharedWhiteClayMap(),
+    normalMap: textures.grassTurfNormal || textures.clayNormal || getSharedFlatNormalMap(),
+    normalScale: new THREE.Vector2(hasTurfMap ? 0.52 : 0.42, hasTurfMap ? 0.52 : 0.42),
+    vertexColors: true,
+    side: THREE.FrontSide,
+  });
+  if (textures.grassTurfRough) {
+    mat.userData.clayRoughnessMap = textures.grassTurfRough;
+  }
+  applyStylizedClayShading(mat, {
+    mode: 'grass',
+    wrap: 0.34,
+    shadowTint: '#55C4E8',
+    shadowTintStrength: 0.16,
+    rimColor: '#FFF7C8',
+    coolRimColor: '#8AE4FF',
+    rimStrength: 0.24,
+    rimPower: 2.7,
+    bottomBounceColor: '#66C84E',
+    bottomBounceStrength: 0.05,
+    envFill: 0.34,
+    specStrength: 0.05,
+    specSharpness: 0.28,
+    bevelSpec: 0.35,
+    foliageSss: 1.0,
+    velvetSheen: 1.0,
+    waterGapUniforms,
+  });
+  disposables.push(mat);
+  return mat;
+}
+
+function createOrganicEarthMaterial(
+  biomeIdx: 0 | 1 | 2 | 3,
+  textures: ClayTextures,
+  waterGapUniforms: WaterGapUniforms,
+  brickBaseY: number,
+  disposables: Disposable[]
+): THREE.MeshLambertMaterial {
+  const earthAlbedo = textures.organicEarthAlbedo || textures.terracottaAlbedo;
+  const earthNormal = textures.organicEarthNormal || textures.terracottaNormal || textures.clayNormal;
+  const earthRough = textures.organicEarthRough || textures.terracottaRough;
+  const mat = new THREE.MeshLambertMaterial({
+    color: new THREE.Color(earthAlbedo ? '#FFF8F0' : '#D48A56'),
+    map: earthAlbedo || getSharedWhiteClayMap(),
+    normalMap: earthNormal || getSharedFlatNormalMap(),
+    normalScale: new THREE.Vector2(earthAlbedo ? 0.58 : 0.34, earthAlbedo ? 0.58 : 0.34),
+    vertexColors: true,
+    side: THREE.FrontSide,
+  });
+  mat.userData.clayOrganicStrata = 1.0;
+  mat.userData.clayStrataBiome = biomeIdx;
+  if (earthRough) {
+    mat.userData.clayRoughnessMap = earthRough;
+  }
+  applyStylizedClayShading(mat, {
+    mode: 'terracotta',
+    wrap: 0.32,
+    shadowTint: '#64B2EC',
+    shadowTintStrength: 0.18,
+    rimColor: '#FFE8B8',
+    coolRimColor: '#8ED0FF',
+    rimStrength: 0.21,
+    rimPower: 2.9,
+    bottomBounceColor: '#C87E4E',
+    bottomBounceStrength: 0.06,
+    envFill: 0.56,
+    specStrength: 0.075,
+    specSharpness: 0.42,
+    bevelSpec: 1.0,
+    waterGapUniforms,
+    brickBaseY,
+  });
+  disposables.push(mat);
+  return mat;
+}
+
+class SculptedTerrainAccumulator {
+  private turfBuckets = new Map<
+    string,
+    { castShadow: boolean; receiveShadow: boolean; localOriginY: number; geos: THREE.BufferGeometry[] }
+  >();
+  private cliffBuckets = new Map<
+    string,
+    {
+      biomeIdx: 0 | 1 | 2 | 3;
+      castShadow: boolean;
+      receiveShadow: boolean;
+      localOriginY: number;
+      geos: THREE.BufferGeometry[];
+    }
+  >();
+
+  addTurf(
+    xRef: number,
+    geo: THREE.BufferGeometry,
+    {
+      castShadow = false,
+      receiveShadow = true,
+      localOriginY = 0,
+      chunkWidth = SPATIAL_CHUNK_WIDTH,
+    } = {}
+  ): void {
+    const bin = Math.floor((xRef - SPATIAL_CHUNK_ORIGIN_X) / chunkWidth);
+    const key = `${bin}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}|${localOriginY.toFixed(3)}`;
+    let b = this.turfBuckets.get(key);
+    if (!b) {
+      b = { castShadow, receiveShadow, localOriginY, geos: [] };
+      this.turfBuckets.set(key, b);
+    }
+    b.geos.push(geo);
+  }
+
+  addCliff(
+    xRef: number,
+    biomeIdx: 0 | 1 | 2 | 3,
+    geo: THREE.BufferGeometry,
+    {
+      castShadow = false,
+      receiveShadow = true,
+      localOriginY = 0,
+      chunkWidth = SPATIAL_CHUNK_WIDTH,
+    } = {}
+  ): void {
+    const bin = Math.floor((xRef - SPATIAL_CHUNK_ORIGIN_X) / chunkWidth);
+    const key = `${bin}|${biomeIdx}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}|${localOriginY.toFixed(3)}`;
+    let b = this.cliffBuckets.get(key);
+    if (!b) {
+      b = { biomeIdx, castShadow, receiveShadow, localOriginY, geos: [] };
+      this.cliffBuckets.set(key, b);
+    }
+    b.geos.push(geo);
+  }
+
+  emit(
+    parent: THREE.Object3D,
+    textures: ClayTextures,
+    waterGapUniforms: WaterGapUniforms,
+    brickBaseY: number,
+    disposables: Disposable[],
+    namePrefix = 'SculptedTerrain'
+  ): void {
+    if (this.turfBuckets.size > 0) {
+      const grassMat = createOrganicGrassMaterial(textures, waterGapUniforms, disposables);
+      let idx = 0;
+      for (const b of this.turfBuckets.values()) {
+        if (b.geos.length === 0) continue;
+        const merged = mergeIndexedBufferGeometries(b.geos);
+        const inst = new THREE.InstancedMesh(merged, grassMat, 1);
+        inst.name = `${namePrefix}_Turf_${idx++}`;
+        inst.castShadow = b.castShadow;
+        inst.receiveShadow = b.receiveShadow;
+        composeMatrixInto(_tmpMat, 0, b.localOriginY, 0, 0, 0, 0, 1, 1, 1);
+        inst.setMatrixAt(0, _tmpMat);
+        inst.setColorAt(0, _whiteColor);
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.computeBoundingSphere();
+        parent.add(inst);
+        disposables.push(merged, inst);
       }
     }
-    return col;
+
+    if (this.cliffBuckets.size > 0) {
+      const earthMats = new Map<0 | 1 | 2 | 3, THREE.MeshLambertMaterial>();
+      const getEarthMat = (biomeIdx: 0 | 1 | 2 | 3) => {
+        let m = earthMats.get(biomeIdx);
+        if (!m) {
+          m = createOrganicEarthMaterial(biomeIdx, textures, waterGapUniforms, brickBaseY, disposables);
+          earthMats.set(biomeIdx, m);
+        }
+        return m;
+      };
+      let idx = 0;
+      for (const b of this.cliffBuckets.values()) {
+        if (b.geos.length === 0) continue;
+        const merged = mergeIndexedBufferGeometries(b.geos);
+        const mat = getEarthMat(b.biomeIdx);
+        const inst = new THREE.InstancedMesh(merged, mat, 1);
+        inst.name = `${namePrefix}_Cliff_b${b.biomeIdx}_${idx++}`;
+        inst.castShadow = b.castShadow;
+        inst.receiveShadow = b.receiveShadow;
+        composeMatrixInto(_tmpMat, 0, b.localOriginY, 0, 0, 0, 0, 1, 1, 1);
+        inst.setMatrixAt(0, _tmpMat);
+        inst.setColorAt(0, _whiteColor);
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.computeBoundingSphere();
+        parent.add(inst);
+        disposables.push(merged, inst);
+      }
+    }
+  }
+}
+
+// ---- Sculpted Cross-Section Details (Cobbles, Roots, Cribbing, Buttresses, Crystals) ----
+
+function buildSculptedCobbleGeo(): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(1.0, 2);
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const wave = 1.0 + 0.08 * Math.sin(x * 3.1 + y * 2.4) + 0.06 * Math.cos(z * 2.9 - x * 2.1);
+    x *= wave;
+    y *= (y < 0 ? 0.72 : 0.86) * wave;
+    z *= 0.84 * wave;
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  g.computeVertexNormals();
+  return mergeProceduralParts([
+    { geo: g, color: '#FFFFFF', bottomShade: 0.16, topLift: 0.14, uvScale: 1.0 },
+  ]);
+}
+
+function buildCurledRootGeo(): THREE.BufferGeometry {
+  const parts: ProceduralPartSpec[] = [];
+  const makeTaperedBranch = (pts: THREE.Vector3[], baseR: number, tipR: number, hex: string) => {
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const tube = new THREE.TubeGeometry(curve, 9, 1.0, 5, false);
+    const pos = tube.attributes.position as THREE.BufferAttribute;
+    const tmpP = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      const segIdx = Math.floor(i / 6);
+      const t = clamp(segIdx / 9, 0, 1);
+      const center = curve.getPointAt(t);
+      const rad = lerp(baseR, tipR, Math.pow(t, 0.72));
+      tmpP.set(pos.getX(i), pos.getY(i), pos.getZ(i)).sub(center).multiplyScalar(rad).add(center);
+      pos.setXYZ(i, tmpP.x, tmpP.y, tmpP.z);
+    }
+    pos.needsUpdate = true;
+    tube.computeVertexNormals();
+    parts.push({ geo: tube, color: hex, bottomShade: 0.22, topLift: 0.14, uvScale: 1.3 });
   };
 
-  for (let ci = 0; ci < nCols; ci++) {
-    const cx = x0 + (ci + 0.5) * colW;
-    let capName = 'grass_cap_single';
-    if (nCols > 1) {
-      if (ci === 0) capName = 'grass_cap_left';
-      else if (ci === nCols - 1) capName = 'grass_cap_right';
-      else capName = 'grass_cap_mid';
-    }
-    let capColor: THREE.Color | null = null;
-    if (phaseProfile || valleyBlend > 0) {
-      capColor = new THREE.Color('#FFFFFF');
-      if (phaseProfile) {
-        sampleActColorAtX(phaseProfile, 'turf', cx, worldW3d, tmpGrade);
-        capColor.multiply(tmpGrade);
-      }
-      if (valleyBlend > 0) capColor.lerp(VALLEY_COOL_ALPINE, valleyBlend);
-    }
+  makeTaperedBranch(
+    [
+      new THREE.Vector3(0.0, 0.05, -0.05),
+      new THREE.Vector3(-0.05, -0.08, 0.06),
+      new THREE.Vector3(-0.16, -0.22, 0.03),
+      new THREE.Vector3(-0.24, -0.37, -0.01),
+    ],
+    0.064,
+    0.014,
+    '#BA8456'
+  );
+  makeTaperedBranch(
+    [
+      new THREE.Vector3(-0.02, 0.02, -0.01),
+      new THREE.Vector3(0.09, -0.10, 0.06),
+      new THREE.Vector3(0.18, -0.24, 0.03),
+      new THREE.Vector3(0.22, -0.35, 0.0),
+    ],
+    0.050,
+    0.012,
+    '#C99262'
+  );
+  makeTaperedBranch(
+    [
+      new THREE.Vector3(-0.04, -0.09, 0.05),
+      new THREE.Vector3(0.02, -0.25, 0.07),
+      new THREE.Vector3(-0.02, -0.41, 0.02),
+    ],
+    0.038,
+    0.010,
+    '#A87248'
+  );
+  return mergeProceduralParts(parts);
+}
 
-    // Elevated platforms cast crisp grass-overhang shadows onto the floor below;
-    // floor-level caps sit at ground bottom and share the castShadow=0 bucket (-70K shadow tris!)
-    batcher.add(capName, composeMatrix(cx, capY, zCenter, 0, 0, 0, colW, 1, scaleZ), {
-      color: capColor,
-      castShadow: castShadows && !isFloor,
-      receiveShadow: receiveShadows,
+function buildCedarCribbingGeo(): THREE.BufferGeometry {
+  const parts: ProceduralPartSpec[] = [];
+  // 3 horizontal stacked cedar logs (unit width ~1.0m, centered at origin)
+  for (let row = 0; row < 3; row++) {
+    const ly = -0.18 + row * 0.18;
+    const lz = row === 1 ? 0.012 : 0.0;
+    parts.push({
+      geo: makeTransformedCyl(0.082, 0.082, 1.04, 8, 0, ly, lz, 0, 0, Math.PI * 0.5),
+      color: row % 2 === 0 ? '#DCAC7C' : '#C8986A',
+      bottomShade: 0.22,
+      topLift: 0.14,
+      uvScale: 1.1,
     });
-
-    // Seamless running-bond Row-0 brick selection: flush interior X edges + interleaved mossy stone inlays!
-    let zigKey = 'dirt_zigzag_block';
-    let isFlushZig = false;
-    if (hasFlushBricks && nCols >= 2) {
-      isFlushZig = true;
-      if (ci === 0) zigKey = 'dirt_zigzag_flush_left';
-      else if (ci === nCols - 1) zigKey = 'dirt_zigzag_flush_right';
-      else if (hasStoneInlay && hashUnit(seed, ci, 643) > 0.78) zigKey = 'dirt_stone_inlay';
-      else zigKey = 'dirt_zigzag_flush_mid';
-    }
-    const zigScaleZ = isFlushZig ? scaleZ : scaleZ * (0.985 + hashUnit(seed, ci, 577) * 0.03);
-    const zJit = isFlushZig ? 0 : (hashUnit(seed, ci, 602) - 0.5) * 0.028;
-    const tilt = isFlushZig ? 0 : (hashUnit(seed, ci, 603) - 0.5) * 0.014;
-    batcher.add(zigKey, composeMatrix(cx, blockTopY, zCenter + zJit, 0, 0, tilt, colW, 1, zigScaleZ), {
-      color: makeBrickCol(cx, ci, 601, 1.0),
-      castShadow: castShadows && !isFloor && blockTopY > floorGroundY + 0.05,
-      receiveShadow: receiveShadows,
-    });
-
-    // Living grass-to-dirt seam: hanging mossy roots tucked strictly snug under Row 0 grass overhang lip
-    if (
-      hasMossDrape &&
-      valleyBlend === 0 &&
-      scatterProps &&
-      ((nCols >= 2 && hashUnit(seed, ci, 619) > 0.42) || (nCols === 1 && hashUnit(seed, ci, 619) > 0.64))
-    ) {
-      const mx = cx + (hashUnit(seed, ci, 621) - 0.5) * colW * 0.34;
-      const mz = zCenter + 0.68 * scaleZ;
-      const ms = 0.82 + hashUnit(seed, ci, 627) * 0.34;
-      const mossCol = phaseProfile
-        ? sampleActColorAtX(phaseProfile, 'moss', mx, worldW3d, new THREE.Color())
-        : null;
-      batcher.add('cliff_moss_drape', composeMatrix(mx, capY - 0.09, mz, 0, 0, 0, ms, ms, ms), {
-        color: mossCol,
-        castShadow: false,
-        receiveShadow: true,
+    for (const side of [-1, 1]) {
+      parts.push({
+        geo: makeTransformedCyl(0.066, 0.066, 0.03, 8, side * 0.52, ly, lz, 0, 0, Math.PI * 0.5),
+        color: '#F8E5CA',
+        bottomShade: 0.12,
+        topLift: 0.14,
+        uvScale: 1.5,
       });
     }
   }
-
-  const enqueueBrick = (
-    key: string,
-    cx: number,
-    rowY: number,
-    sx: number,
-    idx: number,
-    rowDarken: number,
-    rowCastShadow: boolean,
-    targetBatcher: ModelInstanceBatcher = batcher,
-    flushSeam = false
-  ) => {
-    const zJit = flushSeam ? 0 : (hashUnit(seed, idx, 702) - 0.5) * 0.028;
-    const tilt = flushSeam ? 0 : (hashUnit(seed, idx, 703) - 0.5) * 0.014;
-    // Keep one-sided sculpted clay relief facing +Z toward the camera; vary depth-scale & color subtly instead!
-    const brickScaleZ = flushSeam ? scaleZ : scaleZ * (0.985 + hashUnit(seed, idx, 704) * 0.03);
-    targetBatcher.add(key, composeMatrix(cx, rowY, zCenter + zJit, 0, 0, tilt, sx, 1, brickScaleZ), {
-      color: makeBrickCol(cx, idx, 701, rowDarken),
-      castShadow: rowCastShadow,
-      receiveShadow: receiveShadows,
+  // Twin vertical cedar pilings bracing the horizontal crib logs
+  for (const px of [-0.34, 0.34]) {
+    parts.push({
+      geo: makeTransformedCyl(0.064, 0.070, 0.68, 8, px, -0.02, 0.045, 0, 0, 0),
+      color: '#B27F56',
+      bottomShade: 0.22,
+      topLift: 0.14,
+      uvScale: 1.2,
     });
-  };
-
-  for (let r = 1; r < rows; r++) {
-    // Interlock stacked courses by +0.024m on platforms to eliminate dark horizontal cube grooves!
-    const rowY = blockTopY - r + (isFloor ? 0 : 0.024 * Math.min(r, 2));
-    const rowDarken = Math.max(0.80, 1.0 - r * 0.045);
-    const isSlabRow = r % 2 === 1 && nCols >= 2;
-    const isStaggeredRow = r % 2 === 0 && nCols >= 2;
-    // Row 0 zigzag bricks & grass caps cast crisp platform shadows; lower rows (r >= 1) merge cleanly into castShadow=0 buckets (-6 calls!)
-    const rowCastShadow = false;
-
-    if (isFloor && r >= 3) {
-      // Deep portrait-only subterranean masonry (unused since PortraitSubterraneanMasonry trims below Y = -2.5m)
-      void deepBatcher;
-    } else if (isSlabRow) {
-      let ci = 0;
-      if (nCols >= 3 && hashUnit(seed, r, 503) > 0.5) {
-        const k0 = hasFlushBricks ? 'dirt_deep_flush_left' : 'dirt_deep_block';
-        enqueueBrick(k0, x0 + 0.5 * colW, rowY, colW, r * 41, rowDarken, rowCastShadow, batcher, hasFlushBricks);
-        ci = 1;
-      }
-      while (ci < nCols) {
-        if (ci + 1 < nCols) {
-          const cx = x0 + (ci + 1) * colW;
-          const useInlay = hasStoneInlay && !isFloor && hashUnit(seed, r * 41 + ci, 731) > 0.72;
-          if (useInlay) {
-            enqueueBrick(
-              hasFlushBricks ? 'dirt_deep_flush_mid' : 'dirt_deep_block',
-              x0 + (ci + 0.5) * colW,
-              rowY,
-              colW,
-              r * 41 + ci + 1,
-              rowDarken,
-              rowCastShadow,
-              batcher,
-              hasFlushBricks
-            );
-            enqueueBrick(
-              'dirt_stone_inlay',
-              x0 + (ci + 1.5) * colW,
-              rowY,
-              colW,
-              r * 41 + ci + 2,
-              rowDarken,
-              rowCastShadow,
-              batcher,
-              hasFlushBricks
-            );
-          } else {
-            enqueueBrick(
-              hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block',
-              cx,
-              rowY,
-              hasWideSlab ? colW : colW * 2,
-              r * 41 + ci + 1,
-              rowDarken,
-              rowCastShadow,
-              batcher,
-              hasFlushBricks
-            );
-          }
-          ci += 2;
-        } else {
-          const kEnd = hasFlushBricks ? 'dirt_deep_flush_right' : 'dirt_deep_block';
-          enqueueBrick(kEnd, x0 + (ci + 0.5) * colW, rowY, colW, r * 41 + ci + 1, rowDarken, rowCastShadow, batcher, hasFlushBricks);
-          ci += 1;
-        }
-      }
-    } else if (isStaggeredRow) {
-      const halfW = colW * 0.5;
-      enqueueBrick(
-        hasFlushBricks ? 'dirt_deep_flush_left' : 'dirt_deep_block',
-        x0 + halfW * 0.5,
-        rowY,
-        halfW,
-        r * 37,
-        rowDarken,
-        rowCastShadow,
-        batcher,
-        hasFlushBricks
-      );
-      for (let ci = 0; ci < nCols - 1; ci++) {
-        const useInlay = hasStoneInlay && hashUnit(seed, r * 37 + ci, 757) > 0.76;
-        const mKey = useInlay ? 'dirt_stone_inlay' : hasFlushBricks ? 'dirt_deep_flush_mid' : 'dirt_deep_block';
-        enqueueBrick(mKey, x0 + halfW + (ci + 0.5) * colW, rowY, colW, r * 37 + ci + 1, rowDarken, rowCastShadow, batcher, hasFlushBricks);
-      }
-      enqueueBrick(
-        hasFlushBricks ? 'dirt_deep_flush_right' : 'dirt_deep_block',
-        x1 - halfW * 0.5,
-        rowY,
-        halfW,
-        r * 37 + nCols,
-        rowDarken,
-        rowCastShadow,
-        batcher,
-        hasFlushBricks
-      );
-    } else {
-      for (let ci = 0; ci < nCols; ci++) {
-        let dKey = 'dirt_deep_block';
-        if (hasFlushBricks && nCols >= 2) {
-          if (ci === 0) dKey = 'dirt_deep_flush_left';
-          else if (ci === nCols - 1) dKey = 'dirt_deep_flush_right';
-          else dKey = hasStoneInlay && hashUnit(seed, r * 43 + ci, 769) > 0.78 ? 'dirt_stone_inlay' : 'dirt_deep_flush_mid';
-        }
-        enqueueBrick(dKey, x0 + (ci + 0.5) * colW, rowY, colW, r * 43 + ci, rowDarken, rowCastShadow, batcher, hasFlushBricks);
-      }
-    }
+    parts.push({
+      geo: makeTransformedCyl(0.048, 0.064, 0.05, 8, px, 0.34, 0.045, 0, 0, 0),
+      color: '#F4DFC2',
+      bottomShade: 0.10,
+      topLift: 0.16,
+    });
   }
+  return mergeProceduralParts(parts);
+}
 
-  if (scatterProps) {
-    enqueueSurfaceProps(batcher, {
-      x0,
-      x1,
-      topY,
-      zCenter,
-      scaleZ,
-      seed,
-      isFloor,
-      hasWonderFlora,
-      phaseProfile,
-      worldW3d,
-      excludeX,
-      contactAoSpecs,
-    });
+function buildRockButtressGeo(): THREE.BufferGeometry {
+  const parts: ProceduralPartSpec[] = [];
+  const wedges: Array<[number, number, number, number, number, number, number, string]> = [
+    [0.0, 0.24, 0.0, 0.28, 0.28, 0.24, 0.08, '#9AA6B2'],
+    [-0.18, 0.14, 0.04, 0.19, 0.18, 0.18, 0.26, '#8896A4'],
+    [0.19, 0.13, 0.03, 0.18, 0.16, 0.17, -0.22, '#A6B2BE'],
+  ];
+  for (const [wx, wy, wz, rx, ry, rz, rotZ, hex] of wedges) {
+    const g = new THREE.DodecahedronGeometry(1.0, 1);
+    g.scale(rx, ry, rz);
+    g.rotateZ(rotZ);
+    g.translate(wx, wy, wz);
+    parts.push({ geo: g, color: hex, bottomShade: 0.36, topLift: 0.14, uvScale: 1.2 });
+  }
+  // Mossy stone cap pad hugging the buttress crown
+  const moss = new THREE.IcosahedronGeometry(1.0, 1);
+  moss.scale(0.22, 0.055, 0.16);
+  moss.translate(0.0, 0.46, 0.03);
+  parts.push({ geo: moss, color: '#64BC46', bottomShade: 0.22, topLift: 0.16, uvScale: 1.5 });
+  return mergeProceduralParts(parts);
+}
+
+function buildTwilightCrystalClusterGeo(): THREE.BufferGeometry {
+  const parts: ProceduralPartSpec[] = [];
+  // Low-profile horizontal/diagonal glowing crystal mineral seams tucked cleanly into canyon wall crevices (Concept 3!)
+  const seams: Array<[number, number, number, number, number, number, string]> = [
+    [-0.08, 0.02, 0.008, 0.046, 0.24, 1.44, '#7EFBFF'],
+    [0.08, -0.02, 0.010, 0.038, 0.22, 1.32, '#50E8FF'],
+    [-0.01, -0.04, 0.014, 0.032, 0.17, 1.72, '#FFE68C'],
+    [0.14, 0.03, 0.006, 0.028, 0.14, 1.22, '#A8FFFF'],
+  ];
+  for (const [cx, cy, cz, r, len, rotZ, hex] of seams) {
+    const prism = new THREE.CylinderGeometry(r * 0.58, r, len, 6);
+    prism.scale(1.0, 1.0, 0.56);
+    prism.rotateZ(rotZ);
+    prism.rotateX(0.14);
+    prism.translate(cx, cy, cz);
+    prism.computeVertexNormals();
+    parts.push({ geo: prism, color: hex, bottomShade: 0.12, topLift: 0.20, uvScale: 1.5 });
+  }
+  // Small faceted jewel studs nestled along the vein
+  const studs: Array<[number, number, number, number, string]> = [
+    [-0.02, 0.01, 0.020, 0.038, '#B8FFFF'],
+    [0.05, -0.02, 0.018, 0.032, '#FFEC9E'],
+  ];
+  for (const [sx, sy, sz, sr, hex] of studs) {
+    const gem = new THREE.OctahedronGeometry(sr, 0);
+    gem.scale(1.3, 0.85, 0.55);
+    gem.rotateZ(0.28);
+    gem.translate(sx, sy, sz);
+    gem.computeVertexNormals();
+    parts.push({ geo: gem, color: hex, bottomShade: 0.10, topLift: 0.22, uvScale: 1.6 });
+  }
+  return mergeProceduralParts(parts);
+}
+
+function addChunkedInstances(
+  parent: THREE.Object3D,
+  name: string,
+  geo: THREE.BufferGeometry,
+  mat: THREE.Material,
+  items: Array<{ m: THREE.Matrix4; c: THREE.Color }>,
+  disposables: Disposable[],
+  { castShadow = false, receiveShadow = true, chunkWidth = SPATIAL_CHUNK_WIDTH } = {}
+): void {
+  if (items.length === 0) {
+    geo.dispose();
+    return;
+  }
+  const byBin = new Map<number, Array<{ m: THREE.Matrix4; c: THREE.Color }>>();
+  for (let i = 0; i < items.length; i++) {
+    const x = items[i].m.elements[12];
+    const bin = Math.floor((x - SPATIAL_CHUNK_ORIGIN_X) / chunkWidth);
+    let list = byBin.get(bin);
+    if (!list) {
+      list = [];
+      byBin.set(bin, list);
+    }
+    list.push(items[i]);
+  }
+  const sorted = [...byBin.entries()].sort((a, b) => a[0] - b[0]);
+  const chunks: Array<Array<{ m: THREE.Matrix4; c: THREE.Color }>> = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const list = sorted[i][1];
+    if (list.length <= 2 && chunks.length > 0) chunks[chunks.length - 1].push(...list);
+    else if (list.length <= 2 && i + 1 < sorted.length) sorted[i + 1][1].unshift(...list);
+    else chunks.push(list);
+  }
+  disposables.push(geo, mat);
+  for (let ci = 0; ci < chunks.length; ci++) {
+    const chunk = chunks[ci];
+    const inst = new THREE.InstancedMesh(geo, mat, chunk.length);
+    inst.name = chunks.length > 1 ? `${name}_c${ci}` : name;
+    inst.castShadow = castShadow;
+    inst.receiveShadow = receiveShadow;
+    for (let i = 0; i < chunk.length; i++) {
+      inst.setMatrixAt(i, chunk[i].m);
+      inst.setColorAt(i, chunk[i].c);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.computeBoundingSphere();
+    parent.add(inst);
+    disposables.push(inst);
   }
 }
 
@@ -4773,142 +5190,12 @@ function buildGroundContactAO(
 }
 
 function buildWetRiverStoneFoundation(
-  mainParent: THREE.Object3D,
   subterraneanParent: THREE.Object3D,
-  floorSpans: SpanInterval[],
-  floorTopY: number,
-  riverCliffProto: THREE.Group | null | undefined,
-  textures: ClayTextures,
   disposables: Disposable[],
   phaseProfile: PhaseVisualProfile | null = null,
   worldW3d = 66.67,
   mistMaterials: THREE.ShaderMaterial[] | null = null
 ): void {
-  const upperMatrices: THREE.Matrix4[] = [];
-  const upperColors: THREE.Color[] = [];
-
-  // Subtle warm/mossy stone tint variation layered over Nano Banana river_boulders_albedo.webp
-  const stonePalette = [
-    new THREE.Color('#FFFFFF'),
-    new THREE.Color('#F5EFE8'),
-    new THREE.Color('#ECECE6'),
-    new THREE.Color('#E8EFE6'),
-    new THREE.Color('#F3ECE3'),
-  ];
-
-  // Row 0 terracotta brick ends at brickBaseY = floorTopY - 0.045 - 0.04 - 1.0 = floorTopY - 1.085 (~ -0.085m).
-  // Tuck river_cliff_base top 3.5cm into Row 0 brick bottom bevel -> ZERO horizontal seam crack!
-  // Trimmed cleanly at Y = -2.40m (~2.5m depth) so mobile portrait frames soft gorge river + mist below!
-  const brickBaseY = floorTopY - GRASS_CAP_TOP_OFFSET - 0.04 - 1.0;
-  const course0TopY = brickBaseY + 0.035;
-  const courseHeight = 2.35;
-  const cliffScaleZ = 1.12;
-  const targetTileW = 2.38;
-
-  for (let si = 0; si < floorSpans.length; si++) {
-    const sp = floorSpans[si];
-    const x0 = wx(sp.a);
-    const x1 = wx(sp.b);
-    const w = x1 - x0;
-    if (w <= 0.04) continue;
-    const nCols = Math.max(1, Math.round(w / targetTileW));
-    const colW = w / nCols;
-    const seedBase = 3100 + si * 97;
-
-    for (let ci = 0; ci < nCols; ci++) {
-      const cx = x0 + (ci + 0.5) * colW;
-      upperMatrices.push(composeMatrix(cx, course0TopY, FLOOR_Z_CENTER, 0, 0, 0, colW, courseHeight, cliffScaleZ));
-      const c = stonePalette[Math.floor(hashUnit(seedBase, ci, 29) * stonePalette.length)].clone();
-      if (phaseProfile) {
-        const stoneTint = sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d);
-        c.lerp(stoneTint, 0.55);
-        const scorch = computeFireScorchWeight(cx, phaseProfile.fireGapXs);
-        if (scorch > 0) c.lerp(FIRE_SCORCH_TINT, scorch * 0.72);
-      }
-      upperColors.push(c);
-    }
-  }
-
-  // Extract enhanced river_cliff_base.glb geometry & material (or clean rectangular box fallback if missing)
-  let srcGeo: THREE.BufferGeometry | null = null;
-  let srcMat: THREE.Material | null = null;
-  let srcLocalMat: THREE.Matrix4 | null = null;
-
-  if (riverCliffProto) {
-    riverCliffProto.updateMatrixWorld(true);
-    riverCliffProto.traverse((child: any) => {
-      if (!srcGeo && child.isMesh && child.geometry) {
-        srcGeo = child.geometry;
-        srcMat = Array.isArray(child.material) ? child.material[0] : child.material;
-        srcLocalMat = child.matrixWorld.clone();
-      }
-    });
-  }
-
-  if (!srcGeo || !srcMat) {
-    const fbGeo = new THREE.BoxGeometry(1.0, 1.0, 1.72);
-    fbGeo.translate(0, -0.5, 0);
-    const fbMat = new THREE.MeshStandardMaterial({
-      color: '#8A7F73',
-      map: textures.riverBouldersAlbedo || null,
-      normalMap: textures.riverBouldersNormal || textures.clayNormal || null,
-      roughnessMap: textures.riverBouldersRough || null,
-      roughness: textures.riverBouldersRough ? 0.94 : 0.68,
-      metalness: 0.02,
-    });
-    srcGeo = fbGeo;
-    srcMat = fbMat;
-    disposables.push(fbGeo, fbMat);
-  }
-
-  if (upperMatrices.length > 0 && srcGeo && srcMat) {
-    // Spatially chunk high-tri world-spanning river_cliff_base at ~10.8m width so off-screen boulders frustum-cull!
-    const byBin = new Map<number, Array<{ m: THREE.Matrix4; c: THREE.Color }>>();
-    for (let i = 0; i < upperMatrices.length; i++) {
-      const bin = Math.floor((upperMatrices[i].elements[12] - SPATIAL_CHUNK_ORIGIN_X) / SPATIAL_CHUNK_WIDTH);
-      let list = byBin.get(bin);
-      if (!list) {
-        list = [];
-        byBin.set(bin, list);
-      }
-      list.push({ m: upperMatrices[i], c: upperColors[i] });
-    }
-    const sortedBins = [...byBin.entries()].sort((a, b) => a[0] - b[0]);
-    const chunks: Array<Array<{ m: THREE.Matrix4; c: THREE.Color }>> = [];
-    for (let bi = 0; bi < sortedBins.length; bi++) {
-      const list = sortedBins[bi][1];
-      if (list.length <= 1 && chunks.length > 0) {
-        chunks[chunks.length - 1].push(...list);
-      } else if (list.length <= 1 && bi + 1 < sortedBins.length) {
-        sortedBins[bi + 1][1].unshift(...list);
-      } else {
-        chunks.push(list);
-      }
-    }
-    for (let ci = 0; ci < chunks.length; ci++) {
-      const chunk = chunks[ci];
-      const inst = new THREE.InstancedMesh(srcGeo, srcMat, chunk.length);
-      inst.name = chunks.length > 1 ? `WetRiverStoneFoundation_c${ci}` : 'WetRiverStoneFoundation';
-      inst.castShadow = false;
-      inst.receiveShadow = true;
-      inst.userData = { excludeFromAO: true };
-      for (let i = 0; i < chunk.length; i++) {
-        if (srcLocalMat) {
-          _tmpMat.multiplyMatrices(chunk[i].m, srcLocalMat);
-          inst.setMatrixAt(i, _tmpMat);
-        } else {
-          inst.setMatrixAt(i, chunk[i].m);
-        }
-        inst.setColorAt(i, chunk[i].c);
-      }
-      inst.instanceMatrix.needsUpdate = true;
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-      inst.computeBoundingSphere();
-      mainParent.add(inst);
-      disposables.push(inst);
-    }
-  }
-
   // Portrait-only lower gorge mist & calm river-reflection apron below Y = -2.40m (replaces 42% cobblestone!)
   const gorgeSpanW = worldW3d + 28.0;
   const gorgeCenterX = worldW3d * 0.5;
@@ -5855,11 +6142,11 @@ function enqueuePanoramicBackdrop(
   disposables: Disposable[],
   gapCentersX: number[] = [],
   cloudTimeUniform: { value: number } = { value: 0 },
-  phaseProfile: PhaseVisualProfile | null = null
+  phaseProfile: PhaseVisualProfile | null = null,
+  sculptedAccum: SculptedTerrainAccumulator | null = null
 ): void {
   const minX = -10.0;
   const maxX = worldW3d + 10.0;
-  const hasWideSlab = Boolean(models.dirt_slab_wide);
   const hasRoundTree = Boolean(models.tree_round_canopy);
   const hasStripedHill = Boolean(models.hill_mound_striped);
   const hasStoneArch = Boolean(models.stone_arch);
@@ -6071,27 +6358,55 @@ function enqueuePanoramicBackdrop(
     const valleyBlend = cz <= -3.8 ? clamp((Math.abs(cz) - 3.6) / 7.8, 0, 1) * 0.14 + 0.08 : 0;
     const turfTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'turf', xI, worldW3d) : _whiteColor;
     const foliageTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'foliage', xI, worldW3d) : _whiteColor;
-    const brickTint = phaseProfile ? sampleActColorAtX(phaseProfile, 'brick', xI, worldW3d) : null;
     const vCol = turfTint.clone().lerp(VALLEY_COOL_ALPINE, valleyBlend);
     const vFoliageCol = foliageTint.clone().lerp(VALLEY_COOL_ALPINE, valleyBlend);
 
-    // Lean single-bucket valley island ledge (shares rear Tier A/B grass_cap_mid + dirt_slab_wide -> saves 3 draw calls!)
-    const islandCapY = topY - GRASS_CAP_TOP_OFFSET;
-    batcher.add('grass_cap_mid', composeMatrix(xI, islandCapY, cz, 0, 0, 0, widthU, 1, 0.92), {
-      color: vCol,
-      castShadow: false,
-      receiveShadow: true,
-    });
-    const islandBrickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
-    const islandBrickSx = hasWideSlab ? widthU * 0.5 : widthU;
-    const islandBrickSz = 0.92 * (0.985 + hashUnit(seed, idxI, 604) * 0.03);
-    const islandBrickColor = computeBrickColor(seed, idxI, 601, 0.94, valleyBlend);
-    if (brickTint) islandBrickColor.multiply(brickTint);
-    batcher.add(islandBrickKey, composeMatrix(xI, islandCapY - 0.04, cz, 0, 0, 0, islandBrickSx, 1, islandBrickSz), {
-      color: islandBrickColor,
-      castShadow: false,
-      receiveShadow: true,
-    });
+    // Sculpted mossy earthen-and-rock floating island bowl under scalloped turf cap
+    if (sculptedAccum) {
+      const biomeIdx = resolveBiomeIdxAtX(phaseProfile, xI, worldW3d);
+      sculptedAccum.addTurf(
+        xI,
+        buildSculptedTurfCapGeo({
+          x0,
+          x1,
+          topY,
+          zCenter: cz,
+          scaleZ: 0.92,
+          overhangX: 0.04,
+          cornerR: 0.22,
+          dropScale: 0.84,
+          stepFront: 0.36,
+          stepBack: 0.48,
+          seed,
+          phaseProfile,
+          worldW3d,
+          valleyBlend,
+        }),
+        { castShadow: false, receiveShadow: true, chunkWidth: BACKDROP_CHUNK_WIDTH }
+      );
+      sculptedAccum.addCliff(
+        xI,
+        biomeIdx,
+        buildSculptedCliffGeo({
+          x0,
+          x1,
+          surfTopY: topY,
+          botY: topY - 0.94,
+          floorTopY: topY - 1.0,
+          zCenter: cz,
+          scaleZ: 0.92,
+          cornerR: 0.22,
+          kind: 'island',
+          stepFront: 0.36,
+          stepBack: 0.48,
+          seed,
+          phaseProfile,
+          worldW3d,
+          valleyBlend,
+        }),
+        { castShadow: false, receiveShadow: true, chunkWidth: BACKDROP_CHUNK_WIDTH }
+      );
+    }
 
     const treeCount = widthU > 2.25 ? 2 : 1;
     for (let ti = 0; ti < treeCount; ti++) {
@@ -6556,67 +6871,6 @@ export async function buildSandboxWorld(
   const floorTopY = wy(FLOOR_Y);
   const floorBrickBaseY = floorTopY - GRASS_CAP_TOP_OFFSET - 0.04 - 1.0;
 
-  // Upgrade loaded Blender prototypes with Nano Banana 3 PBR sets, Wonder shading, wet waterfall gloss & wind sway
-  for (const capKey of [
-    'grass_cap_single',
-    'grass_cap_left',
-    'grass_cap_mid',
-    'grass_cap_right',
-  ]) {
-    enhanceTerrainPrototype(models[capKey], 'grass', textures, waterGapUniforms);
-  }
-  enhanceTerrainPrototype(models.dirt_zigzag_block, 'zigzag', textures, waterGapUniforms);
-  enhanceTerrainPrototype(models.dirt_deep_block, 'deep', textures, waterGapUniforms);
-  enhanceTerrainPrototype(models.dirt_slab_wide, 'slab', textures, waterGapUniforms);
-  enhanceRiverCliffPrototype(models.river_cliff_base, textures, waterGapUniforms, floorBrickBaseY);
-
-  // Procedural flush Row-0 brick clones (smooth interior vertical seams, preserve outer corner chamfers)
-  // + procedurally sculpted mossy-stone inlay brick variants (0 extra GLB files or shaders!)
-  if (models.dirt_zigzag_block) {
-    models.dirt_zigzag_flush_left = buildFlushBrickPrototype(models.dirt_zigzag_block, {
-      flushLeft: false,
-      flushRight: true,
-      softenBottom: true,
-    });
-    models.dirt_zigzag_flush_mid = buildFlushBrickPrototype(models.dirt_zigzag_block, {
-      flushLeft: true,
-      flushRight: true,
-      softenBottom: true,
-    });
-    models.dirt_zigzag_flush_right = buildFlushBrickPrototype(models.dirt_zigzag_block, {
-      flushLeft: true,
-      flushRight: false,
-      softenBottom: true,
-    });
-    enhanceTerrainPrototype(models.dirt_zigzag_flush_left, 'zigzag', textures, waterGapUniforms);
-    enhanceTerrainPrototype(models.dirt_zigzag_flush_mid, 'zigzag', textures, waterGapUniforms);
-    enhanceTerrainPrototype(models.dirt_zigzag_flush_right, 'zigzag', textures, waterGapUniforms);
-  }
-  if (models.dirt_deep_block) {
-    models.dirt_deep_flush_left = buildFlushBrickPrototype(models.dirt_deep_block, {
-      flushLeft: false,
-      flushRight: true,
-      softenTop: true,
-      softenBottom: true,
-    });
-    models.dirt_deep_flush_mid = buildFlushBrickPrototype(models.dirt_deep_block, {
-      flushLeft: true,
-      flushRight: true,
-      softenTop: true,
-      softenBottom: true,
-    });
-    models.dirt_deep_flush_right = buildFlushBrickPrototype(models.dirt_deep_block, {
-      flushLeft: true,
-      flushRight: false,
-      softenTop: true,
-      softenBottom: true,
-    });
-    enhanceTerrainPrototype(models.dirt_deep_flush_left, 'deep', textures, waterGapUniforms);
-    enhanceTerrainPrototype(models.dirt_deep_flush_mid, 'deep', textures, waterGapUniforms);
-    enhanceTerrainPrototype(models.dirt_deep_flush_right, 'deep', textures, waterGapUniforms);
-  }
-  models.dirt_stone_inlay = buildProceduralStoneInlayProto(models.dirt_deep_block);
-  enhancePropPrototype(models.dirt_stone_inlay, textures, { pbrKind: 'stone', usePbrAlbedo: true });
   enhanceCloudPrototype(models.cloud_puff, textures, cloudTimeUniform);
   enhanceMountainPrototype(models.mountain_alpine, textures);
   enhancePropPrototype(models.grass_tuft, textures, {
@@ -6787,15 +7041,34 @@ export async function buildSandboxWorld(
   const clouds: THREE.Object3D[] = [];
   const waterMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
   const batcher = new ModelInstanceBatcher();
+  const terrainAccum = new SculptedTerrainAccumulator();
   const fluffyGrassSpans: FluffyGrassSpan[] = [];
   const contactAoSpecs: ContactAoSpec[] = [];
-  const hasWideSlab = Boolean(models.dirt_slab_wide);
-  const hasFlushBricks = Boolean(models.dirt_zigzag_flush_mid && models.dirt_deep_flush_mid);
-  const hasStoneInlay = Boolean(models.dirt_stone_inlay);
-  const hasMossDrape = Boolean(models.cliff_moss_drape);
   const hasWonderFlora = Boolean(models.flower_cluster && models.meadow_bush);
 
-  // ---- 1. Ground Floor Terrain (Row 0 terracotta brick above real NB river_cliff_base masonry) --
+  const cobbleItems: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
+  const rootItems: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
+  const cribItems: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
+  const buttressItems: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
+  const crystalItems: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
+
+  const cobblePalette = [
+    new THREE.Color('#DDD0BC'),
+    new THREE.Color('#C8C2B6'),
+    new THREE.Color('#B8C3CA'),
+    new THREE.Color('#E6D6BE'),
+    new THREE.Color('#B8AFA2'),
+  ];
+  const cobbleWhite = new THREE.Color('#FFFFFF');
+  const blendCobbleTint = (base: THREE.Color, x: number): THREE.Color => {
+    if (!phaseProfile) return base.clone();
+    const actTint = sampleActColorAtX(phaseProfile, 'brick', x, worldW3d).lerp(cobbleWhite, 0.52);
+    return base.clone().multiply(actTint);
+  };
+  const floorFrontBaseZ = FLOOR_Z_CENTER + (GRASS_CAP_HALF_Z - 0.045) * FLOOR_SCALE_Z;
+  const platFrontBaseZ = PLATFORM_Z_CENTER + (GRASS_CAP_HALF_Z - 0.045) * PLATFORM_SCALE_Z;
+
+  // ---- 1. Continuous Sculpted Floor Terrain (Scalloped Turf + Stratified Clay Cliffs) --
   const floorSpans = computeFloorSpans(gapIntervals, worldWPx);
 
   // Build strict physics-aligned X exclusion intervals so zero decorative floor flora spawn inside
@@ -6803,34 +7076,82 @@ export async function buildSandboxWorld(
   const floorPropExclusions = computeFloorPropExclusions(level);
   const storyFloorSpans: Array<{ x0: number; x1: number; excludeX: Array<{ x0: number; x1: number }> }> = [];
 
+  const hasFloorPropObstacle = (x: number, pad = 0.55): boolean => {
+    for (let ei = 0; ei < floorPropExclusions.length; ei++) {
+      const ex = floorPropExclusions[ei];
+      if (x + pad >= ex.x0 && x - pad <= ex.x1) return true;
+    }
+    return false;
+  };
+
   for (let i = 0; i < floorSpans.length; i++) {
     const span = floorSpans[i];
     const sx0 = wx(span.a);
     const sx1 = wx(span.b);
+    const spanSeed = 100 + i * 37;
+    const spanMidX = (sx0 + sx1) * 0.5;
+    const spanBiome = resolveBiomeIdxAtX(phaseProfile, spanMidX, worldW3d);
     storyFloorSpans.push({ x0: sx0, x1: sx1, excludeX: floorPropExclusions });
-    enqueueTerrainSpan(batcher, {
+
+    terrainAccum.addTurf(
+      spanMidX,
+      buildSculptedTurfCapGeo({
+        x0: sx0,
+        x1: sx1,
+        topY: floorTopY,
+        zCenter: FLOOR_Z_CENTER,
+        scaleZ: FLOOR_SCALE_Z,
+        overhangX: 0.045,
+        cornerR: 0.20,
+        dropScale: 1.0,
+        stepFront: 0.13,
+        stepBack: 0.80,
+        seed: spanSeed,
+        phaseProfile,
+        worldW3d,
+      }),
+      { castShadow: false, receiveShadow: true, localOriginY: 0 }
+    );
+
+    const floorCliffOriginY = floorTopY - 0.08;
+    terrainAccum.addCliff(
+      spanMidX,
+      spanBiome,
+      buildSculptedCliffGeo({
+        x0: sx0,
+        x1: sx1,
+        surfTopY: floorTopY,
+        botY: -2.42,
+        floorTopY,
+        zCenter: FLOOR_Z_CENTER,
+        scaleZ: FLOOR_SCALE_Z,
+        cornerR: 0.20,
+        kind: 'floor',
+        stepFront: 0.16,
+        stepBack: 0.80,
+        seed: spanSeed,
+        phaseProfile,
+        worldW3d,
+        localOriginY: floorCliffOriginY,
+      }),
+      { castShadow: false, receiveShadow: true, localOriginY: floorCliffOriginY }
+    );
+
+    enqueueSurfaceProps(batcher, {
       x0: sx0,
       x1: sx1,
       topY: floorTopY,
-      rows: 1,
       zCenter: FLOOR_Z_CENTER,
       scaleZ: FLOOR_SCALE_Z,
-      hasWideSlab,
-      hasFlushBricks,
-      hasStoneInlay,
-      hasMossDrape,
-      hasWonderFlora,
-      seed: 100 + i * 37,
+      seed: spanSeed,
       isFloor: true,
-      castShadows: true,
-      receiveShadows: true,
-      scatterProps: true,
-      excludeX: floorPropExclusions,
-      deepBatcher: null,
-      contactAoSpecs,
+      hasWonderFlora,
       phaseProfile,
       worldW3d,
+      excludeX: floorPropExclusions,
+      contactAoSpecs,
     });
+
     // Fluffy velvet micro-blade grass strictly seated over solid foreground floor spans (zero waterfall overhang!)
     const gx0 = clamp(sx0, -3.6, worldW3d + 3.6) + 0.02;
     const gx1 = clamp(sx1, -3.6, worldW3d + 3.6) - 0.02;
@@ -6844,6 +7165,86 @@ export async function buildSandboxWorld(
         valleyBlend: 0,
         turfTint: sampleActColorAtX(phaseProfile, 'turf', (gx0 + gx1) * 0.5, worldW3d),
       });
+    }
+
+    // Floor Cross-Section Details (river boulder skirt, embedded pebbles, curled roots, timber cribbing, twilight crystals)
+    const spanW = sx1 - sx0;
+    const cliffTopRef = floorTopY - 0.05;
+    if (spanW >= 1.1) {
+      // Lower riverbed cobblestone skirt + mid-cliff pebbles
+      const skirtSlots = Math.max(2, Math.floor(spanW / 0.72));
+      for (let si = 0; si < skirtSlots; si++) {
+        const bx = sx0 + 0.24 + ((si + 0.5) / skirtSlots) * (spanW - 0.48) + (hashUnit(spanSeed, si, 11) - 0.5) * 0.16;
+        const bRowY = si % 2 === 0 ? -0.92 - hashUnit(spanSeed, si, 13) * 0.42 : -1.78 - hashUnit(spanSeed, si, 17) * 0.34;
+        const bz = floorFrontBaseZ + evalCliffBellyOffset(bx, bRowY, cliffTopRef, spanSeed, 'floor') + 0.03;
+        const bsx = 0.26 + hashUnit(spanSeed, si, 19) * 0.16;
+        const bsy = bsx * (0.64 + hashUnit(spanSeed, si, 23) * 0.16);
+        const bsz = bsx * 0.78;
+        const cCol = blendCobbleTint(cobblePalette[Math.floor(hashUnit(spanSeed, si, 29) * cobblePalette.length)], bx);
+        cobbleItems.push({
+          m: composeMatrix(bx, bRowY, bz, 0.08, hashUnit(spanSeed, si, 31) * Math.PI * 2, (hashUnit(spanSeed, si, 37) - 0.5) * 0.24, bsx, bsy, bsz),
+          c: cCol,
+        });
+
+        // Embedded pebbles peeking out of the clay strata face
+        if (si % 2 === 0 || hashUnit(spanSeed, si, 41) > 0.45) {
+          const px = clamp(bx + (hashUnit(spanSeed, si, 43) - 0.5) * 0.28, sx0 + 0.25, sx1 - 0.25);
+          const py = 0.06 + hashUnit(spanSeed, si, 47) * 0.58;
+          const pz = floorFrontBaseZ + evalCliffBellyOffset(px, py, cliffTopRef, spanSeed, 'floor') - 0.008;
+          const ps = 0.092 + hashUnit(spanSeed, si, 53) * 0.065;
+          cobbleItems.push({
+            m: composeMatrix(px, py, pz, 0.12, hashUnit(spanSeed, si, 59) * Math.PI, (hashUnit(spanSeed, si, 61) - 0.5) * 0.35, ps * 1.28, ps * 0.88, ps * 0.68),
+            c: cCol,
+          });
+        }
+      }
+
+      // Curled gnarly tree roots emerging beneath front grass overhang lips
+      const rootSlots = Math.max(1, Math.floor(spanW / 2.45));
+      for (let ri = 0; ri < rootSlots; ri++) {
+        if (hashUnit(spanSeed, ri, 71) < 0.22) continue;
+        const rx = clamp(sx0 + 0.55 + ((ri + 0.5) / rootSlots) * Math.max(0.2, spanW - 1.1) + (hashUnit(spanSeed, ri, 73) - 0.5) * 0.35, sx0 + 0.45, sx1 - 0.45);
+        const rBiome = resolveBiomeIdxAtX(phaseProfile, rx, worldW3d);
+        const ry = floorTopY - 0.11;
+        const rz = floorFrontBaseZ + evalCliffBellyOffset(rx, ry, cliffTopRef, spanSeed, 'floor') + 0.042;
+        const rs = (rBiome === 3 ? 1.18 : 0.96) + hashUnit(spanSeed, ri, 79) * 0.26;
+        const rCol = new THREE.Color(rBiome === 3 ? '#B4BFE0' : '#FFFFFF');
+        rootItems.push({
+          m: composeMatrix(rx, ry, rz, 0.04, (hashUnit(spanSeed, ri, 83) - 0.5) * 0.28, (hashUnit(spanSeed, ri, 89) - 0.5) * 0.16, rs * (ri % 2 === 0 ? 1 : -1), rs, rs),
+          c: rCol,
+        });
+      }
+
+      // Phase 1-2 / Act 2 cedar retaining timber cribbing along clear bank embankments
+      if (spanW >= 2.2) {
+        const cribSlots = Math.max(1, Math.floor(spanW / 4.2));
+        for (let ci = 0; ci < cribSlots; ci++) {
+          const cx = sx0 + 0.85 + ((ci + 0.5) / cribSlots) * Math.max(0.2, spanW - 1.7);
+          if (resolveBiomeIdxAtX(phaseProfile, cx, worldW3d) !== 1) continue;
+          if (hasFloorPropObstacle(cx, 0.62)) continue;
+          const cy = floorTopY - 0.44;
+          const cz = floorFrontBaseZ + evalCliffBellyOffset(cx, cy, cliffTopRef, spanSeed, 'floor') + 0.015;
+          const cCol = sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d);
+          cribItems.push({
+            m: composeMatrix(cx, cy, cz, 0, 0, 0, 1.05, 0.92, 0.95),
+            c: cCol,
+          });
+        }
+      }
+
+      // Phase 1-4 / Act 4 glowing twilight crystal mineral seams tucked inside canyon cliff strata crevices
+      const crysSlots = Math.max(1, Math.floor(spanW / 2.2));
+      for (let ki = 0; ki < crysSlots; ki++) {
+        const kx = clamp(sx0 + 0.55 + ((ki + 0.5) / crysSlots) * Math.max(0.2, spanW - 1.1) + (hashUnit(spanSeed, ki, 97) - 0.5) * 0.3, sx0 + 0.45, sx1 - 0.45);
+        if (resolveBiomeIdxAtX(phaseProfile, kx, worldW3d) !== 3) continue;
+        const ky = 0.14 + hashUnit(spanSeed, ki, 101) * 0.50;
+        const kz = floorFrontBaseZ + evalCliffBellyOffset(kx, ky, cliffTopRef, spanSeed, 'floor') + 0.005;
+        const ks = 0.88 + hashUnit(spanSeed, ki, 103) * 0.42;
+        crystalItems.push({
+          m: composeMatrix(kx, ky, kz, 0.08, (hashUnit(spanSeed, ki, 107) - 0.5) * 0.35, (hashUnit(spanSeed, ki, 109) - 0.5) * 0.45, ks, ks, ks),
+          c: new THREE.Color('#FFFFFF'),
+        });
+      }
     }
   }
 
@@ -6859,30 +7260,50 @@ export async function buildSandboxWorld(
   ) => {
     const spanW = tx1 - tx0;
     if (spanW < 0.6) return;
-    const nCols = Math.max(1, Math.round(spanW * 0.34));
-    const colW = spanW / nCols;
-    for (let ci = 0; ci < nCols; ci++) {
-      const cx = tx0 + (ci + 0.5) * colW;
-      const capColor = sampleActColorAtX(phaseProfile, 'turf', cx, worldW3d).lerp(
-        VALLEY_COOL_ALPINE,
-        valleyBlend
-      );
-      batcher.add('grass_cap_mid', composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET, zCenter, 0, 0, 0, colW, 1, scaleZ), {
-        color: capColor,
-        castShadow: false,
-        receiveShadow: true,
-      });
-      const brickKey = hasWideSlab ? 'dirt_slab_wide' : 'dirt_deep_block';
-      const brickScaleX = hasWideSlab ? colW * 0.5 : colW;
-      const brickScaleZ = scaleZ * (0.985 + hashUnit(seed, ci, 604) * 0.03);
-      const brickCol = computeBrickColor(seed, ci, 601, 0.94, valleyBlend);
-      brickCol.multiply(sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d));
-      batcher.add(brickKey, composeMatrix(cx, topY - GRASS_CAP_TOP_OFFSET - 0.04, zCenter, 0, 0, 0, brickScaleX, 1, brickScaleZ), {
-        color: brickCol,
-        castShadow: false,
-        receiveShadow: true,
-      });
-    }
+    const midX = (tx0 + tx1) * 0.5;
+    const rBiome = resolveBiomeIdxAtX(phaseProfile, midX, worldW3d);
+    terrainAccum.addTurf(
+      midX,
+      buildSculptedTurfCapGeo({
+        x0: tx0,
+        x1: tx1,
+        topY,
+        zCenter,
+        scaleZ,
+        overhangX: 0.04,
+        cornerR: 0.18,
+        dropScale: 0.86,
+        stepFront: 0.44,
+        stepBack: 1.2,
+        seed,
+        phaseProfile,
+        worldW3d,
+        valleyBlend,
+      }),
+      { castShadow: false, receiveShadow: true, chunkWidth: BACKDROP_CHUNK_WIDTH }
+    );
+    terrainAccum.addCliff(
+      midX,
+      rBiome,
+      buildSculptedCliffGeo({
+        x0: tx0,
+        x1: tx1,
+        surfTopY: topY,
+        botY: -2.44,
+        floorTopY: topY - 0.5,
+        zCenter,
+        scaleZ,
+        cornerR: 0.18,
+        kind: 'rear',
+        stepFront: 0.46,
+        stepBack: 1.2,
+        seed,
+        phaseProfile,
+        worldW3d,
+        valleyBlend,
+      }),
+      { castShadow: false, receiveShadow: true, chunkWidth: BACKDROP_CHUNK_WIDTH }
+    );
   };
 
   // Curated Storybook Environmental Storytelling & Architectural Landmarks on Tier A Rear Shelf
@@ -7335,7 +7756,6 @@ export async function buildSandboxWorld(
     }
   }
 
-  const skirtSpecs: Array<{ m: THREE.Matrix4; cx: number }> = [];
   const subtractNotches = (a0: number, a1: number): Array<{ a: number; b: number }> => {
     let segs = [{ a: a0, b: a1 }];
     for (const notch of gorgeNotchWindows) {
@@ -7376,10 +7796,6 @@ export async function buildSandboxWorld(
           turfTint: sampleActColorAtX(phaseProfile, 'turf', (rx0 + rx1) * 0.5, worldW3d),
         });
       }
-      skirtSpecs.push({
-        cx: (rx0 + rx1) * 0.5,
-        m: composeMatrix((rx0 + rx1) * 0.5, -0.92, -1.50, 0, 0, 0, Math.max(0.2, rw - 0.12), 3.3, 1.38),
-      });
 
       const tSlots = Math.max(1, Math.floor(rw / 2.35));
       for (let s = 0; s < tSlots; s++) {
@@ -7452,10 +7868,6 @@ export async function buildSandboxWorld(
         const tierBTopY = floorTopY - 0.56 - hashUnit(tSeed, 1, 3) * 0.42;
         const tierBZ = -2.58 - hashUnit(tSeed, 2, 5) * 0.46;
         enqueueRearTerraceLedge(sx0, sx1, tierBTopY, tierBZ, 0.90, tSeed, 0.08);
-        skirtSpecs.push({
-          cx: subMidX,
-          m: composeMatrix(subMidX, -1.28, tierBZ, 0, 0, 0, Math.max(0.2, sx1 - sx0 - 0.08), 2.5, 1.16),
-        });
         if (hashUnit(tSeed, 3, 7) > 0.42) {
           const pScale = 0.78 + hashUnit(tSeed, 4, 11) * 0.34;
           const tKey = models.tree_round_canopy && (i + j) % 2 === 0 ? 'tree_round_canopy' : 'pine_tree';
@@ -7487,44 +7899,6 @@ export async function buildSandboxWorld(
         }
       }
     }
-  }
-
-  if (skirtSpecs.length > 0) {
-    const skirtGeo = new THREE.BoxGeometry(1, 1, 1);
-    const hasSkirtColor = ensureWhiteVertexColors(skirtGeo);
-    const skirtMat = new THREE.MeshLambertMaterial({
-      color: textures.terracottaAlbedo ? '#D6B69C' : '#9A6542',
-      map: textures.terracottaAlbedo || getSharedWhiteClayMap(),
-      normalMap: textures.terracottaNormal || textures.clayNormal || getSharedFlatNormalMap(),
-      normalScale: new THREE.Vector2(0.32, 0.32),
-      vertexColors: hasSkirtColor,
-      side: THREE.FrontSide,
-    });
-    if (textures.terracottaRough) {
-      skirtMat.userData.clayRoughnessMap = textures.terracottaRough;
-    }
-    applyStylizedClayShading(skirtMat, {
-      mode: 'standard',
-      wrap: 0.30,
-      shadowTint: '#64B2EC',
-      shadowTintStrength: 0.16,
-      rimStrength: 0.14,
-      envFill: 0.42,
-      specStrength: 0.0,
-    });
-    const skirtInst = new THREE.InstancedMesh(skirtGeo, skirtMat, skirtSpecs.length);
-    skirtInst.name = 'Inst_RearHillsideFoundation';
-    for (let i = 0; i < skirtSpecs.length; i++) {
-      skirtInst.setMatrixAt(i, skirtSpecs[i].m);
-      skirtInst.setColorAt(i, actBrickCol(skirtSpecs[i].cx));
-    }
-    skirtInst.instanceMatrix.needsUpdate = true;
-    if (skirtInst.instanceColor) skirtInst.instanceColor.needsUpdate = true;
-    skirtInst.computeBoundingSphere();
-    skirtInst.castShadow = false;
-    skirtInst.receiveShadow = true;
-    worldGroup.add(skirtInst);
-    disposables.push(skirtGeo, skirtMat, skirtInst);
   }
 
   // ---- 2. Translucent Crystal Water in Floor Gaps + Spillway Culverts + Ember Bedrock --
@@ -7571,18 +7945,18 @@ export async function buildSandboxWorld(
       );
     }
 
-    // Raised mossy waterfall rocks crowning cliff spill lips & gorge plunge (y = 0.78..0.90!)
+    // Raised mossy waterfall rocks crowning curved cliff cheeks & gorge plunge (keep mid-cheek faces clean!)
     if (models.waterfall_rocks && !isFireGap) {
       const rockColor = actBrickCol(cx);
       const lipY = 0.80 + (i % 2) * 0.06;
       batcher.add(
         'waterfall_rocks',
-        composeMatrix(x0 - 0.06, lipY, FLOOR_Z_CENTER + 0.60, 0, 0.25 + i * 0.8, 0, 0.74, 0.84, 0.74),
+        composeMatrix(x0 - 0.06, lipY, FLOOR_Z_CENTER + 0.56, 0, 0.25 + i * 0.8, 0, 0.72, 0.80, 0.72),
         { color: rockColor, castShadow: false, receiveShadow: true }
       );
       batcher.add(
         'waterfall_rocks',
-        composeMatrix(x1 + 0.06, lipY, FLOOR_Z_CENTER + 0.60, 0, Math.PI - 0.3 + i * 0.7, 0, 0.74, 0.84, 0.74),
+        composeMatrix(x1 + 0.06, lipY, FLOOR_Z_CENTER + 0.56, 0, Math.PI - 0.3 + i * 0.7, 0, 0.72, 0.80, 0.72),
         { color: rockColor, castShadow: false, receiveShadow: true }
       );
       batcher.add(
@@ -7590,6 +7964,19 @@ export async function buildSandboxWorld(
         composeMatrix(cx, 0.88, FLOOR_Z_CENTER - 0.74, 0, i * 1.1, 0, 0.98, 0.92, 0.88),
         { color: rockColor, castShadow: false, receiveShadow: true }
       );
+      // Warm rounded river cobbles nestled low on the curved waterfall cheek skirts
+      for (const side of [-1, 1] as const) {
+        const edgeX = side < 0 ? x0 - 0.12 : x1 + 0.12;
+        for (let ci = 0; ci < 2; ci++) {
+          const cy = ci === 0 ? -0.45 : -1.22;
+          const cz = FLOOR_Z_CENTER + 0.62 - ci * 0.06;
+          const cs = 0.15 + ci * 0.06;
+          cobbleItems.push({
+            m: composeMatrix(edgeX, cy, cz, 0.08, i * 1.3 + ci * 0.9, side * 0.18, cs * 1.25, cs * 0.82, cs * 0.92),
+            c: blendCobbleTint(cobblePalette[(i + ci + (side > 0 ? 1 : 0)) % cobblePalette.length], edgeX),
+          });
+        }
+      }
     }
   }
 
@@ -7599,94 +7986,259 @@ export async function buildSandboxWorld(
   waterMeshes.push(valleyRiver);
   disposables.push(valleyRiver.geometry, valleyRiver.material);
 
-  // ---- 3. True 2.5D Layered Platforms (Front Terraces + Recessed Climbable Pillars) --
-  // Terraces (`surface: 'terrace'`) sit on the main front playable plane (PLATFORM_Z_CENTER), while
-  // climbable pillars (`surface: 'pillar'`) recess cleanly to PILLAR_RENDER_Z_CENTER (-0.34, front lip +0.12)
-  // matching PhysicsWorld 1:1 so Mango walks smoothly in front of them along FRONT_LANE_Z (+0.52)!
+  // ---- 3. Sculpted Organic Elevated Terraces, Weathered Pillars & Tapered Highland Spires --
   const platformExclusions: PropExclusionInterval[][] = [];
-  if (Array.isArray(level?.platforms)) {
-    for (let i = 0; i < level.platforms.length; i++) {
-      const p = level.platforms[i];
-      if (!p) {
-        platformExclusions.push([]);
-        continue;
+  const allPlatforms = level?.platforms || [];
+  const isFlankClear = (edgeX: number, dirSign: -1 | 1, selfIdx: number): boolean => {
+    for (let j = 0; j < allPlatforms.length; j++) {
+      if (j === selfIdx || !allPlatforms[j]) continue;
+      const ox0 = wx(Number(allPlatforms[j].x ?? 0));
+      const ox1 = ox0 + Math.max(1, Math.round(Number(allPlatforms[j].tile_width ?? 1)));
+      if (dirSign < 0 && ox1 <= edgeX + 0.05 && edgeX - ox1 < 0.65) return false;
+      if (dirSign > 0 && ox0 >= edgeX - 0.05 && ox0 - edgeX < 0.65) return false;
+    }
+    for (const lad of level?.ladders || []) {
+      const lx = wx(Number(lad.x ?? 0) + LADDER_W * 0.5);
+      if (dirSign < 0 && lx <= edgeX + 0.15 && edgeX - lx < 0.72) return false;
+      if (dirSign > 0 && lx >= edgeX - 0.15 && lx - edgeX < 0.72) return false;
+    }
+    for (const g of gapIntervals) {
+      const gx0 = wx(g.a);
+      const gx1 = wx(g.b);
+      if (dirSign < 0 && gx1 <= edgeX + 0.1 && edgeX - gx1 < 0.52) return false;
+      if (dirSign > 0 && gx0 >= edgeX - 0.1 && gx0 - edgeX < 0.52) return false;
+    }
+    for (const bp of [
+      ...(level?.bouncepads_small || []),
+      ...(level?.bouncepads_medium || []),
+      ...(level?.bouncepads_high || []),
+    ]) {
+      const bx = wx(Number(bp.x ?? 0) + 24);
+      if (Math.abs(bx - edgeX) < 0.75) return false;
+    }
+    for (const sr of level?.spike_rows || []) {
+      const sx0 = wx(Number(sr.x ?? 0));
+      const sx1 = sx0 + Math.max(1, Number(sr.tile_count ?? 1));
+      if (edgeX >= sx0 - 0.45 && edgeX <= sx1 + 0.45) return false;
+    }
+    return true;
+  };
+
+  for (let i = 0; i < allPlatforms.length; i++) {
+    const p = allPlatforms[i];
+    if (!p) {
+      platformExclusions.push([]);
+      continue;
+    }
+    const px = Number(p.x ?? 0);
+    const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
+    const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+    const isTerrace = isTerracePlatform(p);
+    const platZCenter = isTerrace ? PLATFORM_Z_CENTER : PILLAR_RENDER_Z_CENTER;
+    const platScaleZ = isTerrace ? PLATFORM_SCALE_Z : PILLAR_RENDER_SCALE_Z;
+    const pEx = computePlatformPropExclusions(level, i);
+    // Reserve space for curated twin-mushroom landmarks on wide even-indexed terraces so random flora never stack
+    if (isTerrace && i % 2 === 0 && tw >= 2) {
+      const x0 = wx(px);
+      const x1 = x0 + tw;
+      const mPx = clamp(x0 + tw * 0.72, x0 + 0.34, x1 - 0.44);
+      const blocked = pEx.some((ex) => mPx + 0.26 >= ex.x0 && mPx - 0.16 <= ex.x1);
+      if (!blocked) {
+        pEx.push({ x0: mPx - 0.24, x1: mPx + 0.36 });
       }
-      const px = Number(p.x ?? 0);
-      const th = Math.max(1, Math.round(Number(p.tile_height ?? 2)));
-      const tw = Math.max(1, Math.round(Number(p.tile_width ?? 1)));
-      const isTerrace = isTerracePlatform(p);
-      const platZCenter = isTerrace ? PLATFORM_Z_CENTER : PILLAR_RENDER_Z_CENTER;
-      const platScaleZ = isTerrace ? PLATFORM_SCALE_Z : PILLAR_RENDER_SCALE_Z;
-      const pEx = computePlatformPropExclusions(level, i);
-      // Reserve space for curated twin-mushroom landmarks on wide even-indexed terraces so random flora never stack
-      if (isTerrace && i % 2 === 0 && tw >= 2) {
-        const x0 = wx(px);
-        const x1 = x0 + tw;
-        const mPx = clamp(x0 + tw * 0.72, x0 + 0.34, x1 - 0.44);
-        const blocked = pEx.some((ex) => mPx + 0.26 >= ex.x0 && mPx - 0.16 <= ex.x1);
-        if (!blocked) {
-          pEx.push({ x0: mPx - 0.24, x1: mPx + 0.36 });
-        }
-      }
-      platformExclusions.push(pEx);
-      const platX0 = wx(px);
-      const platX1 = wx(px + tw * TILE_SIZE);
-      const platTopY = wy(platformTopY(th));
-      enqueueTerrainSpan(batcher, {
+    }
+    platformExclusions.push(pEx);
+    const platX0 = wx(px);
+    const platX1 = wx(px + tw * TILE_SIZE);
+    const platMidX = (platX0 + platX1) * 0.5;
+    const platTopY = wy(platformTopY(th));
+    const platSeed = 900 + i * 53;
+    const clearLeft = isTerrace && isFlankClear(platX0, -1, i);
+    const clearRight = isTerrace && isFlankClear(platX1, 1, i);
+    const cliffKind: SculptCliffKind = !isTerrace ? 'pillar' : th >= 3 ? 'spire' : 'terrace';
+    const platBiome = resolveBiomeIdxAtX(phaseProfile, platMidX, worldW3d);
+
+    terrainAccum.addTurf(
+      platMidX,
+      buildSculptedTurfCapGeo({
         x0: platX0,
         x1: platX1,
         topY: platTopY,
-        rows: th + 1,
         zCenter: platZCenter,
         scaleZ: platScaleZ,
-        hasWideSlab,
-        hasFlushBricks,
-        hasStoneInlay,
-        hasMossDrape,
-        hasWonderFlora,
-        seed: 900 + i * 53,
-        isFloor: false,
-        castShadows: true,
-        receiveShadows: true,
-        scatterProps: true,
-        excludeX: pEx,
-        contactAoSpecs,
+        overhangX: isTerrace ? 0.050 : 0.036,
+        cornerR: isTerrace ? (th >= 3 ? 0.22 : 0.26) : 0.16,
+        dropScale: isTerrace ? 1.02 : 0.84,
+        stepFront: 0.14,
+        stepBack: 0.26,
+        isMound: isTerrace && tw >= 2 && th === 1,
+        seed: platSeed,
         phaseProfile,
         worldW3d,
-      });
+      }),
+      { castShadow: true, receiveShadow: true }
+    );
 
-      // Fluffy velvet micro-blade grass seated cleanly atop every solid elevated terrace & recessed pillar
-      fluffyGrassSpans.push({
-        x0: platX0 - 0.02,
-        x1: platX1 + 0.02,
-        topY: platTopY,
+    terrainAccum.addCliff(
+      platMidX,
+      cliffKind === 'spire' || (cliffKind === 'pillar' && platBiome === 0 && phaseProfile?.phaseCode === '1-3')
+        ? 2
+        : platBiome,
+      buildSculptedCliffGeo({
+        x0: platX0,
+        x1: platX1,
+        surfTopY: platTopY,
+        botY: floorTopY - 0.12,
+        floorTopY,
         zCenter: platZCenter,
         scaleZ: platScaleZ,
-        valleyBlend: 0,
-        turfTint: sampleActColorAtX(phaseProfile, 'turf', (platX0 + platX1) * 0.5, worldW3d),
-      });
+        cornerR: isTerrace ? (th >= 3 ? 0.22 : 0.26) : 0.16,
+        kind: cliffKind,
+        clearLeft,
+        clearRight,
+        stepFront: 0.16,
+        stepBack: 0.26,
+        seed: platSeed,
+        phaseProfile,
+        worldW3d,
+      }),
+      { castShadow: true, receiveShadow: true }
+    );
 
-      // Grounding brick base seam Contact-AO decal where every solid terrace/pillar meets the meadow floor!
+    enqueueSurfaceProps(batcher, {
+      x0: platX0,
+      x1: platX1,
+      topY: platTopY,
+      zCenter: platZCenter,
+      scaleZ: platScaleZ,
+      seed: platSeed,
+      isFloor: false,
+      hasWonderFlora,
+      phaseProfile,
+      worldW3d,
+      excludeX: pEx,
+      contactAoSpecs,
+    });
+
+    // Fluffy velvet micro-blade grass seated cleanly atop every solid elevated terrace & recessed pillar
+    fluffyGrassSpans.push({
+      x0: platX0 + 0.01,
+      x1: platX1 - 0.01,
+      topY: platTopY,
+      zCenter: platZCenter,
+      scaleZ: platScaleZ,
+      valleyBlend: 0,
+      turfTint: sampleActColorAtX(phaseProfile, 'turf', platMidX, worldW3d),
+    });
+
+    // Grounding base seam Contact-AO decal where every flared terrace/monolith meets the meadow floor!
+    contactAoSpecs.push({
+      x: platMidX,
+      y: sampleGrassCapWorldTopY(floorTopY, platZCenter, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
+      z: platZCenter,
+      rx: tw * 0.5 + (clearLeft || clearRight ? 0.26 : 0.18),
+      rz: 0.92 * platScaleZ,
+      strength: 0.44,
+      isPill: true,
+    });
+    if (!isTerrace) {
+      const frontStripZ = PILLAR_VISUAL_FRONT_Z + 0.12;
       contactAoSpecs.push({
-        x: (platX0 + platX1) * 0.5,
-        y: sampleGrassCapWorldTopY(floorTopY, platZCenter, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
-        z: platZCenter,
-        rx: tw * 0.5 + 0.18,
-        rz: 0.88 * platScaleZ,
-        strength: 0.44,
+        x: platMidX,
+        y: sampleGrassCapWorldTopY(floorTopY, frontStripZ, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
+        z: frontStripZ,
+        rx: tw * 0.5 + 0.16,
+        rz: 0.24,
+        strength: 0.28,
         isPill: true,
       });
-      // Subtle foreground meadow contact-AO shadow strip in front of each recessed pillar so the 2.5D depth step reads crisply!
-      if (!isTerrace) {
-        const frontStripZ = PILLAR_VISUAL_FRONT_Z + 0.12;
-        contactAoSpecs.push({
-          x: (platX0 + platX1) * 0.5,
-          y: sampleGrassCapWorldTopY(floorTopY, frontStripZ, FLOOR_Z_CENTER, FLOOR_SCALE_Z) + 0.012,
-          z: frontStripZ,
-          rx: tw * 0.5 + 0.16,
-          rz: 0.24,
-          strength: 0.28,
-          isPill: true,
+    }
+
+    // Platform Cross-Section Details (pebbles, flared skirt cobbles, roots, cedar cribbing, rock buttresses, crystal seams)
+    const platCliffTop = platTopY - 0.05;
+    if (isTerrace) {
+      // Skirt cobblestones hugging the flared base of elevated terraces (Concept 1 spider mound!)
+      if (tw >= 2) {
+        const toeCols = Math.max(2, tw + 1);
+        for (let ti = 0; ti < toeCols; ti++) {
+          const tx = lerp(platX0 + 0.24, platX1 - 0.24, ti / Math.max(1, toeCols - 1));
+          const tz = platFrontBaseZ + 0.04;
+          const ts = 0.12 + hashUnit(platSeed, ti, 11) * 0.08;
+          const cCol = blendCobbleTint(cobblePalette[Math.floor(hashUnit(platSeed, ti, 13) * cobblePalette.length)], tx);
+          cobbleItems.push({
+            m: composeMatrix(tx, floorTopY + 0.04, tz, 0.06, hashUnit(platSeed, ti, 17) * Math.PI, 0, ts * 1.4, ts * 0.78, ts),
+            c: cCol,
+          });
+        }
+        // Curled tree roots under front overhanging terrace turf lip
+        const rootCount = tw >= 3 ? 2 : 1;
+        for (let ri = 0; ri < rootCount; ri++) {
+          const rx = rootCount === 1 ? platMidX - 0.18 : lerp(platX0 + 0.62, platX1 - 0.62, ri);
+          const ry = platTopY - 0.11;
+          const rz = platFrontBaseZ + evalCliffBellyOffset(rx, ry, platCliffTop, platSeed, cliffKind) + 0.040;
+          const rs = (platBiome === 3 ? 1.10 : 0.90) + hashUnit(platSeed, ri, 19) * 0.22;
+          rootItems.push({
+            m: composeMatrix(rx, ry, rz, 0.04, (hashUnit(platSeed, ri, 23) - 0.5) * 0.25, 0, rs * (ri % 2 === 0 ? 1 : -1), rs, rs),
+            c: new THREE.Color(platBiome === 3 ? '#B4BFE0' : '#FFFFFF'),
+          });
+        }
+      }
+
+      // Embedded pebbles on terrace wall face
+      const pPepCount = Math.max(1, tw);
+      for (let pi = 0; pi < pPepCount; pi++) {
+        const pxW = lerp(platX0 + 0.28, platX1 - 0.28, (pi + 0.5) / pPepCount);
+        const pyW = lerp(floorTopY + 0.22, platTopY - 0.24, 0.35 + hashUnit(platSeed, pi, 31) * 0.45);
+        const pzW = platFrontBaseZ + evalCliffBellyOffset(pxW, pyW, platCliffTop, platSeed, cliffKind) - 0.005;
+        const ps = 0.088 + hashUnit(platSeed, pi, 37) * 0.055;
+        const cCol = blendCobbleTint(cobblePalette[Math.floor(hashUnit(platSeed, pi, 41) * cobblePalette.length)], pxW);
+        cobbleItems.push({
+          m: composeMatrix(pxW, pyW, pzW, 0.10, hashUnit(platSeed, pi, 43) * Math.PI, 0, ps * 1.25, ps * 0.86, ps * 0.65),
+          c: cCol,
+        });
+      }
+
+      // Phase 1-2 / Act 2 cedar retaining timber cribbing along Saw Terrace embankments (clear of ladders & top saws!)
+      if (tw >= 3 && th === 2 && (platBiome === 1 || phaseProfile?.phaseCode === '1-2')) {
+        const usableX0 = platX0 + 0.42;
+        const usableX1 = platX1 - 0.42;
+        const cribW = Math.max(0.85, (usableX1 - usableX0) * 0.92);
+        const cx = (usableX0 + usableX1) * 0.5;
+        const cy = floorTopY + 0.64;
+        const cz = platFrontBaseZ + evalCliffBellyOffset(cx, cy, platCliffTop, platSeed, cliffKind) + 0.018;
+        cribItems.push({
+          m: composeMatrix(cx, cy, cz, 0, 0, 0, cribW, 1.0, 1.0),
+          c: sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d),
+        });
+      }
+
+      // Phase 1-4 / Act 4 twilight glowing crystal seams inside canyon terrace cliffs
+      if (platBiome === 3 && th >= 2) {
+        const kx = platMidX + (hashUnit(platSeed, 3, 51) - 0.5) * Math.max(0.1, tw - 0.6);
+        const ky = lerp(floorTopY + 0.35, platTopY - 0.34, 0.5);
+        const kz = platFrontBaseZ + evalCliffBellyOffset(kx, ky, platCliffTop, platSeed, cliffKind) + 0.005;
+        crystalItems.push({
+          m: composeMatrix(kx, ky, kz, 0.08, 0.25, -0.22, 0.96, 0.96, 0.96),
+          c: new THREE.Color('#FFFFFF'),
+        });
+      }
+    }
+
+    // Weathered stone rock buttresses cradling tall 3-tile spires & highland rock pillars (Concept 2 right side!)
+    if (th >= 3 || (!isTerrace && (platBiome === 2 || phaseProfile?.phaseCode === '1-3'))) {
+      const bz = isTerrace ? platFrontBaseZ - 0.14 : PILLAR_RENDER_Z_CENTER + 0.22;
+      const bScale = th >= 3 ? 0.96 : 0.72;
+      const bTint = sampleActColorAtX(phaseProfile, 'brick', platMidX, worldW3d);
+      if (clearLeft || !isTerrace) {
+        buttressItems.push({
+          m: composeMatrix(platX0 + (isTerrace ? 0.06 : 0.14), floorTopY - 0.04, bz, 0, 0.32, 0, bScale, bScale * 1.12, bScale * 0.85),
+          c: bTint,
+        });
+      }
+      if (clearRight || !isTerrace) {
+        buttressItems.push({
+          m: composeMatrix(platX1 - (isTerrace ? 0.06 : 0.14), floorTopY - 0.04, bz, 0, -0.35, 0, bScale, bScale * 1.04, bScale * 0.85),
+          c: bTint,
         });
       }
     }
@@ -7777,8 +8329,132 @@ export async function buildSandboxWorld(
     disposables,
     gapCentersX,
     cloudTimeUniform,
-    phaseProfile
+    phaseProfile,
+    terrainAccum
   );
+
+  // Emit continuous hand-sculpted organic terrain + instanced cross-section craft details!
+  const sculptedGroup = new THREE.Group();
+  sculptedGroup.name = 'SculptedOrganicTerrain';
+  worldGroup.add(sculptedGroup);
+  terrainAccum.emit(sculptedGroup, textures, waterGapUniforms, floorBrickBaseY, disposables);
+
+  if (cobbleItems.length > 0) {
+    const cobbleMat = new THREE.MeshLambertMaterial({
+      color: new THREE.Color('#FFFDF8'),
+      map: getSharedWhiteClayMap(),
+      normalMap: textures.clayNormal || textures.terracottaNormal || getSharedFlatNormalMap(),
+      normalScale: new THREE.Vector2(0.20, 0.20),
+      vertexColors: true,
+      side: THREE.FrontSide,
+    });
+    applyStylizedClayShading(cobbleMat, {
+      mode: 'standard',
+      wrap: 0.42,
+      shadowTint: '#56BFE8',
+      shadowTintStrength: 0.14,
+      rimColor: '#FFF5C2',
+      coolRimColor: '#90DCFF',
+      rimStrength: 0.22,
+      rimPower: 2.8,
+      bottomBounceColor: '#72CF4A',
+      bottomBounceStrength: 0.05,
+      envFill: 0.68,
+      specStrength: 0.065,
+      specSharpness: 0.34,
+      bevelSpec: 0.38,
+    });
+    addChunkedInstances(sculptedGroup, 'Inst_CliffCobblestones', buildSculptedCobbleGeo(), cobbleMat, cobbleItems, disposables);
+  }
+
+  if (rootItems.length > 0 || cribItems.length > 0) {
+    const woodDetailMat = new THREE.MeshLambertMaterial({
+      color: new THREE.Color(textures.carvedWoodAlbedo ? '#FFF6EA' : '#9E704A'),
+      map: textures.carvedWoodAlbedo || getSharedWhiteClayMap(),
+      normalMap: textures.carvedWoodNormal || textures.clayNormal || getSharedFlatNormalMap(),
+      normalScale: new THREE.Vector2(textures.carvedWoodNormal ? 0.38 : 0.20, textures.carvedWoodNormal ? 0.38 : 0.20),
+      vertexColors: true,
+      side: THREE.FrontSide,
+    });
+    if (textures.carvedWoodRough) woodDetailMat.userData.clayRoughnessMap = textures.carvedWoodRough;
+    applyStylizedClayShading(woodDetailMat, {
+      mode: 'standard',
+      wrap: 0.34,
+      shadowTint: '#56BFE8',
+      shadowTintStrength: 0.16,
+      rimColor: '#FFF5C2',
+      coolRimColor: '#90DCFF',
+      rimStrength: 0.22,
+      rimPower: 2.7,
+      bottomBounceColor: '#72CF4A',
+      bottomBounceStrength: 0.05,
+      envFill: 0.46,
+      specStrength: 0.055,
+    });
+    if (rootItems.length > 0) {
+      addChunkedInstances(sculptedGroup, 'Inst_CliffRoots', buildCurledRootGeo(), woodDetailMat, rootItems, disposables);
+    }
+    if (cribItems.length > 0) {
+      addChunkedInstances(sculptedGroup, 'Inst_TimberCribbing', buildCedarCribbingGeo(), woodDetailMat, cribItems, disposables);
+    }
+  }
+
+  if (buttressItems.length > 0) {
+    const stoneMat = new THREE.MeshLambertMaterial({
+      color: new THREE.Color(textures.mossyStoneAlbedo ? '#FFFDF6' : '#8A96A2'),
+      map: textures.mossyStoneAlbedo || getSharedWhiteClayMap(),
+      normalMap: textures.mossyStoneNormal || textures.clayNormal || getSharedFlatNormalMap(),
+      normalScale: new THREE.Vector2(textures.mossyStoneNormal ? 0.42 : 0.22, textures.mossyStoneNormal ? 0.42 : 0.22),
+      vertexColors: true,
+      side: THREE.FrontSide,
+    });
+    if (textures.mossyStoneRough) stoneMat.userData.clayRoughnessMap = textures.mossyStoneRough;
+    applyStylizedClayShading(stoneMat, {
+      mode: 'standard',
+      wrap: 0.34,
+      shadowTint: '#56BFE8',
+      shadowTintStrength: 0.16,
+      rimColor: '#FFF5C2',
+      coolRimColor: '#90DCFF',
+      rimStrength: 0.24,
+      rimPower: 2.7,
+      bottomBounceColor: '#72CF4A',
+      bottomBounceStrength: 0.05,
+      envFill: 0.52,
+      specStrength: 0.055,
+      bevelSpec: 0.35,
+    });
+    addChunkedInstances(sculptedGroup, 'Inst_RockButtresses', buildRockButtressGeo(), stoneMat, buttressItems, disposables, {
+      castShadow: true,
+    });
+  }
+
+  if (crystalItems.length > 0) {
+    const crystalMat = new THREE.MeshLambertMaterial({
+      color: new THREE.Color('#FFFFFF'),
+      emissive: new THREE.Color('#34D4F8'),
+      emissiveIntensity: 0.42,
+      map: getSharedWhiteClayMap(),
+      normalMap: getSharedFlatNormalMap(),
+      normalScale: new THREE.Vector2(0, 0),
+      vertexColors: true,
+      side: THREE.FrontSide,
+    });
+    applyStylizedClayShading(crystalMat, {
+      mode: 'standard',
+      wrap: 0.38,
+      shadowTint: '#4C78D8',
+      shadowTintStrength: 0.14,
+      rimColor: '#C8FFFF',
+      coolRimColor: '#66E8FF',
+      rimStrength: 0.32,
+      rimPower: 2.4,
+      envFill: 0.58,
+      specStrength: 0.14,
+      specSharpness: 0.55,
+    });
+    addChunkedInstances(sculptedGroup, 'Inst_TwilightCrystals', buildTwilightCrystalClusterGeo(), crystalMat, crystalItems, disposables);
+  }
 
   // Commit ALL static terrain, flora, pines, mountains, and props into compact InstancedMeshes!
   const instancedGroup = new THREE.Group();
@@ -7812,12 +8488,7 @@ export async function buildSandboxWorld(
   );
   const contactAoMat = buildGroundContactAO(worldGroup, contactAoSpecs, scene, disposables);
   buildWetRiverStoneFoundation(
-    worldGroup,
     subterraneanGroup,
-    floorSpans,
-    floorTopY,
-    models.river_cliff_base,
-    textures,
     disposables,
     phaseProfile,
     worldW3d,
