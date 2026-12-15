@@ -306,6 +306,30 @@ const INSTRUMENT_SCRIPT = `
   };
 
   let lastRaf = 0;
+  let pendingFence = null;
+  let pendingFenceGl = null;
+  const clearPendingFence = () => {
+    if (pendingFence && pendingFenceGl) {
+      try {
+        if (!pendingFenceGl.isContextLost()) pendingFenceGl.deleteSync(pendingFence);
+      } catch {}
+    }
+    pendingFence = null;
+    pendingFenceGl = null;
+  };
+  const markSoftwareGlFrameEnd = () => {
+    const gl = stats.glRef;
+    if (!IS_SOFTWARE_GL || !window.__SANDBOX_READY__ || !gl || gl.isContextLost()) return;
+    clearPendingFence();
+    try {
+      pendingFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      pendingFenceGl = gl;
+      gl.flush();
+    } catch {
+      pendingFence = null;
+      pendingFenceGl = null;
+    }
+  };
   const origRaf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = function(cb) {
     const runFrame = (ts) => {
@@ -320,14 +344,14 @@ const INSTRUMENT_SCRIPT = `
         lastRaf = t0;
         stats.curFrame = b;
         cb(ts);
-        if (IS_SOFTWARE_GL && stats.glRef && !stats.glRef.isContextLost()) stats.glRef.finish();
+        markSoftwareGlFrameEnd();
         b.rafCpuMs = performance.now() - t0;
         stats.frames.push(b);
         stats.curFrame = null;
       } else {
         lastRaf = t0;
         cb(ts);
-        if (IS_SOFTWARE_GL && stats.glRef && !stats.glRef.isContextLost()) stats.glRef.finish();
+        markSoftwareGlFrameEnd();
         const dt = performance.now() - t0;
         if (window.__SANDBOX_READY__ && stats.firstFrameCpuMs === null) {
           stats.firstFrameCpuMs = +dt.toFixed(2);
@@ -335,7 +359,32 @@ const INSTRUMENT_SCRIPT = `
       }
     };
     if (IS_SOFTWARE_GL && window.__SANDBOX_READY__) {
-      return window.setTimeout(() => origRaf(runFrame), 40);
+      const startedWait = performance.now();
+      const waitFence = () => {
+        if (
+          !pendingFence ||
+          !pendingFenceGl ||
+          pendingFenceGl.isContextLost() ||
+          performance.now() - startedWait > 5000
+        ) {
+          clearPendingFence();
+          origRaf(runFrame);
+          return;
+        }
+        let signaled = false;
+        try {
+          signaled = pendingFenceGl.getSyncParameter(pendingFence, pendingFenceGl.SYNC_STATUS) === pendingFenceGl.SIGNALED;
+        } catch {
+          signaled = true;
+        }
+        if (signaled) {
+          clearPendingFence();
+          origRaf(runFrame);
+        } else {
+          window.setTimeout(waitFence, 16);
+        }
+      };
+      return window.setTimeout(waitFence, 20);
     }
     return origRaf(runFrame);
   };
@@ -609,6 +658,60 @@ async function waitReady(client, timeoutMs = IS_SOFTWARE_GL ? 180000 : 30000) {
   return -1;
 }
 
+async function drainSoftwareGl(cdpObj, timeoutMs = 15000) {
+  if (!IS_SOFTWARE_GL) return;
+  await evalJson(
+    cdpObj,
+    `new Promise((resolve) => {
+      const gl = window.__E2E_PERF__?.stats?.glRef;
+      if (!gl || gl.isContextLost()) { resolve(false); return; }
+      let sync = null;
+      try {
+        sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+      } catch {
+        resolve(false);
+        return;
+      }
+      if (!sync) { resolve(false); return; }
+      const t0 = performance.now();
+      const poll = () => {
+        if (gl.isContextLost() || performance.now() - t0 >= ${timeoutMs}) {
+          try { if (!gl.isContextLost()) gl.deleteSync(sync); } catch {}
+          resolve(false);
+          return;
+        }
+        let signaled = false;
+        try {
+          signaled = gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED;
+        } catch {
+          signaled = true;
+        }
+        if (signaled) {
+          try { if (!gl.isContextLost()) gl.deleteSync(sync); } catch {}
+          resolve(true);
+        } else {
+          setTimeout(poll, 50);
+        }
+      };
+      setTimeout(poll, 20);
+    })`,
+  );
+}
+
+async function waitCapturedFrames(cdpObj, minFrames, timeoutMs = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const count = await evalJson(
+      cdpObj,
+      `(window.__E2E_PERF__?.stats?.frames || []).filter((f) => f.calls > 0).length`,
+    );
+    if (typeof count === 'number' && count >= minFrames) return count;
+    await sleep(150);
+  }
+  return 0;
+}
+
 let errors = [];
 let autoplayWarnings = [];
 let webglWarnings = [];
@@ -756,7 +859,8 @@ try {
   });
   await cdp.send('Page.navigate', { url: BASE_URL });
   const bootMs = await waitReady(cdp);
-  await sleep(600);
+  if (IS_SOFTWARE_GL) await drainSoftwareGl(cdp, 15000);
+  else await sleep(600);
 
   const bootAutoplayWarnings = autoplayWarnings.length;
   const bootReadyAtMs = await evalJson(
@@ -774,7 +878,8 @@ try {
 
   // Measure steady-state 1280x720 @ 1x BEFORE touching menus
   await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
-  await sleep(IS_SOFTWARE_GL ? 3000 : 1800);
+  if (IS_SOFTWARE_GL) await waitCapturedFrames(cdp, 2, 15000);
+  else await sleep(1800);
   const perf720 = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
   report.perf['1280x720_1x'] = perf720;
 
@@ -782,7 +887,8 @@ try {
   const beforeInputStats = await evalJson(cdp, 'window.__SANDBOX_API__?.getStats?.() || null');
   await cdp.send('Runtime.evaluate', { expression: 'window.__E2E_PERF__.start()' });
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
-  await sleep(IS_SOFTWARE_GL ? 900 : 450);
+  if (IS_SOFTWARE_GL) await waitCapturedFrames(cdp, 2, 10000);
+  else await sleep(450);
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space' });
   await sleep(IS_SOFTWARE_GL ? 600 : 350);
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space' });
@@ -919,7 +1025,7 @@ try {
         cdp,
         `(() => { window.__SANDBOX_API__.setProbePose(${wp.x}, ${wp.y}, ${wp.wonder}); return true; })()`
       );
-      await sleep(160);
+      await sleep(IS_SOFTWARE_GL ? 260 : 160);
     }
     const traversalPerf = await evalJson(cdp, 'window.__E2E_PERF__.stop()');
     const postTraversal = await evalJson(
