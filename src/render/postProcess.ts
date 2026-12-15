@@ -72,8 +72,8 @@ const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
     gtaoSamples: 8,
     pdSamples: 6,
     bokehTaps: 8,
-    maxBlurPx: 5.2,
-    bloomRadius: 1.65,
+    maxBlurPx: 7.6,
+    bloomRadius: 1.75,
     bloomStrengthScale: 1.12,
     allowBloom: true,
   },
@@ -82,8 +82,8 @@ const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
     gtaoSamples: 8,
     pdSamples: 6,
     bokehTaps: 6,
-    maxBlurPx: 4.4,
-    bloomRadius: 1.45,
+    maxBlurPx: 6.2,
+    bloomRadius: 1.55,
     bloomStrengthScale: 1.0,
     allowBloom: true,
   },
@@ -92,7 +92,7 @@ const COMPOSER_QUALITY: Record<QualityTier, ComposerQualityConfig> = {
     gtaoSamples: 6,
     pdSamples: 6,
     bokehTaps: 4,
-    maxBlurPx: 3.3,
+    maxBlurPx: 4.0,
     bloomRadius: 1.45,
     bloomStrengthScale: 1.0,
     allowBloom: false,
@@ -271,11 +271,11 @@ const DioramaBokehShader = {
     uCameraFar: { value: 90.0 },
     uFocusDist: { value: 13.4 },
     uDeadZone: { value: 2.2 },
-    uNearDeadZone: { value: 1.9 },
-    uNearMaxDist: { value: 6.2 },
-    uNearBlurScale: { value: 0.78 },
+    uNearDeadZone: { value: 1.65 },
+    uNearMaxDist: { value: 4.8 },
+    uNearBlurScale: { value: 1.02 },
     uMaxBlurDist: { value: 20.0 },
-    uMaxBlurPx: { value: 4.4 },
+    uMaxBlurPx: { value: 6.2 },
     uTapCount: { value: 8 },
     uDofEnabled: { value: 1.0 },
     uMicroAO: { value: 1.0 },
@@ -284,9 +284,9 @@ const DioramaBokehShader = {
     uAOIntensity: { value: 0.88 },
     uHazeColor: { value: new THREE.Color('#A8D6F8') },
     uHorizonGlowColor: { value: new THREE.Color('#FFF0CA') },
-    uHazeStart: { value: 4.8 },
-    uHazeRange: { value: 30.0 },
-    uHazeStrength: { value: 0.22 },
+    uHazeStart: { value: 2.0 },
+    uHazeRange: { value: 27.0 },
+    uHazeStrength: { value: 0.25 },
     uSunShaftColor: { value: new THREE.Color('#FFF6D8') },
     uSunShaftStrength: { value: 0.205 },
     uWonderMix: { value: 0.0 },
@@ -369,8 +369,8 @@ const DioramaBokehShader = {
       float t = clamp((behind - uHazeStart) / max(0.001, uHazeRange), 0.0, 1.0);
       // Fast hardware sqrt curve matching pow(t, 0.72) within <0.015 without exp2/log2!
       float distCurve = sqrt(t) * (0.72 + 0.28 * t);
-      float valleyBoost = mix(1.26, 0.14, smoothstep(0.08, 0.74, uv.y));
-      float hazeAmt = clamp(distCurve * valleyBoost * uHazeStrength, 0.0, 0.46);
+      float valleyBoost = mix(1.22, 0.36, smoothstep(0.08, 0.78, uv.y));
+      float hazeAmt = clamp(distCurve * valleyBoost * uHazeStrength, 0.0, 0.56);
       float horizonWarmBand = smoothstep(0.06, 0.34, uv.y) * (1.0 - smoothstep(0.36, 0.70, uv.y));
       float sunDiagBias = 0.78 + 0.34 * smoothstep(0.10, 0.92, (1.0 - uv.x) * 0.56 + uv.y * 0.44);
       float warmMix = horizonWarmBand * sunDiagBias * (0.50 - 0.16 * t);
@@ -378,8 +378,7 @@ const DioramaBokehShader = {
       return mix(col, layeredHaze, hazeAmt);
     }
 
-    // Depth-aware volumetric diagonal sunbeam god-rays pouring gently from upper-left across mountains,
-    // stone arches & valley in daylight/golden moods (0 extra draw calls, fades smoothly out in Whimsy!)
+    // Soft atmospheric upper-left sunlight radiance (broad painterly shafts without harsh radial spokes over mountains)
     vec3 applyVolumetricSunbeams(vec3 col, float rawDepth, float zEye, vec2 uv) {
       float dayGate = uSunShaftStrength * (1.0 - smoothstep(0.0, 0.80, uWonderMix));
       if (dayGate <= 0.001) {
@@ -390,46 +389,55 @@ const DioramaBokehShader = {
       float dist = length(rel);
       float ang = atan(rel.y, rel.x);
 
-      // Broad, velvety North-Star diagonal sunbeams (4-6 crisp cream shafts fanning from upper-left
-      // across the sky & left meadow hills while keeping upper-right cerulean sky richly saturated!)
-      float r1 = 0.5 + 0.5 * sin(ang * 13.0 + uTime * 0.11);
-      float r2 = 0.5 + 0.5 * sin(ang * 22.0 - uTime * 0.08 + 1.15);
-      float r1sq = r1 * r1;
-      float r2sq = r2 * r2;
-      float rays = (r1sq * r1sq) * 0.68 + (r2sq * r2sq) * 0.32;
+      float r1 = 0.5 + 0.5 * sin(ang * 5.0 + uTime * 0.09);
+      float r2 = 0.5 + 0.5 * sin(ang * 9.0 - uTime * 0.07 + 1.15);
+      float rays = 0.36 + (r1 * r1) * 0.42 + (r2 * r2) * 0.22;
 
-      float radialDecay = exp(-dist * 0.86);
+      float radialDecay = exp(-dist * 0.78);
       float leftFanBias = smoothstep(0.92, 0.04, uv.x * 0.74 + (1.0 - uv.y) * 0.26);
       float verticalMask = smoothstep(0.06, 0.34, uv.y);
       float depthWeight = rawDepth >= 0.9999
-        ? 0.78
-        : mix(0.14, 0.98, smoothstep(-0.4, 10.5, zEye - uFocusDist));
+        ? 0.54
+        : mix(0.12, 0.42, smoothstep(1.2, 14.0, zEye - uFocusDist));
 
-      float scatter = rays * radialDecay * verticalMask * depthWeight * (0.28 + 0.72 * leftFanBias) * dayGate * 1.78;
+      float scatter = rays * radialDecay * verticalMask * depthWeight * (0.28 + 0.72 * leftFanBias) * dayGate * 0.92;
       return col + uSunShaftColor * scatter;
     }
 
-    // Ultra-fast 4-tap depth-edge crevice micro-AO (~0.15ms) when full GTAO is off
+    // 2-ring (6px + 18px) horizon/depth contact AO for crisp brick-corner & prop grounding on High/Balanced
     float computeMicroAO(vec2 uv, float centerRaw, float centerZ) {
-      if (uMicroAO < 0.5 || centerRaw >= 0.9995 || centerZ > uFocusDist + 4.5) {
+      if (uMicroAO < 0.5 || centerRaw >= 0.9995 || centerZ > uFocusDist + 9.0) {
         return 1.0;
       }
-      vec2 stepUv = (2.4 * uPixelRatio) / max(uResolution, vec2(1.0));
-      float z0 = linearizeDepth(texture2D(tDepth, clamp(uv + vec2( stepUv.x,  stepUv.y), vec2(0.001), vec2(0.999))).r);
-      float z1 = linearizeDepth(texture2D(tDepth, clamp(uv + vec2(-stepUv.x,  stepUv.y), vec2(0.001), vec2(0.999))).r);
-      float z2 = linearizeDepth(texture2D(tDepth, clamp(uv + vec2( stepUv.x, -stepUv.y), vec2(0.001), vec2(0.999))).r);
-      float z3 = linearizeDepth(texture2D(tDepth, clamp(uv + vec2(-stepUv.x, -stepUv.y), vec2(0.001), vec2(0.999))).r);
-
+      vec2 invRes = 1.0 / max(uResolution, vec2(1.0));
+      vec2 ring1 = (6.0 * uPixelRatio) * invRes;
+      vec2 ring2 = (18.0 * uPixelRatio) * invRes;
       float occ = 0.0;
-      float d0 = centerZ - z0;
-      float d1 = centerZ - z1;
-      float d2 = centerZ - z2;
-      float d3 = centerZ - z3;
-      occ += smoothstep(0.04, 0.24, d0) * (1.0 - smoothstep(0.35, 1.15, d0));
-      occ += smoothstep(0.04, 0.24, d1) * (1.0 - smoothstep(0.35, 1.15, d1));
-      occ += smoothstep(0.04, 0.24, d2) * (1.0 - smoothstep(0.35, 1.15, d2));
-      occ += smoothstep(0.04, 0.24, d3) * (1.0 - smoothstep(0.35, 1.15, d3));
-      return 1.0 - clamp(occ * 0.068, 0.0, 0.22);
+
+      vec2 d1[4];
+      d1[0] = vec2( 0.707,  0.707) * ring1;
+      d1[1] = vec2(-0.707,  0.707) * ring1;
+      d1[2] = vec2( 0.707, -0.707) * ring1;
+      d1[3] = vec2(-0.707, -0.707) * ring1;
+      for (int i = 0; i < 4; i++) {
+        float zTap = linearizeDepth(texture2D(tDepth, clamp(uv + d1[i], vec2(0.001), vec2(0.999))).r);
+        float dz = centerZ - zTap;
+        occ += smoothstep(0.03, 0.22, dz) * (1.0 - smoothstep(0.42, 1.35, dz)) * 0.65;
+      }
+
+      vec2 d2[4];
+      d2[0] = vec2( 1.0,  0.0) * ring2;
+      d2[1] = vec2(-1.0,  0.0) * ring2;
+      d2[2] = vec2( 0.0,  1.0) * ring2;
+      d2[3] = vec2( 0.0, -1.0) * ring2;
+      for (int i = 0; i < 4; i++) {
+        float zTap = linearizeDepth(texture2D(tDepth, clamp(uv + d2[i], vec2(0.001), vec2(0.999))).r);
+        float dz = centerZ - zTap;
+        occ += smoothstep(0.08, 0.45, dz) * (1.0 - smoothstep(0.75, 2.40, dz)) * 0.45;
+      }
+
+      float distFade = 1.0 - smoothstep(uFocusDist + 4.5, uFocusDist + 9.0, centerZ);
+      return 1.0 - clamp(occ * 0.095 * distFade, 0.0, 0.30);
     }
 
     void main() {
@@ -447,12 +455,16 @@ const DioramaBokehShader = {
       float centerZ = linearizeDepth(centerRaw);
       float centerCoc = computeCoC(centerRaw, centerZ) * uDofEnabled;
 
-      float aoFactor = 1.0;
+      float rawAo = 1.0;
       if (uUseFullAO > 0.5) {
-        aoFactor = mix(1.0, clamp(texture2D(tAO, vUv).r, 0.0, 1.0), uAOIntensity);
+        rawAo = mix(1.0, clamp(texture2D(tAO, vUv).r, 0.0, 1.0), uAOIntensity);
       } else {
-        aoFactor = computeMicroAO(vUv, centerRaw, centerZ);
+        rawAo = computeMicroAO(vUv, centerRaw, centerZ);
       }
+      // Protect bright specular bevels, rim highlights & HDR emissives from screen-space AO darkening
+      float hdrLuma = dot(max(centerSample.rgb, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+      float specProtect = 1.0 - smoothstep(0.92, 2.25, hdrLuma) * 0.80;
+      float aoFactor = mix(1.0, rawAo, specProtect);
       vec3 centerColor = centerSample.rgb * aoFactor;
 
       if (centerCoc <= 0.002) {
@@ -501,7 +513,8 @@ const DioramaBokehShader = {
         float bgWeight = smoothstep(0.02, 0.22, tapCoc) * tapBehindOrSame;
         float nearWeight = mix(0.32, 1.0, smoothstep(0.05, 0.35, tapCoc))
           * (1.0 - smoothstep(uFocusDist + 4.0, uFocusDist + 14.0, tapZ) * 0.58);
-        float fgGuard = mix(bgWeight, nearWeight, centerIsNear);
+        float skyClamp = (tapRaw >= 0.9999 && centerRaw < 0.9999) ? 0.16 : 1.0;
+        float fgGuard = mix(bgWeight, nearWeight, centerIsNear) * skyClamp;
         if (fgGuard <= 0.001) continue;
 
         vec3 tapCol = texture2D(tDiffuse, tapUv).rgb;
@@ -521,9 +534,8 @@ const DioramaBokehShader = {
 };
 
 /**
- * Fused FXAA 3.11 + ACES Filmic Tonemap + Linear->sRGB + Cinema Warm/Cool Split-Tone +
- * Macro Vignette shader (replaces OutputPass + separate CinemaGradePass + separate FXAA pass,
- * delivering razor-clean 1x DPR edges with ZERO extra FBO switches!).
+ * Cinema Grade + ACES Filmic Tonemap + Bloom Composite + Linear->sRGB shader
+ * (FXAA 3.11 runs in a dedicated post-ACES/sRGB pass immediately afterward for crisp perceptual AA!).
  */
 const FusedOutputGradeShader = {
   name: 'DioramaFusedOutputGradeShader',
@@ -531,10 +543,10 @@ const FusedOutputGradeShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
     uFxaaEnabled: { value: 1.0 },
-    uExposure: { value: 1.02 },
-    uShadowTint: { value: new THREE.Vector3(0.945, 0.976, 1.052) },
-    uHighlightTint: { value: new THREE.Vector3(1.062, 1.024, 0.944) },
-    uShadowLift: { value: new THREE.Vector3(0.003, 0.005, 0.011) },
+    uExposure: { value: 0.85 },
+    uShadowTint: { value: new THREE.Vector3(0.935, 0.968, 1.062) },
+    uHighlightTint: { value: new THREE.Vector3(1.068, 1.024, 0.938) },
+    uShadowLift: { value: new THREE.Vector3(0.004, 0.005, 0.008) },
     uSaturation: { value: 1.09 },
     uVignetteStrength: { value: 0.12 },
     uSparkleRush: { value: 0.0 },
@@ -568,129 +580,6 @@ const FusedOutputGradeShader = {
     uniform sampler2D tBloom;
     uniform float uBloomStrength;
     varying vec2 vUv;
-
-    // HDR-safe tone-compressed perceptual luma for FXAA 3.11 edge detection
-    float fxaaLuma(vec3 c) {
-      vec3 r = max(c, vec3(0.0));
-      float y = dot(r, vec3(0.299, 0.587, 0.114));
-      return sqrt(y / (1.0 + y));
-    }
-
-    // Fused FXAA 3.11 PC edge smoothing (~0.18ms, zero extra FBO switches, fast non-edge early-out)
-    vec3 sampleFxaa311(vec2 uv, vec3 rgbM) {
-      if (uFxaaEnabled < 0.5) return rgbM;
-      vec2 rcp = uTexelSize;
-
-      float lumaM = fxaaLuma(rgbM);
-      float lumaN = fxaaLuma(texture2D(tDiffuse, uv + vec2(0.0,  rcp.y)).rgb);
-      float lumaS = fxaaLuma(texture2D(tDiffuse, uv + vec2(0.0, -rcp.y)).rgb);
-      float lumaE = fxaaLuma(texture2D(tDiffuse, uv + vec2( rcp.x, 0.0)).rgb);
-      float lumaW = fxaaLuma(texture2D(tDiffuse, uv + vec2(-rcp.x, 0.0)).rgb);
-
-      float rangeMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
-      float rangeMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
-      float range = rangeMax - rangeMin;
-
-      // Early-out on smooth pixels (~80% of screen -> zero edge-walk cost)
-      if (range < max(0.0312, rangeMax * 0.125)) {
-        return rgbM;
-      }
-
-      float lumaNW = fxaaLuma(texture2D(tDiffuse, uv + vec2(-rcp.x,  rcp.y)).rgb);
-      float lumaNE = fxaaLuma(texture2D(tDiffuse, uv + vec2( rcp.x,  rcp.y)).rgb);
-      float lumaSW = fxaaLuma(texture2D(tDiffuse, uv + vec2(-rcp.x, -rcp.y)).rgb);
-      float lumaSE = fxaaLuma(texture2D(tDiffuse, uv + vec2( rcp.x, -rcp.y)).rgb);
-
-      float lumaNS = lumaN + lumaS;
-      float lumaEW = lumaE + lumaW;
-      float lumaNWSW = lumaNW + lumaSW;
-      float lumaNESE = lumaNE + lumaSE;
-      float lumaNWNE = lumaNW + lumaNE;
-      float lumaSWSE = lumaSW + lumaSE;
-
-      float edgeHorz = abs(-2.0 * lumaW + lumaNWSW) + abs(-2.0 * lumaM + lumaNS) * 2.0 + abs(-2.0 * lumaE + lumaNESE);
-      float edgeVert = abs(-2.0 * lumaN + lumaNWNE) + abs(-2.0 * lumaM + lumaEW) * 2.0 + abs(-2.0 * lumaS + lumaSWSE);
-      bool isHorizontal = (edgeHorz >= edgeVert);
-
-      float luma1 = isHorizontal ? lumaS : lumaW;
-      float luma2 = isHorizontal ? lumaN : lumaE;
-      float gradient1 = luma1 - lumaM;
-      float gradient2 = luma2 - lumaM;
-      bool is1Steepest = abs(gradient1) >= abs(gradient2);
-      float gradientScaled = 0.25 * max(abs(gradient1), abs(gradient2));
-
-      float stepLength = isHorizontal ? rcp.y : rcp.x;
-      float lumaLocalAvg = 0.0;
-      if (is1Steepest) {
-        stepLength = -stepLength;
-        lumaLocalAvg = 0.5 * (luma1 + lumaM);
-      } else {
-        lumaLocalAvg = 0.5 * (luma2 + lumaM);
-      }
-
-      vec2 currentUv = uv;
-      if (isHorizontal) {
-        currentUv.y += stepLength * 0.5;
-      } else {
-        currentUv.x += stepLength * 0.5;
-      }
-
-      vec2 offset = isHorizontal ? vec2(rcp.x, 0.0) : vec2(0.0, rcp.y);
-      vec2 uv1 = currentUv - offset;
-      vec2 uv2 = currentUv + offset;
-
-      float lumaEnd1 = fxaaLuma(texture2D(tDiffuse, uv1).rgb) - lumaLocalAvg;
-      float lumaEnd2 = fxaaLuma(texture2D(tDiffuse, uv2).rgb) - lumaLocalAvg;
-      bool reached1 = abs(lumaEnd1) >= gradientScaled;
-      bool reached2 = abs(lumaEnd2) >= gradientScaled;
-      bool reachedBoth = reached1 && reached2;
-
-      if (!reached1) uv1 -= offset;
-      if (!reached2) uv2 += offset;
-
-      if (!reachedBoth) {
-        for (int i = 0; i < 4; i++) {
-          float qStep = (i == 0) ? 1.5 : (i == 1) ? 2.0 : (i == 2) ? 4.0 : 8.0;
-          if (!reached1) {
-            lumaEnd1 = fxaaLuma(texture2D(tDiffuse, uv1).rgb) - lumaLocalAvg;
-            reached1 = abs(lumaEnd1) >= gradientScaled;
-          }
-          if (!reached2) {
-            lumaEnd2 = fxaaLuma(texture2D(tDiffuse, uv2).rgb) - lumaLocalAvg;
-            reached2 = abs(lumaEnd2) >= gradientScaled;
-          }
-          if (reached1 && reached2) break;
-          if (!reached1) uv1 -= offset * qStep;
-          if (!reached2) uv2 += offset * qStep;
-        }
-      }
-
-      float dist1 = isHorizontal ? (uv.x - uv1.x) : (uv.y - uv1.y);
-      float dist2 = isHorizontal ? (uv2.x - uv.x) : (uv2.y - uv.y);
-      bool isDir1 = dist1 < dist2;
-      float distFinal = min(dist1, dist2);
-      float edgeThickness = max(dist1 + dist2, 1e-5);
-      float pixelOffset = -distFinal / edgeThickness + 0.5;
-
-      bool isLumaCenterSmaller = lumaM < lumaLocalAvg;
-      bool correctVariation = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != isLumaCenterSmaller;
-      float finalOffset = correctVariation ? pixelOffset : 0.0;
-
-      // Sub-pixel aliasing blend (softens single-pixel grass/specular shimmer while keeping crisp clay relief)
-      float lumaAvg = (1.0 / 12.0) * (2.0 * (lumaNS + lumaEW) + lumaNWSW + lumaNESE);
-      float subPix1 = clamp(abs(lumaAvg - lumaM) / range, 0.0, 1.0);
-      float subPix2 = (-2.0 * subPix1 + 3.0) * subPix1 * subPix1;
-      float subPixOffset = subPix2 * subPix2 * 0.70;
-      finalOffset = max(finalOffset, subPixOffset);
-
-      vec2 finalUv = uv;
-      if (isHorizontal) {
-        finalUv.y += finalOffset * stepLength;
-      } else {
-        finalUv.x += finalOffset * stepLength;
-      }
-      return texture2D(tDiffuse, finalUv).rgb;
-    }
 
     // Exact Three.js ACESFilmicToneMapping (Stephen Hill RRT + ODT fit)
     vec3 dioramaRrtOdtFit(vec3 v) {
@@ -728,9 +617,7 @@ const FusedOutputGradeShader = {
       float rush = clamp(uSparkleRush, 0.0, 1.6);
       float wonder = clamp(uWonderMode, 0.0, 1.0);
       float pulse = clamp(uWonderPulse, 0.0, 1.0);
-      vec3 hdr = max(sampleFxaa311(vUv, texel.rgb), vec3(0.0));
-      // Silky radial chromatic edge shimmer strictly during non-immediate Whimsy transformation pulse
-      // (0.0 on immediate Frame-0 snap & steady-state -> zero extra texture taps in normal play!)
+      vec3 hdr = max(texel.rgb, vec3(0.0));
       if (pulse > 0.002) {
         vec2 radial = vUv - 0.5;
         float rEdge = smoothstep(0.28, 0.92, length(radial * vec2(1.12, 1.0)));
@@ -747,7 +634,6 @@ const FusedOutputGradeShader = {
         hdr += texture2D(tBloom, vUv).rgb * uBloomStrength;
       }
       // Chromatic highlight shoulder roll-off: preserves pastel cyan/gold hue in bright glowing cores
-      // (Whimsy Flower, Goal Star, coins) instead of clipping harshly to flat pure white!
       float peakC = max(hdr.r, max(hdr.g, hdr.b));
       if (peakC > 1.25) {
         float softPeak = 1.25 + (peakC - 1.25) / (1.0 + (peakC - 1.25) * 0.52);
@@ -757,15 +643,15 @@ const FusedOutputGradeShader = {
       }
       vec3 col = dioramaLinearToSrgb(dioramaAcesFilmic(hdr, uExposure + rush * 0.085 + wonder * 0.01));
 
-      // Gentle filmic S-curve micro-contrast (enhances miniature clay, 5x6 bricks & boulder relief without crushing darks)
+      // Gentle filmic S-curve micro-contrast (0.07 keeps deep metals & bright highlights cleanly separated)
       vec3 sCurve = col * col * (3.0 - 2.0 * col);
-      col = mix(col, sCurve, mix(0.17, 0.13, wonder));
+      col = mix(col, sCurve, mix(0.07, 0.06, wonder));
 
-      // Luminous pastel sky-lavender shadow lift + warm-gold highlight kiss
+      // Dark-metal shadowLift so black/iron rails & spike blocks keep crisp specular bevels
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float shadowMask = 1.0 - smoothstep(0.04, 0.42, luma);
-      vec3 wonderLift = mix(uShadowLift, vec3(0.004, 0.004, 0.016), wonder);
-      col += wonderLift * shadowMask;
+      float shadowMask = 1.0 - smoothstep(0.01, 0.30, luma);
+      vec3 metalLift = mix(vec3(0.012, 0.014, 0.022), vec3(0.010, 0.012, 0.026), wonder);
+      col += (uShadowLift + metalLift) * shadowMask;
       vec3 wShadow = mix(uShadowTint, vec3(0.94, 0.93, 1.07), wonder * 0.60);
       vec3 wHigh = mix(uHighlightTint, vec3(1.04, 1.01, 0.97), wonder * 0.45);
       col *= mix(wShadow, wHigh, smoothstep(0.18, 0.82, luma));
@@ -793,6 +679,149 @@ const FusedOutputGradeShader = {
       col *= vig;
 
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), texel.a);
+    }
+  `,
+};
+
+/**
+ * Post-ACES/sRGB FXAA 3.11 edge smoothing pass reusing EffectComposer's existing ping-pong FBO
+ * (samples: 0 on sceneRT preserved; hardware bilinear blending operates in perceptual sRGB!).
+ */
+const PostSrgbFxaaShader = {
+  name: 'DioramaPostSrgbFxaaShader',
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uTexelSize;
+    varying vec2 vUv;
+
+    float fxaaSrgbLuma(vec3 c) {
+      return dot(clamp(c, 0.0, 1.0), vec3(0.299, 0.587, 0.114));
+    }
+
+    void main() {
+      vec4 center = texture2D(tDiffuse, vUv);
+      vec3 rgbM = center.rgb;
+      vec2 rcp = uTexelSize;
+
+      float lumaM = fxaaSrgbLuma(rgbM);
+      float lumaN = fxaaSrgbLuma(texture2D(tDiffuse, vUv + vec2(0.0,  rcp.y)).rgb);
+      float lumaS = fxaaSrgbLuma(texture2D(tDiffuse, vUv + vec2(0.0, -rcp.y)).rgb);
+      float lumaE = fxaaSrgbLuma(texture2D(tDiffuse, vUv + vec2( rcp.x, 0.0)).rgb);
+      float lumaW = fxaaSrgbLuma(texture2D(tDiffuse, vUv + vec2(-rcp.x, 0.0)).rgb);
+
+      float rangeMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
+      float rangeMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
+      float range = rangeMax - rangeMin;
+
+      if (range < max(0.0312, rangeMax * 0.125)) {
+        gl_FragColor = center;
+        return;
+      }
+
+      float lumaNW = fxaaSrgbLuma(texture2D(tDiffuse, vUv + vec2(-rcp.x,  rcp.y)).rgb);
+      float lumaNE = fxaaSrgbLuma(texture2D(tDiffuse, vUv + vec2( rcp.x,  rcp.y)).rgb);
+      float lumaSW = fxaaSrgbLuma(texture2D(tDiffuse, vUv + vec2(-rcp.x, -rcp.y)).rgb);
+      float lumaSE = fxaaSrgbLuma(texture2D(tDiffuse, vUv + vec2( rcp.x, -rcp.y)).rgb);
+
+      float lumaNS = lumaN + lumaS;
+      float lumaEW = lumaE + lumaW;
+      float lumaNWSW = lumaNW + lumaSW;
+      float lumaNESE = lumaNE + lumaSE;
+      float lumaNWNE = lumaNW + lumaNE;
+      float lumaSWSE = lumaSW + lumaSE;
+
+      float edgeHorz = abs(-2.0 * lumaW + lumaNWSW) + abs(-2.0 * lumaM + lumaNS) * 2.0 + abs(-2.0 * lumaE + lumaNESE);
+      float edgeVert = abs(-2.0 * lumaN + lumaNWNE) + abs(-2.0 * lumaM + lumaEW) * 2.0 + abs(-2.0 * lumaS + lumaSWSE);
+      bool isHorizontal = (edgeHorz >= edgeVert);
+
+      float luma1 = isHorizontal ? lumaS : lumaW;
+      float luma2 = isHorizontal ? lumaN : lumaE;
+      float gradient1 = luma1 - lumaM;
+      float gradient2 = luma2 - lumaM;
+      bool is1Steepest = abs(gradient1) >= abs(gradient2);
+      float gradientScaled = 0.25 * max(abs(gradient1), abs(gradient2));
+
+      float stepLength = isHorizontal ? rcp.y : rcp.x;
+      float lumaLocalAvg = 0.0;
+      if (is1Steepest) {
+        stepLength = -stepLength;
+        lumaLocalAvg = 0.5 * (luma1 + lumaM);
+      } else {
+        lumaLocalAvg = 0.5 * (luma2 + lumaM);
+      }
+
+      vec2 currentUv = vUv;
+      if (isHorizontal) {
+        currentUv.y += stepLength * 0.5;
+      } else {
+        currentUv.x += stepLength * 0.5;
+      }
+
+      vec2 offset = isHorizontal ? vec2(rcp.x, 0.0) : vec2(0.0, rcp.y);
+      vec2 uv1 = currentUv - offset;
+      vec2 uv2 = currentUv + offset;
+
+      float lumaEnd1 = fxaaSrgbLuma(texture2D(tDiffuse, uv1).rgb) - lumaLocalAvg;
+      float lumaEnd2 = fxaaSrgbLuma(texture2D(tDiffuse, uv2).rgb) - lumaLocalAvg;
+      bool reached1 = abs(lumaEnd1) >= gradientScaled;
+      bool reached2 = abs(lumaEnd2) >= gradientScaled;
+      bool reachedBoth = reached1 && reached2;
+
+      if (!reached1) uv1 -= offset;
+      if (!reached2) uv2 += offset;
+
+      if (!reachedBoth) {
+        for (int i = 0; i < 4; i++) {
+          float qStep = (i == 0) ? 1.5 : (i == 1) ? 2.0 : (i == 2) ? 4.0 : 8.0;
+          if (!reached1) {
+            lumaEnd1 = fxaaSrgbLuma(texture2D(tDiffuse, uv1).rgb) - lumaLocalAvg;
+            reached1 = abs(lumaEnd1) >= gradientScaled;
+          }
+          if (!reached2) {
+            lumaEnd2 = fxaaSrgbLuma(texture2D(tDiffuse, uv2).rgb) - lumaLocalAvg;
+            reached2 = abs(lumaEnd2) >= gradientScaled;
+          }
+          if (reached1 && reached2) break;
+          if (!reached1) uv1 -= offset * qStep;
+          if (!reached2) uv2 += offset * qStep;
+        }
+      }
+
+      float dist1 = isHorizontal ? (vUv.x - uv1.x) : (vUv.y - uv1.y);
+      float dist2 = isHorizontal ? (uv2.x - vUv.x) : (uv2.y - vUv.y);
+      bool isDir1 = dist1 < dist2;
+      float distFinal = min(dist1, dist2);
+      float edgeThickness = max(dist1 + dist2, 1e-5);
+      float pixelOffset = -distFinal / edgeThickness + 0.5;
+
+      bool isLumaCenterSmaller = lumaM < lumaLocalAvg;
+      bool correctVariation = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != isLumaCenterSmaller;
+      float finalOffset = correctVariation ? pixelOffset : 0.0;
+
+      float lumaAvg = (1.0 / 12.0) * (2.0 * (lumaNS + lumaEW) + lumaNWSW + lumaNESE);
+      float subPix1 = clamp(abs(lumaAvg - lumaM) / range, 0.0, 1.0);
+      float subPix2 = (-2.0 * subPix1 + 3.0) * subPix1 * subPix1;
+      float subPixOffset = subPix2 * subPix2 * 0.70;
+      finalOffset = max(finalOffset, subPixOffset);
+
+      vec2 finalUv = vUv;
+      if (isHorizontal) {
+        finalUv.y += finalOffset * stepLength;
+      } else {
+        finalUv.x += finalOffset * stepLength;
+      }
+      gl_FragColor = vec4(texture2D(tDiffuse, finalUv).rgb, center.a);
     }
   `,
 };
@@ -1086,6 +1115,12 @@ class DioramaBokehPass extends ShaderPass {
       this._lastPresetId = presetId;
       this._lastWonderW = wonderW;
       this.uniforms.uWonderMix.value = wonderW;
+      const baseHazeStart = typeof preset?.haze?.start === 'number' ? preset.haze.start : 2.0;
+      const baseHazeRange = typeof preset?.haze?.range === 'number' ? preset.haze.range : 27.0;
+      const baseHazeStr = typeof preset?.haze?.strength === 'number' ? preset.haze.strength : 0.25;
+      this.uniforms.uHazeStart.value = THREE.MathUtils.lerp(baseHazeStart, 1.85, wonderW);
+      this.uniforms.uHazeRange.value = THREE.MathUtils.lerp(baseHazeRange, 24.0, wonderW);
+      this.uniforms.uHazeStrength.value = THREE.MathUtils.lerp(baseHazeStr, 0.34, wonderW);
       if (preset?.hazeColor) {
         this.uniforms.uHazeColor.value.set(preset.hazeColor);
         if (wonderW > 0.001) {
@@ -1113,22 +1148,24 @@ class DioramaBokehPass extends ShaderPass {
 }
 
 /**
- * Ultra-fast 3-pass quarter-resolution separable Gaussian bloom for locked-60-FPS 1080p/Retina:
- * - Pass 1: 4-tap box downsample + soft-knee luminosity threshold into 0.25x HalfFloat RT_A
- * - Pass 2: 9-tap separable horizontal Gaussian blur into 0.25x HalfFloat RT_B
- * - Pass 3: 9-tap separable vertical Gaussian blur into 0.25x HalfFloat RT_A
- * - Composite is FUSED directly into FusedOutputGradePass (eliminates 10 FBO switches + 10 draw calls
- *   + the full-resolution 1080p additive blend pass compared to 5-mip UnrealBloomPass!).
+ * Ultra-fast 0.25x + 0.125x dual-scale separable Gaussian bloom for locked-60-FPS 1080p/Retina:
+ * - Pass 1: 5-tap Karis downsample + chromatic max/luma threshold into 0.25x HalfFloat rtA
+ * - Pass 2-3: 9-tap separable H/V Gaussian blur -> 0.25x rtA (crisp core halo)
+ * - Pass 4-5: 9-tap separable H/V Gaussian blur -> 0.125x (1/8-res) rtHalfA (wide silky Pixar aura)
+ * - Pass 6: Fuse 0.25x + 0.125x into rtB (`tBloom`), consumed directly by FusedOutputGradePass!
  */
 class FastQuarterBloomPass extends Pass {
   rtA: THREE.WebGLRenderTarget;
   rtB: THREE.WebGLRenderTarget;
-  threshold = 0.86;
+  rtHalfA: THREE.WebGLRenderTarget;
+  rtHalfB: THREE.WebGLRenderTarget;
+  threshold = 1.02;
   strength = 0.24;
-  blurRadius = 1.45;
+  blurRadius = 1.55;
   private _rtType: THREE.TextureDataType;
   private _threshMat: THREE.ShaderMaterial;
   private _blurMat: THREE.ShaderMaterial;
+  private _combineMat: THREE.ShaderMaterial;
   private _fsQuad: FullScreenQuad;
 
   constructor(
@@ -1141,6 +1178,8 @@ class FastQuarterBloomPass extends Pass {
     this._rtType = rtType;
     const qw = Math.max(1, Math.floor(width * 0.25));
     const qh = Math.max(1, Math.floor(height * 0.25));
+    const ew = Math.max(1, Math.floor(width * 0.125));
+    const eh = Math.max(1, Math.floor(height * 0.125));
     const rtOpts = {
       type: rtType,
       format: THREE.RGBAFormat,
@@ -1151,12 +1190,14 @@ class FastQuarterBloomPass extends Pass {
     };
     this.rtA = new THREE.WebGLRenderTarget(qw, qh, rtOpts);
     this.rtB = new THREE.WebGLRenderTarget(qw, qh, rtOpts);
+    this.rtHalfA = new THREE.WebGLRenderTarget(ew, eh, rtOpts);
+    this.rtHalfB = new THREE.WebGLRenderTarget(ew, eh, rtOpts);
 
     this._threshMat = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null as THREE.Texture | null },
         uTexel: { value: new THREE.Vector2(1 / Math.max(1, width), 1 / Math.max(1, height)) },
-        uThreshold: { value: 0.86 },
+        uThreshold: { value: 1.02 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -1187,13 +1228,15 @@ class FastQuarterBloomPass extends Pass {
           float w4 = 1.0 / (1.0 + dot(s4, vec3(0.2126, 0.7152, 0.0722)));
           vec3 c = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3 + s4 * w4) / max(w0 + w1 + w2 + w3 + w4, 0.0001);
 
+          // Blend perceptual luma + max-channel so saturated orange/magenta/cyan emissives bloom cleanly while clouds stay < 1.0
           float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-          float soft = smoothstep(uThreshold - 0.10, uThreshold + 0.22, luma);
+          float maxCh = max(c.r, max(c.g, c.b));
+          float metric = mix(luma, maxCh, 0.55);
+          float soft = smoothstep(uThreshold - 0.10, uThreshold + 0.22, metric);
           soft = soft * soft * (3.0 - 2.0 * soft);
-          // Chromatic soft-knee highlight shoulder: rich pastel cyan/gold glow without harsh white clipping
-          vec3 comp = c / (1.0 + luma * 0.44);
+          vec3 comp = c / (1.0 + metric * 0.42);
           float compLuma = dot(comp, vec3(0.2126, 0.7152, 0.0722));
-          vec3 vivid = mix(vec3(compLuma), comp, 1.24);
+          vec3 vivid = mix(vec3(compLuma), comp, 1.26);
           gl_FragColor = vec4(vivid * soft, 1.0);
         }
       `,
@@ -1234,11 +1277,38 @@ class FastQuarterBloomPass extends Pass {
       blending: THREE.NoBlending,
     });
 
+    this._combineMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tCore: { value: null as THREE.Texture | null },
+        tWide: { value: null as THREE.Texture | null },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tCore;
+        uniform sampler2D tWide;
+        varying vec2 vUv;
+        void main() {
+          vec3 core = texture2D(tCore, vUv).rgb;
+          vec3 wide = texture2D(tWide, vUv).rgb;
+          gl_FragColor = vec4(core * 0.56 + wide * 0.68, 1.0);
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+    });
+
     this._fsQuad = new FullScreenQuad(this._threshMat);
   }
 
   get outputTexture(): THREE.Texture {
-    return this.rtA.texture;
+    return this.rtB.texture;
   }
 
   override setSize(width: number, height: number): void {
@@ -1246,10 +1316,17 @@ class FastQuarterBloomPass extends Pass {
     const h = Math.max(1, Math.min(4096, Math.floor(Number.isFinite(height) ? height : 720)));
     const qw = Math.max(1, Math.floor(w * 0.25));
     const qh = Math.max(1, Math.floor(h * 0.25));
+    const ew = Math.max(1, Math.floor(w * 0.125));
+    const eh = Math.max(1, Math.floor(h * 0.125));
     this._threshMat.uniforms.uTexel.value.set(1 / w, 1 / h);
-    if (this.rtA.width === qw && this.rtA.height === qh) return;
-    this.rtA.setSize(qw, qh);
-    this.rtB.setSize(qw, qh);
+    if (this.rtA.width !== qw || this.rtA.height !== qh) {
+      this.rtA.setSize(qw, qh);
+      this.rtB.setSize(qw, qh);
+    }
+    if (this.rtHalfA.width !== ew || this.rtHalfA.height !== eh) {
+      this.rtHalfA.setSize(ew, eh);
+      this.rtHalfB.setSize(ew, eh);
+    }
   }
 
   override render(
@@ -1263,25 +1340,44 @@ class FastQuarterBloomPass extends Pass {
 
     const invW = 1 / Math.max(1, this.rtA.width);
     const invH = 1 / Math.max(1, this.rtA.height);
+    const invEW = 1 / Math.max(1, this.rtHalfA.width);
+    const invEH = 1 / Math.max(1, this.rtHalfA.height);
 
-    // 1. Quarter-res soft-knee threshold + box downsample -> rtA
+    // 1. Quarter-res soft-knee threshold + Karis downsample -> rtA
     this._threshMat.uniforms.tDiffuse.value = readBuffer.texture;
     this._threshMat.uniforms.uThreshold.value = this.threshold;
     this._fsQuad.material = this._threshMat;
     renderer.setRenderTarget(this.rtA);
     this._fsQuad.render(renderer);
 
-    // 2. Separable horizontal 9-tap Gaussian (5 bilinear taps) -> rtB
+    // 2. 0.25x Separable H + V blur -> rtA
     this._blurMat.uniforms.tDiffuse.value = this.rtA.texture;
     this._blurMat.uniforms.uDir.value.set(invW * this.blurRadius, 0);
     this._fsQuad.material = this._blurMat;
     renderer.setRenderTarget(this.rtB);
     this._fsQuad.render(renderer);
 
-    // 3. Separable vertical 9-tap Gaussian (5 bilinear taps) -> rtA
     this._blurMat.uniforms.tDiffuse.value = this.rtB.texture;
     this._blurMat.uniforms.uDir.value.set(0, invH * this.blurRadius);
     renderer.setRenderTarget(this.rtA);
+    this._fsQuad.render(renderer);
+
+    // 3. 0.125x (1/8-res) Separable H + V blur -> rtHalfA (wide silky Pixar halo)
+    this._blurMat.uniforms.tDiffuse.value = this.rtA.texture;
+    this._blurMat.uniforms.uDir.value.set(invEW * (this.blurRadius * 1.45), 0);
+    renderer.setRenderTarget(this.rtHalfB);
+    this._fsQuad.render(renderer);
+
+    this._blurMat.uniforms.tDiffuse.value = this.rtHalfB.texture;
+    this._blurMat.uniforms.uDir.value.set(0, invEH * (this.blurRadius * 1.45));
+    renderer.setRenderTarget(this.rtHalfA);
+    this._fsQuad.render(renderer);
+
+    // 4. Fuse 0.25x core + 0.125x wide halo into rtB (tBloom)
+    this._combineMat.uniforms.tCore.value = this.rtA.texture;
+    this._combineMat.uniforms.tWide.value = this.rtHalfA.texture;
+    this._fsQuad.material = this._combineMat;
+    renderer.setRenderTarget(this.rtB);
     this._fsQuad.render(renderer);
 
     renderer.autoClear = prevAutoClear;
@@ -1297,10 +1393,16 @@ class FastQuarterBloomPass extends Pass {
     this._rtType = rtType;
     const qw = Math.max(1, this.rtA.width);
     const qh = Math.max(1, this.rtA.height);
+    const ew = Math.max(1, this.rtHalfA.width);
+    const eh = Math.max(1, this.rtHalfA.height);
     this._threshMat.uniforms.tDiffuse.value = null;
     this._blurMat.uniforms.tDiffuse.value = null;
+    this._combineMat.uniforms.tCore.value = null;
+    this._combineMat.uniforms.tWide.value = null;
     this.rtA.dispose();
     this.rtB.dispose();
+    this.rtHalfA.dispose();
+    this.rtHalfB.dispose();
     const rtOpts = {
       type: this._rtType,
       format: THREE.RGBAFormat,
@@ -1311,17 +1413,25 @@ class FastQuarterBloomPass extends Pass {
     };
     this.rtA = new THREE.WebGLRenderTarget(qw, qh, rtOpts);
     this.rtB = new THREE.WebGLRenderTarget(qw, qh, rtOpts);
+    this.rtHalfA = new THREE.WebGLRenderTarget(ew, eh, rtOpts);
+    this.rtHalfB = new THREE.WebGLRenderTarget(ew, eh, rtOpts);
     this._threshMat.needsUpdate = true;
     this._blurMat.needsUpdate = true;
+    this._combineMat.needsUpdate = true;
   }
 
   override dispose(): void {
     this._threshMat.uniforms.tDiffuse.value = null;
     this._blurMat.uniforms.tDiffuse.value = null;
+    this._combineMat.uniforms.tCore.value = null;
+    this._combineMat.uniforms.tWide.value = null;
     this.rtA.dispose();
     this.rtB.dispose();
+    this.rtHalfA.dispose();
+    this.rtHalfB.dispose();
     this._threshMat.dispose();
     this._blurMat.dispose();
+    this._combineMat.dispose();
     this._fsQuad.dispose();
   }
 }
@@ -1331,7 +1441,10 @@ class FusedOutputGradePass extends ShaderPass {
   private _fastBloom: FastQuarterBloomPass | null;
   private _lastGradePresetId = '';
 
-  constructor(scene: THREE.Scene, fastBloom: FastQuarterBloomPass | null = null) {
+  constructor(
+    scene: THREE.Scene,
+    fastBloom: FastQuarterBloomPass | null = null
+  ) {
     super(FusedOutputGradeShader);
     this._scene = scene;
     this._fastBloom = fastBloom;
@@ -1455,9 +1568,9 @@ export function createDioramaComposer(
       Math.max(1, Math.floor(effW * cfg.gtaoScale)),
       Math.max(1, Math.floor(effH * cfg.gtaoScale)),
       {
-        radius: 0.48,
-        distanceExponent: 1.8,
-        thickness: 0.8,
+        radius: 0.92,
+        distanceExponent: 1.25,
+        thickness: 0.95,
         distanceFallOff: 1.0,
         scale: 1.0,
         samples: cfg.gtaoSamples,
@@ -1474,7 +1587,7 @@ export function createDioramaComposer(
       }
     );
     gtaoPass.resolutionScale = cfg.gtaoScale;
-    gtaoPass.blendIntensity = 0.88;
+    gtaoPass.blendIntensity = 0.90;
     appliedGtaoSamples = cfg.gtaoSamples;
     appliedPdSamples = cfg.pdSamples;
     const insertIdx = Math.max(1, composer.passes.indexOf(renderPass) + 1);
@@ -1493,9 +1606,9 @@ export function createDioramaComposer(
   bokehPass.uniforms.uMaxBlurPx.value = qCfg.maxBlurPx;
   composer.addPass(bokehPass);
 
-  // Pass 4: Ultra-fast 3-pass quarter-res fused bloom (keeps HalfFloatType when supported for silky HDR glow!)
-  const BASE_BLOOM_STRENGTH = 0.22;
-  const BASE_BLOOM_THRESHOLD = 0.89;
+  // Pass 4: Ultra-fast 0.25x + 0.125x dual-scale bloom (keeps HalfFloatType when supported for silky HDR glow!)
+  const BASE_BLOOM_STRENGTH = 0.24;
+  const BASE_BLOOM_THRESHOLD = 1.02;
   const fastBloomPass = new FastQuarterBloomPass(
     Math.max(1, Math.floor(lastW * dpr)),
     Math.max(1, Math.floor(lastH * dpr)),
@@ -1504,9 +1617,13 @@ export function createDioramaComposer(
   fastBloomPass.blurRadius = qCfg.bloomRadius;
   composer.addPass(fastBloomPass);
 
-  // Pass 5: Fused FXAA 3.11 + ACES Filmic Tonemap + Bloom Composite + sRGB + Cinema Split-Tone Grade + Vignette
+  // Pass 5: ACES Filmic Tonemap + Bloom Composite + sRGB + Cinema Split-Tone Grade + Vignette
+  // Pass 6: Post-ACES/sRGB FXAA 3.11 edge smoothing (reuses composer ping-pong RT, sceneRT stays samples: 0!)
+  const fxaaPass = new ShaderPass(PostSrgbFxaaShader);
+  fxaaPass.needsSwap = true;
   const outputGradePass = new FusedOutputGradePass(scene, fastBloomPass);
   composer.addPass(outputGradePass);
+  composer.addPass(fxaaPass);
 
   function syncPassFlags(): void {
     const cfg = COMPOSER_QUALITY[activeQuality];
@@ -1572,6 +1689,7 @@ export function createDioramaComposer(
     bokehPass.uniforms.uResolution.value.set(effW, effH);
     bokehPass.uniforms.uPixelRatio.value = curDpr;
     outputGradePass.uniforms.uTexelSize.value.set(1 / effW, 1 / effH);
+    fxaaPass.uniforms.uTexelSize.value.set(1 / effW, 1 / effH);
   }
 
   function setQuality(tier: QualityTier | string): QualityTier {
@@ -1667,6 +1785,7 @@ export function createDioramaComposer(
     bokehPass.material.needsUpdate = true;
     fallbackWhiteAoTex.needsUpdate = true;
     outputGradePass.material.needsUpdate = true;
+    fxaaPass.material.needsUpdate = true;
     _prewarmed = false;
     lastSyncedW = -1;
     syncPassFlags();
@@ -1701,11 +1820,12 @@ export function createDioramaComposer(
       : 0;
     const cfg = COMPOSER_QUALITY[activeQuality];
     const bloomStr =
-      (BASE_BLOOM_STRENGTH + wonderVal * 0.11 + pulseVal * 0.14 + rushVal * 0.14) *
+      (BASE_BLOOM_STRENGTH + wonderVal * 0.12 + pulseVal * 0.14 + rushVal * 0.14) *
       cfg.bloomStrengthScale;
-    const bloomThresh = BASE_BLOOM_THRESHOLD - wonderVal * 0.05 - pulseVal * 0.05;
+    const bloomThresh = BASE_BLOOM_THRESHOLD - wonderVal * 0.14 - pulseVal * 0.06;
     fastBloomPass.strength = bloomStr;
     fastBloomPass.threshold = bloomThresh;
+    fxaaPass.enabled = outputGradePass.uniforms.uFxaaEnabled.value >= 0.5;
     composer.render();
   }
 
@@ -1715,6 +1835,7 @@ export function createDioramaComposer(
     bokehPass.uniforms.tAO.value = null;
     outputGradePass.uniforms.tBloom.value = null;
     outputGradePass.uniforms.tDiffuse.value = null;
+    fxaaPass.uniforms.tDiffuse.value = null;
     renderPass.dispose();
     gtaoPass?.dispose();
     gtaoPass = null;
@@ -1722,6 +1843,7 @@ export function createDioramaComposer(
     fallbackWhiteAoTex.dispose();
     fastBloomPass.dispose();
     outputGradePass.dispose();
+    fxaaPass.dispose();
     renderTarget.dispose();
     composer.dispose();
   }

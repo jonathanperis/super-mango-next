@@ -138,13 +138,15 @@ const WATER_VERTEX_SHADER = /* glsl */ `
     pos.y += crestDisp * topMask;
 
     vec3 n = normal;
-    if (normal.y > 0.5) {
+    float lipFlat = smoothstep(0.55, 0.95, normal.y);
+    if (lipFlat > 0.01) {
       float eps = 0.04;
       float hL = sampleWave(baseWorld.xz - vec2(eps, 0.0), t);
       float hR = sampleWave(baseWorld.xz + vec2(eps, 0.0), t);
       float hD = sampleWave(baseWorld.xz - vec2(0.0, eps), t);
       float hU = sampleWave(baseWorld.xz + vec2(0.0, eps), t);
-      n = normalize(vec3((hL - hR) / (2.0 * eps), 1.0, (hD - hU) / (2.0 * eps)));
+      vec3 waveGrad = vec3((hL - hR) / (2.0 * eps), 0.0, (hD - hU) / (2.0 * eps));
+      n = normalize(n + waveGrad * lipFlat);
     }
 
     vec4 worldPos = modelMatrix * vec4(pos, 1.0);
@@ -169,6 +171,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunDir;
   uniform vec3 uSunTint;
   uniform float uWonderMix;
+  uniform float uRainbowStrength;
   uniform sampler2D uCascadeTex;
   uniform float uHasCascadeTex;
 
@@ -183,8 +186,10 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos);
     vec3 L = normalize(uSunDir);
 
-    float isTopFace = smoothstep(0.45, 0.85, N.y);
-    float isFrontFace = smoothstep(0.5, 0.9, N.z);
+    float isTopFace = smoothstep(0.25, 0.85, N.y);
+    float isFrontFace = smoothstep(0.20, 0.85, N.z);
+    float isSideFace = smoothstep(0.45, 0.85, abs(N.x));
+    float lipArch = smoothstep(0.18, 0.72, N.y) * smoothstep(0.18, 0.72, N.z);
     float distTop = max(uHeight * 0.5 - vLocalPos.y, 0.0);
     float halfW = max(uWidth * 0.5, 0.05);
     float halfD = max(uDepth * 0.5, 0.05);
@@ -193,17 +198,17 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float wonder = clamp(uWonderMix, 0.0, 1.0);
 
     // 1. Crystal-clear glassy Beer-Lambert optical absorption (rich jewel-teal -> luminous turquoise;
-    //    shifting smoothly into deep twilight sapphire-indigo in Whimsy so iridescent aurora currents sing!)
-    vec3 shallowCol = mix(uShallowColor, vec3(0.03, 0.16, 0.42), wonder * 0.92);
-    vec3 midEmerald = mix(vec3(0.010, 0.185, 0.265), vec3(0.032, 0.09, 0.34), wonder * 0.92);
-    vec3 deepCol = mix(uDeepColor, vec3(0.016, 0.028, 0.17), wonder * 0.94);
+    //    shifting smoothly into deep midnight-sapphire #061038 in Whimsy so emissive silk threads sing!)
+    vec3 shallowCol = mix(uShallowColor, vec3(0.016, 0.072, 0.24), wonder * 0.94);
+    vec3 midEmerald = mix(vec3(0.008, 0.165, 0.245), vec3(0.009, 0.028, 0.145), wonder * 0.95);
+    vec3 deepCol = mix(uDeepColor, vec3(0.004, 0.011, 0.078), wonder * 0.96);
     vec3 absorption = exp(-distTop * vec3(2.65, 1.08, 0.58));
     float shallowT = clamp(absorption.g * 0.64 + absorption.r * 0.36, 0.0, 1.0);
     vec3 waterCol = mix(deepCol, midEmerald, smoothstep(0.04, 0.54, shallowT));
     waterCol = mix(waterCol, shallowCol, smoothstep(0.48, 0.98, shallowT));
 
     // 2. Dual-speed vertical parallax sampling of the Nano Banana crystal waterfall_cascade.webp sheet
-    //    with subtle lateral ripple refraction across both the falling curtain and top approach stream!
+    //    blended smoothly across the curved spillover lip normals!
     float latRippleA = sin(vWorldPos.y * 5.6 + t * 3.4 + vWorldPos.x * 4.2) * 0.016;
     float latRippleB = cos(vWorldPos.y * 8.2 - t * 4.1 + vWorldPos.x * 6.4) * 0.010;
     float xUvBase = vLocalPos.x * 0.54 + 0.5 + vWorldPos.x * 0.09;
@@ -225,61 +230,67 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float cascSparkFront = smoothstep(0.42, 0.80, max(lumaA, lumaB * 0.90)) * uHasCascadeTex;
     float cascFoamTop = smoothstep(0.22, 0.66, lumaTop) * uHasCascadeTex;
 
-    // Enrich Beer-Lambert water body with the real NB crystal cascade jewel-turquoise texture
-    // Keep rich translucent crystal-aqua midtones so bright spillover foam & Act 1 rainbow pop clearly!
-    vec3 dayCascadeTint = cascBlend * vec3(0.48, 0.85, 0.94);
-    vec3 whimsyCascadeTint = cascBlend * vec3(0.36, 0.50, 1.04);
-    vec3 gradedCascade = mix(dayCascadeTint, whimsyCascadeTint, wonder * 0.92);
-    float frontTexWeight = isFrontFace * (0.76 * uHasCascadeTex + 0.12);
-    waterCol = mix(waterCol, mix(waterCol * 0.56 + gradedCascade * 0.78, gradedCascade, 0.48), frontTexWeight);
+    // Enrich Beer-Lambert water body with the real NB crystal cascade jewel-turquoise texture in daylight,
+    // while keeping Whimsy base deep midnight-sapphire (#061038) so crisp silk threads pop without milky washout!
+    vec3 dayCascadeTint = cascBlend * vec3(0.44, 0.82, 0.92);
+    vec3 whimsyCascadeTint = cascBlend * vec3(0.04, 0.08, 0.28);
+    vec3 gradedCascade = mix(dayCascadeTint, whimsyCascadeTint, wonder * 0.96);
+    float frontTexWeight = isFrontFace * (0.74 * uHasCascadeTex + 0.10) * (1.0 - wonder * 0.90);
+    waterCol = mix(waterCol, mix(waterCol * 0.56 + gradedCascade * 0.76, gradedCascade, 0.46), frontTexWeight);
 
-    // Subtle crystal flow veins across the top pool stream so top & vertical fall feel seamless
-    vec3 gradedTopCasc = mix(topCasc * vec3(0.60, 0.90, 0.98), topCasc * vec3(0.38, 0.52, 1.04), wonder * 0.90);
-    waterCol = mix(waterCol, mix(waterCol, gradedTopCasc, 0.48), isTopFace * (0.44 * uHasCascadeTex + 0.08));
+    // Subtle crystal flow veins across the top pool stream & curved lip
+    vec3 gradedTopCasc = mix(topCasc * vec3(0.58, 0.88, 0.96), topCasc * vec3(0.05, 0.10, 0.32), wonder * 0.94);
+    float topTexWeight = isTopFace * (0.44 * uHasCascadeTex + 0.08) * (1.0 - wonder * 0.88);
+    waterCol = mix(waterCol, mix(waterCol, gradedTopCasc, 0.46), topTexWeight);
 
-    // 3. Wet cliff-edge shadow depth & translucent glass refraction along terracotta brick walls
+    // 3. Wet cliff-edge dark-teal absorption along terracotta brick walls & side faces
     float refractWobble = sin(vWorldPos.y * 11.0 - t * 3.6 + vWorldPos.x * 6.8) * 0.024;
     float wetWallDist = max(distEdgeX + refractWobble, 0.0);
-    float submergedCliff = (1.0 - smoothstep(0.0, 0.21, wetWallDist)) * smoothstep(0.02, 0.22, distTop);
-    vec3 wetClayRefract = mix(vec3(0.014, 0.095, 0.145), vec3(0.025, 0.038, 0.16), wonder);
-    waterCol = mix(waterCol, wetClayRefract, clamp(submergedCliff * 0.62 * isFrontFace, 0.0, 0.64));
+    float submergedCliff = clamp(
+      (1.0 - smoothstep(0.0, 0.26, wetWallDist)) * smoothstep(0.02, 0.22, distTop) + isSideFace * 0.75,
+      0.0,
+      1.0
+    );
+    vec3 wetClayRefract = mix(vec3(0.008, 0.068, 0.115), vec3(0.006, 0.014, 0.090), wonder);
+    waterCol = mix(waterCol, wetClayRefract, clamp(submergedCliff * 0.72 * max(isFrontFace, isSideFace), 0.0, 0.76));
     // Subtle translucent emerald-aqua depth glow peeking beneath the spillover lip
     float midGlowMask = smoothstep(0.10, 0.42, distTop) * (1.0 - smoothstep(0.68, 1.25, distTop)) * isFrontFace;
-    vec3 depthGlowCol = mix(vec3(0.04, 0.52, 0.60), vec3(0.10, 0.38, 0.82), wonder);
-    waterCol += depthGlowCol * midGlowMask * (0.14 + 0.12 * (1.0 - cascFoamFront));
+    vec3 depthGlowCol = mix(vec3(0.03, 0.46, 0.56), vec3(0.04, 0.14, 0.52), wonder);
+    waterCol += depthGlowCol * midGlowMask * (0.12 + 0.10 * (1.0 - cascFoamFront)) * (1.0 - wonder * 0.45);
 
-    // 4. Shimmering iridescent magenta-cyan-violet silk aurora currents in Whimsy Mode (Act 3)
+    // 4. Shimmering iridescent magenta-cyan-violet silk aurora threads over midnight sapphire in Whimsy Mode
     float flowY = vWorldPos.y * 1.65 + t * 3.8;
     float swayA = sin(flowY * 1.25 + vWorldPos.x * 2.2) * 0.30;
-    float swayB = cos(flowY * 0.90 - vWorldPos.x * 1.8) * 0.24;
     float sheetSurge = 0.74 + 0.26 * sin(vWorldPos.y * 2.3 + t * 5.2 + vWorldPos.x * 1.5);
     float cascadeDepthFade = smoothstep(0.0, 0.05, distTop) * (1.0 - smoothstep(1.15, 3.6, distTop) * 0.22);
 
     float auroraCoord = (vLocalPos.x / halfW) * 2.4 + vWorldPos.x * 1.05 + swayA * 1.15 + sin(vWorldPos.y * 1.8 + t * 1.3) * 0.26;
     float auroraBandA = 0.5 + 0.5 * sin(auroraCoord + t * 0.92);
     float auroraBandB = 0.5 + 0.5 * cos(auroraCoord * 1.65 - t * 0.74 + vWorldPos.y * 0.85);
-    vec3 auroraCyan = mix(vec3(0.12, 0.92, 0.98), vec3(0.18, 0.78, 1.00), auroraBandB);
-    vec3 auroraMagentaViolet = mix(vec3(0.56, 0.28, 1.00), vec3(0.92, 0.26, 0.88), auroraBandB);
+    vec3 auroraCyan = mix(vec3(0.12, 0.95, 1.00), vec3(0.22, 0.82, 1.00), auroraBandB);
+    vec3 auroraMagentaViolet = mix(vec3(0.58, 0.28, 1.00), vec3(0.96, 0.28, 0.90), auroraBandB);
     vec3 iridTint = mix(auroraCyan, auroraMagentaViolet, smoothstep(0.20, 0.80, auroraBandA));
 
-    // Crisp fallback + layered micro-filaments modulated by the real NB cascade foam sheet
     float fineLace = 0.5 + 0.5 * sin(vWorldPos.x * 34.0 + swayA * 1.5 - vWorldPos.y * 3.2 - t * 5.2);
     float microSpark = smoothstep(0.76, 0.95, fineLace) * sheetSurge * (0.30 + 0.70 * cascFoamFront);
-    vec3 specRibbonCol = mix(vec3(0.96, 1.00, 1.00), mix(vec3(0.42, 0.90, 1.0), iridTint, 0.76), wonder);
-    waterCol += specRibbonCol * (cascSparkFront * (0.34 - 0.14 * wonder) + microSpark * (0.24 - 0.08 * wonder)) * cascadeDepthFade * isFrontFace;
+    vec3 specRibbonCol = mix(vec3(0.96, 1.00, 1.00), iridTint, wonder * 0.92);
+    float dayThreadBoost = cascSparkFront * 0.32 + microSpark * 0.22;
+    float silkThreads = pow(clamp(cascFoamFront, 0.0, 1.0), 2.2);
+    float silkSparks = pow(clamp(cascSparkFront, 0.0, 1.0), 1.8);
+    float crispSilk = smoothstep(0.24, 0.86, silkThreads);
+    float whimsyThreadBoost = (crispSilk * 0.62 + silkSparks * 0.46 + microSpark * 0.28) * (0.85 + 0.30 * sheetSurge);
+    waterCol += specRibbonCol * mix(dayThreadBoost, whimsyThreadBoost, wonder) * cascadeDepthFade * max(isFrontFace, lipArch * 0.75);
 
     if (wonder > 0.002) {
       float silkWave = 0.5 + 0.5 * sin(vWorldPos.x * 10.2 + swayA * 1.35 + t * 1.15 + cascFoamFront * 2.4);
-      float silkFlow = clamp(0.24 + 0.46 * cascFoamFront + 0.22 * silkWave, 0.0, 1.0);
-      float auroraGoldGlint = smoothstep(0.70, 0.94, cascSparkFront * 0.65 + silkWave * 0.35) * (0.55 + 0.45 * sheetSurge);
-      // Deep jewel iridescent sapphire-cyan-violet silk currents (matching vision_act3_whimsy_v3 without pastel washout!)
-      vec3 auroraCascadeCol = mix(iridTint * 0.84, vec3(0.86, 0.48, 1.0), auroraGoldGlint * 0.42);
-      float fallBandWeight = clamp((silkFlow * 0.56 + auroraGoldGlint * 0.22) * cascadeDepthFade * isFrontFace * wonder, 0.0, 0.66);
-      waterCol = mix(waterCol, waterCol * 0.44 + auroraCascadeCol * 0.78, fallBandWeight);
+      float silkFlow = clamp(crispSilk * 0.78 + 0.18 * pow(silkWave, 2.8), 0.0, 1.0);
+      vec3 auroraCascadeCol = mix(iridTint * 0.95, vec3(0.92, 0.36, 1.02), silkSparks * 0.55);
+      waterCol += auroraCascadeCol * (silkFlow * 0.54 * cascadeDepthFade * isFrontFace * wonder);
 
       float poolSilk = 0.5 + 0.5 * sin(vWorldPos.x * 4.4 + vWorldPos.z * 3.4 + t * 1.35);
-      vec3 poolAurora = mix(vec3(0.12, 0.78, 0.96), vec3(0.76, 0.28, 0.94), poolSilk);
-      waterCol = mix(waterCol, poolAurora * 0.68, (0.20 + 0.18 * poolSilk + 0.14 * cascFoamTop) * isTopFace * wonder);
+      float poolThread = smoothstep(0.18, 0.82, pow(clamp(cascFoamTop * 0.78 + poolSilk * 0.30, 0.0, 1.0), 2.2));
+      vec3 poolAurora = mix(vec3(0.14, 0.84, 1.0), vec3(0.84, 0.30, 0.98), poolSilk);
+      waterCol += poolAurora * (poolThread * 0.44 * isTopFace * wonder);
     }
 
     // 5. Layered aqua caustics on top pool + frothy lower plunge-spray mist billowing along the base
@@ -304,10 +315,10 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float frothBillow = cos(vWorldPos.x * 11.0 + t * 3.2 - vWorldPos.y * 4.8) * 0.5 + 0.5;
     float foamPuffTex = smoothstep(0.18, 0.78, plungeFroth * 0.54 + frothBillow * 0.28 + cascFoamFront * 0.28);
     float baseWave = sin(vWorldPos.x * 17.0 + t * 5.0) * 0.075 + cos(vWorldPos.x * 10.0 - t * 3.5) * 0.055;
-    float baseCollar = smoothstep(uHeight * 0.72 + baseWave, uHeight * 0.96, distTop) * isFrontFace * (0.44 + 0.36 * foamPuffTex);
-    float lowerSprayPlume = smoothstep(0.72 + baseWave * 0.85, 1.08, distTop) * isFrontFace * (0.34 + 0.52 * foamPuffTex) * (1.0 - 0.66 * wonder);
-    float risingMistVeil = smoothstep(0.56 + baseWave * 0.6, 0.98, distTop) * isFrontFace * (0.14 + 0.16 * foamPuffTex) * (1.0 - 0.72 * wonder);
-    vec3 plungeCol = mix(vec3(0.97, 0.995, 1.00), vec3(0.24, 0.34, 0.70), wonder * 0.86);
+    float baseCollar = smoothstep(uHeight * 0.72 + baseWave, uHeight * 0.96, distTop) * isFrontFace * (0.44 + 0.36 * foamPuffTex) * (1.0 - 0.78 * wonder);
+    float lowerSprayPlume = smoothstep(0.72 + baseWave * 0.85, 1.08, distTop) * isFrontFace * (0.34 + 0.52 * foamPuffTex) * (1.0 - 0.84 * wonder);
+    float risingMistVeil = smoothstep(0.56 + baseWave * 0.6, 0.98, distTop) * isFrontFace * (0.14 + 0.16 * foamPuffTex) * (1.0 - 0.84 * wonder);
+    vec3 plungeCol = mix(vec3(0.97, 0.995, 1.00), vec3(0.03, 0.07, 0.26), wonder * 0.92);
     waterCol = mix(waterCol, plungeCol, clamp(lowerSprayPlume * 0.80 + risingMistVeil * 0.45 + baseCollar * 0.68, 0.0, 0.84));
 
     float spraySparkle = smoothstep(0.82, 0.97, sin(vWorldPos.x * 32.0 + t * 6.0) * cos(vWorldPos.y * 28.0 - t * 5.2));
@@ -344,22 +355,22 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float lipScallop = sin(vWorldPos.x * 15.0 + t * 4.4) * 0.024
                      + cos(vWorldPos.x * 9.0 - t * 3.2) * 0.016
                      + (cascFoamFront - 0.5) * 0.048;
-    float frontLine = isFrontFace * (1.0 - smoothstep(0.020, 0.128 + lipScallop, distTop));
-    float lipRibbons = isFrontFace * smoothstep(0.24, 0.72, cascFoamFront * 0.74 + (0.5 + 0.5 * sin(vWorldPos.x * 22.0 + swayA)) * 0.26)
-                     * (1.0 - smoothstep(0.03, 0.38 + 0.24 * cascFoamFront, distTop)) * (0.90 - 0.34 * wonder);
-    float topFrontRim = isTopFace * (1.0 - smoothstep(0.0, 0.115 + abs(lipScallop), distFrontZ)) * 0.98;
-    float crestFoam = smoothstep(0.022, 0.040, vWaveHeight) * isTopFace * 0.72;
+    float frontLine = isFrontFace * (1.0 - smoothstep(0.020, 0.135 + lipScallop, distTop)) * (1.0 - wonder * 0.36);
+    float lipRibbons = max(isFrontFace, lipArch * 0.85) * smoothstep(0.24, 0.72, cascFoamFront * 0.74 + (0.5 + 0.5 * sin(vWorldPos.x * 22.0 + swayA)) * 0.26)
+                     * (1.0 - smoothstep(0.03, 0.38 + 0.24 * cascFoamFront, distTop)) * (0.86 - 0.58 * wonder);
+    float topFrontRim = max(isTopFace, lipArch) * (1.0 - smoothstep(0.0, 0.125 + abs(lipScallop), distFrontZ)) * (0.94 - 0.48 * wonder);
+    float crestFoam = smoothstep(0.022, 0.040, vWaveHeight) * isTopFace * (0.72 - 0.34 * wonder);
     float shoreRingWave = sin(distEdgeX * 34.0 - t * 4.8 + sin(vWorldPos.z * 5.0) * 0.8);
     float shoreRipples = smoothstep(0.74, 0.93, shoreRingWave) * (1.0 - smoothstep(0.06, 0.34, distEdgeX)) * isTopFace * 0.44;
-    float texFoamAccent = isFrontFace * smoothstep(0.54, 0.88, cascFoamFront) * (0.38 - 0.14 * wonder);
+    float texFoamAccent = isFrontFace * smoothstep(0.54, 0.88, cascFoamFront) * (0.36 - 0.24 * wonder);
 
     float foamMask = clamp(
       max(max(wallFoam, crestFoam), max(max(max(frontLine, lipRibbons), max(topFrontRim, shoreRipples)), texFoamAccent)),
       0.0,
       1.0
     );
-    vec3 foamTint = mix(uFoamColor, vec3(0.76, 0.84, 1.0), wonder * 0.62);
-    waterCol = mix(waterCol, foamTint, foamMask * (0.92 - 0.24 * wonder));
+    vec3 foamTint = mix(uFoamColor, mix(vec3(0.26, 0.62, 0.98), iridTint, 0.45), wonder * 0.78);
+    waterCol = mix(waterCol, foamTint, foamMask * (0.90 - 0.36 * wonder));
 
     float foamCrestBright = (frontLine * 0.44 + topFrontRim * 0.38 + crestFoam * 0.38) * (0.70 + 0.30 * sheetSurge);
     waterCol += mix(vec3(0.18, 0.18, 0.14), vec3(0.10, 0.16, 0.28), wonder) * foamCrestBright;
@@ -401,19 +412,15 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     vec3 glintCol = mix(dayGlintCol, mix(vec3(0.78, 0.98, 1.0), vec3(1.0, 0.84, 1.0), 0.5 + 0.5 * sin(vWorldPos.x * 5.0 + t * 3.0)), wonder * 0.72);
     waterCol += glintCol * (celSpecSoft + celSpecCrisp + smoothGlint + fresnelSpec + topStarGlint + crestSparkle);
 
-    // 9. Act 1 ethereal sunlit optical mist rainbow prism sweeping softly across the lower half of the waterfall spray!
-    //    Luminous, dreamy pastel-vivid dispersion (matching vision_act1_sunlit's right sunlit waterfall)
-    //    preserving every crystal foam thread underneath and fading strictly to 0.0 in Whimsy Mode.
-    float dayRainbowGate = 1.0 - smoothstep(0.0, 0.36, wonder);
+    // 9. Selective sunlit spray-mist prism driven per instance by uRainbowStrength
+    //    (renders softly inside lower spray mist veil rather than stamped across the cascade, fades to 0 in Whimsy).
+    float dayRainbowGate = (1.0 - smoothstep(0.0, 0.36, wonder)) * clamp(uRainbowStrength, 0.0, 1.5);
     if (dayRainbowGate > 0.002 && isFrontFace > 0.05) {
       float rbNx = vLocalPos.x / halfW;
-      // Graceful diagonal bow sweeping from lower-left (distTop ~ 0.92) up to mid-right (distTop ~ 0.44)
-      float rbArcCoord = (distTop - 0.72) * 1.85 + rbNx * 0.44 + 0.08 * rbNx * rbNx;
+      float rbArcCoord = (distTop - 0.86) * 2.15 + rbNx * 0.38 + 0.06 * rbNx * rbNx;
       float rbBand = clamp((rbArcCoord + 0.46) / 0.92, 0.0, 1.0);
-      float rbEnvelope = smoothstep(0.0, 0.22, rbBand) * (1.0 - smoothstep(0.78, 1.0, rbBand));
+      float rbEnvelope = smoothstep(0.0, 0.24, rbBand) * (1.0 - smoothstep(0.76, 1.0, rbBand));
 
-      // Crisp storybook pastel-vivid prism progression: rose-red -> tangerine -> sunny yellow -> mint-green -> sky-aqua -> iris-violet
-      // Warm coral/orange weighted slightly stronger to overcome underlying teal-cyan absorption cleanly!
       vec3 cRed = vec3(1.00, 0.24, 0.34);
       vec3 cOrg = vec3(1.00, 0.56, 0.14);
       vec3 cYel = vec3(1.00, 0.94, 0.26);
@@ -426,25 +433,85 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
       prismCol = mix(prismCol, cCyn, smoothstep(0.58, 0.77, rbBand));
       prismCol = mix(prismCol, cVio, smoothstep(0.75, 0.95, rbBand));
 
-      float rbVerticalMask = smoothstep(0.22, 0.40, distTop) * (1.0 - smoothstep(1.06, 1.48, distTop));
-      float rbEdgeMask = smoothstep(0.0, 0.055, distEdgeX);
-      // Prominent luminous mist rainbow on the right-side Act 1 sunlit waterfall (matching vision_act1_sunlit!),
-      // clean delicate whisper on left-side falls so it never looks stamped on every gap
-      float sunFallBias = mix(0.09, 1.22, smoothstep(3.8, 6.0, vWorldPos.x));
-      float rbMistVeil = 0.86 + 0.14 * foamPuffTex + 0.05 * sin(vWorldPos.x * 8.5 + t * 2.1);
-      float rbStrength = clamp(rbEnvelope * rbVerticalMask * rbEdgeMask * rbMistVeil * isFrontFace * dayRainbowGate * sunFallBias * 0.70, 0.0, 0.76);
-      // Chroma-preserving mist overlay + dreamy sunlit optical dispersion glow keeps cascade threads razor-sharp!
-      waterCol = mix(waterCol, waterCol * 0.38 + prismCol * 0.98, rbStrength);
-      waterCol += prismCol * (rbStrength * (0.24 + 0.16 * risingMistVeil));
+      float rbMistMask = clamp((risingMistVeil * 1.15 + lowerSprayPlume * 0.65) * (0.45 + 0.55 * foamPuffTex), 0.0, 1.0);
+      float rbVerticalMask = smoothstep(0.44, 0.72, distTop) * (1.0 - smoothstep(1.12, 1.54, distTop));
+      float rbEdgeMask = smoothstep(0.0, 0.08, distEdgeX);
+      float rbStrength = clamp(rbEnvelope * rbMistMask * rbVerticalMask * rbEdgeMask * isFrontFace * dayRainbowGate * 0.68, 0.0, 0.72);
+      waterCol = mix(waterCol, waterCol * 0.48 + prismCol * 0.92, rbStrength);
+      waterCol += prismCol * (rbStrength * (0.20 + 0.16 * foamPuffTex));
     }
 
-    float alpha = mix(0.94, 0.92, isTopFace);
-    alpha = max(alpha, mix(0.90, 0.98, foamMask));
-    alpha = clamp(alpha + fresnel * 0.04, 0.0, 0.98);
+    // Translucent crystal body alpha (0.62..0.78) over opaque masonry/stone backing with dark-teal edge absorption
+    float edgeAbsorb = clamp(submergedCliff * 0.65 + isSideFace * 0.55 + (1.0 - shallowT) * 0.22 + fresnel * 0.18, 0.0, 1.0);
+    float bodyAlpha = mix(0.62, 0.78, edgeAbsorb);
+    float alpha = mix(bodyAlpha, 0.95, clamp(foamMask * 0.92 + lowerSprayPlume * 0.75, 0.0, 1.0));
+    alpha = clamp(alpha, 0.62, 0.96);
 
     gl_FragColor = vec4(waterCol, alpha);
   }
 `;
+
+function curveWaterSpilloverLip(
+  geometry: THREE.BoxGeometry,
+  safeW: number,
+  safeH: number,
+  safeD: number
+): void {
+  const posAttr = geometry.attributes.position as THREE.BufferAttribute;
+  const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
+  if (!posAttr || !normAttr) return;
+
+  const halfH = safeH * 0.5;
+  const halfD = safeD * 0.5;
+  const lipR = Math.min(0.26, safeH * 0.22, safeD * 0.28);
+  const innerY = halfH - lipR;
+  const innerZ = halfD - lipR;
+
+  for (let i = 0; i < posAttr.count; i++) {
+    let vx = posAttr.getX(i);
+    let vy = posAttr.getY(i);
+    let vz = posAttr.getZ(i);
+    let nx = normAttr.getX(i);
+    let ny = normAttr.getY(i);
+    let nz = normAttr.getZ(i);
+
+    // Subtle clustering toward top (+Y) and front (+Z) so 3+ edge rings wrap smoothly around the spillover lip
+    if (vy > 0) {
+      const ty = Math.min(1, vy / halfH);
+      vy = halfH * (1 - Math.pow(1 - ty, 1.32));
+    }
+    if (vz > 0) {
+      const tz = Math.min(1, vz / halfD);
+      vz = halfD * (1 - Math.pow(1 - tz, 1.32));
+    }
+
+    if (vy > innerY && vz > innerZ) {
+      const dy = vy - innerY;
+      const dz = vz - innerZ;
+      const len = Math.hypot(dy, dz);
+      if (len > 1e-5) {
+        const uy = dy / len;
+        const uz = dz / len;
+        vy = innerY + uy * lipR;
+        vz = innerZ + uz * lipR;
+        // Smoothly interpolate top-to-front outward normals across the curved lip (keep ±X side normals intact)
+        if (Math.abs(nx) < 0.5) {
+          nx = 0;
+          ny = uy;
+          nz = uz;
+        }
+      }
+    }
+
+    // Clamp slight numerical drift within box width
+    vx = Math.max(-safeW * 0.5, Math.min(safeW * 0.5, vx));
+    posAttr.setXYZ(i, vx, vy, vz);
+    normAttr.setXYZ(i, nx, ny, nz);
+  }
+  posAttr.needsUpdate = true;
+  normAttr.needsUpdate = true;
+  geometry.computeBoundingSphere();
+}
 
 export function createWaterMesh(
   width = 1.0,
@@ -456,10 +523,11 @@ export function createWaterMesh(
   const safeD = Math.max(0.4, depth);
 
   const segX = Math.max(8, Math.min(28, Math.ceil(safeW * 12)));
-  const segY = 5;
-  const segZ = Math.max(6, Math.min(16, Math.ceil(safeD * 8)));
+  const segY = 8;
+  const segZ = Math.max(8, Math.min(16, Math.ceil(safeD * 8)));
 
   const geometry = new THREE.BoxGeometry(safeW, safeH, safeD, segX, segY, segZ);
+  curveWaterSpilloverLip(geometry, safeW, safeH, safeD);
 
   const material = new THREE.ShaderMaterial({
     transparent: true,
@@ -474,9 +542,10 @@ export function createWaterMesh(
       uDeepColor: { value: new THREE.Color('#042C3F') },
       uFoamColor: { value: new THREE.Color('#F7FDFF') },
       uSkyColor: { value: new THREE.Color('#64C2F8') },
-      uSunDir: { value: new THREE.Vector3(-10, 12, 9).normalize() },
+      uSunDir: { value: new THREE.Vector3(-12.5, 11.5, 4.2).normalize() },
       uSunTint: { value: new THREE.Color('#FFF1CC') },
       uWonderMix: { value: 0.0 },
+      uRainbowStrength: { value: 0.28 },
       uCascadeTex: { value: null as THREE.Texture | null },
       uHasCascadeTex: { value: 0.0 },
     },
@@ -494,6 +563,12 @@ export function createWaterMesh(
   mesh.receiveShadow = false;
   mesh.renderOrder = 5;
   mesh.userData.isWaterMesh = true;
+  mesh.onBeforeRender = () => {
+    const rb = mesh.userData?.rainbowStrength;
+    if (typeof rb === 'number' && Number.isFinite(rb)) {
+      material.uniforms.uRainbowStrength.value = Math.max(0, Math.min(1.5, rb));
+    }
+  };
 
   return mesh;
 }
@@ -734,15 +809,27 @@ export function updateWaterTime(meshes: THREE.Object3D[] | null | undefined, t: 
     const item = meshes[i] as any;
     if (!item) continue;
     const mat = item.material;
-    if (mat && mat.uniforms && mat.uniforms.uTime) {
-      if (Math.abs(mat.uniforms.uTime.value - time) > 1e-6) {
+    if (mat && mat.uniforms) {
+      if (mat.uniforms.uTime && Math.abs(mat.uniforms.uTime.value - time) > 1e-6) {
         mat.uniforms.uTime.value = time;
+      }
+      if (mat.uniforms.uRainbowStrength && typeof item.userData?.rainbowStrength === 'number') {
+        const rb = Math.max(0, Math.min(1.5, item.userData.rainbowStrength));
+        if (Math.abs(mat.uniforms.uRainbowStrength.value - rb) > 1e-6) {
+          mat.uniforms.uRainbowStrength.value = rb;
+        }
       }
     } else if (typeof item.traverse === 'function') {
       item.traverse((child: any) => {
-        if (child.isMesh && child.material?.uniforms?.uTime) {
-          if (Math.abs(child.material.uniforms.uTime.value - time) > 1e-6) {
+        if (child.isMesh && child.material?.uniforms) {
+          if (child.material.uniforms.uTime && Math.abs(child.material.uniforms.uTime.value - time) > 1e-6) {
             child.material.uniforms.uTime.value = time;
+          }
+          if (child.material.uniforms.uRainbowStrength && typeof child.userData?.rainbowStrength === 'number') {
+            const rb = Math.max(0, Math.min(1.5, child.userData.rainbowStrength));
+            if (Math.abs(child.material.uniforms.uRainbowStrength.value - rb) > 1e-6) {
+              child.material.uniforms.uRainbowStrength.value = rb;
+            }
           }
         }
       });
