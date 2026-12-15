@@ -2966,6 +2966,111 @@ function buildSculptedCliffGeo(spec: SculptedCliffSpec): THREE.BufferGeometry {
   return geo;
 }
 
+interface SculptedSpireCorbelSpec {
+  ax: number;
+  ay: number;
+  spCx: number;
+  spTopY: number;
+  seed: number;
+  phaseProfile: PhaseVisualProfile | null;
+  worldW3d: number;
+}
+
+function buildSculptedSpireCorbelGeo(spec: SculptedSpireCorbelSpec): THREE.BufferGeometry {
+  const { ax, ay, spCx, spTopY, seed, phaseProfile, worldW3d } = spec;
+  const dir = spCx >= ax ? 1 : -1;
+  const outerEdgeX = ax - 0.19 * dir;
+  const innerEdgeX = spCx + 0.08 * dir;
+  const corbelCx = (outerEdgeX + innerEdgeX) * 0.5;
+  const corbelHx = Math.max(0.26, Math.abs(innerEdgeX - outerEdgeX) * 0.5);
+  const topY = Math.min(spTopY - 0.10, ay + 0.38);
+  const botY = ay - 1.14;
+
+  const ring = sampleRoundedRectRing(corbelCx, -0.18, corbelHx, 0.21, 0.12, 0.14, 0.14, 0.16);
+  const cols = ring.length;
+  const rowSpecs = [
+    { tIn: 0.0, fY: 0.0, topBias: 0.06 },
+    { tIn: 0.72, fY: 0.02, topBias: 0.02 },
+    { tIn: 1.0, fY: 0.14, topBias: 0.0 },
+    { tIn: 1.0, fY: 0.34, topBias: 0.0 },
+    { tIn: 1.0, fY: 0.56, topBias: 0.0 },
+    { tIn: 0.92, fY: 0.78, topBias: 0.0 },
+    { tIn: 0.78, fY: 1.0, topBias: 0.0 },
+  ];
+  const rows = rowSpecs.length;
+  const totalVerts = cols * rows;
+  const positions = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
+  const indices = new Uint16Array((cols - 1) * (rows - 1) * 6);
+  const tmpAct = new THREE.Color();
+  const tmpCol = new THREE.Color();
+  const rockTint = new THREE.Color('#CDD5DE');
+  const uvScale = 0.55;
+  const xDenom = outerEdgeX - innerEdgeX;
+
+  for (let r = 0; r < rows; r++) {
+    const { tIn, fY, topBias } = rowSpecs[r];
+    const taperIn = smoothstep(0.32, 1.0, fY);
+    for (let i = 0; i < cols; i++) {
+      const p = ring[i];
+      const outerT = clamp((p.x - innerEdgeX) / (Math.abs(xDenom) > 0.001 ? xDenom : -1), 0, 1);
+      const taperedEdgeX = lerp(p.x, innerEdgeX - 0.14 * dir, taperIn * outerT * 0.92);
+      const wyBase = lerp(topY, botY, fY) + topBias - 0.16 * outerT * (1.0 - smoothstep(0.0, 0.38, fY));
+      const rib =
+        r >= 2
+          ? 0.016 * Math.cos((p.x - corbelCx) * 3.2 + wyBase * 2.4 + seed * 0.5) * (1.0 - taperIn * 0.5)
+          : 0.0;
+      const wxP = lerp(p.sx, taperedEdgeX, tIn) + p.nx * rib;
+      const wzP = Math.min(lerp(p.sz, p.z, tIn) + p.nz * rib * 0.7, 0.02);
+
+      const vIdx = r * cols + i;
+      positions[vIdx * 3] = wxP;
+      positions[vIdx * 3 + 1] = wyBase;
+      positions[vIdx * 3 + 2] = wzP;
+
+      uvs[vIdx * 2] = p.arcU * uvScale;
+      uvs[vIdx * 2 + 1] = wyBase * uvScale;
+
+      const shade = lerp(0.96, 0.74, fY) * (0.97 + 0.03 * Math.sin(wxP * 1.9 + wyBase * 2.1));
+      tmpCol.setRGB(shade, shade, shade).lerp(rockTint, 0.32);
+      if (phaseProfile) {
+        sampleActColorAtX(phaseProfile, 'brick', wxP, worldW3d, tmpAct);
+        tmpCol.multiply(tmpAct);
+      }
+      colors[vIdx * 3] = tmpCol.r;
+      colors[vIdx * 3 + 1] = tmpCol.g;
+      colors[vIdx * 3 + 2] = tmpCol.b;
+    }
+  }
+
+  let ic = 0;
+  for (let r = 0; r < rows - 1; r++) {
+    for (let i = 0; i < cols - 1; i++) {
+      const a = r * cols + i;
+      const b = a + 1;
+      const c = a + cols;
+      const d = c + 1;
+      indices[ic++] = a;
+      indices[ic++] = c;
+      indices[ic++] = b;
+      indices[ic++] = b;
+      indices[ic++] = c;
+      indices[ic++] = d;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+  stitchGridNormalsSeam(geo, cols, rows);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 function createOrganicGrassMaterial(
   textures: ClayTextures,
   waterGapUniforms: WaterGapUniforms,
@@ -3172,22 +3277,22 @@ class SculptedTerrainAccumulator {
 // ---- Sculpted Cross-Section Details (Cobbles, Roots, Cribbing, Buttresses, Crystals) ----
 
 function buildSculptedCobbleGeo(): THREE.BufferGeometry {
-  const g = new THREE.IcosahedronGeometry(1.0, 2);
+  const g = new THREE.SphereGeometry(1.0, 9, 6);
   const pos = g.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
-    const wave = 1.0 + 0.08 * Math.sin(x * 3.1 + y * 2.4) + 0.06 * Math.cos(z * 2.9 - x * 2.1);
+    const wave = 1.0 + 0.055 * Math.sin(x * 2.8 + y * 2.1) + 0.045 * Math.cos(z * 2.5 - x * 1.9);
     x *= wave;
-    y *= (y < 0 ? 0.72 : 0.86) * wave;
-    z *= 0.84 * wave;
+    y *= (y < 0 ? 0.74 : 0.88) * wave;
+    z *= 0.80 * wave;
     pos.setXYZ(i, x, y, z);
   }
   pos.needsUpdate = true;
   g.computeVertexNormals();
   return mergeProceduralParts([
-    { geo: g, color: '#FFFFFF', bottomShade: 0.16, topLift: 0.14, uvScale: 1.0 },
+    { geo: g, color: '#FFFFFF', bottomShade: 0.28, topLift: 0.06, uvScale: 1.0 },
   ]);
 }
 
@@ -3208,40 +3313,40 @@ function buildCurledRootGeo(): THREE.BufferGeometry {
     }
     pos.needsUpdate = true;
     tube.computeVertexNormals();
-    parts.push({ geo: tube, color: hex, bottomShade: 0.22, topLift: 0.14, uvScale: 1.3 });
+    parts.push({ geo: tube, color: hex, bottomShade: 0.26, topLift: 0.10, uvScale: 1.3 });
   };
 
   makeTaperedBranch(
     [
       new THREE.Vector3(0.0, 0.05, -0.05),
-      new THREE.Vector3(-0.05, -0.08, 0.06),
-      new THREE.Vector3(-0.16, -0.22, 0.03),
-      new THREE.Vector3(-0.24, -0.37, -0.01),
+      new THREE.Vector3(-0.06, -0.09, 0.06),
+      new THREE.Vector3(-0.17, -0.23, 0.03),
+      new THREE.Vector3(-0.25, -0.38, -0.01),
     ],
-    0.064,
+    0.068,
     0.014,
-    '#BA8456'
+    '#724729'
   );
   makeTaperedBranch(
     [
       new THREE.Vector3(-0.02, 0.02, -0.01),
-      new THREE.Vector3(0.09, -0.10, 0.06),
-      new THREE.Vector3(0.18, -0.24, 0.03),
-      new THREE.Vector3(0.22, -0.35, 0.0),
+      new THREE.Vector3(0.10, -0.10, 0.06),
+      new THREE.Vector3(0.19, -0.25, 0.03),
+      new THREE.Vector3(0.23, -0.36, 0.0),
     ],
-    0.050,
+    0.052,
     0.012,
-    '#C99262'
+    '#825332'
   );
   makeTaperedBranch(
     [
       new THREE.Vector3(-0.04, -0.09, 0.05),
-      new THREE.Vector3(0.02, -0.25, 0.07),
-      new THREE.Vector3(-0.02, -0.41, 0.02),
+      new THREE.Vector3(0.02, -0.26, 0.07),
+      new THREE.Vector3(-0.02, -0.42, 0.02),
     ],
-    0.038,
+    0.040,
     0.010,
-    '#A87248'
+    '#5E381E'
   );
   return mergeProceduralParts(parts);
 }
@@ -3312,34 +3417,29 @@ function buildRockButtressGeo(): THREE.BufferGeometry {
 
 function buildTwilightCrystalClusterGeo(): THREE.BufferGeometry {
   const parts: ProceduralPartSpec[] = [];
-  // Low-profile horizontal/diagonal glowing crystal mineral seams tucked cleanly into canyon wall crevices (Concept 3!)
-  const seams: Array<[number, number, number, number, number, number, string]> = [
-    [-0.08, 0.02, 0.008, 0.046, 0.24, 1.44, '#7EFBFF'],
-    [0.08, -0.02, 0.010, 0.038, 0.22, 1.32, '#50E8FF'],
-    [-0.01, -0.04, 0.014, 0.032, 0.17, 1.72, '#FFE68C'],
-    [0.14, 0.03, 0.006, 0.028, 0.14, 1.22, '#A8FFFF'],
+  // Dark slate rock fissure rim seated flush on canyon wall crevice (Concept 3!)
+  const bed = new THREE.DodecahedronGeometry(1.0, 1);
+  bed.scale(0.20, 0.068, 0.034);
+  bed.rotateZ(0.12);
+  bed.translate(0.0, 0.0, -0.006);
+  bed.computeVertexNormals();
+  parts.push({ geo: bed, color: '#262D42', bottomShade: 0.34, topLift: 0.06, uvScale: 1.4 });
+
+  // Tightly nested faceted crystal jewels emerging cleanly out of the slate pocket bezel
+  const facets: Array<[number, number, number, number, number, number, number, string]> = [
+    [-0.052, 0.006, 0.010, 0.030, 0.072, 0.14, 0.42, '#4CE0FA'],
+    [0.010, 0.010, 0.014, 0.034, 0.082, 0.10, -0.24, '#7CEEFF'],
+    [0.064, -0.006, 0.010, 0.026, 0.064, 0.16, -0.58, '#36B8EB'],
+    [-0.012, -0.014, 0.015, 0.023, 0.056, 0.20, 0.18, '#F2C96B'],
   ];
-  for (const [cx, cy, cz, r, len, rotZ, hex] of seams) {
-    const prism = new THREE.CylinderGeometry(r * 0.58, r, len, 6);
-    prism.scale(1.0, 1.0, 0.56);
-    prism.rotateZ(rotZ);
-    prism.rotateX(0.14);
-    prism.translate(cx, cy, cz);
-    prism.computeVertexNormals();
-    parts.push({ geo: prism, color: hex, bottomShade: 0.12, topLift: 0.20, uvScale: 1.5 });
-  }
-  // Small faceted jewel studs nestled along the vein
-  const studs: Array<[number, number, number, number, string]> = [
-    [-0.02, 0.01, 0.020, 0.038, '#B8FFFF'],
-    [0.05, -0.02, 0.018, 0.032, '#FFEC9E'],
-  ];
-  for (const [sx, sy, sz, sr, hex] of studs) {
-    const gem = new THREE.OctahedronGeometry(sr, 0);
-    gem.scale(1.3, 0.85, 0.55);
-    gem.rotateZ(0.28);
-    gem.translate(sx, sy, sz);
+  for (const [cx, cy, cz, r, h, rx, rz, hex] of facets) {
+    const gem = new THREE.CylinderGeometry(0.0, r, h, 5);
+    gem.scale(1.0, 1.0, 0.72);
+    gem.rotateZ(rz);
+    gem.rotateX(rx);
+    gem.translate(cx, cy, cz);
     gem.computeVertexNormals();
-    parts.push({ geo: gem, color: hex, bottomShade: 0.10, topLift: 0.22, uvScale: 1.6 });
+    parts.push({ geo: gem, color: hex, bottomShade: 0.16, topLift: 0.16, uvScale: 1.6 });
   }
   return mergeProceduralParts(parts);
 }
@@ -7053,16 +7153,16 @@ export async function buildSandboxWorld(
   const crystalItems: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
 
   const cobblePalette = [
-    new THREE.Color('#DDD0BC'),
-    new THREE.Color('#C8C2B6'),
-    new THREE.Color('#B8C3CA'),
-    new THREE.Color('#E6D6BE'),
-    new THREE.Color('#B8AFA2'),
+    new THREE.Color('#7C6450'),
+    new THREE.Color('#6D5848'),
+    new THREE.Color('#8A725E'),
+    new THREE.Color('#645F5A'),
+    new THREE.Color('#766959'),
   ];
-  const cobbleWhite = new THREE.Color('#FFFFFF');
+  const cobbleNeutral = new THREE.Color('#D4C6B6');
   const blendCobbleTint = (base: THREE.Color, x: number): THREE.Color => {
     if (!phaseProfile) return base.clone();
-    const actTint = sampleActColorAtX(phaseProfile, 'brick', x, worldW3d).lerp(cobbleWhite, 0.52);
+    const actTint = sampleActColorAtX(phaseProfile, 'brick', x, worldW3d).lerp(cobbleNeutral, 0.26);
     return base.clone().multiply(actTint);
   };
   const floorFrontBaseZ = FLOOR_Z_CENTER + (GRASS_CAP_HALF_Z - 0.045) * FLOOR_SCALE_Z;
@@ -7075,14 +7175,6 @@ export async function buildSandboxWorld(
   // solid terraces, pillars, bouncepads, Whimsy buds, checkpoints, ladders, stars, or the Act 1 signpost!
   const floorPropExclusions = computeFloorPropExclusions(level);
   const storyFloorSpans: Array<{ x0: number; x1: number; excludeX: Array<{ x0: number; x1: number }> }> = [];
-
-  const hasFloorPropObstacle = (x: number, pad = 0.55): boolean => {
-    for (let ei = 0; ei < floorPropExclusions.length; ei++) {
-      const ex = floorPropExclusions[ei];
-      if (x + pad >= ex.x0 && x - pad <= ex.x1) return true;
-    }
-    return false;
-  };
 
   for (let i = 0; i < floorSpans.length; i++) {
     const span = floorSpans[i];
@@ -7171,29 +7263,29 @@ export async function buildSandboxWorld(
     const spanW = sx1 - sx0;
     const cliffTopRef = floorTopY - 0.05;
     if (spanW >= 1.1) {
-      // Lower riverbed cobblestone skirt + mid-cliff pebbles
+      // Lower riverbed cobblestone skirt + sparse low-strata pebbles
       const skirtSlots = Math.max(2, Math.floor(spanW / 0.72));
       for (let si = 0; si < skirtSlots; si++) {
         const bx = sx0 + 0.24 + ((si + 0.5) / skirtSlots) * (spanW - 0.48) + (hashUnit(spanSeed, si, 11) - 0.5) * 0.16;
-        const bRowY = si % 2 === 0 ? -0.92 - hashUnit(spanSeed, si, 13) * 0.42 : -1.78 - hashUnit(spanSeed, si, 17) * 0.34;
-        const bz = floorFrontBaseZ + evalCliffBellyOffset(bx, bRowY, cliffTopRef, spanSeed, 'floor') + 0.03;
-        const bsx = 0.26 + hashUnit(spanSeed, si, 19) * 0.16;
+        const bRowY = si % 2 === 0 ? -0.86 - hashUnit(spanSeed, si, 13) * 0.44 : -1.78 - hashUnit(spanSeed, si, 17) * 0.34;
+        const bz = floorFrontBaseZ + evalCliffBellyOffset(bx, bRowY, cliffTopRef, spanSeed, 'floor') + 0.022;
+        const bsx = 0.24 + hashUnit(spanSeed, si, 19) * 0.15;
         const bsy = bsx * (0.64 + hashUnit(spanSeed, si, 23) * 0.16);
-        const bsz = bsx * 0.78;
+        const bsz = bsx * 0.76;
         const cCol = blendCobbleTint(cobblePalette[Math.floor(hashUnit(spanSeed, si, 29) * cobblePalette.length)], bx);
         cobbleItems.push({
           m: composeMatrix(bx, bRowY, bz, 0.08, hashUnit(spanSeed, si, 31) * Math.PI * 2, (hashUnit(spanSeed, si, 37) - 0.5) * 0.24, bsx, bsy, bsz),
           c: cCol,
         });
 
-        // Embedded pebbles peeking out of the clay strata face
-        if (si % 2 === 0 || hashUnit(spanSeed, si, 41) > 0.45) {
-          const px = clamp(bx + (hashUnit(spanSeed, si, 43) - 0.5) * 0.28, sx0 + 0.25, sx1 - 0.25);
-          const py = 0.06 + hashUnit(spanSeed, si, 47) * 0.58;
-          const pz = floorFrontBaseZ + evalCliffBellyOffset(px, py, cliffTopRef, spanSeed, 'floor') - 0.008;
-          const ps = 0.092 + hashUnit(spanSeed, si, 53) * 0.065;
+        // Embedded pebbles peeking modestly out of mid/lower strata bands (leaving top grass crease clean!)
+        if (si % 3 === 0 || hashUnit(spanSeed, si, 41) > 0.66) {
+          const px = clamp(bx + (hashUnit(spanSeed, si, 43) - 0.5) * 0.26, sx0 + 0.28, sx1 - 0.28);
+          const py = -0.34 + hashUnit(spanSeed, si, 47) * 0.58;
+          const pz = floorFrontBaseZ + evalCliffBellyOffset(px, py, cliffTopRef, spanSeed, 'floor') - 0.015;
+          const ps = 0.076 + hashUnit(spanSeed, si, 53) * 0.048;
           cobbleItems.push({
-            m: composeMatrix(px, py, pz, 0.12, hashUnit(spanSeed, si, 59) * Math.PI, (hashUnit(spanSeed, si, 61) - 0.5) * 0.35, ps * 1.28, ps * 0.88, ps * 0.68),
+            m: composeMatrix(px, py, pz, 0.12, hashUnit(spanSeed, si, 59) * Math.PI, (hashUnit(spanSeed, si, 61) - 0.5) * 0.32, ps * 1.28, ps * 0.86, ps * 0.64),
             c: cCol,
           });
         }
@@ -7207,41 +7299,24 @@ export async function buildSandboxWorld(
         const rBiome = resolveBiomeIdxAtX(phaseProfile, rx, worldW3d);
         const ry = floorTopY - 0.11;
         const rz = floorFrontBaseZ + evalCliffBellyOffset(rx, ry, cliffTopRef, spanSeed, 'floor') + 0.042;
-        const rs = (rBiome === 3 ? 1.18 : 0.96) + hashUnit(spanSeed, ri, 79) * 0.26;
-        const rCol = new THREE.Color(rBiome === 3 ? '#B4BFE0' : '#FFFFFF');
+        const rs = (rBiome === 3 ? 1.18 : 0.98) + hashUnit(spanSeed, ri, 79) * 0.26;
+        const rCol = new THREE.Color(rBiome === 3 ? '#9A8474' : '#FFFFFF');
         rootItems.push({
           m: composeMatrix(rx, ry, rz, 0.04, (hashUnit(spanSeed, ri, 83) - 0.5) * 0.28, (hashUnit(spanSeed, ri, 89) - 0.5) * 0.16, rs * (ri % 2 === 0 ? 1 : -1), rs, rs),
           c: rCol,
         });
       }
 
-      // Phase 1-2 / Act 2 cedar retaining timber cribbing along clear bank embankments
-      if (spanW >= 2.2) {
-        const cribSlots = Math.max(1, Math.floor(spanW / 4.2));
-        for (let ci = 0; ci < cribSlots; ci++) {
-          const cx = sx0 + 0.85 + ((ci + 0.5) / cribSlots) * Math.max(0.2, spanW - 1.7);
-          if (resolveBiomeIdxAtX(phaseProfile, cx, worldW3d) !== 1) continue;
-          if (hasFloorPropObstacle(cx, 0.62)) continue;
-          const cy = floorTopY - 0.44;
-          const cz = floorFrontBaseZ + evalCliffBellyOffset(cx, cy, cliffTopRef, spanSeed, 'floor') + 0.015;
-          const cCol = sampleActColorAtX(phaseProfile, 'brick', cx, worldW3d);
-          cribItems.push({
-            m: composeMatrix(cx, cy, cz, 0, 0, 0, 1.05, 0.92, 0.95),
-            c: cCol,
-          });
-        }
-      }
-
-      // Phase 1-4 / Act 4 glowing twilight crystal mineral seams tucked inside canyon cliff strata crevices
-      const crysSlots = Math.max(1, Math.floor(spanW / 2.2));
+      // Phase 1-4 / Act 4 recessed crystal mineral pockets tucked cleanly into lower/mid canyon wall crevices
+      const crysSlots = Math.max(1, Math.floor(spanW / 2.6));
       for (let ki = 0; ki < crysSlots; ki++) {
-        const kx = clamp(sx0 + 0.55 + ((ki + 0.5) / crysSlots) * Math.max(0.2, spanW - 1.1) + (hashUnit(spanSeed, ki, 97) - 0.5) * 0.3, sx0 + 0.45, sx1 - 0.45);
+        const kx = clamp(sx0 + 0.72 + ((ki + 0.37) / crysSlots) * Math.max(0.2, spanW - 1.44) + (hashUnit(spanSeed, ki, 97) - 0.5) * 0.22, sx0 + 0.55, sx1 - 0.55);
         if (resolveBiomeIdxAtX(phaseProfile, kx, worldW3d) !== 3) continue;
-        const ky = 0.14 + hashUnit(spanSeed, ki, 101) * 0.50;
-        const kz = floorFrontBaseZ + evalCliffBellyOffset(kx, ky, cliffTopRef, spanSeed, 'floor') + 0.005;
-        const ks = 0.88 + hashUnit(spanSeed, ki, 103) * 0.42;
+        const ky = -0.14 + hashUnit(spanSeed, ki, 101) * 0.44;
+        const kz = floorFrontBaseZ + evalCliffBellyOffset(kx, ky, cliffTopRef, spanSeed, 'floor') - 0.002;
+        const ks = 0.78 + hashUnit(spanSeed, ki, 103) * 0.24;
         crystalItems.push({
-          m: composeMatrix(kx, ky, kz, 0.08, (hashUnit(spanSeed, ki, 107) - 0.5) * 0.35, (hashUnit(spanSeed, ki, 109) - 0.5) * 0.45, ks, ks, ks),
+          m: composeMatrix(kx, ky, kz, 0.06, (hashUnit(spanSeed, ki, 107) - 0.5) * 0.20, (hashUnit(spanSeed, ki, 109) - 0.5) * 0.26, ks, ks, ks),
           c: new THREE.Color('#FFFFFF'),
         });
       }
@@ -8184,16 +8259,16 @@ export async function buildSandboxWorld(
         }
       }
 
-      // Embedded pebbles on terrace wall face
-      const pPepCount = Math.max(1, tw);
+      // Embedded pebbles on terrace wall face (tucked deeply & spaced clear of twilight crystal pockets)
+      const pPepCount = Math.max(1, Math.min(2, tw));
       for (let pi = 0; pi < pPepCount; pi++) {
-        const pxW = lerp(platX0 + 0.28, platX1 - 0.28, (pi + 0.5) / pPepCount);
-        const pyW = lerp(floorTopY + 0.22, platTopY - 0.24, 0.35 + hashUnit(platSeed, pi, 31) * 0.45);
-        const pzW = platFrontBaseZ + evalCliffBellyOffset(pxW, pyW, platCliffTop, platSeed, cliffKind) - 0.005;
-        const ps = 0.088 + hashUnit(platSeed, pi, 37) * 0.055;
+        const pxW = lerp(platX0 + 0.34, platX1 - 0.34, (pi + 0.68) / pPepCount);
+        const pyW = lerp(floorTopY + 0.16, platTopY - 0.32, 0.25 + hashUnit(platSeed, pi, 31) * 0.40);
+        const pzW = platFrontBaseZ + evalCliffBellyOffset(pxW, pyW, platCliffTop, platSeed, cliffKind) - 0.015;
+        const ps = 0.072 + hashUnit(platSeed, pi, 37) * 0.045;
         const cCol = blendCobbleTint(cobblePalette[Math.floor(hashUnit(platSeed, pi, 41) * cobblePalette.length)], pxW);
         cobbleItems.push({
-          m: composeMatrix(pxW, pyW, pzW, 0.10, hashUnit(platSeed, pi, 43) * Math.PI, 0, ps * 1.25, ps * 0.86, ps * 0.65),
+          m: composeMatrix(pxW, pyW, pzW, 0.10, hashUnit(platSeed, pi, 43) * Math.PI, 0, ps * 1.25, ps * 0.84, ps * 0.62),
           c: cCol,
         });
       }
@@ -8212,13 +8287,13 @@ export async function buildSandboxWorld(
         });
       }
 
-      // Phase 1-4 / Act 4 twilight glowing crystal seams inside canyon terrace cliffs
+      // Phase 1-4 / Act 4 recessed twilight crystal pocket inside tall canyon terrace rock face
       if (platBiome === 3 && th >= 2) {
-        const kx = platMidX + (hashUnit(platSeed, 3, 51) - 0.5) * Math.max(0.1, tw - 0.6);
-        const ky = lerp(floorTopY + 0.35, platTopY - 0.34, 0.5);
-        const kz = platFrontBaseZ + evalCliffBellyOffset(kx, ky, platCliffTop, platSeed, cliffKind) + 0.005;
+        const kx = lerp(platX0 + 0.42, platX1 - 0.42, 0.26);
+        const ky = lerp(floorTopY + 0.28, platTopY - 0.36, 0.46);
+        const kz = platFrontBaseZ + evalCliffBellyOffset(kx, ky, platCliffTop, platSeed, cliffKind) - 0.002;
         crystalItems.push({
-          m: composeMatrix(kx, ky, kz, 0.08, 0.25, -0.22, 0.96, 0.96, 0.96),
+          m: composeMatrix(kx, ky, kz, 0.06, 0.18, -0.14, 0.80, 0.80, 0.80),
           c: new THREE.Color('#FFFFFF'),
         });
       }
@@ -8241,6 +8316,41 @@ export async function buildSandboxWorld(
           c: bTint,
         });
       }
+    }
+  }
+
+  // Sculpted stone-and-rock cliff shoulder corbels seamlessly embracing spire-mounted axe_trap hubs (Concept 2!)
+  if (Array.isArray(level?.axe_traps)) {
+    const tallSpires: Array<{ cx: number; topY: number }> = [];
+    for (const p of allPlatforms) {
+      if (!p) continue;
+      const th = Math.max(1, Math.round(Number(p.tile_height ?? 1)));
+      if (th < 3) continue;
+      const sx0 = wx(Number(p.x ?? 0));
+      const sx1 = sx0 + Math.max(1, Math.round(Number(p.tile_width ?? 1)));
+      tallSpires.push({ cx: (sx0 + sx1) * 0.5, topY: wy(platformTopY(th)) });
+    }
+    for (let ti = 0; ti < level.axe_traps.length; ti++) {
+      const trap = level.axe_traps[ti];
+      if (!trap) continue;
+      const ax = wx(Number(trap.pillar_x ?? 0) + 24);
+      const ay = wy(Number(trap.y ?? 108) + 4);
+      const nearestSpire = tallSpires.find((sp) => Math.abs(sp.cx - ax) <= 2.4 && sp.topY >= ay - 0.8);
+      if (!nearestSpire) continue;
+      terrainAccum.addCliff(
+        nearestSpire.cx,
+        2,
+        buildSculptedSpireCorbelGeo({
+          ax,
+          ay,
+          spCx: nearestSpire.cx,
+          spTopY: nearestSpire.topY,
+          seed: 1900 + ti * 41,
+          phaseProfile,
+          worldW3d,
+        }),
+        { castShadow: true, receiveShadow: true }
+      );
     }
   }
 
@@ -8341,28 +8451,28 @@ export async function buildSandboxWorld(
 
   if (cobbleItems.length > 0) {
     const cobbleMat = new THREE.MeshLambertMaterial({
-      color: new THREE.Color('#FFFDF8'),
+      color: new THREE.Color('#E8DDD0'),
       map: getSharedWhiteClayMap(),
       normalMap: textures.clayNormal || textures.terracottaNormal || getSharedFlatNormalMap(),
-      normalScale: new THREE.Vector2(0.20, 0.20),
+      normalScale: new THREE.Vector2(0.18, 0.18),
       vertexColors: true,
       side: THREE.FrontSide,
     });
     applyStylizedClayShading(cobbleMat, {
       mode: 'standard',
-      wrap: 0.42,
+      wrap: 0.34,
       shadowTint: '#56BFE8',
-      shadowTintStrength: 0.14,
+      shadowTintStrength: 0.16,
       rimColor: '#FFF5C2',
       coolRimColor: '#90DCFF',
-      rimStrength: 0.22,
-      rimPower: 2.8,
+      rimStrength: 0.16,
+      rimPower: 3.0,
       bottomBounceColor: '#72CF4A',
-      bottomBounceStrength: 0.05,
-      envFill: 0.68,
-      specStrength: 0.065,
-      specSharpness: 0.34,
-      bevelSpec: 0.38,
+      bottomBounceStrength: 0.04,
+      envFill: 0.46,
+      specStrength: 0.045,
+      specSharpness: 0.32,
+      bevelSpec: 0.28,
     });
     addChunkedInstances(sculptedGroup, 'Inst_CliffCobblestones', buildSculptedCobbleGeo(), cobbleMat, cobbleItems, disposables);
   }
@@ -8432,8 +8542,8 @@ export async function buildSandboxWorld(
   if (crystalItems.length > 0) {
     const crystalMat = new THREE.MeshLambertMaterial({
       color: new THREE.Color('#FFFFFF'),
-      emissive: new THREE.Color('#34D4F8'),
-      emissiveIntensity: 0.42,
+      emissive: new THREE.Color('#145078'),
+      emissiveIntensity: 0.30,
       map: getSharedWhiteClayMap(),
       normalMap: getSharedFlatNormalMap(),
       normalScale: new THREE.Vector2(0, 0),
@@ -8442,16 +8552,16 @@ export async function buildSandboxWorld(
     });
     applyStylizedClayShading(crystalMat, {
       mode: 'standard',
-      wrap: 0.38,
-      shadowTint: '#4C78D8',
-      shadowTintStrength: 0.14,
-      rimColor: '#C8FFFF',
-      coolRimColor: '#66E8FF',
-      rimStrength: 0.32,
-      rimPower: 2.4,
-      envFill: 0.58,
-      specStrength: 0.14,
-      specSharpness: 0.55,
+      wrap: 0.34,
+      shadowTint: '#3658A8',
+      shadowTintStrength: 0.18,
+      rimColor: '#9AF4FF',
+      coolRimColor: '#58D8FA',
+      rimStrength: 0.28,
+      rimPower: 2.5,
+      envFill: 0.48,
+      specStrength: 0.22,
+      specSharpness: 0.62,
     });
     addChunkedInstances(sculptedGroup, 'Inst_TwilightCrystals', buildTwilightCrystalClusterGeo(), crystalMat, crystalItems, disposables);
   }
