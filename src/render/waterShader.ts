@@ -342,26 +342,33 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
       waterCol += pearlShift * (fresnel * 0.24 + fresnelSharp * 0.22) * wonder;
     }
 
-    // 7. Crisp spillover lip foam ribbons, shoreline lace & top-surface ripples
-    float foamWave = sin(vWorldPos.z * 11.0 + t * 4.2 + vWorldPos.x * 4.5) * 0.016;
+    // 7. Crisp spillover lip foam ribbons, organic bank shoreline lace & top-surface ripples
+    float bankWobble = sin(vWorldPos.y * 4.8 + vWorldPos.z * 3.8 - t * 2.1) * 0.042
+                     + cos(vWorldPos.y * 9.6 - vWorldPos.z * 6.4 + t * 1.5) * 0.022
+                     + (cascFoamFront - 0.5) * 0.045;
+    float bankEdgeDist = distEdgeX + bankWobble;
+    float distBackZ = halfD + vLocalPos.z;
+    float backEdgeDist = distBackZ + sin(vWorldPos.x * 7.2 + t * 2.4) * 0.036;
+
     float foamLace = 0.68 + 0.32 * sin(vWorldPos.z * 19.0 - t * 3.4 + vWorldPos.y * 12.0)
                           * cos(vWorldPos.x * 14.0 + t * 4.1);
-    float edgeBand = (1.0 - smoothstep(0.0, 0.070 + foamWave, distEdgeX)) * foamLace;
-    float distBackZ = halfD + vLocalPos.z;
-    float backContactFoam = (1.0 - smoothstep(0.0, 0.078 + abs(foamWave), distBackZ)) * isTopFace * (0.72 + 0.28 * foamLace);
-    float sideSpray = edgeBand * isFrontFace * (1.0 - smoothstep(0.0, 0.68, distTop)) * (0.75 + 0.25 * sheetSurge);
+    float bankFrothyLace = smoothstep(0.26, 0.84, foamLace * 0.70 + cascFoamFront * 0.38);
+    float cornerSoften = smoothstep(0.012, 0.125, bankEdgeDist);
+    float edgeBand = (1.0 - smoothstep(0.014, 0.140, bankEdgeDist)) * smoothstep(0.0, 0.038, bankEdgeDist) * bankFrothyLace;
+    float backContactFoam = (1.0 - smoothstep(0.012, 0.125, backEdgeDist)) * smoothstep(0.0, 0.035, backEdgeDist) * isTopFace * bankFrothyLace;
+    float sideSpray = edgeBand * isFrontFace * (1.0 - smoothstep(0.0, 0.86, distTop)) * (0.72 + 0.28 * sheetSurge);
     float wallFoam = max(max(edgeBand * isTopFace, sideSpray), backContactFoam);
 
     float lipScallop = sin(vWorldPos.x * 15.0 + t * 4.4) * 0.024
                      + cos(vWorldPos.x * 9.0 - t * 3.2) * 0.016
                      + (cascFoamFront - 0.5) * 0.048;
-    float frontLine = isFrontFace * (1.0 - smoothstep(0.020, 0.135 + lipScallop, distTop)) * (1.0 - wonder * 0.36);
+    float frontLine = isFrontFace * (1.0 - smoothstep(0.020, 0.135 + lipScallop, distTop)) * cornerSoften * (1.0 - wonder * 0.36);
     float lipRibbons = max(isFrontFace, lipArch * 0.85) * smoothstep(0.24, 0.72, cascFoamFront * 0.74 + (0.5 + 0.5 * sin(vWorldPos.x * 22.0 + swayA)) * 0.26)
                      * (1.0 - smoothstep(0.03, 0.38 + 0.24 * cascFoamFront, distTop)) * (0.86 - 0.58 * wonder);
-    float topFrontRim = max(isTopFace, lipArch) * (1.0 - smoothstep(0.0, 0.125 + abs(lipScallop), distFrontZ)) * (0.94 - 0.48 * wonder);
+    float topFrontRim = max(isTopFace, lipArch) * (1.0 - smoothstep(0.0, 0.125 + abs(lipScallop), distFrontZ)) * cornerSoften * (0.94 - 0.48 * wonder);
     float crestFoam = smoothstep(0.022, 0.040, vWaveHeight) * isTopFace * (0.72 - 0.34 * wonder);
-    float shoreRingWave = sin(distEdgeX * 34.0 - t * 4.8 + sin(vWorldPos.z * 5.0) * 0.8);
-    float shoreRipples = smoothstep(0.74, 0.93, shoreRingWave) * (1.0 - smoothstep(0.06, 0.34, distEdgeX)) * isTopFace * 0.44;
+    float shoreRingWave = sin(bankEdgeDist * 34.0 - t * 4.8 + sin(vWorldPos.z * 5.0) * 0.8);
+    float shoreRipples = smoothstep(0.74, 0.93, shoreRingWave) * (1.0 - smoothstep(0.05, 0.34, bankEdgeDist)) * isTopFace * 0.44;
     float texFoamAccent = isFrontFace * smoothstep(0.54, 0.88, cascFoamFront) * (0.36 - 0.24 * wonder);
 
     float foamMask = clamp(
@@ -441,11 +448,18 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
       waterCol += prismCol * (rbStrength * (0.20 + 0.16 * foamPuffTex));
     }
 
-    // Translucent crystal body alpha (0.62..0.78) over opaque masonry/stone backing with dark-teal edge absorption
+    // Translucent crystal body alpha (0.62..0.78) with organic feathered shoreline edge against mossy boulder cheeks
     float edgeAbsorb = clamp(submergedCliff * 0.65 + isSideFace * 0.55 + (1.0 - shallowT) * 0.22 + fresnel * 0.18, 0.0, 1.0);
     float bodyAlpha = mix(0.62, 0.78, edgeAbsorb);
     float alpha = mix(bodyAlpha, 0.95, clamp(foamMask * 0.92 + lowerSprayPlume * 0.75, 0.0, 1.0));
     alpha = clamp(alpha, 0.62, 0.96);
+
+    float bankFade = smoothstep(0.004, 0.068, bankEdgeDist);
+    float backFade = mix(1.0, smoothstep(0.004, 0.080, backEdgeDist), isTopFace);
+    float sideFade = mix(1.0, smoothstep(0.02, 0.16, distFrontZ), isSideFace);
+    float shoreEdgeMask = min(min(bankFade, backFade), sideFade);
+    alpha *= shoreEdgeMask * (0.68 + 0.32 * bankFrothyLace);
+    if (alpha < 0.08) discard;
 
     gl_FragColor = vec4(waterCol, alpha);
   }
@@ -461,11 +475,15 @@ function curveWaterSpilloverLip(
   const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
   if (!posAttr || !normAttr) return;
 
+  const halfW = safeW * 0.5;
   const halfH = safeH * 0.5;
   const halfD = safeD * 0.5;
   const lipR = Math.min(0.26, safeH * 0.22, safeD * 0.28);
   const innerY = halfH - lipR;
   const innerZ = halfD - lipR;
+  const cornerR = Math.min(0.055, safeW * 0.12, safeD * 0.12);
+  const innerX = halfW - cornerR;
+  const innerCornerZ = halfD - cornerR;
 
   for (let i = 0; i < posAttr.count; i++) {
     let vx = posAttr.getX(i);
@@ -483,6 +501,24 @@ function curveWaterSpilloverLip(
     if (vz > 0) {
       const tz = Math.min(1, vz / halfD);
       vz = halfD * (1 - Math.pow(1 - tz, 1.32));
+    }
+
+    // Softly round ±X front corners so water nestles organically between mossy boulder cheeks
+    if (Math.abs(vx) > innerX && vz > innerCornerZ) {
+      const sx = vx >= 0 ? 1 : -1;
+      const dx = Math.abs(vx) - innerX;
+      const dz = vz - innerCornerZ;
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-5) {
+        const ux = dx / len;
+        const uz = dz / len;
+        vx = sx * (innerX + ux * cornerR);
+        vz = innerCornerZ + uz * cornerR;
+        if (Math.abs(ny) < 0.5) {
+          nx = sx * ux;
+          nz = uz;
+        }
+      }
     }
 
     if (vy > innerY && vz > innerZ) {
@@ -613,7 +649,8 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     // 1. Winding main alpine river snaking gracefully through the gorge (Z ~ -4.5 .. -8.8)
     float riverCenterZ = -6.0 + sin(wx * 0.21) * 1.95 + cos(wx * 0.11 + 1.1) * 1.05;
     float riverHalfW = 1.85 + 0.40 * sin(wx * 0.17 + 0.6);
-    float distMainRiver = abs(wz - riverCenterZ) / riverHalfW;
+    float riverEdgePerturb = sin(wx * 2.4 + wz * 3.2) * 0.065 + cos(wx * 5.2 - wz * 2.7) * 0.032;
+    float distMainRiver = max(0.0, abs(wz - riverCenterZ) / riverHalfW + riverEdgePerturb);
 
     // 2. Feeder waterfall streams & animated foamy plunge pools + caustic rings connecting EVERY gap into the river
     float feederMask = 0.0;
@@ -623,9 +660,10 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
       if (i >= uGapCount) break;
       float gx = uGapXs[i];
       float meander = sin((wz + 1.2) * 1.15 + float(i) * 1.7) * 0.22;
-      float dx = abs(wx - (gx + meander));
+      float bankPerturb = sin(wz * 2.8 + wx * 3.6 + float(i)) * 0.085 + cos(wz * 5.4 - wx * 4.2) * 0.042;
+      float dx = max(0.0, abs(wx - (gx + meander)) + bankPerturb);
       float inCorridor = smoothstep(0.0, -0.8, wz) * (1.0 - smoothstep(riverCenterZ - 0.5, riverCenterZ - 2.2, wz));
-      float stream = (1.0 - smoothstep(0.32, 0.72, dx)) * inCorridor;
+      float stream = (1.0 - smoothstep(0.30, 0.74, dx)) * inCorridor;
       feederMask = max(feederMask, stream);
 
       // Concentric expanding plunge-pool foam ripples & glowing caustic filaments where each waterfall lands
@@ -713,9 +751,10 @@ const VALLEY_RIVER_FRAGMENT_SHADER = /* glsl */ `
     float foamEdgeWave = sin(wx * 4.6 - t * 3.6 + wz * 2.2) * 0.048
                        + cos(wx * 9.2 + t * 2.8 - wz * 4.1) * 0.022;
     float bankFoamLace = 0.64 + 0.36 * sin(wx * 11.5 - t * 4.2 + wz * 6.0);
-    float foamEdge = (1.0 - smoothstep(0.0, 0.17 + foamEdgeWave, abs(distMainRiver - 0.94))) * (0.62 + 0.18 * ripVal) * bankFoamLace;
-    float feederShoreEdge = smoothstep(0.18, 0.44, feederMask) * (1.0 - smoothstep(0.55, 0.92, feederMask))
-                          * (0.48 + 0.32 * sin(wz * 10.0 + t * 5.2 + wx * 3.5));
+    float brokenCluster = smoothstep(0.28, 0.85, bankFoamLace * 0.72 + fineNoise * 0.36);
+    float foamEdge = (1.0 - smoothstep(0.0, 0.18 + foamEdgeWave, abs(distMainRiver - 0.94))) * (0.60 + 0.20 * ripVal) * brokenCluster;
+    float feederShoreEdge = smoothstep(0.16, 0.44, feederMask) * (1.0 - smoothstep(0.55, 0.92, feederMask))
+                          * (0.42 + 0.38 * sin(wz * 10.0 + t * 5.2 + wx * 3.5)) * brokenCluster;
     float riverJunctionFoam = feederMask * (1.0 - smoothstep(0.65, 1.15, distMainRiver)) * (0.42 + 0.28 * ripVal);
     float cascadeRapidsFoam = smoothstep(0.42, 0.78, riverCascLuma) * uHasCascadeTex * (0.28 + 0.34 * feederMask);
     float plungeFoam = max(
