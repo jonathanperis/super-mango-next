@@ -1654,89 +1654,109 @@ function buildProceduralStoneInlayProto(srcDeepProto: THREE.Group | null | undef
 
 function buildForegroundBoughProto(): THREE.Group {
   const parts: ProceduralPartSpec[] = [];
-  // Arching cedar bough extending downward from top frustum corner (pivot y=0, stem climbs to +0.98)
-  const branchPts = [
-    new THREE.Vector3(-0.08, 0.98, 0.0),
-    new THREE.Vector3( 0.12, 0.62, 0.04),
-    new THREE.Vector3( 0.42, 0.32, 0.06),
-    new THREE.Vector3( 0.78, 0.10, 0.02),
-    new THREE.Vector3( 1.08, -0.06, -0.02),
-  ];
-  const branchCurve = new THREE.CatmullRomCurve3(branchPts);
+  // Delicate curving twig stem & fine lateral petioles arching softly from top screen corner
+  const mainTwig = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.04, 0.52, 0.0),
+    new THREE.Vector3( 0.24, 0.28, 0.02),
+    new THREE.Vector3( 0.56, 0.08, 0.01),
+    new THREE.Vector3( 0.88, -0.06, -0.01),
+  ]);
   parts.push({
-    geo: new THREE.TubeGeometry(branchCurve, 12, 0.042, 6, false),
-    color: '#6C4226',
-    bottomShade: 0.38,
+    geo: new THREE.TubeGeometry(mainTwig, 10, 0.016, 5, false),
+    color: '#5C3D26',
+    bottomShade: 0.34,
+    topLift: 0.08,
+  });
+  const subTwig = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.24, 0.28, 0.02),
+    new THREE.Vector3(0.38, 0.04, 0.04),
+    new THREE.Vector3(0.56, -0.18, 0.02),
+  ]);
+  parts.push({
+    geo: new THREE.TubeGeometry(subTwig, 8, 0.011, 5, false),
+    color: '#5C3D26',
+    bottomShade: 0.34,
     topLift: 0.08,
   });
 
-  // Plump layered drooping clay leaf clusters catching soft near-plane DoF blur
-  const leaves: Array<[number, number, number, number, number, number, number, string]> = [
-    [0.24,  0.34, 0.05, 0.22, 0.14, 0.10, -0.45, '#3E9E3C'],
-    [0.42,  0.22, 0.07, 0.26, 0.16, 0.11, -0.58, '#4EB646'],
-    [0.58,  0.10, 0.05, 0.24, 0.15, 0.10, -0.72, '#5CC44E'],
-    [0.76, -0.04, 0.03, 0.28, 0.16, 0.11, -0.82, '#4BAE44'],
-    [0.94, -0.14, 0.00, 0.24, 0.14, 0.09, -0.95, '#66CE52'],
-    [1.10, -0.22, -0.02, 0.18, 0.11, 0.08, -1.08, '#72D85A'],
-    [0.36,  0.46, 0.02, 0.20, 0.12, 0.09, -0.35, '#48B042'],
-  ];
-  for (const [lx, ly, lz, sx, sy, sz, rz, hex] of leaves) {
-    const lg = new THREE.SphereGeometry(1.0, 8, 6);
-    lg.scale(sx, sy, sz);
-    lg.rotateZ(rz);
-    lg.translate(lx, ly, lz);
-    parts.push({ geo: lg, color: hex, bottomShade: 0.32, topLift: 0.16, uvScale: 1.5 });
-  }
+  // Slender fanned multi-leaf botanical spray (flattened diamond blades, never sphere chains)
+  const makeLeafBlade = (
+    lx: number,
+    ly: number,
+    lz: number,
+    len: number,
+    wid: number,
+    yaw: number,
+    pitch: number,
+    roll: number,
+    hex: string
+  ) => {
+    const blade = new THREE.OctahedronGeometry(1.0, 0);
+    blade.scale(wid, 0.016, len);
+    blade.translate(0, 0, len * 0.82);
+    blade.rotateX(pitch);
+    blade.rotateZ(roll);
+    blade.rotateY(yaw);
+    blade.translate(lx, ly, lz);
+    parts.push({ geo: blade, color: hex, bottomShade: 0.26, topLift: 0.16, uvScale: 1.4 });
+  };
+
+  // Upper main spray fan
+  makeLeafBlade(0.22, 0.28, 0.02, 0.19, 0.068,  0.55, 0.28, -0.18, '#46AD42');
+  makeLeafBlade(0.30, 0.24, 0.02, 0.17, 0.060, -0.62, 0.24,  0.22, '#54BC4A');
+  makeLeafBlade(0.46, 0.13, 0.02, 0.21, 0.072,  0.48, 0.32, -0.14, '#5EC650');
+  makeLeafBlade(0.54, 0.10, 0.01, 0.18, 0.062, -0.52, 0.28,  0.16, '#4BAE44');
+  makeLeafBlade(0.70, 0.01, 0.00, 0.20, 0.066,  0.42, 0.36, -0.12, '#68D056');
+  makeLeafBlade(0.76,-0.01, 0.00, 0.17, 0.056, -0.45, 0.34,  0.14, '#58C04C');
+  makeLeafBlade(0.88,-0.06,-0.01, 0.18, 0.058,  0.04, 0.38,  0.02, '#72D85A');
+
+  // Delicate secondary hanging vine frond leaves
+  makeLeafBlade(0.36, 0.08, 0.03, 0.16, 0.056,  0.66, 0.48, -0.22, '#4AB246');
+  makeLeafBlade(0.42,-0.02, 0.04, 0.17, 0.058, -0.58, 0.52,  0.20, '#5AC44E');
+  makeLeafBlade(0.50,-0.12, 0.03, 0.15, 0.052,  0.48, 0.56, -0.16, '#64CE54');
+  makeLeafBlade(0.56,-0.18, 0.02, 0.16, 0.050,  0.05, 0.62,  0.00, '#70D65C');
+
   return makeProtoGroup('FgBoughDrape', mergeProceduralParts(parts));
 }
 
 function buildSpillwayCulvertProto(): THREE.Group {
   const parts: ProceduralPartSpec[] = [];
-  // Wet carved limestone chute backing visible behind translucent waterfall sheet (y in [-2.1..+0.78])
+  // Wet carved limestone chute backing strictly tucked below grass line (y in [-2.1..+0.74])
   parts.push({
-    geo: makeTransformedBox(0.92, 2.86, 0.22, 0, -0.66, -0.66),
+    geo: makeTransformedBox(0.94, 2.84, 0.22, 0, -0.68, -0.66),
     color: '#627382',
     bottomShade: 0.42,
     topLift: 0.05,
     uvScale: 0.85,
   });
-  // Cheek stone walls lining left & right brick cuts along the gap
-  for (const side of [-1, 1]) {
-    parts.push({
-      geo: makeTransformedBox(0.14, 1.06, 1.54, side * 0.46, 0.38, 0.0),
-      color: '#7E8D9B',
-      bottomShade: 0.32,
-      topLift: 0.10,
-      uvScale: 0.9,
-    });
-    // Rear spillway arch pier
-    parts.push({
-      geo: makeTransformedBox(0.22, 0.96, 0.32, side * 0.42, 0.44, -0.78),
-      color: '#B6B4A6',
-      bottomShade: 0.28,
-      topLift: 0.12,
-      uvScale: 1.0,
-    });
+  // Natural mossy stone weir sill & creek lip tucked below grass line (never blocking waterwheels!)
+  parts.push({
+    geo: makeTransformedBox(0.98, 0.24, 0.24, 0, 0.56, -0.60),
+    color: '#7D8B98',
+    bottomShade: 0.28,
+    topLift: 0.10,
+    uvScale: 0.9,
+  });
+  // Low organic mossy creek-bank stones nested strictly at y <= 0.74 so bank grass stays lush
+  const bankStones: Array<[number, number, number, number, number, number, string]> = [
+    [-0.44, 0.52, -0.56, 0.18, 0.16, 0.22, '#788894'],
+    [ 0.44, 0.52, -0.56, 0.18, 0.16, 0.22, '#788894'],
+    [-0.46, 0.34,  0.18, 0.16, 0.24, 0.42, '#6E7D8A'],
+    [ 0.46, 0.34,  0.18, 0.16, 0.24, 0.42, '#6E7D8A'],
+    [-0.45, 0.58,  0.48, 0.14, 0.12, 0.18, '#82909C'],
+    [ 0.45, 0.58,  0.48, 0.14, 0.12, 0.18, '#82909C'],
+  ];
+  for (const [sx, sy, sz, rx, ry, rz, hex] of bankStones) {
+    const sg = new THREE.DodecahedronGeometry(1.0, 0);
+    sg.scale(rx, ry, rz);
+    sg.translate(sx, sy, sz);
+    parts.push({ geo: sg, color: hex, bottomShade: 0.30, topLift: 0.12, uvScale: 1.0 });
   }
-  // Curved stone arch lintel & mossy crest bridging the rear spillway mouth
-  for (let i = 0; i < 5; i++) {
-    const u = i / 4;
-    const ang = lerp(Math.PI * 0.82, Math.PI * 0.18, u);
-    const vx = Math.cos(ang) * 0.42;
-    const vy = 0.82 + Math.sin(ang) * 0.34;
-    parts.push({
-      geo: makeTransformedBox(0.24, 0.18, 0.30, vx, vy, -0.78, 0, 0, ang - Math.PI * 0.5),
-      color: i === 2 ? '#CFCAB8' : '#BAB8AA',
-      bottomShade: 0.22,
-      topLift: 0.14,
-      uvScale: 1.1,
-    });
-  }
-  // Moss cushions crowning spillway cheeks
+  // Soft low moss cushions tucked at bank shoulders (y <= 0.72)
   for (const side of [-1, 1]) {
-    const mg = new THREE.SphereGeometry(0.15, 7, 5);
-    mg.scale(1.1, 0.55, 1.3);
-    mg.translate(side * 0.44, 0.94, -0.68);
+    const mg = new THREE.SphereGeometry(0.14, 7, 5);
+    mg.scale(1.15, 0.48, 1.35);
+    mg.translate(side * 0.42, 0.67, -0.56);
     parts.push({ geo: mg, color: '#64BC44', bottomShade: 0.24, topLift: 0.14 });
   }
   return makeProtoGroup('SpillwayCulvert', mergeProceduralParts(parts));
@@ -2198,34 +2218,45 @@ function buildSpikeHangerProto(): THREE.Group {
 function buildEmberBedrockProtos(): { rock: THREE.Group; glow: THREE.Group } {
   const rockParts: ProceduralPartSpec[] = [];
   const glowParts: ProceduralPartSpec[] = [];
-  // Flanking scorched volcanic basalt chunks framing fire_flames chasms
+  // Recessed volcanic basalt gorge rock wall backing behind fire_flames chasms (strictly z <= -0.30, y <= 0.62!)
+  rockParts.push({
+    geo: makeTransformedBox(0.96, 2.34, 0.28, 0, -0.56, -0.58),
+    color: '#463430',
+    bottomShade: 0.40,
+    topLift: 0.06,
+  });
+  // Gnarled basalt shelf boulders tucked onto submerged hearth sill & recessed canyon wall (z <= -0.30)
   for (const side of [-1, 1]) {
-    rockParts.push({
-      geo: makeTransformedBox(0.24, 2.75, 1.38, side * 0.44, -0.42, 0),
-      color: '#4E3B36',
-      bottomShade: 0.38,
-      topLift: 0.06,
-    });
     for (let k = 0; k < 3; k++) {
-      const rGeo = new THREE.DodecahedronGeometry(0.16, 0);
-      rGeo.scale(1.0, 0.72, 1.15);
-      rGeo.translate(side * 0.44, 0.88 - k * 0.46, 0.56 - k * 0.18);
-      rockParts.push({ geo: rGeo, color: '#5E443B', bottomShade: 0.32, topLift: 0.10 });
+      const rGeo = new THREE.DodecahedronGeometry(0.18, 0);
+      rGeo.scale(1.15, 0.74, 0.95);
+      rGeo.translate(side * (0.28 + (k % 2) * 0.12), 0.34 - k * 0.56, -0.44 - k * 0.04);
+      rockParts.push({ geo: rGeo, color: '#5A4139', bottomShade: 0.34, topLift: 0.08 });
     }
-    // Glowing molten magma fissure ribs
-    for (let k = 0; k < 2; k++) {
-      glowParts.push({
-        geo: makeTransformedBox(0.06, 0.52, 0.08, side * 0.34, 0.35 - k * 0.75, 0.66, 0, 0, side * 0.18),
-        color: '#FF7818',
-        bottomShade: 0.0,
-        topLift: 0.20,
-      });
-    }
+    // Recessed magma vein segments nestled deep along rear basalt rock wall (never crossing front water z!)
+    glowParts.push({
+      geo: makeTransformedBox(0.055, 0.34, 0.06, side * 0.24, 0.18, -0.39, 0, 0, side * 0.32),
+      color: '#FF7818',
+      bottomShade: 0.0,
+      topLift: 0.20,
+    });
+    glowParts.push({
+      geo: makeTransformedBox(0.05, 0.28, 0.06, side * 0.16, -0.42, -0.40, 0, 0, -side * 0.28),
+      color: '#FF6A14',
+      bottomShade: 0.0,
+      topLift: 0.20,
+    });
   }
-  // Glowing deep fissure sill beneath fire gap
+  // Glowing molten hearth fissure cracks tucked along submerged hearth sill (z <= -0.30, y <= 0.62)
   glowParts.push({
-    geo: makeTransformedBox(0.76, 0.14, 1.10, 0, -1.65, 0),
+    geo: makeTransformedBox(0.76, 0.14, 0.48, 0, -1.65, -0.54),
     color: '#FF6A14',
+    bottomShade: 0.0,
+    topLift: 0.20,
+  });
+  glowParts.push({
+    geo: makeTransformedBox(0.54, 0.10, 0.22, 0, -0.98, -0.44, 0, 0, 0.08),
+    color: '#FF7A20',
     bottomShade: 0.0,
     topLift: 0.20,
   });
@@ -7868,11 +7899,11 @@ export async function buildSandboxWorld(
       let xB = 1.6;
       let idxB = 0;
       while (xB <= worldW3d + 1.5) {
-        const fy = 4.65 + hashUnit(881, idxB, 5) * 0.45;
-        const fz = 2.65 + hashUnit(881, idxB, 3) * 0.50;
-        const bs = 1.05 + hashUnit(881, idxB, 7) * 0.28;
+        const fy = 5.18 + hashUnit(881, idxB, 5) * 0.37;
+        const fz = 2.68 + hashUnit(881, idxB, 3) * 0.44;
+        const bs = 0.96 + hashUnit(881, idxB, 7) * 0.24;
         const flipYaw = idxB % 2 === 1 ? Math.PI : 0.0;
-        const rz = (idxB % 2 === 0 ? -0.06 : 0.06) + (hashUnit(881, idxB, 11) - 0.5) * 0.08;
+        const rz = (idxB % 2 === 0 ? -0.05 : 0.05) + (hashUnit(881, idxB, 11) - 0.5) * 0.06;
         fgBatcher.add('fg_bough_drape', composeMatrix(xB, fy, fz, 0.04, flipYaw, rz, bs, bs, bs), {
           color: actFoliageCol(xB),
           castShadow: false,
