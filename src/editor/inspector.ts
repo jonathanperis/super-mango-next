@@ -2,10 +2,11 @@
  * Dynamic Property Inspector, Multi-Selection Batch Bar, and Course & Physics Studio
  * for Super Mango Whimsy Studio.
  */
-import { FLOOR_Y } from '../level/coordinates';
+import { FLOOR_Y, TILE_SIZE } from '../level/coordinates';
 import { getCreatorDisplayName, setCreatorDisplayName } from '../level/creatorAuth';
 import type { LevelData, LevelPhysicsOverrides, LightingPreset } from '../level/types';
 import {
+  ENGINE_PHYSICS_DEFAULTS,
   ENTITY_CATALOG,
   LIGHTING_MOOD_META,
   PHYSICS_FIELD_SPECS,
@@ -61,6 +62,272 @@ function clampVal(n: number, min?: number, max?: number): number {
 
 function approxEq(a: number, b: number, eps = 1e-4): boolean {
   return Math.abs(a - b) <= eps;
+}
+
+// Engine jump constants matching src/gameplay/player.ts & src/editor/canvas2d.ts
+const JUMP_GRAVITY = 800;
+const JUMP_INIT_VY = -325;
+const JUMP_APEX_VY_THRESHOLD = 75;
+const JUMP_APEX_GRAVITY_MULT = 0.62;
+const JUMP_FALL_GRAVITY_MULT = 1.12;
+const JUMP_MAX_FALL_SPEED = 560;
+
+export interface PhysicsCurvePoint {
+  xPx: number;
+  yPx: number;
+  svgX: number;
+  svgY: number;
+}
+
+export interface PhysicsJumpCurveSummary {
+  defaultMaxHeightPx: number;
+  customMaxHeightPx: number;
+  defaultMaxHeightTiles: number;
+  customMaxHeightTiles: number;
+  defaultReachPx: number;
+  customReachPx: number;
+  defaultReachTiles: number;
+  customReachTiles: number;
+  defaultWalkReachPx: number;
+  customWalkReachPx: number;
+  defaultGlideReachPx: number;
+  customGlideReachPx: number;
+  defaultGlideReachTiles: number;
+  customGlideReachTiles: number;
+  defaultSprintPoints: PhysicsCurvePoint[];
+  customSprintPoints: PhysicsCurvePoint[];
+  defaultWalkPoints: PhysicsCurvePoint[];
+  customWalkPoints: PhysicsCurvePoint[];
+  customGlidePoints: PhysicsCurvePoint[];
+  defaultSprintPath: string;
+  customSprintPath: string;
+  defaultWalkPath: string;
+  customWalkPath: string;
+  customGlidePath: string;
+  viewBoxW: number;
+  viewBoxH: number;
+  baselineY: number;
+  maxTilesX: number;
+  tileTicks: Array<{ tiles: number; px: number; svgX: number }>;
+}
+
+function resolveEffectivePhysicsOverrides(
+  raw?: LevelPhysicsOverrides | null,
+): Required<LevelPhysicsOverrides> {
+  const out = { ...ENGINE_PHYSICS_DEFAULTS };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of Object.keys(ENGINE_PHYSICS_DEFAULTS) as Array<keyof LevelPhysicsOverrides>) {
+    const val = Number(raw[key]);
+    if (Number.isFinite(val) && val >= 0) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function simulateRawJumpArc(
+  initVx: number,
+  airFriction = 0,
+): { pts: Array<{ xPx: number; yPx: number }>; maxHeightPx: number; reachPx: number } {
+  const dt = 1 / 60;
+  let x = 0;
+  let y = 0; // 0 = baseline floor, negative = up
+  let vx = Math.max(0, Number.isFinite(initVx) ? initVx : 0);
+  let vy = JUMP_INIT_VY;
+  let minY = 0;
+  const pts: Array<{ xPx: number; yPx: number }> = [{ xPx: 0, yPx: 0 }];
+
+  for (let step = 0; step < 140; step++) {
+    let effG = JUMP_GRAVITY;
+    if (Math.abs(vy) < JUMP_APEX_VY_THRESHOLD) {
+      effG = JUMP_GRAVITY * JUMP_APEX_GRAVITY_MULT;
+    } else if (vy > JUMP_APEX_VY_THRESHOLD) {
+      effG = JUMP_GRAVITY * JUMP_FALL_GRAVITY_MULT;
+    }
+    vy = Math.min(JUMP_MAX_FALL_SPEED, vy + effG * dt);
+    if (airFriction > 0) {
+      vx = Math.max(0, vx - airFriction * dt);
+    }
+
+    const prevX = x;
+    const prevY = y;
+    x += vx * dt;
+    y += vy * dt;
+
+    if (y < minY) minY = y;
+
+    if (y >= 0 && vy > 0 && step > 4) {
+      const frac = Math.max(0, Math.min(1, (0 - prevY) / Math.max(1e-6, y - prevY)));
+      const landX = prevX + (x - prevX) * frac;
+      pts.push({ xPx: landX, yPx: 0 });
+      return {
+        pts,
+        maxHeightPx: Math.max(0, Math.round(-minY)),
+        reachPx: Math.max(0, Math.round(landX)),
+      };
+    }
+
+    pts.push({ xPx: x, yPx: Math.max(0, -y) });
+  }
+
+  const last = pts[pts.length - 1];
+  return {
+    pts,
+    maxHeightPx: Math.max(0, Math.round(-minY)),
+    reachPx: Math.max(0, Math.round(last.xPx)),
+  };
+}
+
+function buildSvgPathFromPoints(points: PhysicsCurvePoint[]): string {
+  if (points.length === 0) return '';
+  return points
+    .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.svgX.toFixed(1)},${pt.svgY.toFixed(1)}`)
+    .join(' ');
+}
+
+/**
+ * Simulates Mango's Walk, Sprint, and Coast/Glide jump trajectories under
+ * default engine physics vs custom `level.physics` overrides and maps them to SVG space.
+ */
+export function computePhysicsJumpCurves(
+  levelPhysics?: LevelPhysicsOverrides | null,
+): PhysicsJumpCurveSummary {
+  const def = ENGINE_PHYSICS_DEFAULTS;
+  const custom = resolveEffectivePhysicsOverrides(levelPhysics);
+
+  const defSprint = simulateRawJumpArc(def.run_max_speed, 0);
+  const custSprint = simulateRawJumpArc(custom.run_max_speed, 0);
+  const defWalk = simulateRawJumpArc(def.walk_max_speed, 0);
+  const custWalk = simulateRawJumpArc(custom.walk_max_speed, 0);
+  const defGlide = simulateRawJumpArc(def.run_max_speed, def.air_friction);
+  const custGlide = simulateRawJumpArc(custom.run_max_speed, custom.air_friction);
+
+  const viewBoxW = 280;
+  const viewBoxH = 112;
+  const padL = 14;
+  const padR = 12;
+  const padT = 18;
+  const padB = 20;
+  const baselineY = viewBoxH - padB;
+  const plotW = viewBoxW - padL - padR;
+  const plotH = baselineY - padT;
+
+  const maxSpanPx = Math.max(defSprint.reachPx, custSprint.reachPx, custWalk.reachPx, custGlide.reachPx, 240);
+  const maxTilesX = Math.max(6, Math.ceil((maxSpanPx + 16) / TILE_SIZE));
+  const maxWorldX = maxTilesX * TILE_SIZE;
+  const maxWorldY = Math.max(TILE_SIZE * 2, defSprint.maxHeightPx + 20, custSprint.maxHeightPx + 20);
+
+  const mapPts = (rawPts: Array<{ xPx: number; yPx: number }>): PhysicsCurvePoint[] =>
+    rawPts.map((pt) => ({
+      xPx: Number(pt.xPx.toFixed(2)),
+      yPx: Number(pt.yPx.toFixed(2)),
+      svgX: Number((padL + (pt.xPx / maxWorldX) * plotW).toFixed(2)),
+      svgY: Number((baselineY - (pt.yPx / maxWorldY) * plotH).toFixed(2)),
+    }));
+
+  const defaultSprintPoints = mapPts(defSprint.pts);
+  const customSprintPoints = mapPts(custSprint.pts);
+  const defaultWalkPoints = mapPts(defWalk.pts);
+  const customWalkPoints = mapPts(custWalk.pts);
+  const customGlidePoints = mapPts(custGlide.pts);
+
+  const tileTicks: Array<{ tiles: number; px: number; svgX: number }> = [];
+  for (let t = 1; t <= maxTilesX; t++) {
+    const px = t * TILE_SIZE;
+    tileTicks.push({
+      tiles: t,
+      px,
+      svgX: Number((padL + (px / maxWorldX) * plotW).toFixed(2)),
+    });
+  }
+
+  const toTiles = (px: number) => Number((px / TILE_SIZE).toFixed(2));
+
+  return {
+    defaultMaxHeightPx: defSprint.maxHeightPx,
+    customMaxHeightPx: custSprint.maxHeightPx,
+    defaultMaxHeightTiles: toTiles(defSprint.maxHeightPx),
+    customMaxHeightTiles: toTiles(custSprint.maxHeightPx),
+    defaultReachPx: defSprint.reachPx,
+    customReachPx: custSprint.reachPx,
+    defaultReachTiles: toTiles(defSprint.reachPx),
+    customReachTiles: toTiles(custSprint.reachPx),
+    defaultWalkReachPx: defWalk.reachPx,
+    customWalkReachPx: custWalk.reachPx,
+    defaultGlideReachPx: defGlide.reachPx,
+    customGlideReachPx: custGlide.reachPx,
+    defaultGlideReachTiles: toTiles(defGlide.reachPx),
+    customGlideReachTiles: toTiles(custGlide.reachPx),
+    defaultSprintPoints,
+    customSprintPoints,
+    defaultWalkPoints,
+    customWalkPoints,
+    customGlidePoints,
+    defaultSprintPath: buildSvgPathFromPoints(defaultSprintPoints),
+    customSprintPath: buildSvgPathFromPoints(customSprintPoints),
+    defaultWalkPath: buildSvgPathFromPoints(defaultWalkPoints),
+    customWalkPath: buildSvgPathFromPoints(customWalkPoints),
+    customGlidePath: buildSvgPathFromPoints(customGlidePoints),
+    viewBoxW,
+    viewBoxH,
+    baselineY,
+    maxTilesX,
+    tileTicks,
+  };
+}
+
+function buildJumpComparisonSvgMarkup(curves: PhysicsJumpCurveSummary): string {
+  const { viewBoxW, viewBoxH, baselineY, tileTicks } = curves;
+  const padL = 14;
+  const padR = 12;
+  const rightX = viewBoxW - padR;
+
+  const customApex = curves.customSprintPoints.reduce(
+    (best, pt) => (pt.svgY < best.svgY ? pt : best),
+    curves.customSprintPoints[0],
+  );
+  const customLand = curves.customSprintPoints[curves.customSprintPoints.length - 1];
+  const defaultLand = curves.defaultSprintPoints[curves.defaultSprintPoints.length - 1];
+
+  const tickSvg = tileTicks
+    .map((tk) => {
+      const showLbl = curves.maxTilesX <= 7 || tk.tiles % 2 === 0 || tk.tiles === curves.maxTilesX;
+      return (
+        `<line x1="${tk.svgX}" y1="16" x2="${tk.svgX}" y2="${baselineY}" stroke="rgba(148,163,184,0.12)" stroke-width="1"/>` +
+        `<line x1="${tk.svgX}" y1="${baselineY}" x2="${tk.svgX}" y2="${baselineY + 4}" stroke="rgba(148,163,184,0.45)" stroke-width="1"/>` +
+        (showLbl
+          ? `<text x="${tk.svgX}" y="${baselineY + 13}" fill="#64748b" font-size="8" font-family="ui-monospace, monospace" text-anchor="middle">${tk.tiles}t</text>`
+          : '')
+      );
+    })
+    .join('');
+
+  const fillAreaPath =
+    curves.customSprintPath && customLand
+      ? `${curves.customSprintPath} L${customLand.svgX.toFixed(1)},${baselineY} L${padL},${baselineY} Z`
+      : '';
+
+  return (
+    `<svg viewBox="0 0 ${viewBoxW} ${viewBoxH}" width="100%" height="112" style="display:block;background:#090e18;border:1px solid rgba(255,255,255,0.09);border-radius:7px;" aria-label="Jump Envelope Comparison">` +
+    tickSvg +
+    `<line x1="${padL}" y1="${baselineY}" x2="${rightX}" y2="${baselineY}" stroke="rgba(226,232,240,0.42)" stroke-width="1.2"/>` +
+    `<circle cx="${padL}" cy="${baselineY}" r="2.2" fill="#e2e8f0"/>` +
+    (fillAreaPath ? `<path d="${fillAreaPath}" fill="rgba(255,185,56,0.08)"/>` : '') +
+    `<path d="${curves.defaultSprintPath}" fill="none" stroke="#3ce6d2" stroke-width="1.6" stroke-dasharray="4 3" stroke-linecap="round"/>` +
+    `<path d="${curves.customWalkPath}" fill="none" stroke="rgba(255,185,56,0.38)" stroke-width="1.2" stroke-dasharray="2 2.5" stroke-linecap="round"/>` +
+    `<path d="${curves.customGlidePath}" fill="none" stroke="rgba(167,139,250,0.72)" stroke-width="1.3" stroke-dasharray="1.5 2.5" stroke-linecap="round"/>` +
+    `<path d="${curves.customSprintPath}" fill="none" stroke="#ffb938" stroke-width="2.2" stroke-linecap="round"/>` +
+    (defaultLand
+      ? `<circle cx="${defaultLand.svgX}" cy="${baselineY}" r="2.3" fill="#3ce6d2" opacity="0.85"/>`
+      : '') +
+    (customApex
+      ? `<circle cx="${customApex.svgX}" cy="${customApex.svgY}" r="2.8" fill="#ffb938" stroke="#090e18" stroke-width="1"/>`
+      : '') +
+    (customLand
+      ? `<rect x="${(customLand.svgX - 2.6).toFixed(1)}" y="${(baselineY - 2.6).toFixed(1)}" width="5.2" height="5.2" transform="rotate(45 ${customLand.svgX.toFixed(1)} ${baselineY})" fill="#ffb938" stroke="#090e18" stroke-width="0.9"/>`
+      : '') +
+    `</svg>`
+  );
 }
 
 export class PropertyInspector {
@@ -1190,6 +1457,72 @@ export class PropertyInspector {
     this._liveSyncFns.push(syncPresetPills);
     presetSec.appendChild(pillsWrap);
     this._scrollEl.appendChild(presetSec);
+
+    // Jump Envelope Comparison SVG (Default Sprint vs Custom Overrides)
+    const graphSec = document.createElement('div');
+    graphSec.className = 'smw-insp-section';
+
+    const graphHeader = document.createElement('div');
+    graphHeader.className = 'smw-insp-section-title-row';
+    graphHeader.innerHTML = `<span class="smw-insp-section-title">Jump Envelope</span>`;
+
+    const legendRow = document.createElement('div');
+    legendRow.style.display = 'flex';
+    legendRow.style.alignItems = 'center';
+    legendRow.style.gap = '8px';
+    legendRow.style.fontSize = '10px';
+    legendRow.style.color = 'var(--smw-text-soft)';
+    legendRow.innerHTML =
+      `<span style="display:inline-flex;align-items:center;gap:3px;"><span style="width:11px;border-top:1.8px dashed #3ce6d2;display:inline-block;"></span>Default</span>` +
+      `<span style="display:inline-flex;align-items:center;gap:3px;"><span style="width:11px;border-top:2px solid #ffb938;display:inline-block;"></span>Custom</span>` +
+      `<span style="display:inline-flex;align-items:center;gap:3px;"><span style="width:10px;border-top:1.5px dotted #a78bfa;display:inline-block;"></span>Glide</span>`;
+    graphHeader.appendChild(legendRow);
+
+    const svgHost = document.createElement('div');
+    svgHost.style.width = '100%';
+
+    const metricsBar = document.createElement('div');
+    metricsBar.setAttribute('data-testid', 'physics-graph-metrics');
+    metricsBar.style.display = 'flex';
+    metricsBar.style.flexWrap = 'wrap';
+    metricsBar.style.justifyContent = 'space-between';
+    metricsBar.style.gap = '4px 8px';
+    metricsBar.style.fontFamily = 'var(--smw-mono)';
+    metricsBar.style.fontSize = '10.5px';
+    metricsBar.style.fontVariantNumeric = 'tabular-nums';
+    metricsBar.style.color = 'var(--smw-text)';
+
+    const syncComparisonGraph = () => {
+      const curves = computePhysicsJumpCurves(this._store.level.physics || {});
+      svgHost.innerHTML = buildJumpComparisonSvgMarkup(curves);
+      const svgEl = svgHost.children[0] as HTMLElement | undefined;
+      if (svgEl) {
+        svgEl.setAttribute('data-testid', 'physics-comparison-graph');
+      }
+
+      const reachDeltaTiles = curves.customReachTiles - curves.defaultReachTiles;
+      const deltaSign = reachDeltaTiles > 0.01 ? '+' : '';
+      const deltaColor =
+        Math.abs(reachDeltaTiles) < 0.02
+          ? 'var(--smw-text-soft)'
+          : reachDeltaTiles > 0
+            ? '#4ade80'
+            : '#f87171';
+      const deltaStr =
+        Math.abs(reachDeltaTiles) < 0.02
+          ? '0.0t'
+          : `${deltaSign}${reachDeltaTiles.toFixed(1)}t`;
+
+      metricsBar.innerHTML =
+        `<span>Max H: <strong>${curves.customMaxHeightTiles.toFixed(1)}t</strong> <span style="color:var(--smw-text-dim)">(${curves.customMaxHeightPx}px)</span></span>` +
+        `<span>Reach: <strong>${curves.customReachTiles.toFixed(1)}t</strong> <span style="color:${deltaColor}">(${deltaStr})</span></span>` +
+        `<span style="color:var(--smw-text-soft)">Walk ${(curves.customWalkReachPx / TILE_SIZE).toFixed(1)}t · Glide ${curves.customGlideReachTiles.toFixed(1)}t</span>`;
+    };
+    syncComparisonGraph();
+    this._liveSyncFns.push(syncComparisonGraph);
+
+    graphSec.append(graphHeader, svgHost, metricsBar);
+    this._scrollEl.appendChild(graphSec);
 
     // 11 Physics Override Sliders + Auto (-1) Chips
     const slidersSec = document.createElement('div');

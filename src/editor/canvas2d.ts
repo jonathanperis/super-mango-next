@@ -65,6 +65,8 @@ import {
   getEntityData,
   getEntityLayer,
   listEntityRefs,
+  type CameraBookmark,
+  type CameraBookmarkSlot,
   type EntityRef,
   type GhostPoint,
   type ValidationIssue,
@@ -86,6 +88,52 @@ export interface BlueprintCanvasOptions {
 
 export const MIN_ZOOM = 0.25;
 export const MAX_ZOOM = 3.2;
+export const RULER_TOP_H = 20;
+export const RULER_LEFT_W = 26;
+
+export interface GhostSegmentStyle {
+  tier: 'slow' | 'brisk' | 'sprint' | 'wonder';
+  stroke: string;
+  dot: string;
+  glow: string;
+}
+
+/** Classifies a playtest ghost sample into its speed/wonder trail color tier. */
+export function classifyGhostSegmentStyle(
+  pt: Pick<GhostPoint, 'vx' | 'vy' | 'wonder'>,
+): GhostSegmentStyle {
+  if (pt.wonder) {
+    return {
+      tier: 'wonder',
+      stroke: '#E879F9',
+      dot: '#F5D0FE',
+      glow: 'rgba(232, 121, 249, 0.42)',
+    };
+  }
+  const speed = Math.hypot(Number(pt.vx) || 0, Number(pt.vy) || 0);
+  if (speed < 130) {
+    return {
+      tier: 'slow',
+      stroke: '#38BDF8',
+      dot: '#BAE6FD',
+      glow: 'rgba(56, 189, 248, 0.28)',
+    };
+  }
+  if (speed <= 225) {
+    return {
+      tier: 'brisk',
+      stroke: '#34D399',
+      dot: '#A7F3D0',
+      glow: 'rgba(52, 211, 153, 0.34)',
+    };
+  }
+  return {
+    tier: 'sprint',
+    stroke: '#FB923C',
+    dot: '#FDE68A',
+    glow: 'rgba(255, 185, 56, 0.45)',
+  };
+}
 
 // Exact engine jump physics constants matching src/gameplay/player.ts
 const GRAVITY = 800;
@@ -706,9 +754,13 @@ export class BlueprintCanvas {
   private _disposed = false;
 
   private _spaceDown = false;
+  private _rulersVisible = true;
   private _hoverWorld: Point2D | null = null;
   private _hoverRef: EntityRef | null = null;
   private _hoverHandle: HandleDescriptor | null = null;
+  private _hoverInRuler = false;
+  private _hoverBookmarkSlot: CameraBookmarkSlot | null = null;
+  private _bookmarkPipRects: Array<{ slot: CameraBookmarkSlot; x: number; y: number; w: number; h: number }> = [];
   private _drag: DragState | null = null;
   private _coinArcHeight = 58;
   private _activeTouchPointers = new Map<number, { clientX: number; clientY: number }>();
@@ -771,15 +823,60 @@ export class BlueprintCanvas {
   }
 
   fitCourse(): void {
+    const margins = this.getRulerMargins();
     const worldW = Math.max(GAME_W, worldWidthPx(this.store.level));
-    const padW = Math.max(160, this._cssW - 48);
-    const padH = Math.max(120, this._cssH - 48);
+    const padW = Math.max(160, this._cssW - margins.left - 48);
+    const padH = Math.max(120, this._cssH - margins.top - 48);
     const z = Math.min(padW / worldW, padH / (GAME_H + 64));
     this._zoom = clamp(z, MIN_ZOOM, MAX_ZOOM);
     this._camX = worldW * 0.5;
     this._camY = GAME_H * 0.5;
     this._emitCameraChange();
     this._requestRender();
+  }
+
+  setRulersVisible(visible: boolean): void {
+    const next = Boolean(visible);
+    if (this._rulersVisible === next) return;
+    this._rulersVisible = next;
+    if (!next) {
+      this._hoverInRuler = false;
+      this._hoverBookmarkSlot = null;
+      this._bookmarkPipRects = [];
+    }
+    this._emitCameraChange();
+    this._requestRender();
+  }
+
+  isRulersVisible(): boolean {
+    return this._rulersVisible;
+  }
+
+  getRulerMargins(): { left: number; top: number } {
+    return this._rulersVisible ? { left: RULER_LEFT_W, top: RULER_TOP_H } : { left: 0, top: 0 };
+  }
+
+  setCameraBookmarkFromCurrent(slot: CameraBookmarkSlot, label?: string): CameraBookmark | null {
+    const screens = screenCount(this.store.level);
+    const screenIdx = clamp(Math.floor(Math.max(0, this._camX) / GAME_W) + 1, 1, screens);
+    const defaultLabel = `S${screenIdx} · ${Math.round(this._camX)}px`;
+    const bm = this.store.setCameraBookmark(slot, {
+      xPx: Math.round(this._camX),
+      yPx: Math.round(this._camY),
+      zoom: Number(this._zoom.toFixed(3)),
+      label: typeof label === 'string' && label.trim() ? label.trim() : defaultLabel,
+    });
+    this._requestRender();
+    return bm;
+  }
+
+  jumpToCameraBookmark(slot: CameraBookmarkSlot): boolean {
+    const bm = this.store.getCameraBookmark(slot);
+    if (!bm) return false;
+    this.setZoom(bm.zoom);
+    this._camY = clamp(Number.isFinite(bm.yPx) ? bm.yPx : GAME_H * 0.5, -120, GAME_H + 140);
+    this.panToX(bm.xPx);
+    return true;
   }
 
   setZoom(z: number): void {
@@ -812,7 +909,8 @@ export class BlueprintCanvas {
   }
 
   getViewportRange(): { centerX: number; visibleW: number } {
-    const w = Math.max(1, this._cssW);
+    const margins = this.getRulerMargins();
+    const w = Math.max(1, this._cssW - margins.left);
     return {
       centerX: this._camX,
       visibleW: w / this._zoom,
@@ -917,8 +1015,9 @@ export class BlueprintCanvas {
 
     if (!this._hasInitialLayout && w > 0 && h > 0) {
       this._hasInitialLayout = true;
-      this._zoom = clamp(h / 370, 0.75, 2.0);
-      const visW = w / this._zoom;
+      const margins = this.getRulerMargins();
+      this._zoom = clamp((h - margins.top) / 370, 0.75, 2.0);
+      const visW = Math.max(1, w - margins.left) / this._zoom;
       const worldW = worldWidthPx(this.store.level);
       this._camX = Math.min(worldW * 0.5, Math.max(180, visW * 0.5 - 24));
       this._camY = GAME_H * 0.5;
@@ -1113,6 +1212,34 @@ export class BlueprintCanvas {
     return null;
   }
 
+  private _getLocalPoint(clientX: number, clientY: number): Point2D {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: clientX - rect.left,
+      y: clientY - rect.top,
+    };
+  }
+
+  private _isInRulerArea(localX: number, localY: number): boolean {
+    if (!this._rulersVisible) return false;
+    return localX < RULER_LEFT_W || localY < RULER_TOP_H;
+  }
+
+  private _hitTestBookmarkPip(localX: number, localY: number): CameraBookmarkSlot | null {
+    if (!this._rulersVisible) return null;
+    for (const pip of this._bookmarkPipRects) {
+      if (
+        localX >= pip.x - 2 &&
+        localX <= pip.x + pip.w + 2 &&
+        localY >= pip.y - 2 &&
+        localY <= pip.y + pip.h + 2
+      ) {
+        return pip.slot;
+      }
+    }
+    return null;
+  }
+
   private _updateCursor(): void {
     if (this._drag?.mode === 'pan') {
       this.canvas.style.cursor = 'grabbing';
@@ -1120,6 +1247,10 @@ export class BlueprintCanvas {
     }
     if (this._spaceDown || this.store.tool === 'pan') {
       this.canvas.style.cursor = 'grab';
+      return;
+    }
+    if (this._hoverInRuler) {
+      this.canvas.style.cursor = this._hoverBookmarkSlot !== null ? 'pointer' : 'default';
       return;
     }
     if (this._drag?.mode === 'handle') {
@@ -1228,8 +1359,19 @@ export class BlueprintCanvas {
 
     if (e.button !== 0) return;
 
+    const local = this._getLocalPoint(e.clientX, e.clientY);
+    if (this._isInRulerArea(local.x, local.y)) {
+      const pipSlot = this._hitTestBookmarkPip(local.x, local.y);
+      if (pipSlot !== null) {
+        this.jumpToCameraBookmark(pipSlot);
+      }
+      return;
+    }
+
     const world = this.screenToWorld(e.clientX, e.clientY);
     this._hoverWorld = world;
+    this._hoverInRuler = false;
+    this._hoverBookmarkSlot = null;
     const tool = this.store.tool;
 
     if (tool === 'play_cursor') {
@@ -1424,6 +1566,19 @@ export class BlueprintCanvas {
       return;
     }
 
+    const local = this._getLocalPoint(e.clientX, e.clientY);
+    if (this._isInRulerArea(local.x, local.y)) {
+      this._hoverInRuler = true;
+      this._hoverBookmarkSlot = this._hitTestBookmarkPip(local.x, local.y);
+      this._hoverHandle = null;
+      this._hoverRef = null;
+      this._updateCursor();
+      this._requestRender();
+      return;
+    }
+    this._hoverInRuler = false;
+    this._hoverBookmarkSlot = null;
+
     const handle = this._hitTestActiveHandles(world.x, world.y);
     const hit = handle ? null : this._hitTestEntities(world.x, world.y, false);
     this._hoverHandle = handle;
@@ -1614,13 +1769,16 @@ export class BlueprintCanvas {
     if (drag.mode === 'move') {
       this.store.commitTransaction(drag.moved ? 'Move Selection' : undefined);
     } else if (drag.mode === 'handle') {
-      this.store.commitTransaction('Resize Entity');
+      const lbl = ENTITY_CATALOG[drag.ref.kind]?.shortLabel ?? drag.ref.kind;
+      this.store.commitTransaction(`Resize ${lbl}`);
     } else if (drag.mode === 'place') {
-      this.store.commitTransaction(`Place ${drag.kind}`);
+      const lbl = ENTITY_CATALOG[drag.kind]?.shortLabel ?? drag.kind;
+      this.store.commitTransaction(`Add ${lbl}`);
     } else if (drag.mode === 'paint') {
-      this.store.commitTransaction(`Paint ${drag.kind}`);
+      const lbl = ENTITY_CATALOG[drag.kind]?.shortLabel ?? drag.kind;
+      this.store.commitTransaction(`Paint ${lbl}`);
     } else if (drag.mode === 'erase') {
-      this.store.commitTransaction(drag.erasedAny ? 'Erase Entities' : undefined);
+      this.store.commitTransaction(drag.erasedAny ? 'Delete' : undefined);
     } else if (drag.mode === 'coin_arc') {
       const dist = Math.hypot(drag.x1 - drag.x0, drag.y1 - drag.y0);
       if (dist >= 12) {
@@ -1666,6 +1824,8 @@ export class BlueprintCanvas {
       this._hoverWorld = null;
       this._hoverRef = null;
       this._hoverHandle = null;
+      this._hoverInRuler = false;
+      this._hoverBookmarkSlot = null;
       this._requestRender();
     }
   }
@@ -1710,6 +1870,8 @@ export class BlueprintCanvas {
 
   private _handleContextMenu(e: MouseEvent): void {
     e.preventDefault();
+    const local = this._getLocalPoint(e.clientX, e.clientY);
+    if (this._isInRulerArea(local.x, local.y)) return;
     const world = this.screenToWorld(e.clientX, e.clientY);
     const hit = this._hitTestEntities(world.x, world.y, true);
     if (hit && !this.store.selection.some((s) => sameRef(s, hit))) {
@@ -2224,8 +2386,13 @@ export class BlueprintCanvas {
 
     ctx.restore();
 
-    // 9. Screen-space bottom-right world telemetry pill
+    // 9. Figma-style Coordinate Rulers (top 20px + left 26px) + Bottom-Right telemetry pill
     if (!isThumbnail) {
+      if (this._rulersVisible) {
+        this._drawRulers(ctx, level, cssW, cssH, camX, camY, zoom);
+      } else {
+        this._bookmarkPipRects = [];
+      }
       this._drawBottomRightHud(ctx, level, cssW, cssH, zoom);
     }
 
@@ -2381,7 +2548,8 @@ export class BlueprintCanvas {
         const badgeW = 30 / Math.min(zoom, 1.3);
         const badgeH = 16 / Math.min(zoom, 1.3);
         const bx = sx + 6 / zoom;
-        const by = Math.max(viewTop + 6 / zoom, 6);
+        const topMargin = this._rulersVisible ? RULER_TOP_H : 0;
+        const by = Math.max(viewTop + (topMargin + 6) / zoom, 6);
         drawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 4 / Math.min(zoom, 1.3));
         ctx.fillStyle = 'rgba(13, 19, 31, 0.82)';
         ctx.fill();
@@ -4323,29 +4491,104 @@ export class BlueprintCanvas {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = clamp(2.5 / Math.min(zoom, 1.4), 1.8, 3.2);
+    const baseLw = clamp(2.6 / Math.min(zoom, 1.4), 1.8, 3.4);
+
+    // 1. Speed- and Wonder-colored trail segments with subtle luminescence
+    let peakIdx = -1;
+    let peakSpeed = 0;
+    for (let i = 0; i < trail.length; i++) {
+      const spd = Math.hypot(Number(trail[i].vx) || 0, Number(trail[i].vy) || 0);
+      if (spd > peakSpeed) {
+        peakSpeed = spd;
+        peakIdx = i;
+      }
+    }
 
     for (let i = 1; i < trail.length; i++) {
       const a = trail[i - 1];
       const b = trail[i];
-      ctx.strokeStyle = b.wonder ? '#3EF0FF' : b.onGround ? '#58E874' : '#FFD638';
+      if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+        continue;
+      }
+      const style = classifyGhostSegmentStyle(b);
+
+      ctx.strokeStyle = style.glow;
+      ctx.lineWidth = baseLw * 2.1;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y - 8);
+      ctx.lineTo(b.x, b.y - 8);
+      ctx.stroke();
+
+      ctx.strokeStyle = style.stroke;
+      ctx.lineWidth = baseLw;
       ctx.beginPath();
       ctx.moveTo(a.x, a.y - 8);
       ctx.lineTo(b.x, b.y - 8);
       ctx.stroke();
     }
 
+    // 2. Breadcrumb dots + air-arc apex & peak-speed highlights
     let lastDot = trail[0];
     for (let i = 0; i < trail.length; i++) {
       const p = trail[i];
-      if (i === 0 || i === trail.length - 1 || Math.hypot(p.x - lastDot.x, p.y - lastDot.y) >= 24) {
+      const prev = i > 0 ? trail[i - 1] : null;
+      const isApex = Boolean(prev && !prev.onGround && !p.onGround && prev.vy <= 0 && p.vy > 0);
+      const isTakeoff = Boolean(prev && prev.onGround && !p.onGround);
+      const isEndpoint = i === 0 || i === trail.length - 1;
+      const spaced = Math.hypot(p.x - lastDot.x, p.y - lastDot.y) >= 22;
+
+      if (isEndpoint || isApex || isTakeoff || spaced) {
+        const style = classifyGhostSegmentStyle(p);
+        const radius = i === trail.length - 1 ? 4.2 : isApex ? 3.2 : 2.1;
+
+        if (isApex) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y - 8, 5.5, 0, Math.PI * 2);
+          ctx.strokeStyle = style.stroke;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+
         ctx.beginPath();
-        ctx.arc(p.x, p.y - 8, i === trail.length - 1 ? 4 : 2.2, 0, Math.PI * 2);
-        ctx.fillStyle = p.wonder ? '#9FF8FF' : p.onGround ? '#A3F7B5' : '#FFF1A8';
+        ctx.arc(p.x, p.y - 8, radius, 0, Math.PI * 2);
+        ctx.fillStyle = style.dot;
         ctx.fill();
+
+        if (i === trail.length - 1 || isApex) {
+          ctx.strokeStyle = '#0B111E';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
         lastDot = p;
       }
     }
+
+    // 3. Peak-speed beacon when sprinting/rolling (> 225 px/s)
+    if (peakIdx >= 0 && peakSpeed > 225 && trail.length >= 3) {
+      const peakPt = trail[peakIdx];
+      const peakStyle = classifyGhostSegmentStyle(peakPt);
+      ctx.beginPath();
+      ctx.arc(peakPt.x, peakPt.y - 8, 5.8, 0, Math.PI * 2);
+      ctx.strokeStyle = peakStyle.dot;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(peakPt.x, peakPt.y - 8, 3.0, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+
+      if (zoom >= 0.85) {
+        this._drawFloatingPill(
+          ctx,
+          peakPt.x,
+          peakPt.y - 24,
+          `Peak ${Math.round(peakSpeed)}px/s`,
+          peakStyle.stroke,
+        );
+      }
+    }
+
     ctx.restore();
   }
 
@@ -4552,7 +4795,7 @@ export class BlueprintCanvas {
     }
 
     // Hover ghosts for place / paint / prefab / play_cursor
-    if (!this._drag && this._hoverWorld) {
+    if (!this._drag && this._hoverWorld && !this._hoverInRuler) {
       const tool = this.store.tool;
       if (tool === 'place' || tool === 'paint') {
         const sx = this._snapCoord(this._hoverWorld.x, false);
@@ -4867,6 +5110,320 @@ export class BlueprintCanvas {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, cx, py + 0.5);
+
+    ctx.restore();
+  }
+
+  private _drawRulers(
+    ctx: CanvasRenderingContext2D,
+    level: LevelData,
+    cssW: number,
+    cssH: number,
+    camX: number,
+    camY: number,
+    zoom: number,
+  ): void {
+    this._bookmarkPipRects = [];
+    if (cssW <= RULER_LEFT_W + 16 || cssH <= RULER_TOP_H + 16) return;
+
+    const topH = RULER_TOP_H;
+    const leftW = RULER_LEFT_W;
+    const screens = screenCount(level);
+    const worldW = worldWidthPx(level);
+    const worldToScreenX = (wx: number) => (wx - camX) * zoom + cssW * 0.5;
+    const worldToScreenY = (wy: number) => (wy - camY) * zoom + cssH * 0.5;
+
+    ctx.save();
+
+    // ---------------------------------------------------------------------
+    // 1. Top Horizontal Ruler (world px, S1..Sn, 48px ticks, hover X, bookmarks)
+    // ---------------------------------------------------------------------
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(leftW, 0, cssW - leftW, topH);
+    ctx.clip();
+
+    ctx.fillStyle = 'rgba(11, 17, 30, 0.94)';
+    ctx.fillRect(leftW, 0, cssW - leftW, topH);
+
+    const viewWorldLeft = camX + (leftW - cssW * 0.5) / zoom;
+    const viewWorldRight = camX + (cssW - cssW * 0.5) / zoom;
+
+    // Live golden cursor highlight band on top ruler
+    if (this._hoverWorld) {
+      const hx = worldToScreenX(this._hoverWorld.x);
+      if (hx >= leftW && hx <= cssW) {
+        ctx.fillStyle = 'rgba(255, 214, 56, 0.16)';
+        ctx.fillRect(hx - 10, 0, 20, topH);
+      }
+    }
+
+    // 16px micro ticks when zoomed in
+    if (16 * zoom >= 6) {
+      const mx0 = Math.floor(viewWorldLeft / 16) * 16;
+      const mx1 = Math.ceil(viewWorldRight / 16) * 16;
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.20)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let wx = mx0; wx <= mx1; wx += 16) {
+        if (wx % TILE_SIZE === 0) continue;
+        const sx = Math.round(worldToScreenX(wx)) + 0.5;
+        ctx.moveTo(sx, topH - 3);
+        ctx.lineTo(sx, topH);
+      }
+      ctx.stroke();
+    }
+
+    // 48px minor tile ticks
+    if (TILE_SIZE * zoom >= 6) {
+      const tx0 = Math.floor(viewWorldLeft / TILE_SIZE) * TILE_SIZE;
+      const tx1 = Math.ceil(viewWorldRight / TILE_SIZE) * TILE_SIZE;
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let wx = tx0; wx <= tx1; wx += TILE_SIZE) {
+        const sx = Math.round(worldToScreenX(wx)) + 0.5;
+        ctx.moveTo(sx, topH - 5.5);
+        ctx.lineTo(sx, topH);
+      }
+      ctx.stroke();
+    }
+
+    // Adaptive major world px labels
+    const majorSteps = [48, 96, 192, 400, 800];
+    let majorStep = 800;
+    for (const candidate of majorSteps) {
+      if (candidate * zoom >= 54) {
+        majorStep = candidate;
+        break;
+      }
+    }
+
+    ctx.font = '600 8.5px ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+
+    const lx0 = Math.max(0, Math.floor(viewWorldLeft / majorStep) * majorStep);
+    const lx1 = Math.min(worldW, Math.ceil(viewWorldRight / majorStep) * majorStep);
+    for (let wx = lx0; wx <= lx1; wx += majorStep) {
+      if (wx % GAME_W === 0) continue; // Screen boundary markers draw S1..Sn + px cleanly
+      const sx = worldToScreenX(wx);
+      const nearScreenEdge = Math.abs((wx % GAME_W) * zoom) < 34 || Math.abs((GAME_W - (wx % GAME_W)) * zoom) < 28;
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(sx) + 0.5, topH - 9);
+      ctx.lineTo(Math.round(sx) + 0.5, topH);
+      ctx.stroke();
+      if (!nearScreenEdge) {
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.78)';
+        ctx.fillText(String(wx), sx + 3, 4);
+      }
+    }
+
+    // S1..Sn screen markers & world px
+    for (let i = 0; i <= screens; i++) {
+      const wx = i * GAME_W;
+      if (wx < viewWorldLeft - 60 || wx > viewWorldRight + 20) continue;
+      const sx = worldToScreenX(wx);
+      const isBound = i === 0 || i === screens;
+      ctx.strokeStyle = isBound ? 'rgba(255, 195, 74, 0.85)' : 'rgba(62, 240, 255, 0.72)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(sx) + 0.5, 0);
+      ctx.lineTo(Math.round(sx) + 0.5, topH);
+      ctx.stroke();
+
+      if (i < screens) {
+        const sLabel = GAME_W * zoom >= 95 ? `S${i + 1} ${wx}` : `S${i + 1}`;
+        ctx.fillStyle = '#3EF0FF';
+        ctx.font = '700 8.5px ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
+        ctx.fillText(sLabel, sx + 3, 3.5);
+      } else {
+        ctx.fillStyle = '#FFB938';
+        ctx.font = '700 8.5px ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
+        ctx.fillText(`${wx}`, sx + 3, 3.5);
+      }
+    }
+
+    // Camera Bookmark Pips (slots 1..5)
+    for (const bm of this.store.listCameraBookmarks()) {
+      const bx = worldToScreenX(bm.xPx);
+      if (bx < leftW + 2 || bx > cssW - 2) continue;
+      const pipW = 14;
+      const pipH = 12;
+      const px = clamp(Math.round(bx - pipW * 0.5), leftW + 2, cssW - pipW - 2);
+      const py = 2;
+      const isHovered = this._hoverBookmarkSlot === bm.slot;
+      const isActiveCam = Math.abs(bm.xPx - camX) <= 14 && Math.abs(bm.zoom - zoom) <= 0.08;
+      const accent = isHovered || isActiveCam ? '#FFB938' : '#3CE6D2';
+
+      drawRoundedRectPath(ctx, px, py, pipW, pipH, 3);
+      ctx.fillStyle = isHovered || isActiveCam ? 'rgba(255, 185, 56, 0.24)' : 'rgba(13, 21, 38, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = accent;
+      ctx.font = '800 8px ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(bm.slot), px + pipW * 0.5, py + pipH * 0.5 + 0.5);
+
+      this._bookmarkPipRects.push({ slot: bm.slot, x: px, y: py, w: pipW, h: pipH });
+    }
+
+    // Golden live hover cursor X tick & triangle indicator
+    if (this._hoverWorld) {
+      const hx = worldToScreenX(this._hoverWorld.x);
+      if (hx >= leftW && hx <= cssW) {
+        ctx.strokeStyle = '#FFD638';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(hx, 0);
+        ctx.lineTo(hx, topH);
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFD638';
+        ctx.beginPath();
+        ctx.moveTo(hx - 4, topH - 6);
+        ctx.lineTo(hx + 4, topH - 6);
+        ctx.lineTo(hx, topH);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Bottom hairline border of top ruler
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.30)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(leftW, topH - 0.5);
+    ctx.lineTo(cssW, topH - 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // ---------------------------------------------------------------------
+    // 2. Left Vertical Ruler (world Y ticks 0..300 + FL=252 + hover Y triangle)
+    // ---------------------------------------------------------------------
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, topH, leftW, cssH - topH);
+    ctx.clip();
+
+    ctx.fillStyle = 'rgba(11, 17, 30, 0.94)';
+    ctx.fillRect(0, topH, leftW, cssH - topH);
+
+    const viewWorldTop = camY + (topH - cssH * 0.5) / zoom;
+    const viewWorldBottom = camY + (cssH - cssH * 0.5) / zoom;
+
+    if (this._hoverWorld) {
+      const hy = worldToScreenY(this._hoverWorld.y);
+      if (hy >= topH && hy <= cssH) {
+        ctx.fillStyle = 'rgba(255, 214, 56, 0.16)';
+        ctx.fillRect(0, hy - 8, leftW, 16);
+      }
+    }
+
+    // Minor 16px Y ticks
+    if (16 * zoom >= 6) {
+      const my0 = Math.max(-48, Math.floor(viewWorldTop / 16) * 16);
+      const my1 = Math.min(GAME_H + 48, Math.ceil(viewWorldBottom / 16) * 16);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let wy = my0; wy <= my1; wy += 16) {
+        const sy = Math.round(worldToScreenY(wy)) + 0.5;
+        ctx.moveTo(leftW - 3.5, sy);
+        ctx.lineTo(leftW, sy);
+      }
+      ctx.stroke();
+    }
+
+    // Major Y ticks (0..300px + FL=252)
+    const yTicks: Array<{ wy: number; label: string; color: string; tickLen: number }> = [
+      { wy: 0, label: '0', color: '#CBD5E1', tickLen: 7 },
+      { wy: 48, label: '48', color: '#94A3B8', tickLen: 6 },
+      { wy: 96, label: '96', color: '#94A3B8', tickLen: 6 },
+      { wy: 144, label: '144', color: '#94A3B8', tickLen: 6 },
+      { wy: 192, label: '192', color: '#94A3B8', tickLen: 6 },
+      { wy: 240, label: '240', color: '#94A3B8', tickLen: 5 },
+      { wy: FLOOR_Y, label: 'FL', color: '#4ADE80', tickLen: 8 },
+      { wy: GAME_H, label: '300', color: '#FB7185', tickLen: 8 },
+    ];
+
+    ctx.font = '600 8px ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+
+    for (const tk of yTicks) {
+      if (tk.wy < viewWorldTop - 16 || tk.wy > viewWorldBottom + 16) continue;
+      const sy = worldToScreenY(tk.wy);
+      ctx.strokeStyle = tk.color;
+      ctx.lineWidth = tk.wy === FLOOR_Y || tk.wy === GAME_H ? 1.4 : 1;
+      ctx.beginPath();
+      ctx.moveTo(leftW - tk.tickLen, Math.round(sy) + 0.5);
+      ctx.lineTo(leftW, Math.round(sy) + 0.5);
+      ctx.stroke();
+
+      // Skip '240' text label when zoomed out so it never collides with 'FL' (252)
+      if (tk.wy === 240 && Math.abs(FLOOR_Y - 240) * zoom < 12) continue;
+      if (tk.wy !== FLOOR_Y && tk.wy !== GAME_H && tk.wy !== 0 && TILE_SIZE * zoom < 18) continue;
+
+      ctx.fillStyle = tk.color;
+      ctx.fillText(tk.label, leftW - tk.tickLen - 2, sy);
+    }
+
+    // Live hover cursor Y triangle indicator
+    if (this._hoverWorld) {
+      const hy = worldToScreenY(this._hoverWorld.y);
+      if (hy >= topH && hy <= cssH) {
+        ctx.strokeStyle = '#FFD638';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(0, hy);
+        ctx.lineTo(leftW, hy);
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFD638';
+        ctx.beginPath();
+        ctx.moveTo(leftW - 6, hy - 4);
+        ctx.lineTo(leftW, hy);
+        ctx.lineTo(leftW - 6, hy + 4);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Right hairline border of left ruler
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.30)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(leftW - 0.5, topH);
+    ctx.lineTo(leftW - 0.5, cssH);
+    ctx.stroke();
+    ctx.restore();
+
+    // ---------------------------------------------------------------------
+    // 3. Top-Left Origin Box
+    // ---------------------------------------------------------------------
+    ctx.fillStyle = '#0B111E';
+    ctx.fillRect(0, 0, leftW, topH);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.30)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(leftW - 0.5, 0);
+    ctx.lineTo(leftW - 0.5, topH);
+    ctx.moveTo(0, topH - 0.5);
+    ctx.lineTo(leftW, topH - 0.5);
+    ctx.stroke();
+
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '700 8px ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('px', leftW * 0.5, topH * 0.5 + 0.5);
 
     ctx.restore();
   }

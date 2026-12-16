@@ -39,6 +39,7 @@ import { validateAndResolveWorldVolumes } from '../physics/validator';
 import {
   ARCHITECTURAL_PREFABS,
   ENTITY_CATALOG,
+  LIGHTING_MOOD_META,
   PHYSICS_FIELD_SPECS,
   PHYSICS_PRESETS,
   STARTER_TEMPLATES,
@@ -147,6 +148,32 @@ export interface GhostPoint {
   wonder: boolean;
   t: number;
 }
+
+export interface HistoryEntryMeta {
+  index: number;
+  label: string;
+  timestampMs: number;
+  entityCount: number;
+  isCurrent: boolean;
+}
+
+export type CameraBookmarkSlot = 1 | 2 | 3 | 4 | 5;
+
+export interface CameraBookmark {
+  slot: CameraBookmarkSlot;
+  xPx: number;
+  yPx: number;
+  zoom: number;
+  label: string;
+}
+
+interface InternalHistoryMeta {
+  label: string;
+  timestampMs: number;
+  entityCount: number;
+}
+
+const VALID_BOOKMARK_SLOTS = new Set<number>([1, 2, 3, 4, 5]);
 
 const MAX_UNDO_HISTORY = 200;
 
@@ -1044,11 +1071,22 @@ export class EditorStore {
 
   private _creatorLocked = false;
   private _txSnapshot: string | null = null;
+  private _txPrevMeta: InternalHistoryMeta | null = null;
+  private _txPendingLabel: string | null = null;
+  private _undoMeta: InternalHistoryMeta[] = [];
+  private _redoMeta: InternalHistoryMeta[] = [];
+  private _currentMeta: InternalHistoryMeta;
+  private _cameraBookmarks = new Map<CameraBookmarkSlot, CameraBookmark>();
   private _listeners = new Set<(store: EditorStore) => void>();
 
   constructor(initialLevel?: LevelData) {
     const seed = initialLevel ? cloneLevelData(initialLevel) : cloneLevelData(STARTER_TEMPLATES[0].level);
     this.level = normalizeLevelShape(seed);
+    this._currentMeta = {
+      label: 'Initial Load',
+      timestampMs: Date.now(),
+      entityCount: listEntityRefs(this.level).length,
+    };
     this.analytics = computeCourseAnalytics(this.level);
     this.validation = this._evaluateValidation();
   }
@@ -1067,6 +1105,8 @@ export class EditorStore {
     this._creatorLocked = next;
     if (next) {
       this._txSnapshot = null;
+      this._txPrevMeta = null;
+      this._txPendingLabel = null;
       this.selection = [];
     }
     this._notify();
@@ -1123,16 +1163,75 @@ export class EditorStore {
     return Math.round(val / this.gridSizePx) * this.gridSizePx;
   }
 
-  private _pushUndoSnapshot(snapshot: string): void {
+  private _makeHistoryMeta(label: string, level: LevelData = this.level): InternalHistoryMeta {
+    return {
+      label: label.trim() || 'Edit Course',
+      timestampMs: Date.now(),
+      entityCount: listEntityRefs(level).length,
+    };
+  }
+
+  private _metaFromSnapshot(snapshot: string, fallbackLabel: string): InternalHistoryMeta {
+    try {
+      const parsed = normalizeLevelShape(JSON.parse(snapshot) as LevelData);
+      return {
+        label: fallbackLabel,
+        timestampMs: Date.now(),
+        entityCount: listEntityRefs(parsed).length,
+      };
+    } catch {
+      return {
+        label: fallbackLabel,
+        timestampMs: Date.now(),
+        entityCount: 0,
+      };
+    }
+  }
+
+  private _syncHistoryMetaStacks(): void {
+    if (this._undoMeta.length > this.undoStack.length) {
+      if (this.undoStack.length === 0) {
+        this._undoMeta = [];
+      } else {
+        this._undoMeta.splice(0, this._undoMeta.length - this.undoStack.length);
+      }
+    } else {
+      while (this._undoMeta.length < this.undoStack.length) {
+        const idx = this._undoMeta.length;
+        const fallback = idx === 0 ? 'Initial Load' : 'Edit Course';
+        this._undoMeta.push(this._metaFromSnapshot(this.undoStack[idx], fallback));
+      }
+    }
+
+    if (this._redoMeta.length > this.redoStack.length) {
+      if (this.redoStack.length === 0) {
+        this._redoMeta = [];
+      } else {
+        this._redoMeta.splice(0, this._redoMeta.length - this.redoStack.length);
+      }
+    } else {
+      while (this._redoMeta.length < this.redoStack.length) {
+        const idx = this._redoMeta.length;
+        this._redoMeta.push(this._metaFromSnapshot(this.redoStack[idx], 'Edit Course'));
+      }
+    }
+  }
+
+  private _pushUndoSnapshot(snapshot: string, nextLabel = 'Edit Course', prevMetaOverride?: InternalHistoryMeta): void {
+    this._syncHistoryMetaStacks();
     this.undoStack.push(snapshot);
+    this._undoMeta.push(prevMetaOverride ? { ...prevMetaOverride } : { ...this._currentMeta });
     if (this.undoStack.length > MAX_UNDO_HISTORY) {
       this.undoStack.shift();
+      this._undoMeta.shift();
     }
     this.redoStack = [];
+    this._redoMeta = [];
+    this._currentMeta = this._makeHistoryMeta(nextLabel, this.level);
     this.dirty = true;
   }
 
-  private _mutate(fn: () => void): void {
+  private _mutate(fn: () => void, label = 'Edit Course'): void {
     if (this._creatorLocked) return;
     const before = this._txSnapshot === null ? JSON.stringify(this.level) : null;
     fn();
@@ -1142,9 +1241,12 @@ export class EditorStore {
     if (before !== null) {
       const after = JSON.stringify(this.level);
       if (after !== before) {
-        this._pushUndoSnapshot(before);
+        this._pushUndoSnapshot(before, label);
       }
     } else {
+      if (label && label !== 'Edit Course') {
+        this._txPendingLabel = label;
+      }
       this.dirty = true;
     }
     this._notify();
@@ -1170,44 +1272,69 @@ export class EditorStore {
     if (this._creatorLocked) return;
     if (this._txSnapshot === null) {
       this._txSnapshot = JSON.stringify(this.level);
+      this._txPrevMeta = { ...this._currentMeta };
+      this._txPendingLabel = null;
     }
   }
 
-  commitTransaction(_label?: string): void {
+  commitTransaction(label?: string): void {
     if (this._creatorLocked) {
       this._txSnapshot = null;
+      this._txPrevMeta = null;
+      this._txPendingLabel = null;
       return;
     }
     if (this._txSnapshot === null) return;
     const after = JSON.stringify(this.level);
     if (after !== this._txSnapshot) {
-      this._pushUndoSnapshot(this._txSnapshot);
+      const trimmed = typeof label === 'string' ? label.trim() : '';
+      const resolvedLabel =
+        trimmed && trimmed !== 'slider'
+          ? trimmed
+          : this._txPendingLabel || 'Edit Property';
+      this._pushUndoSnapshot(this._txSnapshot, resolvedLabel, this._txPrevMeta ?? undefined);
     }
     this._txSnapshot = null;
+    this._txPrevMeta = null;
+    this._txPendingLabel = null;
     this._notify();
   }
 
   cancelTransaction(): void {
     if (this._creatorLocked) {
       this._txSnapshot = null;
+      this._txPrevMeta = null;
+      this._txPendingLabel = null;
       return;
     }
     if (this._txSnapshot === null) return;
     this.level = normalizeLevelShape(JSON.parse(this._txSnapshot) as LevelData);
+    if (this._txPrevMeta) {
+      this._currentMeta = { ...this._txPrevMeta };
+    }
     this._txSnapshot = null;
+    this._txPrevMeta = null;
+    this._txPendingLabel = null;
     this._sanitizeSelection();
     this.analytics = computeCourseAnalytics(this.level);
     this.validation = this._evaluateValidation();
     this._notify();
   }
 
-  setLevel(level: LevelData, opts: { resetHistory?: boolean; markDirty?: boolean } = {}): void {
+  setLevel(level: LevelData, opts: { resetHistory?: boolean; markDirty?: boolean; label?: string } = {}): void {
     this._txSnapshot = null;
+    this._txPrevMeta = null;
+    this._txPendingLabel = null;
     this.level = normalizeLevelShape(cloneLevelData(level));
     this.selection = [];
     if (opts.resetHistory !== false) {
       this.undoStack = [];
       this.redoStack = [];
+      this._undoMeta = [];
+      this._redoMeta = [];
+      this._currentMeta = this._makeHistoryMeta(opts.label ?? 'Initial Load', this.level);
+    } else {
+      this._currentMeta = this._makeHistoryMeta(opts.label ?? this._currentMeta.label, this.level);
     }
     this.dirty = Boolean(opts.markDirty);
     this.analytics = computeCourseAnalytics(this.level);
@@ -1231,6 +1358,17 @@ export class EditorStore {
 
   updateLevelMeta(patch: Partial<LevelData>): void {
     if (this._creatorLocked) return;
+    const keys = Object.keys(patch);
+    const metaLabel =
+      keys.length === 1 && keys[0] === 'name'
+        ? 'Rename Course'
+        : keys.length === 1 && keys[0] === 'screen_count'
+          ? 'Course Length'
+          : keys.length === 1 && keys[0] === 'par_time'
+            ? 'Par Time'
+            : keys.includes('player_start_x') || keys.includes('player_start_y')
+              ? 'Move Spawn'
+              : 'Course Metadata';
     this._mutate(() => {
       for (const [k, v] of Object.entries(patch)) {
         if (k === 'creatorName') {
@@ -1263,22 +1401,24 @@ export class EditorStore {
           (this.level as unknown as Record<string, unknown>)[k] = v;
         }
       }
-    });
+    }, metaLabel);
   }
 
   setLightingPreset(preset: LightingPreset): void {
     if (this._creatorLocked) return;
+    const moodName = LIGHTING_MOOD_META[preset]?.label ?? preset;
     this._mutate(() => {
       this.level.defaultLighting = preset;
-    });
+    }, `Sky Mood: ${moodName}`);
   }
 
   setPhysicsOverride(key: keyof LevelPhysicsOverrides, value: number): void {
     if (this._creatorLocked) return;
+    const specLabel = PHYSICS_FIELD_SPECS.find((s) => s.key === key)?.label ?? String(key);
     this._mutate(() => {
       if (!this.level.physics) this.level.physics = {};
       this.level.physics[key] = Number(value);
-    });
+    }, `Physics: ${specLabel}`);
   }
 
   applyPhysicsPreset(presetId: string): boolean {
@@ -1290,7 +1430,7 @@ export class EditorStore {
     if (!preset) return false;
     this._mutate(() => {
       this.level.physics = { ...preset.values };
-    });
+    }, `Physics Preset: ${preset.name}`);
     return true;
   }
 
@@ -1302,7 +1442,7 @@ export class EditorStore {
         next[field.key] = -1.0;
       }
       this.level.physics = next;
-    });
+    }, 'Physics Preset: Reset Defaults');
   }
 
   private _insertRawEntity(kind: EntityKind, data: unknown): EntityRef {
@@ -1350,6 +1490,7 @@ export class EditorStore {
     const sx = this._snapCoord(xPx, opts.snapOverride);
     const sy = this._snapCoord(yPx, opts.snapOverride);
     let created: EntityRef = { kind, index: 0 };
+    const entityLabel = ENTITY_CATALOG[kind]?.shortLabel ?? kind;
     this._mutate(() => {
       const base = ENTITY_CATALOG[kind].createDefault(sx, sy, this.level);
       const payload =
@@ -1366,13 +1507,13 @@ export class EditorStore {
       if (opts.selectNew !== false) {
         this.selection = [created];
       }
-    });
+    }, `Add ${entityLabel}`);
     return created;
   }
 
   addEntitiesBatch(
     items: Array<{ kind: EntityKind; data: unknown }>,
-    opts: { selectNew?: boolean } = {},
+    opts: { selectNew?: boolean; label?: string } = {},
   ): EntityRef[] {
     if (this._creatorLocked) return [];
     let createdRefs: EntityRef[] = [];
@@ -1397,7 +1538,7 @@ export class EditorStore {
       if (opts.selectNew !== false) {
         this.selection = createdRefs;
       }
-    });
+    }, opts.label ?? `Add ${items.length} Entities`);
     return createdRefs;
   }
 
@@ -1418,7 +1559,7 @@ export class EditorStore {
       const y = Math.max(16, Math.min(FLOOR_Y - 12, Math.round(y0 + (y1 - y0) * t - 4 * arcHeightPx * t * (1 - t))));
       batch.push({ kind: 'coin', data: { x, y } });
     }
-    return this.addEntitiesBatch(batch, { selectNew: true });
+    return this.addEntitiesBatch(batch, { selectNew: true, label: 'Coin Arc' });
   }
 
   stampPrefab(prefabId: string, xPx: number, yPx = FLOOR_Y): EntityRef[] {
@@ -1596,14 +1737,15 @@ export class EditorStore {
         created = refs;
       }
       this.selection = created;
-    });
+    }, `Stamp Prefab: ${prefab.name}`);
     return created;
   }
 
-  updateEntity(ref: EntityRef, patch: Record<string, unknown>): EntityRef | null {
+  updateEntity(ref: EntityRef, patch: Record<string, unknown>, label?: string): EntityRef | null {
     if (this._creatorLocked) return null;
     if (this.layerLocked[getEntityLayer(ref.kind)]) return ref;
     let nextRef: EntityRef | null = ref;
+    const entityLabel = ENTITY_CATALOG[ref.kind]?.shortLabel ?? ref.kind;
     this._mutate(() => {
       const cur = getEntityData(this.level, ref);
       if (cur === null) {
@@ -1641,7 +1783,7 @@ export class EditorStore {
           this.selection = this.selection.map((s) => (sameRef(s, ref) ? nextRef! : s));
         }
       }
-    });
+    }, label ?? `Edit ${entityLabel}`);
     return nextRef;
   }
 
@@ -1682,7 +1824,7 @@ export class EditorStore {
       if (movedGap) {
         this.selection = sortFloorGapsAndRemapSelection(this.level, this.selection);
       }
-    });
+    }, 'Move Selection');
   }
 
   resizeEntity(ref: EntityRef, patch: Record<string, unknown>): EntityRef | null {
@@ -1707,7 +1849,8 @@ export class EditorStore {
     if ('h' in sanitized) {
       sanitized.h = Math.max(1, Math.min(20, Math.floor(Number(sanitized.h) || 1)));
     }
-    return this.updateEntity(ref, sanitized);
+    const entityLabel = ENTITY_CATALOG[ref.kind]?.shortLabel ?? ref.kind;
+    return this.updateEntity(ref, sanitized, `Resize ${entityLabel}`);
   }
 
   deleteSelection(): number {
@@ -1749,7 +1892,7 @@ export class EditorStore {
         }
       }
       this.selection = [];
-    });
+    }, 'Delete');
     return deletedCount;
   }
 
@@ -1770,7 +1913,7 @@ export class EditorStore {
       }
     }
     if (items.length === 0) return [];
-    return this.addEntitiesBatch(items, { selectNew: true });
+    return this.addEntitiesBatch(items, { selectNew: true, label: 'Duplicate Selection' });
   }
 
   copySelection(): number {
@@ -1815,7 +1958,7 @@ export class EditorStore {
       shiftEntityVert(clone, entry.kind, dy);
       batch.push({ kind: entry.kind, data: clone });
     }
-    return this.addEntitiesBatch(batch, { selectNew: true });
+    return this.addEntitiesBatch(batch, { selectNew: true, label: 'Paste Selection' });
   }
 
   alignSelection(mode: 'left' | 'center' | 'right' | 'top' | 'bottom'): void {
@@ -1862,7 +2005,7 @@ export class EditorStore {
       if (gapChanged) {
         this.selection = sortFloorGapsAndRemapSelection(this.level, this.selection);
       }
-    });
+    }, `Align Selection (${mode})`);
   }
 
   distributeSelectionHoriz(): void {
@@ -1899,7 +2042,7 @@ export class EditorStore {
       if (gapChanged) {
         this.selection = sortFloorGapsAndRemapSelection(this.level, this.selection);
       }
-    });
+    }, 'Distribute Selection');
   }
 
   mirrorSelectionHoriz(): void {
@@ -1959,7 +2102,7 @@ export class EditorStore {
       if (gapChanged) {
         this.selection = sortFloorGapsAndRemapSelection(this.level, this.selection);
       }
-    });
+    }, 'Mirror Selection');
   }
 
   nudgeSelection(dx: number, dy: number): void {
@@ -2008,9 +2151,14 @@ export class EditorStore {
   undo(): boolean {
     if (this._creatorLocked) return false;
     if (this.undoStack.length === 0) return false;
+    this._syncHistoryMetaStacks();
     this._txSnapshot = null;
+    this._txPrevMeta = null;
+    this._txPendingLabel = null;
     this.redoStack.push(JSON.stringify(this.level));
+    this._redoMeta.push({ ...this._currentMeta });
     const prev = this.undoStack.pop()!;
+    this._currentMeta = this._undoMeta.pop() ?? this._metaFromSnapshot(prev, 'Initial Load');
     this.level = normalizeLevelShape(JSON.parse(prev) as LevelData);
     this._sanitizeSelection();
     this.analytics = computeCourseAnalytics(this.level);
@@ -2023,14 +2171,149 @@ export class EditorStore {
   redo(): boolean {
     if (this._creatorLocked) return false;
     if (this.redoStack.length === 0) return false;
+    this._syncHistoryMetaStacks();
     this._txSnapshot = null;
+    this._txPrevMeta = null;
+    this._txPendingLabel = null;
     this.undoStack.push(JSON.stringify(this.level));
+    this._undoMeta.push({ ...this._currentMeta });
     const next = this.redoStack.pop()!;
+    this._currentMeta = this._redoMeta.pop() ?? this._metaFromSnapshot(next, 'Edit Course');
     this.level = normalizeLevelShape(JSON.parse(next) as LevelData);
     this._sanitizeSelection();
     this.analytics = computeCourseAnalytics(this.level);
     this.validation = this._evaluateValidation();
     this.dirty = true;
+    this._notify();
+    return true;
+  }
+
+  /** Returns chronological undo/redo timeline `[...undoEntries, currentEntry, ...redoEntries]`. */
+  getHistoryTimeline(): HistoryEntryMeta[] {
+    this._syncHistoryMetaStacks();
+    const out: HistoryEntryMeta[] = [];
+
+    for (let i = 0; i < this.undoStack.length; i++) {
+      const m = this._undoMeta[i];
+      out.push({
+        index: i,
+        label: m.label,
+        timestampMs: m.timestampMs,
+        entityCount: m.entityCount,
+        isCurrent: false,
+      });
+    }
+
+    const currentIndex = this.undoStack.length;
+    out.push({
+      index: currentIndex,
+      label: this._currentMeta.label,
+      timestampMs: this._currentMeta.timestampMs,
+      entityCount: listEntityRefs(this.level).length,
+      isCurrent: true,
+    });
+
+    // redoStack is LIFO: top of stack (last element) is immediate next state
+    for (let j = this.redoStack.length - 1; j >= 0; j--) {
+      const m = this._redoMeta[j];
+      const chronologicalIdx = currentIndex + (this.redoStack.length - j);
+      out.push({
+        index: chronologicalIdx,
+        label: m.label,
+        timestampMs: m.timestampMs,
+        entityCount: m.entityCount,
+        isCurrent: false,
+      });
+    }
+
+    return out;
+  }
+
+  /** Jump cleanly to any exact timeline index across undo/redo stacks in a single notification. */
+  jumpToHistory(targetIndex: number): boolean {
+    if (this._creatorLocked) return false;
+    this._syncHistoryMetaStacks();
+    if (!Number.isFinite(targetIndex) || Math.floor(targetIndex) !== targetIndex) return false;
+
+    const currentIndex = this.undoStack.length;
+    const total = this.undoStack.length + 1 + this.redoStack.length;
+    if (targetIndex < 0 || targetIndex >= total || targetIndex === currentIndex) {
+      return false;
+    }
+
+    this._txSnapshot = null;
+    this._txPrevMeta = null;
+    this._txPendingLabel = null;
+
+    if (targetIndex < currentIndex) {
+      const steps = currentIndex - targetIndex;
+      this.redoStack.push(JSON.stringify(this.level));
+      this._redoMeta.push({ ...this._currentMeta });
+      for (let s = 0; s < steps - 1; s++) {
+        this.redoStack.push(this.undoStack.pop()!);
+        this._redoMeta.push(this._undoMeta.pop()!);
+      }
+      const targetJson = this.undoStack.pop()!;
+      const targetMeta = this._undoMeta.pop() ?? this._metaFromSnapshot(targetJson, 'Initial Load');
+      this.level = normalizeLevelShape(JSON.parse(targetJson) as LevelData);
+      this._currentMeta = { ...targetMeta };
+    } else {
+      const steps = targetIndex - currentIndex;
+      this.undoStack.push(JSON.stringify(this.level));
+      this._undoMeta.push({ ...this._currentMeta });
+      for (let s = 0; s < steps - 1; s++) {
+        this.undoStack.push(this.redoStack.pop()!);
+        this._undoMeta.push(this._redoMeta.pop()!);
+      }
+      const targetJson = this.redoStack.pop()!;
+      const targetMeta = this._redoMeta.pop() ?? this._metaFromSnapshot(targetJson, 'Edit Course');
+      this.level = normalizeLevelShape(JSON.parse(targetJson) as LevelData);
+      this._currentMeta = { ...targetMeta };
+    }
+
+    this._sanitizeSelection();
+    this.analytics = computeCourseAnalytics(this.level);
+    this.validation = this._evaluateValidation();
+    this.dirty = true;
+    this._notify();
+    return true;
+  }
+
+  setCameraBookmark(
+    slot: CameraBookmarkSlot,
+    bookmark: { xPx: number; yPx: number; zoom: number; label?: string },
+  ): CameraBookmark | null {
+    if (!VALID_BOOKMARK_SLOTS.has(slot)) return null;
+    const xPx = Number.isFinite(bookmark.xPx) ? Math.round(bookmark.xPx) : 0;
+    const yPx = Number.isFinite(bookmark.yPx) ? Math.round(bookmark.yPx) : 150;
+    const zoom = Number.isFinite(bookmark.zoom) && bookmark.zoom > 0 ? Number(bookmark.zoom.toFixed(3)) : 1;
+    const cleanLabel = typeof bookmark.label === 'string' && bookmark.label.trim() ? bookmark.label.trim() : `View ${slot}`;
+    const saved: CameraBookmark = {
+      slot,
+      xPx,
+      yPx,
+      zoom,
+      label: cleanLabel.slice(0, 48),
+    };
+    this._cameraBookmarks.set(slot, saved);
+    this._notify();
+    return { ...saved };
+  }
+
+  getCameraBookmark(slot: CameraBookmarkSlot): CameraBookmark | null {
+    const found = this._cameraBookmarks.get(slot);
+    return found ? { ...found } : null;
+  }
+
+  listCameraBookmarks(): CameraBookmark[] {
+    return Array.from(this._cameraBookmarks.values())
+      .sort((a, b) => a.slot - b.slot)
+      .map((b) => ({ ...b }));
+  }
+
+  clearCameraBookmark(slot: CameraBookmarkSlot): boolean {
+    if (!this._cameraBookmarks.has(slot)) return false;
+    this._cameraBookmarks.delete(slot);
     this._notify();
     return true;
   }
@@ -2306,7 +2589,7 @@ export class EditorStore {
     let changes = 0;
     this._mutate(() => {
       changes = this._snapFishAndFlamesInternal();
-    });
+    }, 'Snap Water Entities');
     return changes;
   }
 
@@ -2368,7 +2651,7 @@ export class EditorStore {
           added++;
         }
       }
-    });
+    }, 'Brace Bridges');
     return added;
   }
 
@@ -2581,7 +2864,7 @@ export class EditorStore {
       // 7. Normalize duplicate IDs
       normalizeUniqueIds(this.level.wonder_coins);
       normalizeUniqueIds(this.level.secret_stashes);
-    });
+    }, 'Auto-Resolve Issues');
     return fixes;
   }
 
@@ -2645,7 +2928,7 @@ export class EditorStore {
       for (const pt of toAdd) {
         this._insertRawEntity('coin', pt);
       }
-    });
+    }, 'Coin Arc');
     return toAdd.length;
   }
 
@@ -2708,7 +2991,7 @@ export class EditorStore {
         const mapped = indexMap.get(ref.index);
         return mapped !== undefined ? [{ kind: 'rail', index: mapped }] : [];
       });
-    });
+    }, 'Prune Unused Rails');
 
     return removed;
   }
@@ -2947,7 +3230,7 @@ export class EditorStore {
         nextY = surfY - 28;
         break;
     }
-    this.updateEntity(ref, { y: Math.max(16, Math.min(FLOOR_Y, Math.round(nextY))) });
+    this.updateEntity(ref, { y: Math.max(16, Math.min(FLOOR_Y, Math.round(nextY))) }, 'Snap to Ground');
     return true;
   }
 
@@ -2983,9 +3266,9 @@ export class EditorStore {
         x: best + FLOOR_GAP_W * 0.5,
         patrol_x0: best + 4,
         patrol_x1: best + FLOOR_GAP_W - 4,
-      });
+      }, 'Snap to Water Gap');
     } else {
-      this.updateEntity(ref, { x: best });
+      this.updateEntity(ref, { x: best }, 'Snap to Water Gap');
     }
     return true;
   }
@@ -3028,7 +3311,7 @@ export class EditorStore {
       });
     }
     if (batch.length > 0) {
-      this.addEntitiesBatch(batch, { selectNew: false });
+      this.addEntitiesBatch(batch, { selectNew: false, label: 'Add Twin Piers' });
       return batch.length;
     }
     return this.autoBraceBridgesWithPiers();
@@ -3049,7 +3332,7 @@ export class EditorStore {
       this.updateEntity(ref, {
         patrol_x0: Math.max(0, Math.round(x - 12)),
         patrol_x1: Math.round(x + 12),
-      });
+      }, 'Center Patrol Range');
       return true;
     }
     const curSpan = Math.max(64, Math.abs(Number(data.patrol_x1 ?? x + 64) - Number(data.patrol_x0 ?? x - 64)));
@@ -3058,7 +3341,7 @@ export class EditorStore {
     this.updateEntity(ref, {
       patrol_x0: Math.max(0, Math.round(center - half)),
       patrol_x1: Math.round(center + half),
-    });
+    }, 'Center Patrol Range');
     return true;
   }
 
@@ -3129,7 +3412,7 @@ export class EditorStore {
       result = appendSegmentToLevel(this.level, segmentId, insertAtX);
       this.level = normalizeLevelShape(result.level);
       this.selection = [];
-    });
+    }, `Composer Segment: ${segmentId}`);
     return result!;
   }
 
@@ -3145,7 +3428,7 @@ export class EditorStore {
       generated = composeFullCourseFromRecipe(recipeId, opts);
       this.level = normalizeLevelShape(generated);
       this.selection = [];
-    });
+    }, `Course Recipe: ${recipeId}`);
     return generated!;
   }
 }
