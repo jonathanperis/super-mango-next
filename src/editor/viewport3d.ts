@@ -40,6 +40,118 @@ const STATS_EMIT_INTERVAL_SEC = 0.08; // ~12Hz DOM telemetry throttle
 const SYNC_DEBOUNCE_MS = 220;
 const SOFTWARE_IDLE_RENDER_INTERVAL_MS = 160;
 
+export type CameraPresetId = 'gameplay' | 'hero_angle' | 'closeup' | 'wide';
+
+export interface CameraPresetSpec {
+  id: CameraPresetId;
+  label: string;
+  targetY: number;
+  offsetY: number;
+  offsetZ: number;
+  yawDeg: number;
+  zoomMul: number;
+  description: string;
+}
+
+export const CAMERA_PRESETS: readonly CameraPresetSpec[] = [
+  {
+    id: 'gameplay',
+    label: 'Gameplay',
+    targetY: BASE_TARGET_Y,
+    offsetY: BASE_CAM_OFFSET_Y,
+    offsetZ: BASE_CAM_OFFSET_Z,
+    yawDeg: LIVE_CAM_YAW_DEG,
+    zoomMul: 1.0,
+    description: 'Faithful side-scroller diorama framing matching live playtest.',
+  },
+  {
+    id: 'hero_angle',
+    label: 'Hero Angle',
+    targetY: 2.35,
+    offsetY: 4.1,
+    offsetZ: 12.2,
+    yawDeg: 14,
+    zoomMul: Number((BASE_CAM_OFFSET_Z / 12.2).toFixed(2)),
+    description: 'Dramatic three-quarter sculpted diorama angle showing clay depth.',
+  },
+  {
+    id: 'closeup',
+    label: 'Close-Up',
+    targetY: 2.25,
+    offsetY: 2.15,
+    offsetZ: 8.6,
+    yawDeg: 5,
+    zoomMul: Number((BASE_CAM_OFFSET_Z / 8.6).toFixed(2)),
+    description: 'Tactile foreground clay inspection for terrain and prop details.',
+  },
+  {
+    id: 'wide',
+    label: 'Wide',
+    targetY: 2.75,
+    offsetY: 5.2,
+    offsetZ: 19.5,
+    yawDeg: 2.0,
+    zoomMul: Number((BASE_CAM_OFFSET_Z / 19.5).toFixed(2)),
+    description: 'Panoramic course framing across multi-screen terraces and gaps.',
+  },
+] as const;
+
+export const CAMERA_PRESET_MAP: Readonly<Record<CameraPresetId, CameraPresetSpec>> = {
+  gameplay: CAMERA_PRESETS[0],
+  hero_angle: CAMERA_PRESETS[1],
+  closeup: CAMERA_PRESETS[2],
+  wide: CAMERA_PRESETS[3],
+};
+
+/**
+ * Look up a 3D camera preset definition, falling back safely to `gameplay`.
+ */
+export function getCameraPresetSpec(
+  presetId: CameraPresetId | string | null | undefined,
+): CameraPresetSpec {
+  if (typeof presetId === 'string' && presetId in CAMERA_PRESET_MAP) {
+    return CAMERA_PRESET_MAP[presetId as CameraPresetId];
+  }
+  return CAMERA_PRESET_MAP.gameplay;
+}
+
+/**
+ * Compute a deterministic per-stage key for tracking best clear times across edits.
+ */
+export function computeStageBestClearKey(level: LevelData): string {
+  const rawId = typeof level.id === 'string' && level.id.trim() ? level.id.trim() : 'stage';
+  const {
+    name: _name,
+    description: _desc,
+    phaseCode: _phaseCode,
+    difficulty: _diff,
+    par_time: _par,
+    world: _world,
+    defaultLighting: _lighting,
+    creatorSeal: _creatorSeal,
+    creatorName: _creatorName,
+    ...structural
+  } = level;
+  return `${rawId}:${JSON.stringify(structural)}`;
+}
+
+/**
+ * Merge a candidate playtest clear time into an existing stage best time.
+ */
+export function mergeBestClearTime(
+  previousBestSec: number | null | undefined,
+  candidateSec: number,
+): number | null {
+  const validPrev =
+    typeof previousBestSec === 'number' && Number.isFinite(previousBestSec) && previousBestSec >= 0
+      ? previousBestSec
+      : null;
+  if (!Number.isFinite(candidateSec) || candidateSec < 0) {
+    return validPrev;
+  }
+  return validPrev === null ? candidateSec : Math.min(validPrev, candidateSec);
+}
+
 export interface PlaytestStatsPayload {
   hearts: number;
   coins: number;
@@ -48,6 +160,7 @@ export interface PlaytestStatsPayload {
   yPx: number;
   wonder: boolean;
   cleared?: boolean;
+  bestClearTimeSec: number | null;
 }
 
 export interface Viewport3DCallbacks {
@@ -74,6 +187,8 @@ export interface Viewport3DStats {
   status: 'loading' | 'ready' | 'error';
   cameraX: number;
   zoom: number;
+  cameraPreset: CameraPresetId;
+  bestClearTimeSec: number | null;
   ghostPoints: number;
   rebuildCount: number;
 }
@@ -126,6 +241,11 @@ interface PlaytestRuntimeState {
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function dampScalar(current: number, target: number, alpha: number, epsilon: number): number {
+  const diff = target - current;
+  return Math.abs(diff) <= epsilon ? target : current + diff * alpha;
 }
 
 function probeWebGL2Available(): boolean {
@@ -201,16 +321,22 @@ export class StudioViewport3D {
   private _dampedPlayerVx = 0;
   private _dampedPlayerVy = 0;
 
-  // Preview camera state (2D px focus + zoom + drag scrub)
+  // Preview camera state (2D px focus + zoom + preset damping + drag scrub)
   private _previewTargetX = 200;
   private _previewCurrentX = 200;
   private _previewZoom = 1.0;
-  private _previewYawDeg = LIVE_CAM_YAW_DEG;
+  private _cameraPreset: CameraPresetId = 'gameplay';
+  private _presetCurrentOffsetY = BASE_CAM_OFFSET_Y;
+  private _presetCurrentOffsetZ = BASE_CAM_OFFSET_Z;
+  private _presetCurrentTargetY = BASE_TARGET_Y;
+  private _presetCurrentYawDeg = LIVE_CAM_YAW_DEG;
   private _dragActive = false;
   private _dragPointerId = -1;
   private _dragLastClientX = 0;
 
-  // Playtest state & ghost capture
+  // Playtest state, per-stage best clear tracker & ghost capture
+  private _activeStageKey = computeStageBestClearKey(this._currentLevel);
+  private readonly _bestClearTimes = new Map<string, number>();
   private _playtestStartPos: { x: number; y: number } | null = null;
   private _ghostTrail: GhostPoint[] = [];
   private _lastGhostSampleSec = -1;
@@ -498,9 +624,11 @@ export class StudioViewport3D {
       const initLevel = structuredClone(this._queuedLevel ?? this._currentLevel);
       this._lightingPreset = initLevel.defaultLighting ?? this._lightingPreset ?? 'sunny';
       this._currentLevel = initLevel;
+      this._activeStageKey = computeStageBestClearKey(initLevel);
       this._worldWPx = worldWidthPx(initLevel);
       this._previewTargetX = clamp(effectiveSpawn(initLevel).x + 96, 160, Math.max(GAME_W, this._worldWPx));
       this._previewCurrentX = this._previewTargetX;
+      this._snapPresetToTarget();
 
       const diorama = createDioramaScene(this._canvas, {
         isShotMode: false,
@@ -749,6 +877,7 @@ export class StudioViewport3D {
           this._audio?.setWaterfallProximity?.(0, 0);
           this._audio?.playWin?.();
           this._player.startVictoryCelebration();
+          this._recordBestClearTime(this._playState.elapsedPlaySec);
           this._emitPlaytestStats(true);
           this._callbacks.onStageCleared?.(
             this._playState.elapsedPlaySec,
@@ -1272,6 +1401,7 @@ export class StudioViewport3D {
       this._world = nextWorld;
       this._currentLevel = nextLevel;
       this._builtWorldKey = this._computeWorldSignature(rawLevel);
+      this._activeStageKey = computeStageBestClearKey(rawLevel);
       this._rebuildCount += 1;
 
       this._worldWPx = worldWidthPx(nextLevel);
@@ -1315,7 +1445,7 @@ export class StudioViewport3D {
       const focusX3 = this._previewCurrentX / TILE_SIZE;
       (entities as { _applyOffscreenCulling?: (x: number, d?: number) => void })._applyOffscreenCulling?.(
         focusX3,
-        Math.max(7.2, 8.5 / this._previewZoom),
+        this._getPreviewCullHalfWidth(),
       );
       this._markPreviewDirty();
     } finally {
@@ -1422,7 +1552,7 @@ export class StudioViewport3D {
       entities.setCullingEnabled(true);
       (entities as { _applyOffscreenCulling?: (x: number, d?: number) => void })._applyOffscreenCulling?.(
         this._previewCurrentX / TILE_SIZE,
-        Math.max(7.2, 8.5 / this._previewZoom),
+        this._getPreviewCullHalfWidth(),
       );
     }
   }
@@ -1513,6 +1643,7 @@ export class StudioViewport3D {
 
         this._particles?.clearDynamic();
         this._prewarmMist();
+        this._snapPresetToTarget();
         this._applyPreviewCameraPose();
         if (this._viewportW >= 16 && this._viewportH >= 16) {
           diorama.updateShadowFocus(this._previewCurrentX / TILE_SIZE, 2.0);
@@ -1574,6 +1705,7 @@ export class StudioViewport3D {
     if (this._disposed) return;
     const snapshot = structuredClone(level);
     this._queuedLevel = snapshot;
+    this._activeStageKey = computeStageBestClearKey(snapshot);
 
     if (snapshot.defaultLighting && snapshot.defaultLighting !== this._lightingPreset) {
       this.setLightingPreset(snapshot.defaultLighting);
@@ -1709,6 +1841,147 @@ export class StudioViewport3D {
     this._markPreviewDirty();
   }
 
+  /**
+   * Switch the live 3D preview camera preset (eases smoothly in preview mode, or snaps when headless/hidden).
+   */
+  setCameraPreset(presetId: CameraPresetId, snap = false): void {
+    if (this._disposed) return;
+    if (!(presetId in CAMERA_PRESET_MAP)) return;
+    this._cameraPreset = presetId;
+    if (snap || !this._isReady || this._viewportW < 16 || this._viewportH < 16 || this._isContextLost()) {
+      this._snapPresetToTarget();
+      if (!this._isPlaying && this._isReady && !this._isContextLost()) {
+        this._applyPreviewCameraPose();
+      }
+    }
+    this._markPreviewDirty();
+  }
+
+  /**
+   * Return the active 3D diorama camera preset identifier.
+   */
+  getCameraPreset(): CameraPresetId {
+    return this._cameraPreset;
+  }
+
+  /**
+   * Return the fastest playtest clear time recorded for the current (or given) stage, or `null`.
+   */
+  getBestClearTimeSec(level?: LevelData): number | null {
+    const key = level ? computeStageBestClearKey(level) : this._activeStageKey;
+    return this._bestClearTimes.get(key) ?? null;
+  }
+
+  /**
+   * Reset the tracked best clear time for the current stage (or all stages when `allStages` is true).
+   */
+  resetBestClearTime(allStages = false): void {
+    if (allStages) {
+      this._bestClearTimes.clear();
+    } else {
+      this._bestClearTimes.delete(this._activeStageKey);
+    }
+  }
+
+  private _recordBestClearTime(elapsedPlaySec: number): number | null {
+    const prev = this._bestClearTimes.get(this._activeStageKey) ?? null;
+    const next = mergeBestClearTime(prev, elapsedPlaySec);
+    if (next !== null) {
+      this._bestClearTimes.set(this._activeStageKey, next);
+    }
+    return next;
+  }
+
+  /**
+   * Render a fresh synchronous 3D diorama frame and return a center-cropped PNG data URL,
+   * or `null` when WebGL2 is unavailable, not ready, rebuilding, or context-lost.
+   */
+  captureSnapshotDataUrl(width = 788, height = 440): string | null {
+    if (this._disposed || !this._isReady || this._isContextLost()) {
+      return null;
+    }
+    const diorama = this._diorama;
+    const composer = this._composer;
+    if (!diorama || !composer || !this._world || this._rebuildingScene) {
+      return null;
+    }
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    const outW = Number.isFinite(width) && width > 0 ? Math.round(width) : 788;
+    const outH = Number.isFinite(height) && height > 0 ? Math.round(height) : 440;
+    if (outW <= 0 || outH <= 0) {
+      return null;
+    }
+
+    try {
+      const gl = diorama.renderer.getContext();
+      if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+        return null;
+      }
+
+      if (this._viewportW < 16 || this._viewportH < 16 || this._canvas.width < 16 || this._canvas.height < 16) {
+        const aspect = outW / outH;
+        this._cameraRig?.applyViewportAspect(aspect);
+        this._world.setViewportAspect?.(aspect);
+        diorama.resize(outW, outH);
+        composer.setSize(outW, outH);
+      }
+
+      if (this._isPlaying) {
+        this._cameraRig?.applyRenderAlpha(1);
+      } else {
+        this._previewCurrentX = clamp(this._previewTargetX, 0, Math.max(GAME_W, this._worldWPx));
+        this._snapPresetToTarget();
+        this._applyPreviewCameraPose();
+        (this._entities as { _applyOffscreenCulling?: (x: number, d?: number) => void } | null)
+          ?._applyOffscreenCulling?.(this._previewCurrentX / TILE_SIZE, this._getPreviewCullHalfWidth());
+      }
+
+      composer.render();
+
+      if (this._isContextLost() || (gl && typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+        return null;
+      }
+
+      const srcW = this._canvas.width;
+      const srcH = this._canvas.height;
+      if (srcW <= 0 || srcH <= 0) {
+        return null;
+      }
+
+      const offscreen = document.createElement('canvas');
+      offscreen.width = outW;
+      offscreen.height = outH;
+      const ctx = offscreen.getContext('2d');
+      if (!ctx) {
+        return null;
+      }
+
+      // Copy synchronously right after composer.render() while WebGL backbuffer still holds pixels.
+      const srcAspect = srcW / srcH;
+      const dstAspect = outW / outH;
+      let sx = 0;
+      let sy = 0;
+      let sw = srcW;
+      let sh = srcH;
+      if (srcAspect > dstAspect) {
+        sw = srcH * dstAspect;
+        sx = (srcW - sw) * 0.5;
+      } else if (srcAspect < dstAspect) {
+        sh = srcW / dstAspect;
+        sy = (srcH - sh) * 0.5;
+      }
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(this._canvas, sx, sy, sw, sh, 0, 0, outW, outH);
+      return offscreen.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
   syncSize(force = false): void {
     if (this._disposed) return;
     const rect = this._container.getBoundingClientRect();
@@ -1742,6 +2015,7 @@ export class StudioViewport3D {
 
     await this._ensureLatestLevelBuilt(level);
     if (this._disposed || this._isContextLost()) return;
+    this._activeStageKey = computeStageBestClearKey(level);
 
     const entities = this._entities;
     const player = this._player;
@@ -1912,6 +2186,7 @@ export class StudioViewport3D {
         Math.max(GAME_W, this._worldWPx),
       );
       this._previewTargetX = this._previewCurrentX;
+      this._snapPresetToTarget();
       this._applyPreviewCameraPose();
     }
     this._markPreviewDirty();
@@ -1967,7 +2242,21 @@ export class StudioViewport3D {
       yPx: Math.round(player.getFeetY()),
       wonder: this._playState.wonderActive,
       cleared: this._playState.cleared,
+      bestClearTimeSec: this.getBestClearTimeSec(),
     });
+  }
+
+  private _snapPresetToTarget(): void {
+    const preset = CAMERA_PRESET_MAP[this._cameraPreset];
+    this._presetCurrentOffsetY = preset.offsetY;
+    this._presetCurrentOffsetZ = preset.offsetZ;
+    this._presetCurrentTargetY = preset.targetY;
+    this._presetCurrentYawDeg = preset.yawDeg;
+  }
+
+  private _getPreviewCullHalfWidth(): number {
+    const presetScale = Math.max(1, this._presetCurrentOffsetZ / BASE_CAM_OFFSET_Z);
+    return Math.max(7.2, (8.5 / this._previewZoom) * presetScale);
   }
 
   private _applyPreviewCameraPose(): void {
@@ -1977,10 +2266,10 @@ export class StudioViewport3D {
     const invZoom = 1 / this._previewZoom;
     rig.applyPose(
       targetX3,
-      BASE_TARGET_Y,
-      BASE_CAM_OFFSET_Y * invZoom,
-      BASE_CAM_OFFSET_Z * invZoom,
-      this._previewYawDeg,
+      this._presetCurrentTargetY,
+      this._presetCurrentOffsetY * invZoom,
+      this._presetCurrentOffsetZ * invZoom,
+      this._presetCurrentYawDeg,
     );
   }
 
@@ -2060,6 +2349,14 @@ export class StudioViewport3D {
       0,
       maxX,
     );
+
+    const preset = CAMERA_PRESET_MAP[this._cameraPreset];
+    const presetAlpha = 1 - Math.exp(-10.0 * dt);
+    this._presetCurrentOffsetY = dampScalar(this._presetCurrentOffsetY, preset.offsetY, presetAlpha, 0.002);
+    this._presetCurrentOffsetZ = dampScalar(this._presetCurrentOffsetZ, preset.offsetZ, presetAlpha, 0.002);
+    this._presetCurrentTargetY = dampScalar(this._presetCurrentTargetY, preset.targetY, presetAlpha, 0.002);
+    this._presetCurrentYawDeg = dampScalar(this._presetCurrentYawDeg, preset.yawDeg, presetAlpha, 0.01);
+
     this._applyPreviewCameraPose();
 
     const focusX3 = this._previewCurrentX / TILE_SIZE;
@@ -2068,7 +2365,7 @@ export class StudioViewport3D {
       this._player.mixer.update(dt);
     }
     (this._entities as { _applyOffscreenCulling?: (x: number, d?: number) => void } | null)
-      ?._applyOffscreenCulling?.(focusX3, Math.max(7.2, 8.5 / this._previewZoom));
+      ?._applyOffscreenCulling?.(focusX3, this._getPreviewCullHalfWidth());
 
     this._stepEnvironmentVisuals(dt, focusX3);
   }
@@ -2121,7 +2418,16 @@ export class StudioViewport3D {
     }
 
     // Pace stationary Software GL preview renders to ~6 FPS unless dirty or dragging
-    const cameraSettling = !this._isPlaying && Math.abs(this._previewTargetX - this._previewCurrentX) > 0.25;
+    const activePreset = CAMERA_PRESET_MAP[this._cameraPreset];
+    const presetSettling =
+      !this._isPlaying &&
+      (Math.abs(activePreset.offsetY - this._presetCurrentOffsetY) > 0.002 ||
+        Math.abs(activePreset.offsetZ - this._presetCurrentOffsetZ) > 0.002 ||
+        Math.abs(activePreset.targetY - this._presetCurrentTargetY) > 0.002 ||
+        Math.abs(activePreset.yawDeg - this._presetCurrentYawDeg) > 0.01);
+    const cameraSettling =
+      !this._isPlaying &&
+      (Math.abs(this._previewTargetX - this._previewCurrentX) > 0.25 || presetSettling);
     if (
       this._isSoftwareGl &&
       !this._isPlaying &&
@@ -2186,6 +2492,8 @@ export class StudioViewport3D {
       status: this._status,
       cameraX: Math.round(this._previewCurrentX),
       zoom: Number(this._previewZoom.toFixed(2)),
+      cameraPreset: this._cameraPreset,
+      bestClearTimeSec: this.getBestClearTimeSec(),
       ghostPoints: this._ghostTrail.length,
       rebuildCount: snap.rebuildCount,
     };

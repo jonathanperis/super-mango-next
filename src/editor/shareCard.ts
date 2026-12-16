@@ -118,14 +118,42 @@ export interface ShareCardMetadata {
   qrCaption: string;
 }
 
+export type ShareCardDrawable = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
+
 export interface RenderShareCardOptions {
   level: LevelData;
   analytics: CourseAnalytics;
   thumbUrl?: string;
+  dioramaUrl?: string | null;
+  dioramaImage?: ShareCardDrawable | null;
+  shotMode?: '2d' | '3d';
   qrSvgElement?: SVGElement | null;
   qrUrlFallback?: string;
   creatorVerified?: boolean;
   logoUrl?: string;
+}
+
+/**
+ * Pure helper returning clean ASCII badge text for 3D diorama vs 2D blueprint showcase shots.
+ */
+export function selectShareCardBackdropLabel(has3dShot: boolean): string {
+  return has3dShot ? 'LIVE 3D DIORAMA' : 'BLUEPRINT MAP';
+}
+
+function getDrawableDimensions(
+  drawable: ShareCardDrawable | null | undefined,
+): { width: number; height: number } | null {
+  if (!drawable) return null;
+  const img = drawable as Partial<HTMLImageElement>;
+  if (typeof img.naturalWidth === 'number' || typeof img.naturalHeight === 'number') {
+    const w = Number(img.naturalWidth ?? 0);
+    const h = Number(img.naturalHeight ?? 0);
+    return Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0 ? { width: w, height: h } : null;
+  }
+  const box = drawable as Partial<HTMLCanvasElement | ImageBitmap>;
+  const w = Number(box.width ?? 0);
+  const h = Number(box.height ?? 0);
+  return Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0 ? { width: w, height: h } : null;
 }
 
 function clampDifficultyStars(raw: unknown, fallbackScore: number): 1 | 2 | 3 | 4 | 5 {
@@ -467,14 +495,16 @@ function drawPill(
 }
 
 async function loadOptionalImage(
-  src: string | undefined,
+  src: string | null | undefined,
   timeoutMs = 1500,
 ): Promise<HTMLImageElement | null> {
   if (!src || typeof Image === 'undefined') return null;
   return await new Promise<HTMLImageElement | null>((resolve) => {
     let settled = false;
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!src.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -759,8 +789,16 @@ export async function renderShareCardPngBlob(
     ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvgMarkup)}`
     : undefined;
 
-  const [logoImg, thumbImg, qrImg] = await Promise.all([
+  const directDiorama =
+    opts.shotMode !== '2d' && getDrawableDimensions(opts.dioramaImage)
+      ? opts.dioramaImage!
+      : null;
+  const shouldLoadDioramaUrl =
+    opts.shotMode !== '2d' && !directDiorama && Boolean(opts.dioramaUrl?.trim());
+
+  const [logoImg, dioramaUrlImg, thumbImg, qrImg] = await Promise.all([
     loadOptionalImage(resolvedLogoUrl, 1500),
+    shouldLoadDioramaUrl ? loadOptionalImage(opts.dioramaUrl, 1500) : Promise.resolve(null),
     loadOptionalImage(opts.thumbUrl, 1500),
     loadOptionalImage(qrDataUrl, 1500),
   ]);
@@ -991,8 +1029,16 @@ export async function renderShareCardPngBlob(
   ctx.fillStyle = 'rgba(9, 14, 26, 0.42)';
   ctx.fillRect(INNER_X, INNER_Y, INNER_W, INNER_H);
 
-  if (thumbImg && thumbImg.naturalWidth > 0 && thumbImg.naturalHeight > 0) {
-    const imgAspect = thumbImg.naturalWidth / thumbImg.naturalHeight;
+  const resolved3dImg =
+    directDiorama ??
+    (opts.shotMode !== '2d' && getDrawableDimensions(dioramaUrlImg) ? dioramaUrlImg : null);
+  const resolved2dImg = getDrawableDimensions(thumbImg) ? thumbImg : null;
+  const showcaseImg = resolved3dImg ?? resolved2dImg;
+  const showcaseSize = getDrawableDimensions(showcaseImg);
+  const has3dShot = Boolean(resolved3dImg && showcaseSize);
+
+  if (showcaseImg && showcaseSize) {
+    const imgAspect = showcaseSize.width / showcaseSize.height;
     const boxAspect = INNER_W / INNER_H;
     let drawW = INNER_W;
     let drawH = INNER_H;
@@ -1009,15 +1055,16 @@ export async function renderShareCardPngBlob(
     }
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(thumbImg, drawX, drawY, drawW, drawH);
+    ctx.drawImage(showcaseImg, drawX, drawY, drawW, drawH);
 
-    drawPill(ctx, INNER_X + 12, INNER_Y + 10, '2D STUDIO BLUEPRINT', {
+    const backdropLabel = selectShareCardBackdropLabel(has3dShot);
+    drawPill(ctx, INNER_X + 12, INNER_Y + 10, backdropLabel, {
       height: 22,
       padX: 10,
       font: `700 10px ${FONT_FAMILY}`,
-      fill: 'rgba(10, 15, 28, 0.78)',
-      stroke: 'rgba(60, 230, 210, 0.45)',
-      textColor: '#a5f3fc',
+      fill: 'rgba(10, 15, 28, 0.8)',
+      stroke: has3dShot ? 'rgba(251, 191, 36, 0.72)' : 'rgba(60, 230, 210, 0.45)',
+      textColor: has3dShot ? '#fde68a' : '#a5f3fc',
     });
   } else {
     drawCourseSilhouetteFallback(ctx, opts.level, meta, INNER_X, INNER_Y, INNER_W, INNER_H);
