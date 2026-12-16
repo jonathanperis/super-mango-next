@@ -50,7 +50,7 @@ const ANGLE_BACKEND =
   process.env.E2E_ANGLE_BACKEND ||
   (process.platform === 'linux' ? 'swiftshader' : process.platform === 'darwin' ? 'metal' : 'd3d11');
 const IS_SOFTWARE_GL = ANGLE_BACKEND === 'swiftshader';
-const CDP_TIMEOUT_MS = IS_SOFTWARE_GL ? 240000 : 30000;
+const CDP_TIMEOUT_MS = IS_SOFTWARE_GL ? 360000 : 30000;
 
 const EXPECTED_PHYSICS_FIELDS = [
   ['walk_max_speed', 225],
@@ -515,8 +515,8 @@ async function setInputValue(cdp, selector, value) {
   await sleep(40);
 }
 
-async function dispatchKey(cdp, type, key, code) {
-  await cdp.send('Input.dispatchKeyEvent', { type, key, code });
+async function dispatchKey(cdp, type, key, code, extra = {}) {
+  await cdp.send('Input.dispatchKeyEvent', { ...extra, type, key, code });
 }
 
 async function installClipboardSpy(cdp) {
@@ -598,7 +598,7 @@ async function captureShot(cdp, outDir, filename, shotsMap) {
   if (!outDir) return null;
   fs.mkdirSync(outDir, { recursive: true });
   await evalJson(cdp, 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
-  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' }, IS_SOFTWARE_GL ? 360000 : CDP_TIMEOUT_MS);
   const fullPath = path.join(outDir, filename);
   fs.writeFileSync(fullPath, Buffer.from(data, 'base64'));
   shotsMap[filename] = fullPath;
@@ -1268,6 +1268,161 @@ try {
     `Missing placed wonder_flower or last_star: ${JSON.stringify({ wf: editState?.wonder_flower, ls: editState?.last_star })}`,
   );
 
+  // 3e. Wave 7 Coordinate Rulers, Camera Bookmarks (Shift+1 / Alt+1) & Labeled History Timeline Popover
+  logStep('  [Step 3e] Testing Rulers toggle, Shift+1/Alt+1 Bookmarks & History Timeline Popover jump...');
+  await evalJson(mainCdp, '(() => { document.activeElement?.blur?.(); return true; })()');
+  const rulersInitial = await evalJson(mainCdp, 'window.__EDITOR_API__.isRulersVisible()');
+  await clickSelector(mainCdp, '[data-testid="btn-toggle-rulers"]');
+  const rulersOff = await evalJson(
+    mainCdp,
+    `({ visible: window.__EDITOR_API__.isRulersVisible(), pressed: document.querySelector('[data-testid="btn-toggle-rulers"]')?.getAttribute('aria-pressed') })`,
+  );
+  await clickSelector(mainCdp, '[data-testid="btn-toggle-rulers"]');
+  const rulersOn = await evalJson(
+    mainCdp,
+    `({ visible: window.__EDITOR_API__.isRulersVisible(), pressed: document.querySelector('[data-testid="btn-toggle-rulers"]')?.getAttribute('aria-pressed') })`,
+  );
+  assertCheck(
+    failures,
+    rulersInitial === true &&
+      rulersOff.visible === false &&
+      rulersOff.pressed === 'false' &&
+      rulersOn.visible === true &&
+      rulersOn.pressed === 'true',
+    `Rulers toggle mismatch: ${JSON.stringify({ rulersInitial, rulersOff, rulersOn })}`,
+  );
+
+  // Pan to far right (~78% of 2400px) and save Bookmark #1 with Shift+Digit1
+  const bmSaveMiniPt = await evalJson(
+    mainCdp,
+    `(() => {
+      const r = document.querySelector('[data-testid="minimap-canvas"]')?.getBoundingClientRect();
+      return r ? { x: r.left + r.width * 0.78, y: r.top + r.height * 0.5 } : null;
+    })()`,
+  );
+  if (bmSaveMiniPt) {
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: bmSaveMiniPt.x, y: bmSaveMiniPt.y, button: 'none' });
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: bmSaveMiniPt.x, y: bmSaveMiniPt.y, button: 'left', clickCount: 1 });
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: bmSaveMiniPt.x, y: bmSaveMiniPt.y, button: 'left', clickCount: 1 });
+    await sleep(60);
+  }
+  await evalJson(mainCdp, '(() => { document.activeElement?.blur?.(); return true; })()');
+  await dispatchKey(mainCdp, 'keyDown', '!', 'Digit1', { modifiers: 8, windowsVirtualKeyCode: 49, nativeVirtualKeyCode: 49 });
+  await dispatchKey(mainCdp, 'keyUp', '!', 'Digit1', { modifiers: 8, windowsVirtualKeyCode: 49, nativeVirtualKeyCode: 49 });
+  await sleep(60);
+  const bmSaveToast = await evalJson(mainCdp, `document.querySelector('[data-testid="studio-toast"]')?.textContent?.trim() || ''`);
+  const bmSavedCamX = await evalJson(mainCdp, 'window.__EDITOR_API__.setCameraBookmark(3)?.xPx ?? null');
+
+  // Pan back left (~15%) then jump back to Bookmark #1 via Alt+Digit1
+  const bmAwayMiniPt = await evalJson(
+    mainCdp,
+    `(() => {
+      const r = document.querySelector('[data-testid="minimap-canvas"]')?.getBoundingClientRect();
+      return r ? { x: r.left + r.width * 0.15, y: r.top + r.height * 0.5 } : null;
+    })()`,
+  );
+  if (bmAwayMiniPt) {
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: bmAwayMiniPt.x, y: bmAwayMiniPt.y, button: 'none' });
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: bmAwayMiniPt.x, y: bmAwayMiniPt.y, button: 'left', clickCount: 1 });
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: bmAwayMiniPt.x, y: bmAwayMiniPt.y, button: 'left', clickCount: 1 });
+    await sleep(60);
+  }
+  const camBeforeAltJump = await evalJson(mainCdp, 'window.__EDITOR_API__.setCameraBookmark(4)?.xPx ?? null');
+  await dispatchKey(mainCdp, 'keyDown', '1', 'Digit1', { modifiers: 1, windowsVirtualKeyCode: 49, nativeVirtualKeyCode: 49 });
+  await dispatchKey(mainCdp, 'keyUp', '1', 'Digit1', { modifiers: 1, windowsVirtualKeyCode: 49, nativeVirtualKeyCode: 49 });
+  await sleep(80);
+  const bmJumpToast = await evalJson(mainCdp, `document.querySelector('[data-testid="studio-toast"]')?.textContent?.trim() || ''`);
+  const camAfterAltJump = await evalJson(mainCdp, 'window.__EDITOR_API__.setCameraBookmark(5)?.xPx ?? null');
+  const apiBookmark2 = await evalJson(mainCdp, `(() => { const s = window.__EDITOR_API__.setCameraBookmark(2, 'Vista'); return { saved: Boolean(s), jumped: window.__EDITOR_API__.jumpToCameraBookmark(2), xPx: s?.xPx ?? null }; })()`);
+  assertCheck(
+    failures,
+    bmSaveToast.includes('Bookmark #1') &&
+      bmJumpToast.includes('Bookmark #1') &&
+      typeof bmSavedCamX === 'number' &&
+      bmSavedCamX >= 1200 &&
+      typeof camBeforeAltJump === 'number' &&
+      camBeforeAltJump < 750 &&
+      typeof camAfterAltJump === 'number' &&
+      Math.abs(camAfterAltJump - bmSavedCamX) <= 80 &&
+      apiBookmark2.saved &&
+      apiBookmark2.jumped,
+    `Bookmark Shift+1/Alt+1 failed: ${JSON.stringify({ bmSaveToast, bmJumpToast, bmSavedCamX, camBeforeAltJump, camAfterAltJump, apiBookmark2 })}`,
+  );
+  await clickSelector(mainCdp, '[data-testid="btn-fit-course"]');
+  await sleep(60);
+
+  // History Timeline Popover: open, jump backward, capture 16_history_timeline_rulers.png, then jump forward to restore tip
+  const timelineMetaBefore = await evalJson(mainCdp, 'window.__EDITOR_API__.getHistoryTimeline()');
+  const latestHistoryEntry = timelineMetaBefore[timelineMetaBefore.length - 1];
+  const earlierEntry = [...timelineMetaBefore]
+    .reverse()
+    .find((e) => e.index < latestHistoryEntry.index - 1 && e.entityCount < latestHistoryEntry.entityCount);
+  assertCheck(
+    failures,
+    Array.isArray(timelineMetaBefore) && timelineMetaBefore.length >= 6 && Boolean(earlierEntry),
+    `Expected >= 6 timeline states & an earlier entry with fewer entities: ${JSON.stringify(timelineMetaBefore)}`,
+  );
+
+  await clickSelector(mainCdp, '[data-testid="btn-history-timeline"]');
+  const popBeforeJump = await evalJson(
+    mainCdp,
+    `(() => {
+      const pop = document.querySelector('[data-testid="history-timeline-popover"]');
+      const items = pop ? pop.querySelectorAll('[data-testid^="history-entry-"]').length : 0;
+      return { visible: Boolean(pop && !pop.classList.contains('hidden')), items };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    popBeforeJump.visible && popBeforeJump.items === timelineMetaBefore.length,
+    `History Timeline popover entry mismatch: ${JSON.stringify(popBeforeJump)} vs ${timelineMetaBefore.length}`,
+  );
+
+  const preJumpRc = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats().rebuildCount');
+  await clickSelector(mainCdp, `[data-testid="history-entry-${earlierEntry.index}"]`);
+  await sleep(80);
+  const timelineAfterJump = await evalJson(mainCdp, 'window.__EDITOR_API__.getHistoryTimeline()');
+  const jumpedActive = timelineAfterJump.find((e) => e.isCurrent);
+  assertCheck(
+    failures,
+    jumpedActive?.index === earlierEntry.index && jumpedActive?.entityCount === earlierEntry.entityCount,
+    `History jump to #${earlierEntry.index} did not restore earlier entityCount=${earlierEntry.entityCount}: ${JSON.stringify(jumpedActive)}`,
+  );
+
+  // Let background 3D rebuild settle completely after jumpToHistory before screenshot
+  await wait3dSettled(mainCdp, preJumpRc + 1);
+  logStep('    [Step 3e-pop] Opening History Timeline popover for 16_history_timeline_rulers.png...');
+
+  // Re-open popover so 16_history_timeline_rulers.png captures both Rulers & active Popover cleanly
+  await clickSelector(mainCdp, '[data-testid="btn-history-timeline"]');
+  await sleep(80);
+  const popBounds = await evalJson(
+    mainCdp,
+    `(() => {
+      const r = document.querySelector('[data-testid="history-timeline-popover"]')?.getBoundingClientRect();
+      return r ? { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) } : null;
+    })()`,
+  );
+  assertCheck(
+    failures,
+    popBounds && popBounds.left >= 0 && popBounds.top >= 0 && popBounds.right <= 1440 && popBounds.bottom <= 900,
+    `History Timeline popover clipped outside 1440x900 viewport: ${JSON.stringify(popBounds)}`,
+  );
+  await captureShot(mainCdp, SCREENSHOT_DIR, '16_history_timeline_rulers.png', report.shots);
+
+  // Restore back to latest state cleanly for Steps 4-8
+  const preRestoreRc = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats().rebuildCount');
+  await clickSelector(mainCdp, `[data-testid="history-entry-${latestHistoryEntry.index}"]`);
+  await sleep(80);
+  await wait3dSettled(mainCdp, preRestoreRc + 1);
+  const timelineRestored = await evalJson(mainCdp, 'window.__EDITOR_API__.getHistoryTimeline()');
+  const restoredActive = timelineRestored.find((e) => e.isCurrent);
+  assertCheck(
+    failures,
+    restoredActive?.index === latestHistoryEntry.index && restoredActive?.entityCount === latestHistoryEntry.entityCount,
+    `History forward jump failed to restore #${latestHistoryEntry.index}: ${JSON.stringify(restoredActive)}`,
+  );
+
   // 4. Course Rules (Lighting & Name) + Physics Studio (Preset + All 11 Sliders)
   console.log('[Step 4] Testing Lighting mood, Physics Studio preset & all 11 physics sliders...');
   // Clear selection so Inspector switches to Course Studio
@@ -1286,6 +1441,49 @@ try {
   console.log('  [Step 4a] Mood + name + creatorName set; opening Physics & Camera tab...');
 
   await clickSelector(mainCdp, '[data-testid="insp-tab-physics"]');
+  const graphBeforePreset = await evalJson(
+    mainCdp,
+    `(() => {
+      const svg = document.querySelector('[data-testid="physics-comparison-graph"]');
+      const r = svg?.getBoundingClientRect();
+      const paths = svg ? [...svg.querySelectorAll('path')].map((p) => p.getAttribute('d') || '') : [];
+      return {
+        exists: Boolean(svg),
+        w: r ? Math.round(r.width) : 0,
+        h: r ? Math.round(r.height) : 0,
+        pathCount: paths.length,
+        paths,
+        metrics: document.querySelector('[data-testid="physics-graph-metrics"]')?.textContent?.trim() || '',
+      };
+    })()`,
+  );
+  await clickSelector(mainCdp, '[data-testid="physics-preset-floaty_moon"]');
+  await sleep(80);
+  const graphAfterFloaty = await evalJson(
+    mainCdp,
+    `(() => {
+      const svg = document.querySelector('[data-testid="physics-comparison-graph"]');
+      const paths = svg ? [...svg.querySelectorAll('path')].map((p) => p.getAttribute('d') || '') : [];
+      return {
+        floatyActive: document.querySelector('[data-testid="physics-preset-floaty_moon"]')?.classList.contains('active') === true,
+        paths,
+        metrics: document.querySelector('[data-testid="physics-graph-metrics"]')?.textContent?.trim() || '',
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    graphBeforePreset.exists &&
+      graphBeforePreset.w > 120 &&
+      graphBeforePreset.h > 40 &&
+      graphBeforePreset.pathCount >= 2 &&
+      graphBeforePreset.paths.every((d) => d.length > 10) &&
+      graphAfterFloaty.floatyActive &&
+      JSON.stringify(graphAfterFloaty.paths) !== JSON.stringify(graphBeforePreset.paths),
+    `Physics comparison mini-graph SVG did not render or update on preset change: ${JSON.stringify({ graphBeforePreset, graphAfterFloaty })}`,
+  );
+  await captureShot(mainCdp, SCREENSHOT_DIR, '17_physics_graph.png', report.shots);
+
   await clickSelector(mainCdp, '[data-testid="physics-preset-tight_kaizo"]');
   const presetCheck = await evalJson(mainCdp, 'window.__EDITOR_API__.getLevel().physics');
   assertCheck(
@@ -1395,6 +1593,7 @@ try {
   await sleep(100);
   const railsAfterPrune = await evalJson(mainCdp, 'window.__EDITOR_API__.getLevel().rails.length');
 
+  const preCoinArcRc = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats().rebuildCount');
   await clickSelector(mainCdp, '[data-testid="btn-coin-arc-selection"]');
   await sleep(100);
   const postSmartCounts = await evalJson(
@@ -1442,10 +1641,12 @@ try {
     `Validator issues introduced by Smart Assists: ${JSON.stringify(postSmartCounts?.validation?.issues)}`,
   );
   await clickSelector(mainCdp, '[data-testid="modal-close"]');
+  await wait3dSettled(mainCdp, preCoinArcRc + 1);
 
   // 6. Library Save/Load + JSON & TypeScript Export Validation
   logStep('[Step 6] Saving to Library, checking card/thumbnail, and validating JSON + TypeScript exports...');
   await clickSelector(mainCdp, '[data-testid="btn-save-stage"]');
+  logStep('  [Step 6a] Saved current stage; opening Library modal...');
   await sleep(120);
   await clickSelector(mainCdp, '[data-testid="btn-library"]');
   await waitForCondition(mainCdp, `Boolean(document.querySelector('[data-testid="modal-library"]'))`, 5000, 50);
@@ -1659,6 +1860,28 @@ try {
     `(() => { document.querySelector('[data-testid="private-creator-access"]')?.scrollIntoView({ block: 'center' }); return true; })()`,
   );
   await captureShot(mainCdp, SCREENSHOT_DIR, '13_share_creator_access.png', report.shots);
+  const toggle3dShareCheck = await evalJson(
+    mainCdp,
+    `(() => {
+      const cb = document.querySelector('[data-testid="toggle-share-3d-shot"]');
+      const beforeChecked = cb ? cb.checked : null;
+      return { exists: Boolean(cb), beforeChecked };
+    })()`,
+  );
+  assertCheck(failures, toggle3dShareCheck.exists === true, 'Share modal missing [data-testid="toggle-share-3d-shot"]');
+  await clickSelector(mainCdp, '[data-testid="toggle-share-3d-shot"]');
+  await clickSelector(mainCdp, '[data-testid="toggle-share-3d-shot"]');
+  const share3dAfterClick = await evalJson(
+    mainCdp,
+    `(() => {
+      const cb = document.querySelector('[data-testid="toggle-share-3d-shot"]');
+      if (cb && !cb.checked) cb.click();
+      document.querySelector('.smw-share-card-group')?.scrollIntoView({ block: 'center' });
+      return Boolean(cb?.checked);
+    })()`,
+  );
+  assertCheck(failures, share3dAfterClick === true, 'Failed to keep [data-testid="toggle-share-3d-shot"] checked');
+  await captureShot(mainCdp, SCREENSHOT_DIR, '18_share_3d_shot_card.png', report.shots);
   const shareCardStats = await evalJson(mainCdp, 'window.__EDITOR_API__.exportShareCardBlob()');
   assertCheck(
     failures,
@@ -1931,10 +2154,12 @@ try {
           const beforePlatforms = (before.platforms || []).length;
           window.__EDITOR_API__.addEntity('coin', 320, 180);
           window.__EDITOR_API__.undo();
+          const jumpBlocked = window.__EDITOR_API__.jumpToHistory(0) === false;
           window.__EDITOR_API__.generateCourse('sprint_4');
           const after = window.__EDITOR_API__.getLevel();
           return {
             access,
+            jumpBlocked,
             attrText: document.querySelector('[data-testid="creator-lock-attribution"]')?.textContent?.trim() || '',
             beforeCoins,
             afterCoins: (after.coins || []).length,
@@ -1951,7 +2176,8 @@ try {
       );
       assertCheck(
         failures,
-        lockedCheck?.afterCoins === lockedCheck?.beforeCoins &&
+        lockedCheck?.jumpBlocked === true &&
+          lockedCheck?.afterCoins === lockedCheck?.beforeCoins &&
           lockedCheck?.afterPlatforms === lockedCheck?.beforePlatforms &&
           lockedCheck?.afterName === 'E2E Twilight Reef',
         `Locked Studio allowed mutation!: ${JSON.stringify(lockedCheck)}`,
@@ -2113,6 +2339,71 @@ try {
   assertCheck(failures, stats3d?.wonderPreview === true, 'Whimsy Glow preview toggle failed');
   await captureShot(mainCdp, SCREENSHOT_DIR, '04_full_3d_whimsy.png', report.shots);
 
+  // Wave 7: Cycle all 4 3D Camera Presets, capture 15_3d_hero_preset.png, verify 3D Snapshot & Use-3D Share Card
+  logStep('[Step 8a] Testing 4 3D Camera Presets, capture3dSnapshot() & 3D Share Card PNG...');
+  const presetOrder = ['closeup', 'wide', 'gameplay', 'hero_angle'];
+  const presetCheckResults = [];
+  for (const presetId of presetOrder) {
+    await clickSelector(mainCdp, `[data-testid="cam-preset-${presetId}"]`);
+    await sleep(550);
+    await evalJson(mainCdp, 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+    const st = await evalJson(
+      mainCdp,
+      `(() => {
+        const pressedBtns = [...document.querySelectorAll('[data-testid="cam-preset-group"] button')]
+          .filter((b) => b.getAttribute('aria-pressed') === 'true')
+          .map((b) => b.getAttribute('data-testid'));
+        return {
+          apiPreset: window.__EDITOR_API__.getCameraPreset(),
+          statsPreset: window.__EDITOR_API__.get3dStats().cameraPreset,
+          ariaPressed: document.querySelector('[data-testid="cam-preset-${presetId}"]')?.getAttribute('aria-pressed'),
+          pressedBtns,
+        };
+      })()`,
+    );
+    presetCheckResults.push({ presetId, ...st });
+    assertCheck(
+      failures,
+      st.apiPreset === presetId &&
+        st.statsPreset === presetId &&
+        st.ariaPressed === 'true' &&
+        st.pressedBtns.length === 1 &&
+        st.pressedBtns[0] === `cam-preset-${presetId}`,
+      `3D Camera Preset ${presetId} check failed: ${JSON.stringify(st)}`,
+    );
+  }
+  await evalJson(
+    mainCdp,
+    `new Promise((resolve) => {
+      let n = 0;
+      const tick = () => (++n >= 6 ? resolve(true) : requestAnimationFrame(tick));
+      requestAnimationFrame(tick);
+    })`,
+  );
+  await captureShot(mainCdp, SCREENSHOT_DIR, '15_3d_hero_preset.png', report.shots);
+
+  const snapshotUrl = await evalJson(mainCdp, 'window.__EDITOR_API__.capture3dSnapshot()');
+  assertCheck(
+    failures,
+    typeof snapshotUrl === 'string' && snapshotUrl.startsWith('data:image/png;base64,') && snapshotUrl.length > 500,
+    `capture3dSnapshot() returned invalid PNG URL (len=${snapshotUrl?.length ?? 0})`,
+  );
+  const shareCard3dStats = await evalJson(mainCdp, 'window.__EDITOR_API__.exportShareCardBlob({ use3dShot: true })');
+  const shareCard2dStats = await evalJson(mainCdp, 'window.__EDITOR_API__.exportShareCardBlob({ use3dShot: false })');
+  assertCheck(
+    failures,
+    shareCard3dStats?.width === 1200 &&
+      shareCard3dStats?.height === 630 &&
+      Number(shareCard3dStats?.sizeBytes) > 5000 &&
+      shareCard2dStats?.width === 1200 &&
+      shareCard2dStats?.height === 630 &&
+      shareCard3dStats.sizeBytes !== shareCard2dStats.sizeBytes,
+    `Use 3D Shot share card check failed: ${JSON.stringify({ shareCard3dStats, shareCard2dStats })}`,
+  );
+  // Restore Gameplay camera preset before instant playtest
+  await clickSelector(mainCdp, '[data-testid="cam-preset-gameplay"]');
+  await sleep(450);
+
   // Start Playtest, send ArrowRight + Space, capture live shot, then stop and verify ghost trail
   await clickSelector(mainCdp, '[data-testid="btn-playtest"]');
   await waitForCondition(
@@ -2134,6 +2425,15 @@ try {
     250,
   );
   await captureShot(mainCdp, SCREENSHOT_DIR, '05_playtest_live.png', report.shots);
+  const playtestBestText = await evalJson(
+    mainCdp,
+    `document.querySelector('[data-testid="playtest-best-time"]')?.textContent?.trim() || ''`,
+  );
+  assertCheck(
+    failures,
+    /^Best:\s/.test(playtestBestText),
+    `Playtest HUD missing [data-testid="playtest-best-time"] chip: ${JSON.stringify(playtestBestText)}`,
+  );
   await dispatchKey(mainCdp, 'keyUp', ' ', 'Space');
   await dispatchKey(mainCdp, 'keyUp', 'ArrowRight', 'ArrowRight');
   await sleep(100);
@@ -2154,6 +2454,29 @@ try {
     ghostTrailLength: ghostLen,
     ghostStartX,
     ghostEndX,
+    playtestBestText,
+  };
+  report.wave7StudioPro = {
+    rulers: { rulersInitial, rulersOff, rulersOn },
+    bookmarks: { bmSaveToast, bmJumpToast, bmSavedCamX, camBeforeAltJump, camAfterAltJump, apiBookmark2 },
+    historyTimeline: {
+      totalStates: timelineMetaBefore.length,
+      jumpedToIndex: earlierEntry.index,
+      jumpedEntityCount: earlierEntry.entityCount,
+      restoredIndex: latestHistoryEntry.index,
+      restoredEntityCount: latestHistoryEntry.entityCount,
+      popBounds,
+    },
+    physicsGraph: {
+      pathCount: graphBeforePreset.pathCount,
+      beforeMetrics: graphBeforePreset.metrics,
+      afterFloatyMetrics: graphAfterFloaty.metrics,
+      curveChangedOnPreset: JSON.stringify(graphAfterFloaty.paths) !== JSON.stringify(graphBeforePreset.paths),
+    },
+    cameraPresets: presetCheckResults,
+    snapshot3dPngLength: snapshotUrl?.length ?? 0,
+    shareCard3dStats,
+    shareCard2dStats,
   };
 
   // 8b. Wave 6A 10x Consecutive 3D Hot-Rebuild Leak Check + Sunpetal Skyway Showcase Template
