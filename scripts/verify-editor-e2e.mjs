@@ -845,6 +845,32 @@ try {
   await sleep(60);
   assertTrackersClean(failures, 'Boot', mainTrackers);
 
+  // Wave 8: PWA Manifest, Shortcuts & getPwaStatus() Check
+  logStep('[Step 1b+] Verifying Studio PWA manifest, shortcuts & getPwaStatus()...');
+  const pwaCheck = await evalJson(
+    mainCdp,
+    `(async () => {
+      const status = window.__EDITOR_API__.getPwaStatus();
+      if (!status?.manifestHref) return { status, manifestOk: false };
+      const res = await fetch(status.manifestHref);
+      const json = res.ok ? await res.json() : null;
+      const shortcuts = Array.isArray(json?.shortcuts) ? json.shortcuts.map((s) => ({ name: s.name, url: s.url })) : [];
+      return { status, manifestStatus: res.status, shortcuts };
+    })()`,
+  );
+  const hasStudioShortcut = pwaCheck?.shortcuts?.some((s) => s.url === './editor/' || s.url?.endsWith('/editor/'));
+  const hasGameShortcut = pwaCheck?.shortcuts?.some((s) => s.url === './');
+  assertCheck(
+    failures,
+    pwaCheck?.status?.hasManifestLink === true &&
+      pwaCheck?.status?.swSupported === true &&
+      pwaCheck?.manifestStatus === 200 &&
+      hasStudioShortcut &&
+      hasGameShortcut,
+    `Studio PWA manifest/getPwaStatus check failed: ${JSON.stringify(pwaCheck)}`,
+  );
+  report.wave8Pwa = { bootStatus: pwaCheck?.status, manifestStatus: pwaCheck?.manifestStatus, shortcuts: pwaCheck?.shortcuts };
+
   // 1c. Studio Mute Toggle UI + __EDITOR_API__.toggleMute() + Autoplay Hygiene
   logStep('[Step 1c] Verifying #btn-studio-mute UI + toggleMute() API...');
   const muteBtnCheck = await evalJson(
@@ -1272,24 +1298,51 @@ try {
   logStep('  [Step 3e] Testing Rulers toggle, Shift+1/Alt+1 Bookmarks & History Timeline Popover jump...');
   await evalJson(mainCdp, '(() => { document.activeElement?.blur?.(); return true; })()');
   const rulersInitial = await evalJson(mainCdp, 'window.__EDITOR_API__.isRulersVisible()');
+  const rulerOverlayClearance = await evalJson(
+    mainCdp,
+    `(() => {
+      const pane = document.querySelector('.smw-2d-pane');
+      const ov = document.querySelector('.smw-2d-overlay');
+      const pr = pane?.getBoundingClientRect();
+      const or = ov?.getBoundingClientRect();
+      return {
+        hasRulersClass: Boolean(pane?.classList.contains('has-rulers')),
+        offsetTop: pr && or ? Math.round(or.top - pr.top) : -1,
+        offsetLeft: pr && or ? Math.round(or.left - pr.left) : -1,
+      };
+    })()`,
+  );
   await clickSelector(mainCdp, '[data-testid="btn-toggle-rulers"]');
   const rulersOff = await evalJson(
     mainCdp,
-    `({ visible: window.__EDITOR_API__.isRulersVisible(), pressed: document.querySelector('[data-testid="btn-toggle-rulers"]')?.getAttribute('aria-pressed') })`,
+    `({
+      visible: window.__EDITOR_API__.isRulersVisible(),
+      pressed: document.querySelector('[data-testid="btn-toggle-rulers"]')?.getAttribute('aria-pressed'),
+      hasRulersClass: Boolean(document.querySelector('.smw-2d-pane')?.classList.contains('has-rulers')),
+    })`,
   );
   await clickSelector(mainCdp, '[data-testid="btn-toggle-rulers"]');
   const rulersOn = await evalJson(
     mainCdp,
-    `({ visible: window.__EDITOR_API__.isRulersVisible(), pressed: document.querySelector('[data-testid="btn-toggle-rulers"]')?.getAttribute('aria-pressed') })`,
+    `({
+      visible: window.__EDITOR_API__.isRulersVisible(),
+      pressed: document.querySelector('[data-testid="btn-toggle-rulers"]')?.getAttribute('aria-pressed'),
+      hasRulersClass: Boolean(document.querySelector('.smw-2d-pane')?.classList.contains('has-rulers')),
+    })`,
   );
   assertCheck(
     failures,
     rulersInitial === true &&
+      rulerOverlayClearance.hasRulersClass === true &&
+      rulerOverlayClearance.offsetTop >= 20 &&
+      rulerOverlayClearance.offsetLeft >= 26 &&
       rulersOff.visible === false &&
       rulersOff.pressed === 'false' &&
+      rulersOff.hasRulersClass === false &&
       rulersOn.visible === true &&
-      rulersOn.pressed === 'true',
-    `Rulers toggle mismatch: ${JSON.stringify({ rulersInitial, rulersOff, rulersOn })}`,
+      rulersOn.pressed === 'true' &&
+      rulersOn.hasRulersClass === true,
+    `Rulers toggle or .has-rulers overlay clearance mismatch: ${JSON.stringify({ rulersInitial, rulerOverlayClearance, rulersOff, rulersOn })}`,
   );
 
   // Pan to far right (~78% of 2400px) and save Bookmark #1 with Shift+Digit1
@@ -1720,8 +1773,9 @@ try {
 
   await clickSelector(mainCdp, '[data-testid="modal-close"]');
 
-  // Open Share Modal -> test Download .json, Copy TypeScript, Share Links & QR SVG
-  logStep('[Step 7] Testing JSON/TypeScript exports, QR Share modal & bidirectional live URL round-trips...');
+  // Open Share Modal -> test Download .json, Copy TypeScript, Share Links, QR SVG & ARIA Focus Trap/Restore
+  logStep('[Step 7] Testing JSON/TypeScript exports, QR Share modal, ARIA focus trap & bidirectional live URL round-trips...');
+  await evalJson(mainCdp, `(() => { document.querySelector('[data-testid="btn-share-stage"]')?.focus(); return true; })()`);
   await clickSelector(mainCdp, '[data-testid="btn-share-stage"]');
   await waitForCondition(
     mainCdp,
@@ -1733,6 +1787,33 @@ try {
     })()`,
     10000,
     80,
+  );
+  const modalAriaCheck = await evalJson(
+    mainCdp,
+    `(() => {
+      const modal = document.querySelector('[data-testid="modal-share"]');
+      const labelledBy = modal?.getAttribute('aria-labelledby') || '';
+      const titleEl = labelledBy ? document.getElementById(labelledBy) : null;
+      const closeBtn = document.querySelector('[data-testid="modal-close"]');
+      const activeInside = Boolean(modal && document.activeElement && modal.contains(document.activeElement));
+      return {
+        role: modal?.getAttribute('role') ?? null,
+        ariaModal: modal?.getAttribute('aria-modal') ?? null,
+        labelledBy,
+        titleText: titleEl?.textContent?.trim() || '',
+        closeAriaLabel: closeBtn?.getAttribute('aria-label') ?? null,
+        activeInside,
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    modalAriaCheck.role === 'dialog' &&
+      modalAriaCheck.ariaModal === 'true' &&
+      modalAriaCheck.titleText.length > 0 &&
+      modalAriaCheck.closeAriaLabel === 'Close dialog' &&
+      modalAriaCheck.activeInside,
+    `Share Modal ARIA/initial-focus check failed: ${JSON.stringify(modalAriaCheck)}`,
   );
 
   // Trigger Download .json and read downloaded file
@@ -1888,7 +1969,32 @@ try {
     shareCardStats?.width === 1200 && shareCardStats?.height === 630 && Number(shareCardStats?.sizeBytes) > 5000,
     `Expected 1200x630 Share Card PNG (>5000 bytes), got ${JSON.stringify(shareCardStats)}`,
   );
-  await clickSelector(mainCdp, '[data-testid="modal-close"]');
+  // Test Tab focus trap inside modal + Escape closing and restoring focus to trigger button
+  await dispatchKey(mainCdp, 'keyDown', 'Tab', 'Tab');
+  await dispatchKey(mainCdp, 'keyUp', 'Tab', 'Tab');
+  await sleep(40);
+  const trappedInside = await evalJson(
+    mainCdp,
+    `Boolean(document.querySelector('[data-testid="modal-share"]')?.contains(document.activeElement))`,
+  );
+  await dispatchKey(mainCdp, 'keyDown', 'Escape', 'Escape');
+  await dispatchKey(mainCdp, 'keyUp', 'Escape', 'Escape');
+  await waitForCondition(
+    mainCdp,
+    `!document.querySelector('[data-testid="modal-share"]')`,
+    5000,
+    50,
+  );
+  const focusRestored = await evalJson(
+    mainCdp,
+    `document.activeElement === document.querySelector('[data-testid="btn-share-stage"]')`,
+  );
+  assertCheck(
+    failures,
+    trappedInside === true && focusRestored === true,
+    `Modal focus trap / Escape restoration failed: ${JSON.stringify({ trappedInside, focusRestored })}`,
+  );
+  report.wave8A11y = { ...modalAriaCheck, trappedInside, focusRestored };
 
   const expectedLevel = await evalJson(mainCdp, 'window.__EDITOR_API__.getLevel()');
 
@@ -2425,6 +2531,32 @@ try {
     250,
   );
   await captureShot(mainCdp, SCREENSHOT_DIR, '05_playtest_live.png', report.shots);
+  const playtestOverlayHide = await evalJson(
+    mainCdp,
+    `(() => {
+      const pane = document.querySelector('.smw-3d-pane');
+      const ov = document.querySelector('.smw-3d-overlay');
+      const dock = document.querySelector('.smw-3d-preset-dock');
+      const ovCs = ov ? getComputedStyle(ov) : null;
+      const dockCs = dock ? getComputedStyle(dock) : null;
+      return {
+        paneIsPlaying: Boolean(pane?.classList.contains('is-playing')),
+        ovOpacity: ovCs?.opacity ?? null,
+        ovPointerEvents: ovCs?.pointerEvents ?? null,
+        dockOpacity: dockCs?.opacity ?? null,
+        dockPointerEvents: dockCs?.pointerEvents ?? null,
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    playtestOverlayHide.paneIsPlaying &&
+      playtestOverlayHide.ovOpacity === '0' &&
+      playtestOverlayHide.ovPointerEvents === 'none' &&
+      playtestOverlayHide.dockOpacity === '0' &&
+      playtestOverlayHide.dockPointerEvents === 'none',
+    `Playtest HUD polish did not hide 3D overlay/preset dock: ${JSON.stringify(playtestOverlayHide)}`,
+  );
   const playtestBestText = await evalJson(
     mainCdp,
     `document.querySelector('[data-testid="playtest-best-time"]')?.textContent?.trim() || ''`,
@@ -2557,6 +2689,32 @@ try {
     await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: skyMiniPt.x, y: skyMiniPt.y, button: 'left', clickCount: 1 });
   }
   await waitForCondition(mainCdp, 'window.__EDITOR_API__.get3dStats().cameraX >= 700', IS_SOFTWARE_GL ? 30000 : 5000, 150);
+  const desktop3dDockCheck = await evalJson(
+    mainCdp,
+    `(() => {
+      const pane = document.querySelector('.smw-3d-pane');
+      const ov = document.querySelector('.smw-3d-overlay');
+      const dock = document.querySelector('.smw-3d-preset-dock');
+      const pr = pane?.getBoundingClientRect();
+      const or = ov?.getBoundingClientRect();
+      const dr = dock?.getBoundingClientRect();
+      const childTops = ov ? [...ov.children].map((c) => Math.round(c.getBoundingClientRect().top)) : [];
+      const rowSpread = childTops.length > 0 ? Math.max(...childTops) - Math.min(...childTops) : 999;
+      return {
+        ovHeight: or ? Math.round(or.height) : 0,
+        rowSpread,
+        dockBottomRight: Boolean(
+          pr && dr && dr.right <= pr.right + 1 && dr.bottom <= pr.bottom + 1 && dr.top >= pr.top + pr.height * 0.5,
+        ),
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    desktop3dDockCheck.ovHeight <= 42 && desktop3dDockCheck.rowSpread <= 6 && desktop3dDockCheck.dockBottomRight,
+    `3D single-row header or bottom-right preset dock layout mismatch: ${JSON.stringify(desktop3dDockCheck)}`,
+  );
+  report.wave8Polish = { rulerOverlayClearance, playtestOverlayHide, desktop3dDockCheck };
   await captureShot(mainCdp, SCREENSHOT_DIR, '10_sunpetal_skyway.png', report.shots);
 
   report.wave6HotRebuildAndShowcase = {
@@ -2822,6 +2980,128 @@ try {
 
   // Final runtime hygiene gate for primary Studio session
   assertTrackersClean(failures, 'StudioMainSession', mainTrackers);
+
+  // 10. Wave 8 Service Worker Offline /editor/ Reload Proof
+  logStep('[Step 10] Verifying Service Worker offline reload of /editor/ & capturing 19_offline_pwa_editor.png...');
+  await withFreshTab(
+    mainCdp,
+    cdpPort,
+    1440,
+    900,
+    async (offCdp, offTrackers) => {
+      await offCdp.send('Page.navigate', { url: EDITOR_URL });
+      const onlineBootMs = await waitEditorReady(offCdp);
+      assertCheck(failures, onlineBootMs > 0, 'PWA online warm tab timed out waiting for __EDITOR_READY__');
+      await wait3dSettled(offCdp);
+      await evalJson(offCdp, '(async () => { await navigator.serviceWorker.ready; return true; })()');
+      await sleep(400);
+      let swOnline = await evalJson(offCdp, 'window.__EDITOR_API__.getPwaStatus()');
+      if (!swOnline?.swControlled) {
+        await offCdp.send('Page.reload', { ignoreCache: false });
+        await waitEditorReady(offCdp);
+        await evalJson(offCdp, '(async () => { await navigator.serviceWorker.ready; return true; })()');
+        await sleep(300);
+        swOnline = await evalJson(offCdp, 'window.__EDITOR_API__.getPwaStatus()');
+      }
+      await waitForCondition(
+        offCdp,
+        `(async () => {
+          const names = await caches.keys();
+          for (const n of names) {
+            const c = await caches.open(n);
+            const keys = (await c.keys()).map((k) => k.url);
+            if (keys.some((u) => /\\/editor\\//.test(u)) && keys.some((u) => /\\/assets\\/.*\\.js/.test(u))) return true;
+          }
+          return false;
+        })()`,
+        10000,
+        150,
+      );
+
+      // Clear online trackers right before switching Chromium CDP offline
+      offTrackers.errors.length = 0;
+      offTrackers.autoplayWarnings.length = 0;
+      offTrackers.webglWarnings.length = 0;
+      offTrackers.badHttp.length = 0;
+      offTrackers.requestFailed.length = 0;
+
+      const offlineSwResponses = [];
+      offCdp.on('Network.responseReceived', (p) => {
+        if (p.response?.fromServiceWorker) {
+          offlineSwResponses.push({ url: p.response.url, status: p.response.status, type: p.type });
+        }
+      });
+
+      await offCdp.send('Network.emulateNetworkConditions', {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+      });
+      try {
+        await offCdp.send('Page.reload', { ignoreCache: false });
+        const offBootMs = await waitEditorReady(offCdp);
+        assertCheck(failures, offBootMs > 0, 'Offline Studio reload timed out waiting for __EDITOR_READY__');
+        await wait3dSettled(offCdp);
+        await sleep(300);
+        const offCheck = await evalJson(
+          offCdp,
+          `(() => {
+            const stats = window.__EDITOR_API__.getStats();
+            const pwa = window.__EDITOR_API__.getPwaStatus();
+            const c2d = document.querySelector('[data-testid="canvas2d-host"] canvas')?.getBoundingClientRect();
+            const topbar = document.querySelector('.smw-topbar')?.getBoundingClientRect();
+            return {
+              ready: window.__EDITOR_READY__ === true && stats?.ready === true,
+              levelName: stats?.levelName ?? null,
+              pwa,
+              canvas2dVisible: Boolean(c2d && c2d.width > 100 && c2d.height > 100),
+              topbarVisible: Boolean(topbar && topbar.width > 500 && topbar.height > 20),
+            };
+          })()`,
+        );
+        const offPageErrors = offTrackers.errors.filter((e) => e.startsWith('pageerror:'));
+        const docSwOk = offlineSwResponses.some((r) => /\/editor\/?(?:\?.*)?$/.test(r.url) && r.status === 200);
+        const jsSwOk = offlineSwResponses.some((r) => /\/assets\/.*\.js/.test(r.url) && r.status === 200);
+        const cssSwOk = offlineSwResponses.some((r) => /\/assets\/.*\.css/.test(r.url) && r.status === 200);
+        assertCheck(
+          failures,
+          offCheck.ready &&
+            offCheck.canvas2dVisible &&
+            offCheck.topbarVisible &&
+            offCheck.pwa?.swControlled === true &&
+            docSwOk &&
+            jsSwOk &&
+            cssSwOk &&
+            offPageErrors.length === 0,
+          `Offline Studio PWA reload failed: ${JSON.stringify({ offCheck, docSwOk, jsSwOk, cssSwOk, offPageErrors, errors: offTrackers.errors })}`,
+        );
+        await captureShot(offCdp, SCREENSHOT_DIR, '19_offline_pwa_editor.png', report.shots);
+        report.wave8Pwa = {
+          ...report.wave8Pwa,
+          swOnline,
+          offline: {
+            offBootMs,
+            ...offCheck,
+            swResponseCount: offlineSwResponses.length,
+            docSwOk,
+            jsSwOk,
+            cssSwOk,
+            pageErrorCount: offPageErrors.length,
+            consoleErrorCount: offTrackers.errors.length,
+          },
+        };
+      } finally {
+        await offCdp.send('Network.emulateNetworkConditions', {
+          offline: false,
+          latency: 0,
+          downloadThroughput: -1,
+          uploadThroughput: -1,
+        });
+      }
+    },
+    { incognito: false },
+  );
 } catch (err) {
   failures.push(`Fatal E2E runner error: ${err instanceof Error ? err.stack || err.message : String(err)}`);
 } finally {
