@@ -1,0 +1,1908 @@
+<!doctype html>
+<html lang="en" data-mood="twilight">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>404 &mdash; Off the Meadow Map! | Super Mango Whimsy</title>
+    <meta
+      name="description"
+      content="Looks like Mango wandered past the last signpost — this trail hasn't been sculpted yet. Jump back into Super Mango Whimsy, Level Studio, or About."
+    />
+    <meta name="robots" content="noindex" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#10143a" id="meta-theme-color" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='34' r='22' fill='%23f44955' stroke='%23851223' stroke-width='3'/%3E%3Cpath d='M32 14C36 7 46 6 50 10C47 16 39 17 32 14Z' fill='%2332c75a'/%3E%3Ccircle cx='27' cy='31' r='4' fill='%23fff'/%3E%3Ccircle cx='39' cy='31' r='3.6' fill='%23fff'/%3E%3Ccircle cx='28' cy='31.5' r='2' fill='%231b1416'/%3E%3Ccircle cx='40' cy='31.5' r='1.8' fill='%231b1416'/%3E%3C/svg%3E"
+    />
+    <style>
+      @property --sky-top {
+        syntax: '<color>';
+        inherits: true;
+        initial-value: #18205c;
+      }
+      @property --sky-mid {
+        syntax: '<color>';
+        inherits: true;
+        initial-value: #4c3d8c;
+      }
+      @property --sky-bot {
+        syntax: '<color>';
+        inherits: true;
+        initial-value: #de8698;
+      }
+      @property --accent {
+        syntax: '<color>';
+        inherits: true;
+        initial-value: #98d4ff;
+      }
+      @property --glow {
+        syntax: '<color>';
+        inherits: true;
+        initial-value: #b9a6ff;
+      }
+      @property --bg-deep {
+        syntax: '<color>';
+        inherits: true;
+        initial-value: #10143a;
+      }
+
+      :root {
+        --sky-top: #18205c;
+        --sky-mid: #4c3d8c;
+        --sky-bot: #de8698;
+        --accent: #98d4ff;
+        --glow: #b9a6ff;
+        --bg-deep: #10143a;
+        --ink: #f8f3e6;
+        --ink-soft: rgba(248, 243, 230, 0.84);
+        --mango: #ffb22e;
+        --mango-deep: #e0790f;
+        --cocoa: #3e2414;
+        --font: 'Fredoka', ui-rounded, 'Nunito', 'Segoe UI', system-ui, -apple-system, sans-serif;
+        --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace;
+        color-scheme: dark;
+        transition:
+          --sky-top 0.8s ease,
+          --sky-mid 0.8s ease,
+          --sky-bot 0.8s ease,
+          --accent 0.8s ease,
+          --glow 0.8s ease,
+          --bg-deep 0.8s ease;
+      }
+
+      html[data-mood='twilight'] {
+        --sky-top: #18205c;
+        --sky-mid: #4c3d8c;
+        --sky-bot: #de8698;
+        --accent: #98d4ff;
+        --glow: #b9a6ff;
+        --bg-deep: #10143a;
+      }
+
+      html[data-mood='sunny'] {
+        --sky-top: #2576d6;
+        --sky-mid: #4fa0eb;
+        --sky-bot: #9bd2f8;
+        --accent: #ffd23f;
+        --glow: #fff0c2;
+        --bg-deep: #0f2a4d;
+      }
+
+      html[data-mood='golden'] {
+        --sky-top: #1c3b78;
+        --sky-mid: #4c4f8e;
+        --sky-bot: #f28a52;
+        --accent: #ffb24a;
+        --glow: #ffc070;
+        --bg-deep: #1a2147;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        min-height: 100%;
+        overflow-x: clip;
+        background: var(--bg-deep);
+        color: var(--ink);
+        font-family: var(--font);
+        -webkit-font-smoothing: antialiased;
+        -webkit-text-size-adjust: 100%;
+      }
+
+      body {
+        position: relative;
+        min-height: 100svh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 20px 16px 210px;
+        background: linear-gradient(180deg, var(--sky-top), var(--sky-mid) 54%, var(--sky-bot));
+      }
+
+      :focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 3px;
+        border-radius: 12px;
+      }
+
+      .stage-wrap {
+        position: fixed;
+        inset: 0;
+        z-index: 0;
+        overflow: hidden;
+      }
+
+      #lost-diorama {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .lost-main {
+        position: relative;
+        z-index: 2;
+        width: 100%;
+        max-width: 600px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        pointer-events: none;
+      }
+
+      .lost-card {
+        pointer-events: auto;
+        width: 100%;
+        padding: 22px 26px 24px;
+        border-radius: 34px;
+        text-align: center;
+        background: linear-gradient(
+          180deg,
+          color-mix(in srgb, var(--bg-deep) 64%, rgba(255, 255, 255, 0.1)),
+          color-mix(in srgb, var(--bg-deep) 78%, rgba(0, 0, 0, 0.2))
+        );
+        border: 2px solid rgba(255, 255, 255, 0.24);
+        backdrop-filter: blur(16px) saturate(1.35);
+        -webkit-backdrop-filter: blur(16px) saturate(1.35);
+        box-shadow:
+          0 24px 56px rgba(0, 0, 0, 0.42),
+          0 0 46px color-mix(in srgb, var(--glow) 22%, transparent),
+          inset 0 2px 0 rgba(255, 255, 255, 0.3),
+          inset 0 -3px 0 rgba(0, 0, 0, 0.22);
+      }
+
+      .card-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+
+      .brand-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px 5px 7px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.26);
+        border: 1.5px solid rgba(255, 255, 255, 0.2);
+        font-size: 13.5px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        color: var(--ink);
+        white-space: nowrap;
+      }
+
+      .brand-chip svg {
+        width: 24px;
+        height: 24px;
+        flex: none;
+        filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.35));
+      }
+
+      .top-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+      }
+
+      .hop-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 11px 5px 8px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.28);
+        border: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent);
+        font-size: 13px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        color: #ffe996;
+        white-space: nowrap;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+      }
+
+      .hop-pill svg {
+        width: 17px;
+        height: 17px;
+        flex: none;
+      }
+
+      .hop-pill.is-pop {
+        animation: hop-pill-pop 0.42s cubic-bezier(0.3, 1.8, 0.5, 1);
+      }
+
+      @keyframes hop-pill-pop {
+        40% {
+          transform: scale(1.18);
+          border-color: #fff6b0;
+          box-shadow: 0 0 18px rgba(255, 214, 70, 0.7);
+        }
+      }
+
+      .mood-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 36px;
+        padding: 5px 13px 5px 8px;
+        border-radius: 999px;
+        border: 1.5px solid color-mix(in srgb, var(--accent) 68%, rgba(255, 255, 255, 0.4));
+        background: color-mix(in srgb, var(--accent) 18%, rgba(0, 0, 0, 0.34));
+        color: var(--ink);
+        font: 600 13.5px/1 var(--font);
+        cursor: pointer;
+        white-space: nowrap;
+        box-shadow:
+          0 3px 0 rgba(0, 0, 0, 0.26),
+          inset 0 1px 0 rgba(255, 255, 255, 0.28);
+        transition:
+          transform 0.16s cubic-bezier(0.3, 1.6, 0.5, 1),
+          border-color 0.2s ease,
+          background 0.2s ease;
+      }
+
+      .mood-btn:hover {
+        transform: translateY(-2px);
+      }
+
+      .mood-btn:active {
+        transform: translateY(1px);
+      }
+
+      .mood-dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 2px solid rgba(255, 255, 255, 0.85);
+        background: conic-gradient(from 200deg, var(--sky-top), var(--sky-mid), var(--sky-bot), var(--sky-top));
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+        flex: none;
+      }
+
+      .mood-btn svg {
+        width: 15px;
+        height: 15px;
+        flex: none;
+        color: var(--accent);
+      }
+
+      /* Monumental 4-0-4 display */
+      .code-404 {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: clamp(8px, 2.2vw, 18px);
+        margin: 4px 0 6px;
+        user-select: none;
+      }
+
+      .digit-4 {
+        font-size: clamp(66px, 13vw, 108px);
+        font-weight: 700;
+        line-height: 0.92;
+        letter-spacing: -0.02em;
+        background: linear-gradient(180deg, #fff9dc 0%, #ffe078 48%, #f09524 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        filter: drop-shadow(0 5px 0 #8f430b) drop-shadow(0 12px 22px rgba(0, 0, 0, 0.36));
+      }
+
+      .coin-medallion {
+        position: relative;
+        width: clamp(68px, 13vw, 102px);
+        height: clamp(68px, 13vw, 102px);
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+
+      .coin-medallion::before {
+        content: '';
+        position: absolute;
+        inset: -14%;
+        border-radius: 50%;
+        background: radial-gradient(
+          circle,
+          color-mix(in srgb, var(--accent) 55%, rgba(255, 218, 88, 0.55)),
+          rgba(255, 218, 88, 0.12) 48%,
+          transparent 72%
+        );
+        animation: halo-pulse 3s ease-in-out infinite;
+        pointer-events: none;
+      }
+
+      .coin-medallion svg {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.4));
+        animation: coin-medallion-spin 3.4s ease-in-out infinite;
+        transform-style: preserve-3d;
+      }
+
+      @keyframes halo-pulse {
+        50% {
+          transform: scale(1.14);
+          opacity: 0.92;
+        }
+      }
+
+      @keyframes coin-medallion-spin {
+        0%,
+        100% {
+          transform: perspective(360px) rotateY(0deg) translateY(0);
+        }
+        25% {
+          transform: perspective(360px) rotateY(180deg) translateY(-5px);
+        }
+        50% {
+          transform: perspective(360px) rotateY(360deg) translateY(0);
+        }
+        75% {
+          transform: perspective(360px) rotateY(360deg) translateY(-3px);
+        }
+      }
+
+      h1 {
+        margin: 4px 0 8px;
+        font-size: clamp(25px, 4.6vw, 35px);
+        line-height: 1.12;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        color: #fffaf0;
+        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+      }
+
+      .lost-copy {
+        margin: 0 auto 16px;
+        max-width: 46ch;
+        font-size: clamp(15px, 2.3vw, 17px);
+        line-height: 1.5;
+        color: var(--ink-soft);
+      }
+
+      /* Clay trail-sign badge */
+      .trail-sign {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        max-width: 100%;
+        margin: 0 auto 20px;
+        padding: 9px 16px;
+        border-radius: 18px;
+        background: linear-gradient(180deg, rgba(126, 68, 36, 0.72), rgba(78, 39, 20, 0.84));
+        border: 2px solid rgba(255, 224, 178, 0.34);
+        box-shadow:
+          0 5px 0 rgba(36, 16, 8, 0.55),
+          inset 0 2px 0 rgba(255, 232, 196, 0.28);
+      }
+
+      .trail-ico {
+        width: 18px;
+        height: 18px;
+        color: #ffd57a;
+        flex: none;
+      }
+
+      .trail-label {
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #ffd996;
+      }
+
+      #lost-path {
+        max-width: 100%;
+        padding: 3px 9px;
+        border-radius: 10px;
+        background: rgba(0, 0, 0, 0.32);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        font-family: var(--mono);
+        font-size: 13px;
+        line-height: 1.35;
+        color: #fff6dc;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+      }
+
+      /* Action pill buttons */
+      .lost-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 46px;
+        padding: 10px 18px;
+        border-radius: 999px;
+        border: 2px solid rgba(255, 255, 255, 0.48);
+        font: 600 15px/1 var(--font);
+        text-decoration: none;
+        white-space: nowrap;
+        cursor: pointer;
+        color: var(--ink);
+        transition:
+          transform 0.16s cubic-bezier(0.3, 1.6, 0.5, 1),
+          box-shadow 0.16s ease,
+          filter 0.16s ease;
+      }
+
+      .btn:hover {
+        transform: translateY(-2px) scale(1.03);
+      }
+
+      .btn:active {
+        transform: translateY(1px) scale(0.98);
+      }
+
+      .btn .ico {
+        width: 18px;
+        height: 18px;
+        flex: none;
+      }
+
+      .btn-play {
+        color: var(--cocoa);
+        background: linear-gradient(180deg, #ffe27a 0%, var(--mango) 55%, var(--mango-deep) 100%);
+        border-color: #fff4c8;
+        box-shadow:
+          0 4px 0 #a8500a,
+          0 10px 22px rgba(0, 0, 0, 0.32),
+          inset 0 2px 0 rgba(255, 255, 255, 0.72);
+      }
+
+      .btn-ghost {
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.09));
+        box-shadow:
+          0 4px 0 rgba(0, 0, 0, 0.28),
+          0 10px 22px rgba(0, 0, 0, 0.22),
+          inset 0 2px 0 rgba(255, 255, 255, 0.34);
+      }
+
+      .btn-soft {
+        background: color-mix(in srgb, var(--accent) 22%, rgba(0, 0, 0, 0.32));
+        border-color: color-mix(in srgb, var(--accent) 72%, #fff);
+        box-shadow:
+          0 4px 0 rgba(0, 0, 0, 0.28),
+          inset 0 2px 0 rgba(255, 255, 255, 0.24);
+      }
+
+      .hop-hint {
+        margin: 15px 0 0;
+        font-size: 13px;
+        color: rgba(248, 243, 230, 0.72);
+      }
+
+      .hop-hint kbd {
+        display: inline-block;
+        padding: 1px 7px;
+        border-radius: 7px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #fff7d6;
+        background: rgba(255, 255, 255, 0.14);
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        box-shadow: 0 2px 0 rgba(0, 0, 0, 0.32);
+      }
+
+      @media (max-width: 640px) {
+        body {
+          justify-content: flex-start;
+          padding: 18px 12px 200px;
+        }
+        .lost-card {
+          padding: 16px 16px 18px;
+          border-radius: 26px;
+        }
+        .brand-chip {
+          font-size: 12.5px;
+          padding: 4px 10px 4px 6px;
+        }
+        .brand-chip svg {
+          width: 20px;
+          height: 20px;
+        }
+        .hop-pill {
+          font-size: 12px;
+          padding: 4px 9px 4px 7px;
+        }
+        .mood-btn {
+          min-height: 34px;
+          padding: 4px 11px 4px 7px;
+          font-size: 12.5px;
+        }
+        .lost-actions {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .btn {
+          width: 100%;
+          min-height: 44px;
+        }
+        .hop-hint {
+          font-size: 12px;
+        }
+      }
+
+      @media (max-width: 400px) {
+        .card-top {
+          gap: 6px;
+        }
+        .brand-chip span {
+          font-size: 11.5px;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation-duration: 0.001ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.001ms !important;
+          transition-delay: 0ms !important;
+        }
+        .coin-medallion svg,
+        .coin-medallion::before {
+          animation: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage-wrap">
+      <canvas id="lost-diorama" aria-hidden="true" data-mood="twilight"></canvas>
+    </div>
+
+    <main class="lost-main" aria-labelledby="lost-heading">
+      <section class="lost-card">
+        <div class="card-top">
+          <div class="brand-chip">
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <defs>
+                <radialGradient id="bm-body" cx=".38" cy=".28" r=".68">
+                  <stop offset="0" stop-color="#ff998f" />
+                  <stop offset=".42" stop-color="#f44955" />
+                  <stop offset="1" stop-color="#9e1427" />
+                </radialGradient>
+                <linearGradient id="bm-leaf" x1=".1" y1=".1" x2=".9" y2=".9">
+                  <stop offset="0" stop-color="#8cf89c" />
+                  <stop offset="1" stop-color="#188c42" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M32 17C25 14 11 17 11 34 10 47 19 56 32 56 45 56 54 47 53 34 53 17 39 14 32 17Z"
+                fill="url(#bm-body)"
+                stroke="#851223"
+                stroke-width="1.8"
+              />
+              <ellipse cx="29" cy="30" rx="5" ry="6.8" fill="#fff" />
+              <ellipse cx="41.5" cy="29.8" rx="4.5" ry="6.4" fill="#fff" />
+              <ellipse cx="30.2" cy="30.5" rx="2.6" ry="4" fill="#1b1416" />
+              <ellipse cx="42.4" cy="30.2" rx="2.3" ry="3.7" fill="#1b1416" />
+              <circle cx="29.2" cy="28" r="1.4" fill="#fff" />
+              <circle cx="41.4" cy="27.9" r="1.3" fill="#fff" />
+              <path d="M33 38.5Q35.6 41 38.2 38.5" fill="none" stroke="#7d1020" stroke-width="1.8" stroke-linecap="round" />
+              <path d="M32.4 13.6C36 6.8 45.6 5.8 50.4 9.6 47.6 15.6 39.4 17.2 32.4 13.6Z" fill="url(#bm-leaf)" stroke="#116631" stroke-width="1.3" />
+              <path d="M30.2 17.8C30 12.4 28.4 9.2 26 7.2 25.2 6.5 26.2 4.6 27.9 4.9 31 5.6 33.4 10.4 33.5 17.7Z" fill="#8e522e" stroke="#48210e" />
+            </svg>
+            <span>Super Mango Whimsy</span>
+          </div>
+
+          <div class="top-controls">
+            <span class="hop-pill" id="hop-counter" role="status" aria-live="polite" aria-label="Bonus hop coins">
+              <svg viewBox="0 0 64 64" aria-hidden="true">
+                <ellipse cx="30" cy="32" rx="22" ry="25" fill="#c28012" />
+                <ellipse cx="34" cy="32" rx="22" ry="25" fill="#ffdc46" stroke="#9a5906" stroke-width="2" />
+                <ellipse cx="34" cy="32" rx="16.5" ry="19" fill="#f5bb24" stroke="#fff3a8" stroke-width="2" />
+                <rect x="30.5" y="19" width="7" height="26" rx="3.5" fill="#fff49a" stroke="#a86206" stroke-width="1.3" />
+              </svg>
+              <span id="hop-count-val">0</span>
+            </span>
+
+            <button
+              id="btn-404-mood"
+              class="mood-btn"
+              type="button"
+              aria-label="Switch sky mood, currently Twilight"
+            >
+              <span class="mood-dot" aria-hidden="true"></span>
+              <svg id="mood-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"
+                  fill="currentColor"
+                />
+              </svg>
+              <span id="mood-label">Twilight</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="code-404" role="img" aria-label="404">
+          <span class="digit-4" aria-hidden="true">4</span>
+          <span class="coin-medallion" aria-hidden="true">
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <defs>
+                <linearGradient id="c404-a" x1=".3" y1="0" x2=".7" y2="1">
+                  <stop offset="0" stop-color="#f2c44c" />
+                  <stop offset=".45" stop-color="#c28012" />
+                  <stop offset="1" stop-color="#874c04" />
+                </linearGradient>
+                <linearGradient id="c404-b" x1=".18" y1=".06" x2=".84" y2=".94">
+                  <stop offset="0" stop-color="#fff9be" />
+                  <stop offset=".35" stop-color="#ffdc46" />
+                  <stop offset="1" stop-color="#a86206" />
+                </linearGradient>
+                <radialGradient id="c404-c" cx=".42" cy=".32" r=".68">
+                  <stop offset="0" stop-color="#fff07a" />
+                  <stop offset=".5" stop-color="#f5bb24" />
+                  <stop offset="1" stop-color="#c97e0a" />
+                </radialGradient>
+                <linearGradient id="c404-d" x1=".15" y1=".1" x2=".85" y2=".9">
+                  <stop offset="0" stop-color="#a86206" />
+                  <stop offset="1" stop-color="#fff3a8" />
+                </linearGradient>
+                <linearGradient id="c404-e" x1=".2" y1="0" x2=".85" y2="1">
+                  <stop offset="0" stop-color="#fff49a" />
+                  <stop offset=".5" stop-color="#f0b01c" />
+                  <stop offset="1" stop-color="#bd7208" />
+                </linearGradient>
+                <clipPath id="c404-k">
+                  <ellipse cx="34.2" cy="32" rx="23.2" ry="26.2" />
+                </clipPath>
+              </defs>
+              <ellipse cx="29.4" cy="32" rx="23.2" ry="26.2" fill="url(#c404-a)" stroke="#7c4404" stroke-width="1.3" />
+              <ellipse cx="34.2" cy="32" rx="23.2" ry="26.2" fill="url(#c404-b)" stroke="#9a5906" stroke-width="1.25" />
+              <ellipse cx="34.2" cy="32" rx="18.2" ry="20.8" fill="url(#c404-c)" stroke="url(#c404-d)" stroke-width="2.2" />
+              <g clip-path="url(#c404-k)">
+                <path d="M12 18 34 2 44 8 18 32Z" fill="#fff" opacity=".36" />
+                <path d="M22 52 54 20 59 28 28 58Z" fill="#fff9c8" opacity=".22" />
+              </g>
+              <rect x="29.6" y="17.8" width="9.2" height="28.4" rx="4.6" fill="#9c5a06" opacity=".68" />
+              <rect x="30.6" y="18.6" width="8" height="26.8" rx="4" fill="url(#c404-e)" stroke="#fff3a8" stroke-width="1.1" />
+              <rect x="32.2" y="20.4" width="2.2" height="19.5" rx="1.1" fill="#fffbe0" opacity=".65" />
+              <path d="M22.2 11.6C26.6 8.2 32.8 7 38.4 8" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" opacity=".78" />
+            </svg>
+          </span>
+          <span class="digit-4" aria-hidden="true">4</span>
+        </div>
+
+        <h1 id="lost-heading">Off the Meadow Map!</h1>
+        <p class="lost-copy">
+          Looks like Mango wandered past the last signpost &mdash; this trail hasn't been sculpted yet.
+        </p>
+
+        <div class="trail-sign" role="group" aria-label="Missing trail path">
+          <svg class="trail-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M12 3v18M5 6h11l3 3-3 3H5V6Zm14 8H8l-3 2.5L8 19h11v-5Z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span class="trail-label">Trail</span>
+          <code id="lost-path">/</code>
+        </div>
+
+        <nav class="lost-actions" aria-label="Recovery destinations">
+          <a id="btn-404-play" class="btn btn-play" href="/">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 5.5v13l11-6.5z" fill="currentColor" />
+            </svg>
+            <span>Play World 1</span>
+          </a>
+
+          <a id="btn-404-studio" class="btn btn-ghost" href="/editor/">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linejoin="round"
+              />
+              <path d="M13.5 7.5l3 3" stroke="currentColor" stroke-width="2" />
+            </svg>
+            <span>Open Level Studio</span>
+          </a>
+
+          <a id="btn-404-about" class="btn btn-soft" href="/about/">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M12 21s-7.2-4.6-9.2-9C1.2 8.4 3.6 5 7 5c2 0 3.7 1.1 5 2.7C13.3 6.1 15 5 17 5c3.4 0 5.8 3.4 4.2 7-2 4.4-9.2 9-9.2 9Z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span>About &amp; Support</span>
+          </a>
+        </nav>
+
+        <p class="hop-hint">
+          Tap the meadow or press <kbd>Space</kbd> to make Mango hop!
+        </p>
+      </section>
+    </main>
+
+    <script>
+      (function () {
+        'use strict';
+
+        // 1. Dynamic Base-Root Resolver (works at root / or nested /super-mango-whimsy/a/b/c)
+        const m = window.location.pathname.match(/^(\/super-mango-whimsy)(?:\/|$)/i);
+        const BASE = m ? `${m[1]}/` : '/';
+
+        const playLink = document.getElementById('btn-404-play');
+        const studioLink = document.getElementById('btn-404-studio');
+        const aboutLink = document.getElementById('btn-404-about');
+        const pathEl = document.getElementById('lost-path');
+
+        if (playLink) playLink.setAttribute('href', BASE);
+        if (studioLink) studioLink.setAttribute('href', `${BASE}editor/`);
+        if (aboutLink) aboutLink.setAttribute('href', `${BASE}about/`);
+        if (pathEl) pathEl.textContent = window.location.pathname || '/';
+
+        // Dynamic icon & Fredoka font loading with graceful fallbacks (zero subresource 404s at any depth)
+        try {
+          const iconLink = document.createElement('link');
+          iconLink.rel = 'icon';
+          iconLink.type = 'image/png';
+          iconLink.sizes = '192x192';
+          iconLink.href = `${BASE}ui/icon_192.png`;
+          document.head.appendChild(iconLink);
+        } catch (_) {}
+
+        try {
+          if (typeof FontFace === 'function' && document.fonts) {
+            const fredoka = new FontFace('Fredoka', `url(${BASE}fonts/fredoka-latin.woff2)`, {
+              style: 'normal',
+              weight: '400 700',
+              display: 'swap',
+            });
+            fredoka
+              .load()
+              .then((loaded) => document.fonts.add(loaded))
+              .catch(() => {});
+          }
+        } catch (_) {}
+
+        // 2. Mood definitions (matching Super Mango Whimsy palettes)
+        const MOODS = [
+          {
+            id: 'twilight',
+            label: 'Twilight',
+            themeColor: '#10143a',
+            skyTop: '#18205c',
+            skyMid: '#4c3d8c',
+            skyBot: '#de8698',
+            accent: '#98d4ff',
+            glow: '#b9a6ff',
+            deep: '#10143a',
+            celestial: '#e9f0ff',
+            hillFar: '#5c4a8a',
+            hillMid: '#3f3f75',
+            hillNear: '#2b3560',
+            pine: '#141c3f',
+            grass: '#4f9c8a',
+            cloud: '#c8b4e8',
+            night: 0.85,
+            moon: 1,
+            celestialX: 0.78,
+            celestialY: 0.24,
+            aurora: 1,
+            iconPath: 'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z',
+          },
+          {
+            id: 'sunny',
+            label: 'Sunny',
+            themeColor: '#0f2a4d',
+            skyTop: '#2576d6',
+            skyMid: '#4fa0eb',
+            skyBot: '#9bd2f8',
+            accent: '#ffd23f',
+            glow: '#fff0c2',
+            deep: '#0f2a4d',
+            celestial: '#fff2b0',
+            hillFar: '#7fb4d8',
+            hillMid: '#4f9a78',
+            hillNear: '#2f7d55',
+            pine: '#1e5a42',
+            grass: '#6fcf5a',
+            cloud: '#ffffff',
+            night: 0,
+            moon: 0,
+            celestialX: 0.82,
+            celestialY: 0.26,
+            aurora: 0,
+            iconPath:
+              'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0-5v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8 6 18M18 6l1.8-1.8',
+          },
+          {
+            id: 'golden',
+            label: 'Golden',
+            themeColor: '#1a2147',
+            skyTop: '#1c3b78',
+            skyMid: '#4c4f8e',
+            skyBot: '#f28a52',
+            accent: '#ffb24a',
+            glow: '#ffc070',
+            deep: '#1a2147',
+            celestial: '#ffd07a',
+            hillFar: '#9b6f88',
+            hillMid: '#7c6a4a',
+            hillNear: '#4f6a3a',
+            pine: '#2c3f2c',
+            grass: '#a8c750',
+            cloud: '#ffd8b0',
+            night: 0.22,
+            moon: 0,
+            celestialX: 0.76,
+            celestialY: 0.56,
+            aurora: 0,
+            iconPath: 'M3 17h18M6 17a6 6 0 1 1 12 0M12 5v3M5.6 9.6l2.1 2.1M18.4 9.6l-2.1 2.1',
+          },
+        ];
+
+        const COLOR_KEYS = [
+          'skyTop',
+          'skyMid',
+          'skyBot',
+          'accent',
+          'glow',
+          'deep',
+          'celestial',
+          'hillFar',
+          'hillMid',
+          'hillNear',
+          'pine',
+          'grass',
+          'cloud',
+        ];
+
+        function hexToRgb(hex) {
+          const h = hex.replace('#', '');
+          const n = parseInt(h, 16);
+          return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+        }
+        function lerp(a, b, t) {
+          return a + (b - a) * t;
+        }
+        function lerpRgb(a, b, t) {
+          return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+        }
+        function rgbToCss(c, a) {
+          if (a === undefined || a >= 1) {
+            return `rgb(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])})`;
+          }
+          return `rgba(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])},${a})`;
+        }
+        function easeInOut(t) {
+          return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        }
+        function hopPose(u) {
+          if (u < 0.16) {
+            const k = easeInOut(u / 0.16);
+            return { lift: 0, sx: 1 + 0.18 * k, sy: 1 - 0.22 * k };
+          }
+          if (u < 0.78) {
+            const k = (u - 0.16) / 0.62;
+            const lift = 4 * k * (1 - k);
+            const stretch = Math.sin(k * Math.PI);
+            const edge = Math.abs(k - 0.5) * 2;
+            const s = 0.16 * edge * stretch + 0.05 * stretch;
+            return { lift, sx: 1 - s * 0.7, sy: 1 + s };
+          }
+          if (u < 0.92) {
+            const k = easeInOut((u - 0.78) / 0.14);
+            return { lift: 0, sx: 1 + 0.22 * (1 - k), sy: 1 - 0.24 * (1 - k) };
+          }
+          const k = (u - 0.92) / 0.08;
+          return { lift: 0, sx: 1 + 0.03 * Math.sin(k * Math.PI), sy: 1 - 0.03 * Math.sin(k * Math.PI) };
+        }
+        function mulberry32(seed) {
+          let a = seed >>> 0;
+          return function () {
+            a = (a + 0x6d2b79f5) >>> 0;
+            let t = a;
+            t = Math.imul(t ^ (t >>> 15), t | 1);
+            t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+          };
+        }
+
+        // 3. Inline SVG sprites (zero external subresource requests)
+        const MANGO_SVG =
+          "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3Cpath id='p' d='M32 17C25 14 11 17 11 34 10 47 19 56 32 56 45 56 54 47 53 34 53 17 39 14 32 17Z'/%3E%3CclipPath id='k'%3E%3Cuse href='%23p'/%3E%3C/clipPath%3E%3CradialGradient id='a' cx='.38' cy='.28' r='.68'%3E%3Cstop offset='0' stop-color='%23ff998f'/%3E%3Cstop offset='.4' stop-color='%23f44955'/%3E%3Cstop offset='1' stop-color='%239e1427'/%3E%3C/radialGradient%3E%3ClinearGradient id='c' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23ffbaa6'/%3E%3Cstop offset='1' stop-color='%23e36458'/%3E%3C/linearGradient%3E%3ClinearGradient id='d' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23b5744a'/%3E%3Cstop offset='1' stop-color='%23522812'/%3E%3C/linearGradient%3E%3ClinearGradient id='e' x1='.1' y1='.1' x2='.9' y2='.9'%3E%3Cstop offset='0' stop-color='%238cf89c'/%3E%3Cstop offset='1' stop-color='%23188c42'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg fill='%23c91f32' stroke='%237a1020'%3E%3Cellipse cx='23.5' cy='57' rx='6' ry='4'/%3E%3Cellipse cx='40.5' cy='57' rx='6' ry='4'/%3E%3Cpath d='M12 38C8 40 7 45 8 48 9 50 12 49 14 46ZM52 38C56 40 57 45 56 48 55 50 52 49 50 46Z'/%3E%3C/g%3E%3Cuse href='%23p' fill='url(%23a)' stroke='%23851223' stroke-width='1.3'/%3E%3Cg clip-path='url(%23k)'%3E%3Cellipse cx='34' cy='49.5' rx='13' ry='9' fill='url(%23c)'/%3E%3Cellipse cx='32' cy='17.5' rx='7.5' ry='2.8' fill='%238e1324' opacity='.5'/%3E%3Cpath d='M16.5 23.5C19 19 25 17 30 18 25.5 20 22 23.5 19 29 17.5 31 15 26.5 16.5 23.5Z' fill='%23fff' opacity='.48'/%3E%3Cg fill='%23ff9eb0' opacity='.66'%3E%3Cellipse cx='21' cy='39' rx='3.8' ry='2.2'/%3E%3Cellipse cx='46' cy='38.5' rx='3.4' ry='2'/%3E%3C/g%3E%3C/g%3E%3Cg fill='%23fff' stroke='%23a81b2d' stroke-width='.8'%3E%3Cellipse cx='29' cy='30' rx='5.1' ry='7'/%3E%3Cellipse cx='41.5' cy='29.8' rx='4.6' ry='6.6'/%3E%3C/g%3E%3Cg fill='%231b1416'%3E%3Cellipse cx='30.3' cy='30.5' rx='2.7' ry='4.2'/%3E%3Cellipse cx='42.5' cy='30.2' rx='2.4' ry='3.9'/%3E%3C/g%3E%3Cg fill='%23fff'%3E%3Ccircle cx='29.2' cy='28' r='1.5'/%3E%3Ccircle cx='41.5' cy='27.9' r='1.4'/%3E%3C/g%3E%3Cpath d='M33 38.5Q35.6 40.8 38.2 38.5' fill='none' stroke='%237d1020' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M32.4 13.6C36 6.8 45.6 5.8 50.4 9.6 47.6 15.6 39.4 17.2 32.4 13.6Z' fill='url(%23e)' stroke='%23116631' stroke-width='1.15'/%3E%3Cpath d='M34 13.2Q41 11 47.5 10.4' fill='none' stroke='%23c8ffd1' stroke-width='1.1' stroke-linecap='round' opacity='.82'/%3E%3Cpath d='M30.2 17.8C30 12.4 28.4 9.2 26 7.2 25.2 6.5 26.2 4.6 27.9 4.9 31 5.6 33.4 10.4 33.5 17.7Z' fill='url(%23d)' stroke='%2348210e'/%3E%3C/svg%3E";
+
+        const COIN_SVG =
+          "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='a' x1='.3' y1='0' x2='.7' y2='1'%3E%3Cstop offset='0' stop-color='%23f2c44c'/%3E%3Cstop offset='.45' stop-color='%23c28012'/%3E%3Cstop offset='1' stop-color='%23874c04'/%3E%3C/linearGradient%3E%3ClinearGradient id='b' x1='.18' y1='.06' x2='.84' y2='.94'%3E%3Cstop offset='0' stop-color='%23fff9be'/%3E%3Cstop offset='.35' stop-color='%23ffdc46'/%3E%3Cstop offset='1' stop-color='%23a86206'/%3E%3C/linearGradient%3E%3CradialGradient id='c' cx='.42' cy='.32' r='.68'%3E%3Cstop offset='0' stop-color='%23fff07a'/%3E%3Cstop offset='.5' stop-color='%23f5bb24'/%3E%3Cstop offset='1' stop-color='%23c97e0a'/%3E%3C/radialGradient%3E%3C/defs%3E%3Cellipse cx='29.4' cy='32' rx='23.2' ry='26.2' fill='url(%23a)' stroke='%237c4404' stroke-width='1.3'/%3E%3Cellipse cx='34.2' cy='32' rx='23.2' ry='26.2' fill='url(%23b)' stroke='%239a5906' stroke-width='1.25'/%3E%3Cellipse cx='34.2' cy='32' rx='18.2' ry='20.8' fill='url(%23c)' stroke='%23fff3a8' stroke-width='2'/%3E%3Crect x='30.6' y='18.6' width='8' height='26.8' rx='4' fill='%23fff49a' stroke='%23a86206' stroke-width='1.2'/%3E%3C/svg%3E";
+
+        const mangoImg = new Image();
+        const coinImg = new Image();
+        let mangoReady = false;
+        let coinReady = false;
+
+        // 4. Canvas2D Diorama State
+        const canvas = document.getElementById('lost-diorama');
+        const ctx = canvas ? canvas.getContext('2d') : null;
+        const reducedMotion = Boolean(
+          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+        );
+
+        let moodIndex = 0;
+        let targetMood = MOODS[0];
+        const curColors = {};
+        for (const k of COLOR_KEYS) curColors[k] = hexToRgb(targetMood[k]);
+        const curNum = {
+          night: targetMood.night,
+          moon: targetMood.moon,
+          celestialX: targetMood.celestialX,
+          celestialY: targetMood.celestialY,
+          aurora: targetMood.aurora,
+        };
+
+        const rnd = mulberry32(4042026);
+        const clouds = Array.from({ length: 7 }, (_, i) => ({
+          x0: rnd(),
+          y: 0.08 + rnd() * 0.44,
+          s: 0.65 + rnd() * 0.85,
+          speed: 5 + rnd() * 9 + (i % 3) * 2.5,
+          depth: 0.3 + rnd() * 0.7,
+        }));
+        const flies = Array.from({ length: 28 }, () => ({
+          bx: rnd(),
+          by: 0.25 + rnd() * 0.68,
+          sp: 0.35 + rnd() * 0.85,
+          ph: rnd() * 6.283,
+          r: 1.4 + rnd() * 2.1,
+          depth: 0.4 + rnd() * 1.0,
+        }));
+        const stars = Array.from({ length: 96 }, () => [
+          rnd(),
+          rnd() * 0.74,
+          0.6 + rnd() * 1.4,
+          rnd() * 6.283,
+        ]);
+        const pineSeed = Array.from({ length: 72 }, () => rnd());
+
+        let w = 0;
+        let h = 0;
+        let dpr = 1;
+        let time = reducedMotion ? 2.4 : 0;
+        let lastTs = 0;
+        let rafId = 0;
+        let px = 0;
+        let py = 0;
+        let tpx = 0;
+        let tpy = 0;
+
+        // Interactive Mango + ? Block + Coin Burst state
+        let hopCoins = 0;
+        let hopTimer = -1;
+        const HOP_DURATION = 0.72;
+        let blockBump = 0;
+        let signWobble = 0;
+        let dust = [];
+        let bursts = [];
+        let pops = [];
+
+        const hopPill = document.getElementById('hop-counter');
+        const hopCountVal = document.getElementById('hop-count-val');
+        const moodBtn = document.getElementById('btn-404-mood');
+        const moodLabel = document.getElementById('mood-label');
+        const moodIcon = document.getElementById('mood-icon');
+        const metaTheme = document.getElementById('meta-theme-color');
+
+        function c(key, a) {
+          return rgbToCss(curColors[key], a);
+        }
+
+        function snapMood() {
+          for (const k of COLOR_KEYS) curColors[k] = hexToRgb(targetMood[k]);
+          curNum.night = targetMood.night;
+          curNum.moon = targetMood.moon;
+          curNum.celestialX = targetMood.celestialX;
+          curNum.celestialY = targetMood.celestialY;
+          curNum.aurora = targetMood.aurora;
+        }
+
+        function applyMoodUI() {
+          document.documentElement.dataset.mood = targetMood.id;
+          if (canvas) canvas.dataset.mood = targetMood.id;
+          if (metaTheme) metaTheme.setAttribute('content', targetMood.themeColor);
+          if (moodLabel) moodLabel.textContent = targetMood.label;
+          if (moodBtn) moodBtn.setAttribute('aria-label', `Switch sky mood, currently ${targetMood.label}`);
+          if (moodIcon) {
+            const isStroke = targetMood.id !== 'twilight';
+            const path = moodIcon.querySelector('path');
+            if (path) {
+              path.setAttribute('d', targetMood.iconPath);
+              path.setAttribute('fill', isStroke ? 'none' : 'currentColor');
+              path.setAttribute('stroke', isStroke ? 'currentColor' : 'none');
+              path.setAttribute('stroke-width', isStroke ? '2' : '0');
+              path.setAttribute('stroke-linecap', 'round');
+              path.setAttribute('stroke-linejoin', 'round');
+            }
+          }
+        }
+
+        function cycleMood() {
+          moodIndex = (moodIndex + 1) % MOODS.length;
+          targetMood = MOODS[moodIndex];
+          applyMoodUI();
+          if (reducedMotion) {
+            snapMood();
+            draw();
+          }
+        }
+
+        function getSceneMetrics() {
+          const small = w < 640;
+          const ledgeH = Math.max(96, Math.min(156, h * 0.185));
+          const groundY = h - ledgeH;
+          const edgeX = small ? w * 0.84 : Math.min(w * 0.78, w * 0.5 + 390);
+          const mangoX = small ? w * 0.36 : Math.max(w * 0.28, w * 0.5 - 240);
+          const signX = Math.min(edgeX - (small ? 36 : 56), Math.max(mangoX + (small ? 96 : 140), w * 0.66));
+          const blockX = mangoX;
+          const blockY = groundY - (small ? 114 : 144);
+          return { small, ledgeH, groundY, edgeX, mangoX, signX, blockX, blockY };
+        }
+
+        function triggerHop() {
+          const mInfo = getSceneMetrics();
+          hopCoins += 1;
+          if (hopCountVal) hopCountVal.textContent = String(hopCoins);
+          if (hopPill) {
+            hopPill.classList.remove('is-pop');
+            void hopPill.offsetWidth;
+            hopPill.classList.add('is-pop');
+          }
+          hopTimer = 0;
+          blockBump = 1;
+          signWobble = 1;
+
+          // Spawn +1 floating pop & golden sparkle burst above the ? block
+          pops.push({
+            x: mInfo.blockX,
+            y: mInfo.blockY - 24,
+            vy: -56,
+            life: 1,
+            text: '+1',
+          });
+          for (let i = 0; i < 14; i++) {
+            const ang = (i / 14) * Math.PI * 2 + (i % 2) * 0.18;
+            const spd = 55 + (i % 4) * 28;
+            bursts.push({
+              x: mInfo.blockX,
+              y: mInfo.blockY - 8,
+              vx: Math.cos(ang) * spd,
+              vy: Math.sin(ang) * spd - 45,
+              life: 1,
+              r: 3 + (i % 3) * 1.4,
+              gold: i % 3 !== 0,
+            });
+          }
+          for (let i = 0; i < 7; i++) {
+            dust.push({
+              x: mInfo.mangoX + (i - 3) * 7,
+              y: mInfo.groundY - 2,
+              vx: (i - 3) * 22,
+              vy: -22 - (i % 3) * 10,
+              life: 1,
+              r: 3 + (i % 3),
+            });
+          }
+          if (reducedMotion) {
+            draw();
+          }
+        }
+
+        function hillY(x, base, amp, freq, phase) {
+          return (
+            base -
+            amp *
+              (0.55 * Math.sin(x * freq + phase) +
+                0.3 * Math.sin(x * freq * 2.3 + phase * 1.7) +
+                0.15 * Math.sin(x * freq * 4.1 + phase * 0.6) +
+                0.55)
+          );
+        }
+
+        function drawHill(key, base, amp, freq, phase, offX, fog) {
+          const g = ctx.createLinearGradient(0, base - amp, 0, base + 70);
+          g.addColorStop(0, c(key));
+          g.addColorStop(1, rgbToCss(lerpRgb(curColors[key], curColors.skyBot, fog), 1));
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.moveTo(0, h);
+          for (let x = 0; x <= w + 10; x += 10) {
+            ctx.lineTo(x, hillY(x - offX, base, amp, freq, phase));
+          }
+          ctx.lineTo(w, h);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        function drawPines(base, amp, freq, phase, offX, small) {
+          const step = small ? 34 : 42;
+          ctx.fillStyle = c('pine');
+          let i = 0;
+          for (let x = 10; x < w; x += step, i++) {
+            const r = pineSeed[i % pineSeed.length];
+            if (r < 0.34) continue;
+            const tx = x + (r - 0.5) * 16;
+            const y = hillY(tx - offX, base, amp, freq, phase) + 6;
+            const ph = (small ? 24 : 34) + r * 26;
+            const sway = Math.sin(time * 1.1 + i) * 1.5;
+            for (let k = 0; k < 3; k++) {
+              const ty = y - ph * (0.32 * k + 0.08);
+              const tw = ph * (0.42 - k * 0.09);
+              const th = ph * (0.46 - k * 0.04);
+              ctx.beginPath();
+              ctx.moveTo(tx + sway * (k + 1) * 0.5, ty - th);
+              ctx.lineTo(tx + tw, ty);
+              ctx.lineTo(tx - tw, ty);
+              ctx.closePath();
+              ctx.fill();
+            }
+          }
+        }
+
+        function drawCelestial(groundY, small) {
+          const r = small ? 28 : 44;
+          const cx = w * curNum.celestialX - px * 12;
+          const cy = groundY * curNum.celestialY + py * 6;
+          const bob = Math.sin(time * 0.6) * 2;
+          const glow = ctx.createRadialGradient(cx, cy + bob, r * 0.4, cx, cy + bob, r * 4.8);
+          glow.addColorStop(0, c('glow', 0.52));
+          glow.addColorStop(0.35, c('glow', 0.16));
+          glow.addColorStop(1, c('glow', 0));
+          ctx.fillStyle = glow;
+          ctx.fillRect(cx - r * 5, cy + bob - r * 5, r * 10, r * 10);
+
+          const disk = ctx.createRadialGradient(cx - r * 0.3, cy + bob - r * 0.3, r * 0.1, cx, cy + bob, r);
+          disk.addColorStop(0, '#ffffff');
+          disk.addColorStop(0.45, c('celestial'));
+          disk.addColorStop(1, rgbToCss(lerpRgb(curColors.celestial, curColors.glow, 0.55)));
+          ctx.fillStyle = disk;
+          ctx.beginPath();
+          ctx.arc(cx, cy + bob, r, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (curNum.moon > 0.08) {
+            ctx.fillStyle = `rgba(120,130,175,${0.24 * curNum.moon})`;
+            const craters = [
+              [-0.3, -0.1, 0.22],
+              [0.25, 0.24, 0.16],
+              [0.1, -0.38, 0.12],
+              [-0.14, 0.38, 0.1],
+            ];
+            for (const [dx, dy, dr] of craters) {
+              ctx.beginPath();
+              ctx.arc(cx + dx * r, cy + bob + dy * r, dr * r, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          } else {
+            ctx.save();
+            ctx.translate(cx, cy + bob);
+            ctx.rotate(time * 0.08);
+            ctx.strokeStyle = c('celestial', 0.32 * (1 - curNum.moon));
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            for (let i = 0; i < 12; i++) {
+              ctx.rotate(Math.PI / 6);
+              ctx.beginPath();
+              ctx.moveTo(r * 1.24, 0);
+              ctx.lineTo(r * (1.52 + 0.16 * Math.sin(time * 1.5 + i)), 0);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+        }
+
+        function drawAurora(groundY) {
+          const amt = curNum.aurora;
+          if (amt <= 0.01) return;
+          const cols = [
+            lerpRgb(curColors.accent, [109, 255, 208], 0.55),
+            lerpRgb(curColors.glow, [255, 156, 224], 0.35),
+            lerpRgb(curColors.accent, [180, 140, 255], 0.6),
+          ];
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          for (let i = 0; i < 3; i++) {
+            const base = groundY * (0.14 + i * 0.1) + py * 8;
+            const col = cols[i];
+            const step = 14;
+            const tops = [];
+            const hs = [];
+            for (let x = -step; x <= w + step; x += step) {
+              const xo = x + px * -14 * (i + 1);
+              tops.push(
+                base +
+                  Math.sin(xo * 0.004 + time * 0.32 + i * 1.7) * 30 +
+                  Math.sin(xo * 0.011 - time * 0.5 + i) * 12,
+              );
+              hs.push(86 + 42 * Math.sin(xo * 0.006 + time * 0.4 + i * 2.1));
+            }
+            const g = ctx.createLinearGradient(0, base - 60, 0, base + 170);
+            g.addColorStop(0, rgbToCss(col, 0));
+            g.addColorStop(0.32, rgbToCss(col, 0.32 * amt));
+            g.addColorStop(1, rgbToCss(col, 0));
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            let xi = 0;
+            for (let x = -step; x <= w + step; x += step, xi++) {
+              if (xi === 0) ctx.moveTo(x, tops[xi]);
+              else ctx.lineTo(x, tops[xi]);
+            }
+            for (let x = w + step, k = tops.length - 1; k >= 0; x -= step, k--) {
+              ctx.lineTo(x, tops[k] + hs[k]);
+            }
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        function drawCloud(cl, groundY) {
+          const span = w + 420;
+          const x = ((((cl.x0 * span + time * cl.speed + px * cl.depth * 30) % span) + span) % span) - 210;
+          const y = groundY * cl.y + py * cl.depth * 8;
+          const s = cl.s * (w < 640 ? 0.68 : 0.96);
+          const wc = 148 * s;
+          const hc = 50 * s;
+          const g = ctx.createLinearGradient(0, y - hc, 0, y + hc * 0.4);
+          g.addColorStop(0, c('cloud', 0.94));
+          g.addColorStop(1, rgbToCss(lerpRgb(curColors.cloud, curColors.skyBot, 0.38), 0.9));
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(x - wc * 0.28, y, hc * 0.45, 0, Math.PI * 2);
+          ctx.arc(x - wc * 0.04, y - hc * 0.3, hc * 0.6, 0, Math.PI * 2);
+          ctx.arc(x + wc * 0.24, y - hc * 0.06, hc * 0.5, 0, Math.PI * 2);
+          ctx.arc(x + wc * 0.42, y + hc * 0.08, hc * 0.35, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.roundRect(x - wc * 0.5, y, wc, hc * 0.4, hc * 0.2);
+          ctx.fill();
+        }
+
+        function drawFireflies(groundY) {
+          const bright = 0.24 + curNum.night * 0.72;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          for (const f of flies) {
+            const x = f.bx * w + Math.sin(time * f.sp + f.ph) * 34 + px * f.depth * 18;
+            const y = f.by * groundY + Math.cos(time * f.sp * 0.8 + f.ph) * 20 + py * f.depth * 10;
+            const pulse = 0.5 + 0.5 * Math.sin(time * 2.1 + f.ph * 2);
+            const a = Math.min(1, bright) * pulse;
+            const rad = f.r * 5.2;
+            const col = lerpRgb(curColors.accent, [255, 246, 160], 0.55);
+            const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+            g.addColorStop(0, rgbToCss(col, 0.9 * a));
+            g.addColorStop(1, rgbToCss(col, 0));
+            ctx.fillStyle = g;
+            ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+          }
+          ctx.restore();
+        }
+
+        function drawTerrain(groundY, edgeX) {
+          const x0 = -24 + px * -8;
+          const x1 = edgeX + px * -8;
+          const rad = 22;
+
+          // Cliff ledge ending at edgeX (end of the sculpted map!)
+          const profile = new Path2D();
+          profile.moveTo(x0, h + 24);
+          profile.lineTo(x0, groundY + rad);
+          profile.quadraticCurveTo(x0, groundY, x0 + rad, groundY);
+          profile.lineTo(x1 - rad, groundY);
+          profile.quadraticCurveTo(x1, groundY, x1, groundY + rad);
+          profile.lineTo(x1 - 12, h + 24);
+          profile.closePath();
+
+          ctx.save();
+          ctx.shadowColor = 'rgba(0,0,0,0.42)';
+          ctx.shadowBlur = 24;
+          ctx.shadowOffsetY = -4;
+          ctx.fillStyle = '#7a3d22';
+          ctx.fill(profile);
+          ctx.restore();
+
+          // Layered terracotta soil strata
+          ctx.save();
+          ctx.clip(profile);
+          const bands = ['#7a4326', '#c8693a', '#a8502a', '#dc9a5b', '#8a4526', '#bf5f33', '#6a3720'];
+          let y = groundY - 6;
+          for (let i = 0; i < bands.length; i++) {
+            const bh = 22 + (i % 3) * 8;
+            ctx.fillStyle = bands[i];
+            ctx.beginPath();
+            ctx.moveTo(x0 - 4, y);
+            for (let x = x0 - 4; x <= x1 + 8; x += 16) {
+              ctx.lineTo(x, y + Math.sin(x * 0.03 + i * 1.7) * 2.6);
+            }
+            ctx.lineTo(x1 + 8, y + bh + 6);
+            ctx.lineTo(x0 - 4, y + bh + 6);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255,230,190,0.18)';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            y += bh;
+          }
+          // Embedded clay pebbles
+          ctx.fillStyle = 'rgba(65,30,16,0.42)';
+          for (let i = 0; i < 32; i++) {
+            const pxb = x0 + 18 + ((i * 97) % Math.max(20, x1 - x0 - 30));
+            const pyb = groundY + 24 + ((i * 47) % Math.max(16, h - groundY - 12));
+            ctx.beginPath();
+            ctx.ellipse(pxb, pyb, 4.5 + (i % 3) * 2, 2.5 + (i % 2), 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (curNum.night > 0.02) {
+            ctx.fillStyle = `rgba(16,20,60,${curNum.night * 0.3})`;
+            ctx.fillRect(x0 - 4, groundY - 10, x1 - x0 + 20, h);
+          }
+          ctx.restore();
+
+          // Lush rounded grass cap along top + cliff lip
+          const cap = new Path2D();
+          cap.moveTo(x0, groundY);
+          cap.lineTo(x1 - rad, groundY);
+          cap.quadraticCurveTo(x1, groundY, x1 + 2, groundY + rad * 0.85);
+          ctx.save();
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = rgbToCss(lerpRgb(curColors.grass, [10, 20, 40], 0.3 + curNum.night * 0.25));
+          ctx.lineWidth = 22;
+          ctx.stroke(cap);
+          ctx.strokeStyle = rgbToCss(lerpRgb(curColors.grass, [10, 20, 60], curNum.night * 0.28));
+          ctx.lineWidth = 16;
+          ctx.stroke(cap);
+          ctx.translate(0, -3);
+          ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+          ctx.lineWidth = 3;
+          ctx.stroke(cap);
+          ctx.restore();
+
+          // Grass tufts & tiny flowers
+          ctx.fillStyle = rgbToCss(lerpRgb(curColors.grass, [255, 255, 200], 0.26));
+          for (let x = 22; x < x1 - 18; x += 26) {
+            const sway = Math.sin(time * 1.8 + x * 0.05) * 1.8;
+            ctx.beginPath();
+            ctx.moveTo(x - 3, groundY - 6);
+            ctx.lineTo(x + sway, groundY - 17);
+            ctx.lineTo(x + 3, groundY - 6);
+            ctx.fill();
+          }
+          const flowerFrac = [0.1, 0.24, 0.56, 0.86];
+          flowerFrac.forEach((f, i) => {
+            const fx = Math.max(24, (x1 - 30) * f);
+            const sway = Math.sin(time * 1.5 + i) * 1.4;
+            ctx.strokeStyle = '#3f9a52';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(fx, groundY - 5);
+            ctx.lineTo(fx + sway, groundY - 21);
+            ctx.stroke();
+            ctx.fillStyle = i % 2 ? '#ffc4d6' : c('accent');
+            ctx.beginPath();
+            ctx.arc(fx + sway, groundY - 23, 4.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#fff6c8';
+            ctx.beginPath();
+            ctx.arc(fx + sway, groundY - 23, 2, 0, Math.PI * 2);
+            ctx.fill();
+          });
+
+          // Distant small floating clay stepping island across the gap
+          const islX = x1 + (w < 640 ? 44 : 84);
+          if (islX < w - 10) {
+            const islY = groundY + 18 + Math.sin(time * 1.1) * 4;
+            ctx.save();
+            ctx.fillStyle = '#9c4e28';
+            ctx.beginPath();
+            ctx.roundRect(islX, islY, 64, 34, [12, 12, 22, 22]);
+            ctx.fill();
+            ctx.fillStyle = c('grass');
+            ctx.beginPath();
+            ctx.roundRect(islX - 4, islY - 4, 72, 14, 7);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+
+        function drawSignpost(signX, groundY, small) {
+          const sx = signX + px * -8;
+          const wobble = Math.sin(time * 24) * signWobble * 0.09 + Math.sin(time * 1.2) * 0.014;
+          const scale = small ? 0.82 : 1;
+
+          ctx.save();
+          ctx.translate(sx, groundY - 4);
+          ctx.scale(scale, scale);
+          ctx.rotate(wobble);
+
+          // Ground contact shadow
+          ctx.fillStyle = 'rgba(25, 12, 6, 0.35)';
+          ctx.beginPath();
+          ctx.ellipse(0, 4, 24, 6, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Cedar timber post
+          const postGrad = ctx.createLinearGradient(-7, 0, 7, 0);
+          postGrad.addColorStop(0, '#9e6234');
+          postGrad.addColorStop(0.5, '#7c4822');
+          postGrad.addColorStop(1, '#583014');
+          ctx.fillStyle = postGrad;
+          ctx.strokeStyle = '#3e200c';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(-7, -92, 14, 96, 5);
+          ctx.fill();
+          ctx.stroke();
+
+          // Tilted wooden arrow board with "?"
+          ctx.save();
+          ctx.translate(0, -68);
+          ctx.rotate(-0.07);
+          const boardGrad = ctx.createLinearGradient(0, -19, 0, 19);
+          boardGrad.addColorStop(0, '#d89b5c');
+          boardGrad.addColorStop(0.55, '#b67438');
+          boardGrad.addColorStop(1, '#8c5122');
+          ctx.fillStyle = boardGrad;
+          ctx.strokeStyle = '#4a260e';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(-38, -18);
+          ctx.lineTo(26, -18);
+          ctx.lineTo(44, 0);
+          ctx.lineTo(26, 18);
+          ctx.lineTo(-38, 18);
+          ctx.quadraticCurveTo(-43, 18, -43, 13);
+          ctx.lineTo(-43, -13);
+          ctx.quadraticCurveTo(-43, -18, -38, -18);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Top wood highlight & nail heads
+          ctx.strokeStyle = 'rgba(255, 240, 210, 0.35)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-36, -13);
+          ctx.lineTo(23, -13);
+          ctx.stroke();
+          ctx.fillStyle = '#532c14';
+          ctx.beginPath();
+          ctx.arc(-28, 0, 2.5, 0, Math.PI * 2);
+          ctx.arc(22, 0, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Bold "?" glyph on trail sign
+          ctx.fillStyle = '#fff5d4';
+          ctx.font = '700 24px Fredoka, ui-rounded, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('?', -2, 1);
+          ctx.restore();
+
+          // Small mossy pebbles at base of post
+          ctx.fillStyle = '#8b8698';
+          ctx.beginPath();
+          ctx.ellipse(-11, 1, 7, 4.5, -0.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#a9a4b8';
+          ctx.beginPath();
+          ctx.ellipse(11, 2, 5.5, 3.6, 0.15, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.restore();
+        }
+
+        function drawQuestionBlock(blockX, blockY, small) {
+          const bx = blockX + px * -8;
+          const bumpOffset = Math.sin(blockBump * Math.PI) * 18;
+          const bob = Math.sin(time * 2.1) * 4.5;
+          const sz = small ? 38 : 46;
+          const half = sz / 2;
+
+          ctx.save();
+          ctx.translate(bx, blockY + bob - bumpOffset);
+
+          // Golden glow behind block
+          const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, sz * 1.15);
+          glow.addColorStop(0, 'rgba(255, 224, 96, 0.55)');
+          glow.addColorStop(1, 'rgba(255, 224, 96, 0)');
+          ctx.fillStyle = glow;
+          ctx.fillRect(-sz * 1.2, -sz * 1.2, sz * 2.4, sz * 2.4);
+
+          // Spinning coin crest perched right above block
+          const coinSpin = Math.cos(time * 2.8);
+          const coinY = -half - 20 + Math.sin(time * 2.6) * 4;
+          const coinSz = small ? 22 : 28;
+          ctx.save();
+          ctx.translate(0, coinY);
+          ctx.scale(Math.max(0.1, Math.abs(coinSpin)), 1);
+          if (coinReady) {
+            ctx.drawImage(coinImg, -coinSz / 2, -coinSz / 2, coinSz, coinSz);
+          } else {
+            ctx.fillStyle = '#ffdc46';
+            ctx.beginPath();
+            ctx.arc(0, 0, coinSz * 0.45, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+
+          // Clay-gold beveled ? block
+          const g = ctx.createLinearGradient(-half, -half, half, half);
+          g.addColorStop(0, '#fff29c');
+          g.addColorStop(0.45, '#ffbf2e');
+          g.addColorStop(1, '#cf760c');
+          ctx.fillStyle = g;
+          ctx.strokeStyle = '#7e4206';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.roundRect(-half, -half, sz, sz, 10);
+          ctx.fill();
+          ctx.stroke();
+
+          // Top inner highlight
+          ctx.strokeStyle = 'rgba(255,255,255,0.58)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(-half + 4, -half + 4, sz - 8, sz - 8, 7);
+          ctx.stroke();
+
+          // Corner rivets
+          ctx.fillStyle = '#8d4c08';
+          const rv = half - 8;
+          for (const [rx, ry] of [
+            [-rv, -rv],
+            [rv, -rv],
+            [-rv, rv],
+            [rv, rv],
+          ]) {
+            ctx.beginPath();
+            ctx.arc(rx, ry, 2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Embossed "?"
+          ctx.fillStyle = '#7e3f06';
+          ctx.font = `700 ${small ? 22 : 26}px Fredoka, ui-rounded, system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('?', 1, 2.5);
+          ctx.fillStyle = '#fff9df';
+          ctx.fillText('?', 0, 1);
+
+          ctx.restore();
+        }
+
+        function drawMango(mangoX, groundY, small) {
+          const mx = mangoX + px * -8;
+          const size = small ? 72 : 94;
+          const feetY = groundY + 4;
+
+          let lift = 0;
+          let sx = 1;
+          let sy = 1;
+          let tilt = 0;
+          let facing = Math.sin(time * 0.95) >= 0 ? 1 : -1;
+
+          if (hopTimer >= 0) {
+            const u = Math.min(1, hopTimer / HOP_DURATION);
+            const pose = hopPose(u);
+            lift = pose.lift * (small ? 54 : 68);
+            sx = pose.sx;
+            sy = pose.sy;
+            tilt = facing * Math.sin(u * Math.PI) * 0.14;
+          } else {
+            // Curious idle: gentle breathing + looking left/right curiously
+            const breath = Math.sin(time * 2.4);
+            sx = 1 + breath * 0.025;
+            sy = 1 - breath * 0.025;
+            tilt = facing * 0.055 * Math.sin(time * 1.9);
+          }
+
+          // Contact shadow
+          ctx.fillStyle = `rgba(26, 12, 8, ${0.34 - (lift / 90) * 0.16})`;
+          ctx.beginPath();
+          ctx.ellipse(
+            mx,
+            feetY,
+            size * 0.34 * (1 - (lift / 120) * 0.3) * sx,
+            size * 0.075,
+            0,
+            0,
+            Math.PI * 2,
+          );
+          ctx.fill();
+
+          ctx.save();
+          ctx.translate(mx, feetY - lift);
+          ctx.rotate(tilt);
+          ctx.scale(sx * facing, sy);
+          if (mangoReady) {
+            ctx.drawImage(mangoImg, -size / 2, -size * 0.96, size, size);
+          } else {
+            // Immediate Canvas2D fallback before SVG Image decodes
+            ctx.fillStyle = '#f44955';
+            ctx.beginPath();
+            ctx.arc(0, -size * 0.48, size * 0.36, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#4ad46a';
+            ctx.beginPath();
+            ctx.ellipse(size * 0.14, -size * 0.85, size * 0.14, size * 0.07, -0.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        function drawFx() {
+          for (const d of dust) {
+            ctx.fillStyle = `rgba(255,236,200,${Math.max(0, d.life) * 0.55})`;
+            ctx.beginPath();
+            ctx.arc(d.x, d.y, d.r * (1.4 - d.life * 0.4), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          for (const b of bursts) {
+            ctx.fillStyle = b.gold
+              ? `rgba(255, 224, 96, ${Math.max(0, b.life)})`
+              : `rgba(255, 255, 255, ${Math.max(0, b.life)})`;
+            ctx.beginPath();
+            ctx.arc(b.x, b.y, b.r * Math.max(0.2, b.life), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          for (const p of pops) {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, Math.min(1, p.life * 1.4));
+            ctx.font = '700 22px Fredoka, ui-rounded, system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#8c4408';
+            ctx.fillText(p.text, p.x + 1, p.y + 2);
+            ctx.fillStyle = '#fff5a6';
+            ctx.fillText(p.text, p.x, p.y);
+            ctx.restore();
+          }
+        }
+
+        function draw() {
+          if (!ctx || w === 0 || h === 0) return;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+
+          const mInfo = getSceneMetrics();
+          const { small, groundY, edgeX, mangoX, signX, blockX, blockY } = mInfo;
+
+          // 1. Sky
+          const sky = ctx.createLinearGradient(0, 0, 0, groundY + 40);
+          sky.addColorStop(0, c('skyTop'));
+          sky.addColorStop(0.52, c('skyMid'));
+          sky.addColorStop(1, c('skyBot'));
+          ctx.fillStyle = sky;
+          ctx.fillRect(0, 0, w, h);
+
+          // 2. Stars
+          if (curNum.night > 0.02) {
+            ctx.fillStyle = '#ffffff';
+            for (const [sx, sy, sr, sp] of stars) {
+              const tw = 0.55 + 0.45 * Math.sin(time * 1.6 + sp * 3);
+              ctx.globalAlpha = curNum.night * tw * (1 - sy * 0.7) * 0.9;
+              ctx.beginPath();
+              ctx.arc(sx * w + px * -6, sy * groundY * 0.85, sr * 0.72, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+          }
+
+          // 3. Celestial body + Aurora
+          drawCelestial(groundY, small);
+          drawAurora(groundY);
+
+          // 4. Sculpted clouds
+          for (const cl of clouds) drawCloud(cl, groundY);
+
+          // 5. Rolling hill silhouettes + pines
+          const par = (d) => px * d * 22;
+          drawHill('hillFar', groundY - 104, 82, 0.0042, 1.3, par(0.5), 0.45);
+          drawHill('hillMid', groundY - 46, 66, 0.0058, 4.1, par(0.9), 0.3);
+          drawPines(groundY - 46, 66, 0.0058, 4.1, par(0.9), small);
+          drawHill('hillNear', groundY + 4, 40, 0.0085, 2.2, par(1.4), 0.2);
+
+          // 6. Fireflies
+          drawFireflies(groundY);
+
+          // 7. Terracotta ledge + grass cap
+          drawTerrain(groundY, edgeX);
+
+          // 8. Wooden "?" trail signpost + golden "?" block + curious/hopping Mango
+          drawSignpost(signX, groundY, small);
+          drawQuestionBlock(blockX, blockY, small);
+          drawMango(mangoX, groundY, small);
+
+          // 9. Particles & "+1" popups
+          drawFx();
+        }
+
+        function step(dt) {
+          time += dt;
+          const k = 1 - Math.exp(-dt * 3.4);
+          for (const key of COLOR_KEYS) {
+            curColors[key] = lerpRgb(curColors[key], hexToRgb(targetMood[key]), k);
+          }
+          curNum.night = lerp(curNum.night, targetMood.night, k);
+          curNum.moon = lerp(curNum.moon, targetMood.moon, k);
+          curNum.celestialX = lerp(curNum.celestialX, targetMood.celestialX, k);
+          curNum.celestialY = lerp(curNum.celestialY, targetMood.celestialY, k);
+          curNum.aurora = lerp(curNum.aurora, targetMood.aurora, 1 - Math.exp(-dt * 2.4));
+
+          const pk = 1 - Math.exp(-dt * 5);
+          px = lerp(px, tpx, pk);
+          py = lerp(py, tpy, pk);
+
+          if (hopTimer >= 0) {
+            hopTimer += dt;
+            if (hopTimer >= HOP_DURATION) hopTimer = -1;
+          }
+          if (blockBump > 0) blockBump = Math.max(0, blockBump - dt * 3.4);
+          if (signWobble > 0) signWobble = Math.max(0, signWobble - dt * 1.9);
+
+          for (const d of dust) {
+            d.x += d.vx * dt;
+            d.y += d.vy * dt;
+            d.vy += 40 * dt;
+            d.life -= dt * 1.7;
+          }
+          dust = dust.filter((d) => d.life > 0);
+
+          for (const b of bursts) {
+            b.x += b.vx * dt;
+            b.y += b.vy * dt;
+            b.vy += 150 * dt;
+            b.life -= dt * 1.35;
+          }
+          bursts = bursts.filter((b) => b.life > 0);
+
+          for (const p of pops) {
+            p.y += p.vy * dt;
+            p.vy *= 0.96;
+            p.life -= dt * 1.1;
+          }
+          pops = pops.filter((p) => p.life > 0);
+        }
+
+        function resize() {
+          if (!canvas) return;
+          w = Math.max(1, window.innerWidth);
+          h = Math.max(1, window.innerHeight);
+          dpr = Math.min(window.devicePixelRatio || 1, w < 600 ? 1.5 : 2);
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+          canvas.style.width = `${w}px`;
+          canvas.style.height = `${h}px`;
+          draw();
+        }
+
+        function loop(ts) {
+          rafId = 0;
+          if (document.hidden || reducedMotion) return;
+          const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
+          lastTs = ts;
+          step(dt);
+          draw();
+          rafId = requestAnimationFrame(loop);
+        }
+
+        function startLoop() {
+          if (reducedMotion || document.hidden || rafId) return;
+          lastTs = performance.now();
+          rafId = requestAnimationFrame(loop);
+        }
+
+        mangoImg.onload = function () {
+          mangoReady = true;
+          draw();
+        };
+        coinImg.onload = function () {
+          coinReady = true;
+          draw();
+        };
+        mangoImg.src = MANGO_SVG;
+        coinImg.src = COIN_SVG;
+
+        // Wire UI events
+        if (moodBtn) moodBtn.addEventListener('click', cycleMood);
+        if (canvas) {
+          canvas.addEventListener('click', triggerHop);
+        }
+        window.addEventListener('keydown', function (ev) {
+          if (ev.code !== 'Space' && ev.key !== ' ') return;
+          const active = document.activeElement;
+          if (active && (active.tagName === 'BUTTON' || active.tagName === 'A' || active.tagName === 'INPUT')) {
+            return;
+          }
+          ev.preventDefault();
+          triggerHop();
+        });
+        window.addEventListener(
+          'pointermove',
+          function (ev) {
+            if (reducedMotion || w === 0 || h === 0) return;
+            tpx = Math.max(-1, Math.min(1, (ev.clientX / w - 0.5) * 2));
+            tpy = Math.max(-1, Math.min(1, (ev.clientY / h - 0.5) * 2));
+          },
+          { passive: true },
+        );
+        window.addEventListener('resize', resize, { passive: true });
+        document.addEventListener('visibilitychange', function () {
+          if (document.hidden && rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          } else {
+            startLoop();
+          }
+        });
+
+        applyMoodUI();
+        resize();
+        startLoop();
+      })();
+    </script>
+  </body>
+</html>

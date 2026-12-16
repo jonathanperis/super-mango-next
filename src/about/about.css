@@ -1419,6 +1419,47 @@ a {
   }
 }
 
+@media (max-width: 520px) {
+  .nav-wrap {
+    padding: 0 8px;
+  }
+  .nav {
+    gap: 6px;
+    padding: 6px 7px 6px 8px;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+  }
+  .coin-pill {
+    font-size: 11px;
+    padding: 5px 9px;
+    gap: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .coin-pill img {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+  .nav-ctas {
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .nav-ctas .btn {
+    min-height: 36px;
+    padding: 6px 9px;
+    gap: 4px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .nav-ctas .btn .ico {
+    width: 13px;
+    height: 13px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
