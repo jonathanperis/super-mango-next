@@ -31,12 +31,6 @@ import { StudioViewport3D, type Viewport3DStats } from './viewport3d';
 
 type StudioAudioCue = 'place' | 'erase' | 'undo' | 'redo' | 'assist' | 'prefab';
 
-type ExtendedHostActions = StudioHostActions & {
-  onToggleMute?: () => boolean;
-  isMuted?: () => boolean;
-  onEntityAudioCue?: (cue: StudioAudioCue) => void;
-};
-
 declare global {
   interface Window {
     __EDITOR_READY__?: boolean;
@@ -376,7 +370,8 @@ async function bootStudio(): Promise<void> {
     if (fromGesture && !nextMuted) {
       unlockAudioOnGesture();
     }
-    chrome.setSavedToast(nextMuted ? 'Audio Muted' : 'Audio On', nextMuted ? 'default' : 'ok');
+    chrome?.syncMuteState(nextMuted);
+    chrome?.setSavedToast(nextMuted ? 'Audio Muted' : 'Audio On', nextMuted ? 'default' : 'ok');
     return nextMuted;
   };
 
@@ -472,7 +467,7 @@ async function bootStudio(): Promise<void> {
     }
   };
 
-  const actions: ExtendedHostActions = {
+  const actions: StudioHostActions = {
     onViewModeChange: (mode) => {
       if (chrome.getViewMode() !== mode) {
         chrome.setViewMode(mode);
@@ -627,7 +622,7 @@ async function bootStudio(): Promise<void> {
     },
   };
 
-  chrome = new StudioChrome(root, store, actions as StudioHostActions);
+  chrome = new StudioChrome(root, store, actions);
   const slots = chrome.getSlots();
 
   canvas2d = new BlueprintCanvas(slots.canvas2dHost, store, {
