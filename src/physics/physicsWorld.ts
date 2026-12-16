@@ -202,6 +202,10 @@ export class PhysicsWorld {
     return new PhysicsWorld(level);
   }
 
+  static createSync(level: LevelData): PhysicsWorld {
+    return new PhysicsWorld(level);
+  }
+
   private _allocHandle(id: string): number {
     const handle = this._nextHandle++;
     this._colliderIds.set(handle, id);
