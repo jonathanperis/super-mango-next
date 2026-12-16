@@ -25,9 +25,13 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const argv = process.argv.slice(2);
 const flagSet = new Set(argv);
 const skipBuild = flagSet.has('--no-build');
+const onlyAbout404 = flagSet.has('--only-about-404');
 
 const shotIdx = argv.indexOf('--screenshots');
 const SCREENSHOT_DIR = shotIdx >= 0 && argv[shotIdx + 1] ? path.resolve(argv[shotIdx + 1]) : null;
+const aboutShotIdx = argv.indexOf('--about-screenshots');
+const ABOUT_SHOT_DIR =
+  aboutShotIdx >= 0 && argv[aboutShotIdx + 1] ? path.resolve(argv[aboutShotIdx + 1]) : SCREENSHOT_DIR;
 
 const urlIdx = argv.indexOf('--url');
 const LIVE_URL_RAW = urlIdx >= 0 && argv[urlIdx + 1] ? argv[urlIdx + 1].trim() : null;
@@ -314,6 +318,10 @@ function createTrackers() {
   };
 }
 
+function isThirdPartyAnalyticsUrl(url) {
+  return /^https?:\/\/([a-z0-9-]+\.)*(googletagmanager\.com|google-analytics\.com|analytics\.google\.com)\//i.test(String(url || ''));
+}
+
 function classifyWarning(trackers, txt) {
   if (/AudioContext was not allowed to start/i.test(txt)) {
     trackers.autoplayWarnings.push(txt);
@@ -349,7 +357,11 @@ async function setupTrackedTarget(cdp, trackers) {
   });
   cdp.on('Log.entryAdded', (p) => {
     const txt = p.entry?.text || '';
-    if (p.entry?.level === 'error') trackers.errors.push(`log.error: ${txt}`);
+    if (p.entry?.level === 'error') {
+      // Third-party GA4 beacons are outside the app's control (flaky/offline CI networks); ignore only those.
+      if (isThirdPartyAnalyticsUrl(p.entry?.url)) return;
+      trackers.errors.push(`log.error: ${txt}`);
+    }
     else if (p.entry?.level === 'warning') classifyWarning(trackers, txt);
   });
   cdp.on('Network.requestWillBeSent', (p) => {
@@ -366,6 +378,7 @@ async function setupTrackedTarget(cdp, trackers) {
   cdp.on('Network.loadingFailed', (p) => {
     if (!p.canceled) {
       const reqUrl = trackers.reqUrls.get(p.requestId) || p.requestId;
+      if (isThirdPartyAnalyticsUrl(reqUrl)) return;
       trackers.requestFailed.push(`${p.errorText || 'loadingFailed'} (${reqUrl})`);
     }
   });
@@ -482,7 +495,7 @@ async function clickSelector(cdp, selector) {
     `(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return { found: false };
-      el.scrollIntoView({ block: 'center', inline: 'center' });
+      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
       const r = el.getBoundingClientRect();
       return { found: true, w: r.width, h: r.height, x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
     })()`,
@@ -490,9 +503,12 @@ async function clickSelector(cdp, selector) {
   if (!pt?.found || pt.w <= 0 || pt.h <= 0) {
     throw new Error(`Cannot click selector ${selector}: ${JSON.stringify(pt)}`);
   }
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y, button: 'none' });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+  // Under SwiftShader (software GL) with split-view 3D rendering at ~0.2 FPS, the renderer can take several
+  // minutes to ack input while hot 3D frames drain, so input dispatch gets a generous per-call budget.
+  const clickTimeoutMs = IS_SOFTWARE_GL ? 900000 : CDP_TIMEOUT_MS;
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y, button: 'none' }, clickTimeoutMs);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 }, clickTimeoutMs);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 }, clickTimeoutMs);
   await sleep(60);
 }
 
@@ -502,7 +518,7 @@ async function setInputValue(cdp, selector, value) {
     `(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return false;
-      el.scrollIntoView({ block: 'center', inline: 'center' });
+      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
       el.focus();
       el.value = ${JSON.stringify(String(value))};
       el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -726,18 +742,26 @@ try {
 
   await waitForHttp(EDITOR_URL, 25000);
 
-  // 1a. Local Route Redirect Check (/editor -> 302 -> /editor/)
+  // 1a. Local Route Redirect Check (/editor -> 302 -> /editor/, /about -> 302 -> /about/)
   if (!urls.isLive) {
-    console.log('[Step 1a] Checking /editor -> 302 -> /editor/ redirects...');
+    console.log('[Step 1a] Checking /editor & /about -> 302 redirects...');
     const rPlain = await fetch(`http://127.0.0.1:${browserPort}/editor`, { redirect: 'manual' });
     const rQuery = await fetch(`http://127.0.0.1:${browserPort}/editor?level=foo`, { redirect: 'manual' });
+    const rAbout = await fetch(`http://127.0.0.1:${browserPort}/about`, { redirect: 'manual' });
+    const rAboutQuery = await fetch(`http://127.0.0.1:${browserPort}/about?x=1`, { redirect: 'manual' });
     const locPlain = rPlain.headers.get('location');
     const locQuery = rQuery.headers.get('location');
+    const locAbout = rAbout.headers.get('location');
+    const locAboutQuery = rAboutQuery.headers.get('location');
     report.routeRedirect = {
       plainStatus: rPlain.status,
       plainLocation: locPlain,
       queryStatus: rQuery.status,
       queryLocation: locQuery,
+      aboutStatus: rAbout.status,
+      aboutLocation: locAbout,
+      aboutQueryStatus: rAboutQuery.status,
+      aboutQueryLocation: locAboutQuery,
     };
     assertCheck(
       failures,
@@ -748,6 +772,16 @@ try {
       failures,
       rQuery.status === 302 && locQuery === '/editor/?level=foo',
       `Expected GET /editor?level=foo -> 302 Location: /editor/?level=foo, got ${rQuery.status} ${JSON.stringify(locQuery)}`,
+    );
+    assertCheck(
+      failures,
+      rAbout.status === 302 && locAbout === '/about/',
+      `Expected GET /about -> 302 Location: /about/, got ${rAbout.status} ${JSON.stringify(locAbout)}`,
+    );
+    assertCheck(
+      failures,
+      rAboutQuery.status === 302 && locAboutQuery === '/about/?x=1',
+      `Expected GET /about?x=1 -> 302 Location: /about/?x=1, got ${rAboutQuery.status} ${JSON.stringify(locAboutQuery)}`,
     );
   }
 
@@ -871,6 +905,42 @@ try {
   );
   report.wave8Pwa = { bootStatus: pwaCheck?.status, manifestStatus: pwaCheck?.manifestStatus, shortcuts: pwaCheck?.shortcuts };
 
+  // Wave 10: Direct About link in Studio topbar + zero topbar horizontal overflow
+  const studioAboutLink = await evalJson(
+    mainCdp,
+    `(() => {
+      const a = document.querySelector('[data-testid="topbar-about-link"]');
+      const bar = document.querySelector('.smw-topbar');
+      const r = a?.getBoundingClientRect();
+      return {
+        exists: Boolean(a),
+        hrefAttr: a?.getAttribute('href') ?? null,
+        visible: Boolean(r && r.width > 16 && r.height > 16),
+        topbarScrollW: bar ? Math.round(bar.scrollWidth) : 0,
+        innerW: window.innerWidth,
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    studioAboutLink?.exists &&
+      studioAboutLink?.hrefAttr === '../about/' &&
+      studioAboutLink?.visible &&
+      studioAboutLink?.topbarScrollW <= studioAboutLink?.innerW,
+    `Studio topbar About link / overflow check failed: ${JSON.stringify(studioAboutLink)}`,
+  );
+  report.wave10AboutLinks = { studioTopbar: studioAboutLink };
+
+  if (onlyAbout404) {
+    logStep('[Only-About-404] Capturing 03_studio_mango_spawn.png (Canonical Mango Spawn & Left Rail icon)...');
+    await wait3dSettled(mainCdp);
+    await sleep(300);
+    await captureShot(mainCdp, SCREENSHOT_DIR, '03_studio_mango_spawn.png', report.shots);
+    assertTrackersClean(failures, 'StudioMainSession', mainTrackers);
+    await evalJson(mainCdp, `window.__EDITOR_API__.setViewMode('2d')`);
+  }
+
+  if (!onlyAbout404) {
   // 1c. Studio Mute Toggle UI + __EDITOR_API__.toggleMute() + Autoplay Hygiene
   logStep('[Step 1c] Verifying #btn-studio-mute UI + toggleMute() API...');
   const muteBtnCheck = await evalJson(
@@ -1698,8 +1768,9 @@ try {
 
   // 6. Library Save/Load + JSON & TypeScript Export Validation
   logStep('[Step 6] Saving to Library, checking card/thumbnail, and validating JSON + TypeScript exports...');
+  const saveClickT0 = Date.now();
   await clickSelector(mainCdp, '[data-testid="btn-save-stage"]');
-  logStep('  [Step 6a] Saved current stage; opening Library modal...');
+  logStep(`  [Step 6a] Saved current stage (click took ${Date.now() - saveClickT0}ms); opening Library modal...`);
   await sleep(120);
   await clickSelector(mainCdp, '[data-testid="btn-library"]');
   await waitForCondition(mainCdp, `Boolean(document.querySelector('[data-testid="modal-library"]'))`, 5000, 50);
@@ -2046,6 +2117,30 @@ try {
     const playBootMs = await waitSandboxReady(playTabCdp);
     assertCheck(failures, playBootMs > 0, 'Play Share URL tab timed out waiting for __SANDBOX_READY__');
     await sleep(300);
+
+    // Wave 10: Verify direct Game About links (Welcome Card + Pause Drawer footer)
+    const gameAboutLinks = await evalJson(
+      playTabCdp,
+      `(() => {
+        const w = document.querySelector('[data-testid="welcome-about-link"]');
+        const d = document.querySelector('#drawer-about-link');
+        return {
+          welcomeExists: Boolean(w),
+          welcomeHref: w?.getAttribute('href') ?? null,
+          drawerExists: Boolean(d),
+          drawerHref: d?.getAttribute('href') ?? null,
+        };
+      })()`,
+    );
+    assertCheck(
+      failures,
+      gameAboutLinks?.welcomeExists &&
+        gameAboutLinks?.welcomeHref === './about/' &&
+        gameAboutLinks?.drawerExists &&
+        gameAboutLinks?.drawerHref === './about/',
+      `Main Game direct About links check failed: ${JSON.stringify(gameAboutLinks)}`,
+    );
+    report.wave10AboutLinks = { ...(report.wave10AboutLinks || {}), game: gameAboutLinks };
 
     // Verify pre-gesture Escape toggles pause cleanly with 0 Chrome AudioContext autoplay warnings
     await dispatchKey(playTabCdp, 'keyDown', 'Escape', 'Escape');
@@ -2981,6 +3076,9 @@ try {
   // Final runtime hygiene gate for primary Studio session
   assertTrackersClean(failures, 'StudioMainSession', mainTrackers);
 
+  // Pause unused background Studio 3D WebGL loop on mainCdp so Steps 10 & 11 run with zero SwiftShader GPU contention
+  await evalJson(mainCdp, `window.__EDITOR_API__.setViewMode('2d')`);
+
   // 10. Wave 8 Service Worker Offline /editor/ Reload Proof
   logStep('[Step 10] Verifying Service Worker offline reload of /editor/ & capturing 19_offline_pwa_editor.png...');
   await withFreshTab(
@@ -3006,16 +3104,28 @@ try {
       await waitForCondition(
         offCdp,
         `(async () => {
+          const required = new Set([new URL(window.location.pathname, window.location.href).href]);
+          document.querySelectorAll('script[src], link[rel="stylesheet"][href], link[rel="modulepreload"][href]').forEach((el) => {
+            const raw = el.getAttribute('src') || el.getAttribute('href');
+            if (!raw) return;
+            try {
+              const u = new URL(raw, window.location.href);
+              if (u.origin === window.location.origin) required.add(u.href);
+            } catch {}
+          });
+          const cached = new Set();
           const names = await caches.keys();
           for (const n of names) {
             const c = await caches.open(n);
-            const keys = (await c.keys()).map((k) => k.url);
-            if (keys.some((u) => /\\/editor\\//.test(u)) && keys.some((u) => /\\/assets\\/.*\\.js/.test(u))) return true;
+            for (const k of await c.keys()) cached.add(k.url);
           }
-          return false;
+          for (const reqUrl of required) {
+            if (!cached.has(reqUrl)) return false;
+          }
+          return cached.size > 0;
         })()`,
-        10000,
-        150,
+        20000,
+        200,
       );
 
       // Clear online trackers right before switching Chromium CDP offline
@@ -3042,55 +3152,57 @@ try {
         await offCdp.send('Page.reload', { ignoreCache: false });
         const offBootMs = await waitEditorReady(offCdp);
         assertCheck(failures, offBootMs > 0, 'Offline Studio reload timed out waiting for __EDITOR_READY__');
-        await wait3dSettled(offCdp);
-        await sleep(300);
-        const offCheck = await evalJson(
-          offCdp,
-          `(() => {
-            const stats = window.__EDITOR_API__.getStats();
-            const pwa = window.__EDITOR_API__.getPwaStatus();
-            const c2d = document.querySelector('[data-testid="canvas2d-host"] canvas')?.getBoundingClientRect();
-            const topbar = document.querySelector('.smw-topbar')?.getBoundingClientRect();
-            return {
-              ready: window.__EDITOR_READY__ === true && stats?.ready === true,
-              levelName: stats?.levelName ?? null,
-              pwa,
-              canvas2dVisible: Boolean(c2d && c2d.width > 100 && c2d.height > 100),
-              topbarVisible: Boolean(topbar && topbar.width > 500 && topbar.height > 20),
-            };
-          })()`,
-        );
-        const offPageErrors = offTrackers.errors.filter((e) => e.startsWith('pageerror:'));
-        const docSwOk = offlineSwResponses.some((r) => /\/editor\/?(?:\?.*)?$/.test(r.url) && r.status === 200);
-        const jsSwOk = offlineSwResponses.some((r) => /\/assets\/.*\.js/.test(r.url) && r.status === 200);
-        const cssSwOk = offlineSwResponses.some((r) => /\/assets\/.*\.css/.test(r.url) && r.status === 200);
-        assertCheck(
-          failures,
-          offCheck.ready &&
-            offCheck.canvas2dVisible &&
-            offCheck.topbarVisible &&
-            offCheck.pwa?.swControlled === true &&
-            docSwOk &&
-            jsSwOk &&
-            cssSwOk &&
-            offPageErrors.length === 0,
-          `Offline Studio PWA reload failed: ${JSON.stringify({ offCheck, docSwOk, jsSwOk, cssSwOk, offPageErrors, errors: offTrackers.errors })}`,
-        );
-        await captureShot(offCdp, SCREENSHOT_DIR, '19_offline_pwa_editor.png', report.shots);
-        report.wave8Pwa = {
-          ...report.wave8Pwa,
-          swOnline,
-          offline: {
-            offBootMs,
-            ...offCheck,
-            swResponseCount: offlineSwResponses.length,
-            docSwOk,
-            jsSwOk,
-            cssSwOk,
-            pageErrorCount: offPageErrors.length,
-            consoleErrorCount: offTrackers.errors.length,
-          },
-        };
+        if (offBootMs > 0) {
+          await wait3dSettled(offCdp);
+          await sleep(300);
+          const offCheck = await evalJson(
+            offCdp,
+            `(() => {
+              const stats = window.__EDITOR_API__.getStats();
+              const pwa = window.__EDITOR_API__.getPwaStatus();
+              const c2d = document.querySelector('[data-testid="canvas2d-host"] canvas')?.getBoundingClientRect();
+              const topbar = document.querySelector('.smw-topbar')?.getBoundingClientRect();
+              return {
+                ready: window.__EDITOR_READY__ === true && stats?.ready === true,
+                levelName: stats?.levelName ?? null,
+                pwa,
+                canvas2dVisible: Boolean(c2d && c2d.width > 100 && c2d.height > 100),
+                topbarVisible: Boolean(topbar && topbar.width > 500 && topbar.height > 20),
+              };
+            })()`,
+          );
+          const offPageErrors = offTrackers.errors.filter((e) => e.startsWith('pageerror:'));
+          const docSwOk = offlineSwResponses.some((r) => /\/editor\/?(?:\?.*)?$/.test(r.url) && r.status === 200);
+          const jsSwOk = offlineSwResponses.some((r) => /\/assets\/.*\.js/.test(r.url) && r.status === 200);
+          const cssSwOk = offlineSwResponses.some((r) => /\/assets\/.*\.css/.test(r.url) && r.status === 200);
+          assertCheck(
+            failures,
+            offCheck.ready &&
+              offCheck.canvas2dVisible &&
+              offCheck.topbarVisible &&
+              offCheck.pwa?.swControlled === true &&
+              docSwOk &&
+              jsSwOk &&
+              cssSwOk &&
+              offPageErrors.length === 0,
+            `Offline Studio PWA reload failed: ${JSON.stringify({ offCheck, docSwOk, jsSwOk, cssSwOk, offPageErrors, errors: offTrackers.errors })}`,
+          );
+          await captureShot(offCdp, SCREENSHOT_DIR, '19_offline_pwa_editor.png', report.shots);
+          report.wave8Pwa = {
+            ...report.wave8Pwa,
+            swOnline,
+            offline: {
+              offBootMs,
+              ...offCheck,
+              swResponseCount: offlineSwResponses.length,
+              docSwOk,
+              jsSwOk,
+              cssSwOk,
+              pageErrorCount: offPageErrors.length,
+              consoleErrorCount: offTrackers.errors.length,
+            },
+          };
+        }
       } finally {
         await offCdp.send('Network.emulateNetworkConditions', {
           offline: false,
@@ -3102,6 +3214,409 @@ try {
     },
     { incognito: false },
   );
+  } // end if (!onlyAbout404)
+
+  // 11. Wave 9 & 10: /about/ Animated Showcase, Mood Switcher, 5 Coins, Pix/BMC Support & Responsive Zero Overflow
+  const ABOUT_URL = new URL('../about/', EDITOR_URL).href;
+  logStep(`[Step 11] Verifying /about/ showcase at ${ABOUT_URL}...`);
+  report.aboutShots = {};
+  await withFreshTab(
+    mainCdp,
+    cdpPort,
+    1440,
+    900,
+    async (aboutCdp, aboutTrackers) => {
+      await aboutCdp.send('Page.navigate', { url: ABOUT_URL });
+      const aboutReady = await waitForCondition(
+        aboutCdp,
+        `window.__ABOUT_READY__ === true && Boolean(document.querySelector('#about-hero-canvas')?.width > 0)`,
+        IS_SOFTWARE_GL ? 60000 : 15000,
+        100,
+      );
+      assertCheck(failures, Boolean(aboutReady), '/about/ timed out waiting for __ABOUT_READY__ & hero canvas');
+      await evalJson(aboutCdp, `(async () => { if (document.fonts?.ready) await document.fonts.ready; return true; })()`);
+      await sleep(300);
+
+      const desktopOverflow = await evalJson(
+        aboutCdp,
+        `({ innerW: window.innerWidth, scrollW: Math.round(document.documentElement.scrollWidth) })`,
+      );
+      assertCheck(
+        failures,
+        desktopOverflow.scrollW <= desktopOverflow.innerW,
+        `/about/ desktop 1440px horizontal overflow: ${JSON.stringify(desktopOverflow)}`,
+      );
+      await captureShot(aboutCdp, ABOUT_SHOT_DIR, '01_about_hero_desktop.png', report.aboutShots);
+
+      // Cycle all 5 lighting moods and assert --sky-top + diorama mood update
+      const moodIds = ['sunny', 'misty_dawn', 'golden_hour', 'twilight_dusk', 'alpenglow_sunset'];
+      const moodResults = [];
+      let prevSkyTop = '';
+      for (const moodId of moodIds) {
+        await clickSelector(aboutCdp, `[data-testid="mood-${moodId}"]`);
+        if (prevSkyTop) {
+          await waitForCondition(
+            aboutCdp,
+            `getComputedStyle(document.documentElement).getPropertyValue('--sky-top').trim() !== ${JSON.stringify(prevSkyTop)}`,
+            10000,
+            120,
+          );
+        } else {
+          await sleep(100);
+        }
+        const state = await evalJson(
+          aboutCdp,
+          `({
+            mood: document.documentElement.dataset.mood,
+            canvasMood: document.getElementById('about-hero-canvas')?.dataset.mood ?? null,
+            aurora: document.getElementById('about-hero-canvas')?.dataset.aurora ?? null,
+            skyTop: getComputedStyle(document.documentElement).getPropertyValue('--sky-top').trim(),
+          })`,
+        );
+        assertCheck(
+          failures,
+          state?.mood === moodId && state?.canvasMood === moodId && Boolean(state?.skyTop),
+          `/about/ mood switch failed for ${moodId}: ${JSON.stringify(state)}`,
+        );
+        prevSkyTop = state?.skyTop || prevSkyTop;
+        moodResults.push({ moodId, ...state });
+      }
+      const uniqueSkyTops = new Set(moodResults.map((m) => m.skyTop)).size;
+      assertCheck(
+        failures,
+        uniqueSkyTops >= 4,
+        `/about/ moods did not produce distinct --sky-top values: ${JSON.stringify(moodResults)}`,
+      );
+
+      // Twilight Dusk + Whimsy Aurora toggle -> capture 02_about_twilight_whimsy.png
+      await clickSelector(aboutCdp, '[data-testid="mood-twilight_dusk"]');
+      await clickSelector(aboutCdp, '[data-testid="whimsy-toggle"]');
+      await sleep(250);
+      const whimsyState = await evalJson(
+        aboutCdp,
+        `({
+          mood: document.documentElement.dataset.mood,
+          whimsy: document.documentElement.dataset.whimsy,
+          checked: document.getElementById('whimsy-toggle')?.getAttribute('aria-checked'),
+          aurora: document.getElementById('about-hero-canvas')?.dataset.aurora,
+        })`,
+      );
+      assertCheck(
+        failures,
+        whimsyState?.mood === 'twilight_dusk' &&
+          whimsyState?.whimsy === 'on' &&
+          whimsyState?.checked === 'true' &&
+          whimsyState?.aurora === 'on',
+        `/about/ Twilight + Whimsy toggle failed: ${JSON.stringify(whimsyState)}`,
+      );
+      await captureShot(aboutCdp, ABOUT_SHOT_DIR, '02_about_twilight_whimsy.png', report.aboutShots);
+
+      // Scroll to Art / Process chapters -> capture 03_about_art_process.png
+      await evalJson(
+        aboutCdp,
+        `(() => { document.getElementById('art')?.scrollIntoView({ behavior: 'instant', block: 'start' }); return true; })()`,
+      );
+      await sleep(500);
+      await captureShot(aboutCdp, ABOUT_SHOT_DIR, '03_about_art_process.png', report.aboutShots);
+
+      // Collect all 5 Easter-egg coins
+      for (let c = 1; c <= 5; c++) {
+        await clickSelector(aboutCdp, `.meadow-coin[data-coin="${c}"]`);
+        await sleep(60);
+      }
+      const coinState = await evalJson(
+        aboutCdp,
+        `({
+          pillText: document.querySelector('[data-testid="about-coin-pill"]')?.textContent?.trim() ?? '',
+          datasetCoins: document.documentElement.dataset.coins ?? null,
+          isExplorer: Boolean(document.querySelector('[data-testid="about-coin-pill"]')?.classList.contains('is-explorer')),
+        })`,
+      );
+      assertCheck(
+        failures,
+        coinState?.pillText.includes('Coins: 5/5') && coinState?.datasetCoins === '5' && coinState?.isExplorer === true,
+        `/about/ 5-coin Easter egg check failed: ${JSON.stringify(coinState)}`,
+      );
+
+      // Scroll to #support -> wait for reveal transition -> verify BuyMeACoffee link + Pix key + Pix copy toast
+      await evalJson(
+        aboutCdp,
+        `(() => { document.getElementById('support')?.scrollIntoView({ behavior: 'instant', block: 'center' }); return true; })()`,
+      );
+      await waitForCondition(
+        aboutCdp,
+        `Boolean(document.querySelector('#support .support-card')?.classList.contains('in'))`,
+        5000,
+        60,
+      );
+      await sleep(700);
+      await installClipboardSpy(aboutCdp);
+      await clickSelector(aboutCdp, '#pix-copy');
+      await waitForCondition(
+        aboutCdp,
+        `document.getElementById('about-toast')?.classList.contains('show') && document.getElementById('about-toast')?.textContent?.trim() === 'Pix key copied'`,
+        8000,
+        50,
+      );
+      await captureShot(aboutCdp, ABOUT_SHOT_DIR, '04_about_support_panel.png', report.aboutShots);
+      const supportCheck = await evalJson(
+        aboutCdp,
+        `(() => {
+          const bmc = document.getElementById('support-bmc');
+          const pix = document.getElementById('pix-key');
+          const toast = document.getElementById('about-toast');
+          return {
+            bmcHref: bmc?.getAttribute('href') ?? null,
+            bmcTarget: bmc?.getAttribute('target') ?? null,
+            bmcRel: bmc?.getAttribute('rel') ?? null,
+            pixKey: pix?.textContent?.trim() ?? null,
+            toastText: toast?.textContent?.trim() ?? null,
+            copiedText: window.__E2E_LAST_CLIPBOARD__ ?? null,
+          };
+        })()`,
+      );
+      assertCheck(
+        failures,
+        supportCheck?.bmcHref === 'https://buymeacoffee.com/jonathanperis' &&
+          supportCheck?.bmcTarget === '_blank' &&
+          /\bnoopener\b/.test(supportCheck?.bmcRel || '') &&
+          supportCheck?.pixKey === '19362f78-50ac-49fc-ad02-a67527d15e5a' &&
+          supportCheck?.toastText === 'Pix key copied',
+        `/about/ support panel check failed: ${JSON.stringify(supportCheck)}`,
+      );
+
+      // Responsive 768x1024 check
+      await aboutCdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 768,
+        height: 1024,
+        deviceScaleFactor: 1,
+        mobile: true,
+      });
+      await sleep(150);
+      const tablet768Overflow = await evalJson(
+        aboutCdp,
+        `({ innerW: window.innerWidth, scrollW: Math.round(document.documentElement.scrollWidth) })`,
+      );
+      assertCheck(
+        failures,
+        tablet768Overflow.scrollW <= 768,
+        `/about/ tablet 768x1024 horizontal overflow: ${JSON.stringify(tablet768Overflow)}`,
+      );
+
+      // Responsive 390x844 mobile check -> capture 05_about_mobile_390.png
+      await aboutCdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: true,
+      });
+      await evalJson(aboutCdp, `(() => { window.scrollTo({ top: 0, behavior: 'instant' }); return true; })()`);
+      await sleep(300);
+      const mobile390Overflow = await evalJson(
+        aboutCdp,
+        `(() => {
+          const pill = document.querySelector('[data-testid="about-coin-pill"]');
+          const play = document.querySelector('[data-testid="nav-play"]');
+          const studio = document.querySelector('[data-testid="nav-studio"]');
+          const pr = pill?.getBoundingClientRect();
+          const plr = play?.getBoundingClientRect();
+          const sr = studio?.getBoundingClientRect();
+          return {
+            innerW: window.innerWidth,
+            scrollW: Math.round(document.documentElement.scrollWidth),
+            pillText: pill?.textContent?.trim() ?? '',
+            pillScrollW: pill ? Math.round(pill.scrollWidth) : 0,
+            pillClientW: pill ? Math.round(pill.clientWidth) : 0,
+            pillRight: pr ? Math.round(pr.right) : 0,
+            playRight: plr ? Math.round(plr.right) : 0,
+            studioRight: sr ? Math.round(sr.right) : 0,
+          };
+        })()`,
+      );
+      assertCheck(
+        failures,
+        mobile390Overflow.scrollW <= 390 &&
+          mobile390Overflow.pillScrollW <= mobile390Overflow.pillClientW &&
+          mobile390Overflow.pillRight <= 390 &&
+          mobile390Overflow.playRight <= 390 &&
+          mobile390Overflow.studioRight <= 390,
+        `/about/ mobile 390x844 overflow or .coin-pill clip: ${JSON.stringify(mobile390Overflow)}`,
+      );
+      await captureShot(aboutCdp, ABOUT_SHOT_DIR, '05_about_mobile_390.png', report.aboutShots);
+
+      assertTrackersClean(failures, 'AboutTab', aboutTrackers);
+      report.wave9About = {
+        aboutUrl: ABOUT_URL,
+        desktopOverflow,
+        tablet768Overflow,
+        mobile390Overflow,
+        moodResults,
+        whimsyState,
+        coinState,
+        supportCheck,
+      };
+    },
+    { incognito: true },
+  );
+
+  // 12. Wave 11: Custom Animated 404 Page E2E (shallow + deep nested paths, mood cycle, Mango hop, 0 subresource 404s)
+  const ROOT_BASE_URL = MAIN_GAME_URL.endsWith('/') ? MAIN_GAME_URL : `${MAIN_GAME_URL}/`;
+  const NOT_FOUND_SHALLOW_URL = `${ROOT_BASE_URL}testing404`;
+  const NOT_FOUND_DEEP_URL = `${ROOT_BASE_URL}nested/deep/testing404`;
+  logStep(`[Step 12] Verifying custom 404.html at ${NOT_FOUND_SHALLOW_URL} and ${NOT_FOUND_DEEP_URL}...`);
+  const notFoundResults = {};
+  for (const [key, target404Url, captureShots] of [
+    ['shallow', NOT_FOUND_SHALLOW_URL, true],
+    ['nested', NOT_FOUND_DEEP_URL, false],
+  ]) {
+    await withFreshTab(
+      mainCdp,
+      cdpPort,
+      1440,
+      900,
+      async (nfCdp, nfTrackers) => {
+        let docStatus = null;
+        nfCdp.on('Network.responseReceived', (p) => {
+          if (p.type === 'Document' && p.response?.url === target404Url) {
+            docStatus = p.response.status;
+          }
+        });
+        await nfCdp.send('Page.navigate', { url: target404Url });
+        const nfReady = await waitForCondition(
+          nfCdp,
+          `Boolean(document.getElementById('lost-heading') && document.getElementById('lost-diorama')?.width > 0)`,
+          IS_SOFTWARE_GL ? 60000 : 15000,
+          100,
+        );
+        assertCheck(failures, Boolean(nfReady), `404 page (${key}) failed to render #lost-heading / #lost-diorama`);
+        await evalJson(nfCdp, `(async () => { if (document.fonts?.ready) await document.fonts.ready; return true; })()`);
+        await sleep(300);
+
+        const expectedPath = new URL(target404Url).pathname;
+        const pageCheck = await evalJson(
+          nfCdp,
+          `({
+            heading: document.getElementById('lost-heading')?.textContent?.trim() ?? '',
+            lostPath: document.getElementById('lost-path')?.textContent?.trim() ?? '',
+            playHref: document.getElementById('btn-404-play')?.href ?? '',
+            studioHref: document.getElementById('btn-404-studio')?.href ?? '',
+            aboutHref: document.getElementById('btn-404-about')?.href ?? '',
+            moodInitial: document.documentElement.dataset.mood ?? null,
+            innerW: window.innerWidth,
+            scrollW: Math.round(document.documentElement.scrollWidth),
+          })`,
+        );
+        assertCheck(failures, docStatus === 404, `Expected HTTP 404 for ${target404Url}, got ${docStatus}`);
+        assertCheck(
+          failures,
+          pageCheck?.heading.includes('Off the Meadow Map!') && pageCheck?.lostPath === expectedPath,
+          `404 page (${key}) heading/path mismatch (expected ${expectedPath}): ${JSON.stringify(pageCheck)}`,
+        );
+        assertCheck(
+          failures,
+          pageCheck?.playHref === ROOT_BASE_URL &&
+            pageCheck?.studioHref === `${ROOT_BASE_URL}editor/` &&
+            pageCheck?.aboutHref === `${ROOT_BASE_URL}about/`,
+          `404 page (${key}) dynamic BASE links mismatch: ${JSON.stringify(pageCheck)}`,
+        );
+        assertCheck(
+          failures,
+          pageCheck?.scrollW <= 1440,
+          `404 page (${key}) desktop 1440px horizontal overflow: ${JSON.stringify(pageCheck)}`,
+        );
+
+        let moodCycle = null;
+        let hopCheck = null;
+        let mobile390 = null;
+        if (captureShots) {
+          await captureShot(nfCdp, SCREENSHOT_DIR, '01_404_desktop.png', report.shots);
+
+          // Cycle #btn-404-mood (twilight -> sunny -> golden -> twilight)
+          const moods = [pageCheck.moodInitial];
+          for (let i = 0; i < 3; i++) {
+            await clickSelector(nfCdp, '#btn-404-mood');
+            await sleep(80);
+            moods.push(await evalJson(nfCdp, `document.documentElement.dataset.mood ?? null`));
+          }
+          moodCycle = moods;
+          assertCheck(
+            failures,
+            moods[0] === 'twilight' && moods[1] === 'sunny' && moods[2] === 'golden' && moods[3] === 'twilight',
+            `404 mood cycle unexpected: ${JSON.stringify(moods)}`,
+          );
+
+          // Click #lost-diorama + press Space -> verify Mango hop coin burst increments #hop-count-val
+          const hopBefore = Number(await evalJson(nfCdp, `document.getElementById('hop-count-val')?.textContent?.trim() ?? '0'`));
+          await nfCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 720, y: 820, button: 'none' });
+          await nfCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 720, y: 820, button: 'left', clickCount: 1 });
+          await nfCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 720, y: 820, button: 'left', clickCount: 1 });
+          await sleep(120);
+          const hopAfterClick = Number(await evalJson(nfCdp, `document.getElementById('hop-count-val')?.textContent?.trim() ?? '0'`));
+          await dispatchKey(nfCdp, 'keyDown', ' ', 'Space');
+          await dispatchKey(nfCdp, 'keyUp', ' ', 'Space');
+          await sleep(120);
+          const hopAfterSpace = Number(await evalJson(nfCdp, `document.getElementById('hop-count-val')?.textContent?.trim() ?? '0'`));
+          hopCheck = { hopBefore, hopAfterClick, hopAfterSpace };
+          assertCheck(
+            failures,
+            hopAfterClick > hopBefore && hopAfterSpace > hopAfterClick,
+            `404 Mango hop counter did not increment on click + Space: ${JSON.stringify(hopCheck)}`,
+          );
+
+          // Mobile 390x844 check -> capture 02_404_mobile_390.png
+          await nfCdp.send('Emulation.setDeviceMetricsOverride', {
+            width: 390,
+            height: 844,
+            deviceScaleFactor: 1,
+            mobile: true,
+          });
+          await sleep(250);
+          mobile390 = await evalJson(
+            nfCdp,
+            `({ innerW: window.innerWidth, scrollW: Math.round(document.documentElement.scrollWidth) })`,
+          );
+          assertCheck(
+            failures,
+            mobile390.scrollW <= 390,
+            `404 page mobile 390x844 horizontal overflow: ${JSON.stringify(mobile390)}`,
+          );
+          await captureShot(nfCdp, SCREENSHOT_DIR, '02_404_mobile_390.png', report.shots);
+        }
+
+        // Ignore ONLY the intentional main-document 404 response & Chromium's resource-404 log for target404Url
+        const filteredBadHttp = nfTrackers.badHttp.filter((entry) => entry !== `404 ${target404Url}`);
+        const filteredErrors = nfTrackers.errors.filter(
+          (entry) => !/^log\.error: Failed to load resource: the server responded with a status of 404/i.test(entry),
+        );
+        assertCheck(
+          failures,
+          filteredBadHttp.length === 0,
+          `[404Tab:${key}] unexpected subresource HTTP >= 400: ${filteredBadHttp.join(' | ')}`,
+        );
+        assertCheck(
+          failures,
+          filteredErrors.length === 0,
+          `[404Tab:${key}] console/page errors: ${filteredErrors.join(' | ')}`,
+        );
+        assertCheck(
+          failures,
+          nfTrackers.requestFailed.length === 0,
+          `[404Tab:${key}] failed network requests: ${nfTrackers.requestFailed.join(' | ')}`,
+        );
+        notFoundResults[key] = {
+          url: target404Url,
+          docStatus,
+          pageCheck,
+          moodCycle,
+          hopCheck,
+          mobile390,
+          subresourceBadHttp: filteredBadHttp,
+        };
+      },
+      { incognito: true },
+    );
+  }
+  report.wave11NotFound = notFoundResults;
 } catch (err) {
   failures.push(`Fatal E2E runner error: ${err instanceof Error ? err.stack || err.message : String(err)}`);
 } finally {
