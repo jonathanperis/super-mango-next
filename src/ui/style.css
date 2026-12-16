@@ -277,6 +277,14 @@ select:focus-visible,
   text-shadow: 0 1px 0 rgba(255, 252, 232, 0.6);
 }
 
+.phase-pill-btn.is-custom-stage .phase-pill-code {
+  background: linear-gradient(180deg, #6de2ff 0%, #2494e8 100%);
+  border-color: #ffffff;
+  box-shadow: 0 1.5px 0 rgba(14, 78, 128, 0.48);
+  color: #ffffff;
+  text-shadow: 0 1px 0 rgba(10, 48, 86, 0.55);
+}
+
 .phase-pill-name {
   color: var(--parchment-ink);
   font-weight: 700;
@@ -1199,6 +1207,7 @@ kbd.kbd-ico {
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.015em;
+  text-decoration: none;
   text-shadow: 0 1.5px 0 rgba(88, 10, 18, 0.72);
   cursor: pointer;
   box-shadow: 0 4px 0 rgba(102, 16, 26, 0.62), 0 8px 18px rgba(132, 24, 34, 0.28),
@@ -1669,6 +1678,63 @@ kbd.kbd-ico {
   font-size: 14px;
   font-weight: 700;
   color: var(--parchment-ink);
+}
+
+.drawer-studio-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 15px;
+  background: linear-gradient(180deg, rgba(255, 250, 236, 0.94) 0%, rgba(247, 224, 178, 0.72) 100%);
+  border: 1.5px solid rgba(188, 134, 62, 0.36);
+  box-shadow: 0 2px 0 rgba(164, 112, 54, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.drawer-studio-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 150px;
+}
+
+.drawer-studio-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #56d4f8 0%, #1d8ee0 100%);
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1.5px 0 rgba(14, 78, 128, 0.42);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.drawer-studio-badge.hidden {
+  display: none;
+}
+
+.drawer-studio-caption {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--parchment-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.win-btn.drawer-studio-btn {
+  padding: 6px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .setting-select--sr {
@@ -2283,6 +2349,20 @@ kbd.kbd-ico {
   .setting-slider {
     width: 104px;
   }
+
+  .drawer-studio-row {
+    padding: 7px 10px;
+    gap: 6px 8px;
+  }
+
+  .drawer-studio-caption {
+    font-size: 12.5px;
+  }
+
+  .win-btn.drawer-studio-btn {
+    padding: 6px 12px;
+    font-size: 12.5px;
+  }
 }
 
 @media (max-width: 480px) {
@@ -2517,6 +2597,20 @@ kbd.kbd-ico {
 
   .setting-label {
     font-size: 13px;
+  }
+
+  .drawer-studio-row {
+    padding: 5px 10px;
+    gap: 6px 10px;
+  }
+
+  .drawer-studio-caption {
+    font-size: 12px;
+  }
+
+  .win-btn.drawer-studio-btn {
+    padding: 5px 12px;
+    font-size: 12px;
   }
 
   .touch-controls {

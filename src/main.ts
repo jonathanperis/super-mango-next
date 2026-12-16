@@ -16,7 +16,14 @@ import type {
   StageRecord,
 } from './level/types';
 import { createSharedGltfLoader, disposeSharedDracoLoader } from './core/assetLoader';
+import { assetUrl } from './core/assetBase';
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
+import {
+  buildEditorShareUrl,
+  decodeLevelShareCode,
+  encodeLevelShareCodeSync,
+  normalizeLevelData,
+} from './level/codec';
 import { InputController } from './core/input';
 import { CameraRig } from './core/cameraRig';
 import { PhysicsWorld } from './physics/physicsWorld';
@@ -43,6 +50,7 @@ declare global {
       setLightingPreset: (preset: LightingSelection) => void;
       setQuality: (q: QualityTier) => void;
       loadStage: (stageKey: string) => Promise<void>;
+      openStudioUrl?: () => string;
       getWorld1Phases: () => Array<{
         id: string;
         phaseCode: string;
@@ -64,6 +72,7 @@ const MAX_HEARTS = 3;
 const SETTINGS_KEY = 'smw_settings_v2';
 const RECORD_KEY = 'smw_record_sunpetal_meadow_v2';
 const WORLD1_RECORDS_KEY = 'smw_world1_records_v1';
+const CUSTOM_RECORDS_KEY = 'smw_custom_records_v1';
 const RANK_ORDER: Record<StageRank, number> = { C: 1, B: 2, A: 3, S: 4 };
 
 const VALID_PRESETS: ReadonlySet<string> = new Set([
@@ -181,6 +190,21 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function extractRawLevelParam(params: URLSearchParams, hashStr: string): string | null {
+  if (params.has('level')) {
+    return params.get('level') ?? '';
+  }
+  const trimmedHash = (hashStr || '').replace(/^#\??/, '').trim();
+  if (!trimmedHash) return null;
+  if (/^(?:level=|.*&level=)/i.test(trimmedHash)) {
+    const hashParams = new URLSearchParams(trimmedHash);
+    if (hashParams.has('level')) {
+      return hashParams.get('level') ?? '';
+    }
+  }
+  return null;
+}
+
 function setSplashProgress(pct: number, statusText?: string): void {
   const fill = document.getElementById('loading-bar-fill');
   const status = document.getElementById('loading-status');
@@ -253,11 +277,31 @@ async function boot(): Promise<void> {
   const lightingParam = (params.get('lighting') || '').trim().toLowerCase();
   const wantWebGpu = (params.get('renderer') || '').trim().toLowerCase() === 'webgpu';
 
-  let level: LevelData = stageParam
-    ? getWorld1Phase(stageParam)
-    : shotMode
-      ? CREATORS_PLAYGROUND
-      : getWorld1Phase('1-1');
+  let isCustomStage = false;
+  let customBootStatus: 'ok' | 'invalid' | null = null;
+  let level: LevelData;
+
+  const rawLevelParam = extractRawLevelParam(params, window.location.hash);
+  if (rawLevelParam !== null) {
+    if (!shotMode) setSplashProgress(10, 'Decoding custom stage…');
+    try {
+      const decoded = await decodeLevelShareCode(rawLevelParam);
+      level = normalizeLevelData(decoded);
+      isCustomStage = true;
+      customBootStatus = 'ok';
+    } catch (err) {
+      console.warn('[Super Mango Whimsy] Invalid custom level link:', err);
+      level = getWorld1Phase('1-1');
+      isCustomStage = false;
+      customBootStatus = 'invalid';
+    }
+  } else {
+    level = stageParam
+      ? getWorld1Phase(stageParam)
+      : shotMode
+        ? CREATORS_PLAYGROUND
+        : getWorld1Phase('1-1');
+  }
 
   if (shotMode) hideSplash(true);
   else setSplashProgress(14, 'Initializing 3D diorama studio…');
@@ -330,7 +374,15 @@ async function boot(): Promise<void> {
       world1Records[CREATORS_PLAYGROUND.id] = { ...legacyPb, cleared: true };
     }
   }
-  let pbRecord: StageRecord = shotMode ? {} : { ...(world1Records[level.id] || {}) };
+  const customRecords: Record<string, StageRecord> = shotMode
+    ? {}
+    : { ...loadJsonStorage<Record<string, StageRecord>>(CUSTOM_RECORDS_KEY, {}) };
+  const getStageRecord = (stageId: string, custom: boolean): StageRecord => {
+    if (shotMode) return {};
+    const table = custom ? customRecords : world1Records;
+    return { ...(table[stageId] || {}) };
+  };
+  let pbRecord: StageRecord = getStageRecord(level.id, isCustomStage);
 
   // 2. Initialize Diorama Renderer, PMREM, Sky, Lights, Composer, Loaders & Audio upfront
   let onCtxLostHandler: (() => void) | null = null;
@@ -666,19 +718,67 @@ async function boot(): Promise<void> {
     syncHud();
     hud.updateTimer(0);
     cameraRig.snapToPlayer(player);
-    if (!silent) hud.showToast(`${level.phaseCode || '1-1'} · ${level.name} Reset`, 1200);
+    if (!silent) hud.showToast(`${getHudPhaseCode()} · ${level.name} Reset`, 1200);
   }
 
   let isSwitchingPhase = false;
-  let loadPhaseFn: ((targetLevel: LevelData, opts?: { silent?: boolean }) => Promise<void>) | null =
-    null;
+  let loadPhaseFn:
+    | ((targetLevel: LevelData, opts?: { silent?: boolean; isCustom?: boolean }) => Promise<void>)
+    | null = null;
+
+  function getHudPhaseCode(): string {
+    if (isCustomStage) {
+      return level.phaseCode && level.phaseCode.toLowerCase() !== 'custom'
+        ? level.phaseCode
+        : 'CUSTOM';
+    }
+    return level.phaseCode || '1-5';
+  }
+
+  function getStatsPhaseCode(): string {
+    return level.phaseCode || (isCustomStage ? 'custom' : '1-5');
+  }
+
+  function buildCurrentStudioHref(): string {
+    if (!isCustomStage) {
+      return './editor/';
+    }
+    try {
+      const code = encodeLevelShareCodeSync(level);
+      return `./editor/?level=${encodeURIComponent(code)}`;
+    } catch {
+      return './editor/';
+    }
+  }
+
+  let isOpeningStudio = false;
+  async function handleOpenStudio(): Promise<void> {
+    if (isOpeningStudio || disposed) return;
+    isOpeningStudio = true;
+    try {
+      let targetUrl = buildCurrentStudioHref();
+      if (isCustomStage) {
+        try {
+          targetUrl = await buildEditorShareUrl(level);
+        } catch {
+          // fall back to synchronous share URL
+        }
+      }
+      window.location.assign(targetUrl);
+    } finally {
+      isOpeningStudio = false;
+    }
+  }
 
   function refreshHudPhaseUi(): void {
+    hud.setCustomStageMode(isCustomStage, buildCurrentStudioHref());
     hud.setPhaseMeta({
-      phaseCode: level.phaseCode || '1-5',
+      phaseCode: getHudPhaseCode(),
       name: level.name,
       difficulty: level.difficulty || 5,
-      worldName: `World ${WORLD_1_META.number}: ${WORLD_1_META.name}`,
+      worldName: isCustomStage
+        ? 'Custom Studio'
+        : `World ${WORLD_1_META.number}: ${WORLD_1_META.name}`,
     });
     hud.updatePersonalBest(pbRecord, level.par_time || 46);
     hud.setWorldPhases(
@@ -693,7 +793,7 @@ async function boot(): Promise<void> {
         wonderCoinsTotal: (p.wonder_coins || []).length,
         hasWonderSeedGoal: Boolean(p.wonder_seed),
         record: world1Records[p.id] || null,
-        active: p.id === level.id,
+        active: !isCustomStage && p.id === level.id,
       })),
     );
   }
@@ -702,15 +802,18 @@ async function boot(): Promise<void> {
     onRestart: () => restartGame(false),
     onTogglePause: (want, tab) => setPaused(want, tab),
     onSelectStage: (stageId) => {
-      void loadPhaseFn?.(getWorld1Phase(stageId));
+      void loadPhaseFn?.(getWorld1Phase(stageId), { isCustom: false });
     },
     onNextStage: () => {
-      const next = getNextWorld1Phase(level.id);
+      const next = isCustomStage ? null : getNextWorld1Phase(level.id);
       if (next) {
-        void loadPhaseFn?.(next);
+        void loadPhaseFn?.(next, { isCustom: false });
       } else {
         restartGame(false);
       }
+    },
+    onOpenStudio: () => {
+      void handleOpenStudio();
     },
     onSettingsChange: (key, val) =>
       applySettings(
@@ -992,17 +1095,22 @@ async function boot(): Promise<void> {
           hasWonderSeed: Boolean(pbRecord.hasWonderSeed || hasWonderSeed),
         };
         if (!shotMode) {
-          world1Records[level.id] = pbRecord;
-          saveJsonStorage(WORLD1_RECORDS_KEY, world1Records);
-          if (level.id === CREATORS_PLAYGROUND.id) {
-            saveJsonStorage(RECORD_KEY, pbRecord);
+          if (isCustomStage) {
+            customRecords[level.id] = pbRecord;
+            saveJsonStorage(CUSTOM_RECORDS_KEY, customRecords);
+          } else {
+            world1Records[level.id] = pbRecord;
+            saveJsonStorage(WORLD1_RECORDS_KEY, world1Records);
+            if (level.id === CREATORS_PLAYGROUND.id) {
+              saveJsonStorage(RECORD_KEY, pbRecord);
+            }
           }
         }
         refreshHudPhaseUi();
 
-        const nextPhase = getNextWorld1Phase(level.id);
+        const nextPhase = isCustomStage ? null : getNextWorld1Phase(level.id);
         syncHud();
-        const clearPayload = {
+        const clearPayload: StageClearPayload = {
           score: state.score,
           coinsCollected,
           totalCoins,
@@ -1012,15 +1120,16 @@ async function boot(): Promise<void> {
           wonderCoinsCollected,
           wonderCoinsTotal,
           hasWonderSeed,
-          phaseCode: level.phaseCode || '1-5',
+          phaseCode: getHudPhaseCode(),
           phaseName: level.name,
           nextPhaseCode: nextPhase?.phaseCode ?? null,
           nextPhaseName: nextPhase?.name ?? null,
-          isWorldComplete: !nextPhase,
+          isWorldComplete: !isCustomStage && !nextPhase,
+          isCustomStage,
           mastery,
           isNewPb,
         };
-        pendingClearPayload = clearPayload as StageClearPayload;
+        pendingClearPayload = clearPayload;
         pendingClearShown = false;
       },
       onPlayerDamaged(srcCx: number) {
@@ -1142,7 +1251,7 @@ async function boot(): Promise<void> {
     PhysicsWorld.create(level),
     buildSandboxWorld(scene, level, gltfLoader, texLoader),
     entities.loadAssets(gltfLoader, texLoader, level),
-    player.loadModel(gltfLoader, './models/characters/mango.glb'),
+    player.loadModel(gltfLoader, assetUrl('models/characters/mango.glb')),
   ]);
 
   const validated = validateAndResolveWorldVolumes(level, physics);
@@ -1348,9 +1457,13 @@ async function boot(): Promise<void> {
     );
   }
 
-  loadPhaseFn = async (targetLevel: LevelData, opts?: { silent?: boolean }): Promise<void> => {
+  loadPhaseFn = async (
+    targetLevel: LevelData,
+    opts?: { silent?: boolean; isCustom?: boolean },
+  ): Promise<void> => {
     if (disposed || isSwitchingPhase) return;
-    if (targetLevel.id === level.id) {
+    const targetIsCustom = Boolean(opts?.isCustom);
+    if (targetLevel.id === level.id && targetIsCustom === isCustomStage) {
       restartGame(Boolean(opts?.silent));
       return;
     }
@@ -1381,9 +1494,10 @@ async function boot(): Promise<void> {
       physics = nextPhysics;
       world = nextWorld;
       level = nextLevel;
+      isCustomStage = targetIsCustom;
       worldWPx = worldWidthPx(level);
       (diorama as { invalidateSceneCache?: () => void }).invalidateSceneCache?.();
-      pbRecord = shotMode ? {} : { ...(world1Records[level.id] || {}) };
+      pbRecord = getStageRecord(level.id, isCustomStage);
 
       entities.physics = physics;
       player.physicsWorld = physics;
@@ -1436,10 +1550,11 @@ async function boot(): Promise<void> {
       waterfallMistTimer = 0;
       accumulator = 0;
 
-      if (!userChoseLighting && !shotMode && level.defaultLighting) {
-        settings.lightingPreset = level.defaultLighting;
+      if (!userChoseLighting && !shotMode) {
+        const nextPreset = level.defaultLighting ?? 'sunny';
+        settings.lightingPreset = nextPreset;
         settings.lightingOverride = false;
-        diorama.setLightingPreset?.(level.defaultLighting);
+        diorama.setLightingPreset?.(nextPreset);
         hud.syncSettingsUi(settings);
       }
 
@@ -1468,13 +1583,14 @@ async function boot(): Promise<void> {
       window.__SANDBOX_INFO__ = {
         shot: shotMode,
         stageId: level.id,
-        phaseCode: level.phaseCode || '1-5',
+        phaseCode: getStatsPhaseCode(),
+        isCustomStage,
         quality: settings.quality,
         mangoClips: player.clipNames,
         entities: entities.getSummary(),
       };
       if (!opts?.silent) {
-        hud.showToast(`${level.phaseCode || '1-1'} · ${level.name}`, 1800, 'checkpoint');
+        hud.showToast(`${getHudPhaseCode()} · ${level.name}`, 1800, 'checkpoint');
       }
     } finally {
       isSwitchingPhase = false;
@@ -1488,6 +1604,11 @@ async function boot(): Promise<void> {
     await warmUpPhaseShaders(true);
     setSplashProgress(100, 'Ready!');
     hideSplash(false);
+    if (customBootStatus === 'ok') {
+      hud.showToast(`Custom Phase · ${level.name}`, 2400, 'whimsy');
+    } else if (customBootStatus === 'invalid') {
+      hud.showToast('Invalid custom level link — loaded 1-1', 3000, 'default');
+    }
   }
 
   // 5. Shortcuts & Pause Controls
@@ -1515,9 +1636,9 @@ async function boot(): Promise<void> {
           hud.showStageClear(pendingClearPayload);
           return;
         }
-        const nextPhase = getNextWorld1Phase(level.id);
+        const nextPhase = isCustomStage ? null : getNextWorld1Phase(level.id);
         if (nextPhase && loadPhaseFn) {
-          void loadPhaseFn(nextPhase);
+          void loadPhaseFn(nextPhase, { isCustom: false });
           return;
         }
       }
@@ -1567,8 +1688,9 @@ async function boot(): Promise<void> {
       hud.syncSettingsUi(settings);
     },
     loadStage: async (stageKey: string) => {
-      await loadPhaseFn?.(getWorld1Phase(stageKey), { silent: false });
+      await loadPhaseFn?.(getWorld1Phase(stageKey), { silent: false, isCustom: false });
     },
+    openStudioUrl: () => buildCurrentStudioHref(),
     getWorld1Phases: () =>
       WORLD_1_PHASES.map((p) => ({
         id: p.id,
@@ -1614,7 +1736,8 @@ async function boot(): Promise<void> {
           : audioInternal._ctx?.state ?? (audioInternal.isMuted?.() ? 'muted' : 'uninitialized');
       return {
         stageId: level.id,
-        phaseCode: level.phaseCode || '1-5',
+        phaseCode: getStatsPhaseCode(),
+        isCustomStage,
         quality: settings.quality,
         lightingPreset: settings.lightingPreset,
         lightingOverride: Boolean(settings.lightingOverride),
@@ -1673,7 +1796,8 @@ async function boot(): Promise<void> {
   window.__SANDBOX_INFO__ = {
     shot: null,
     stageId: level.id,
-    phaseCode: level.phaseCode || '1-5',
+    phaseCode: getStatsPhaseCode(),
+    isCustomStage,
     quality: settings.quality,
     mangoClips: player.clipNames,
     entities: entities.getSummary(),

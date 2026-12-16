@@ -1,3 +1,4 @@
+import { assetUrl } from '../core/assetBase';
 import type {
   GameSettings,
   LightingPreset,
@@ -49,6 +50,7 @@ export interface HudCallbacks {
   onTogglePause?: (wantPaused?: boolean, tab?: DrawerTabId) => void;
   onSelectStage?: (stageId: string) => void;
   onNextStage?: () => void;
+  onOpenStudio?: () => void;
   onSettingsChange?: <K extends keyof GameSettings>(
     key: K,
     value: K extends 'lightingPreset' ? LightingSelection : GameSettings[K]
@@ -88,6 +90,7 @@ export interface StageClearPayload {
   nextPhaseCode?: string | null;
   nextPhaseName?: string | null;
   isWorldComplete?: boolean;
+  isCustomStage?: boolean;
   mastery?: {
     allCoins: boolean;
     noDamage: boolean;
@@ -157,6 +160,9 @@ const HUD_ICON_SPRITE_MARKUP = `
   <symbol id="ico-heart" viewBox="0 0 24 24">
     <path d="M12 20.4S3.4 15.1 3.4 8.8c0-3.1 2.4-5.2 5.1-5.2 1.7 0 2.9.9 3.5 1.9.6-1 1.8-1.9 3.5-1.9 2.7 0 5.1 2.1 5.1 5.2 0 6.3-8.6 11.6-8.6 11.6Z"/>
   </symbol>
+  <symbol id="ico-studio" viewBox="0 0 24 24">
+    <path d="M16.8 3.4a2.2 2.2 0 0 1 3.1 3.1l-9.9 9.9-4.3 1.1 1.1-4.3 10-9.8ZM4.5 19.5h15a1.2 1.2 0 1 1 0 2.4h-15a1.2 1.2 0 1 1 0-2.4Z"/>
+  </symbol>
 </defs>
 `;
 
@@ -189,6 +195,7 @@ export class HudUI {
   private _onTogglePause: ((wantPaused?: boolean, tab?: DrawerTabId) => void) | null;
   private _onSelectStage: ((stageId: string) => void) | null;
   private _onNextStage: (() => void) | null;
+  private _onOpenStudio: (() => void) | null;
   private _onSettingsChange:
     | (<K extends keyof GameSettings>(
         key: K,
@@ -257,10 +264,22 @@ export class HudUI {
   private _welcomeEl!: HTMLDivElement;
   private _welcomeTitleEl!: HTMLSpanElement;
   private _welcomeSubEl!: HTMLSpanElement;
+  private _phasePillBtn!: HTMLButtonElement;
   private _phasePillCodeEl!: HTMLSpanElement;
   private _phasePillNameEl!: HTMLSpanElement;
   private _drawerTitleEl!: HTMLDivElement;
   private _phasesListEl!: HTMLDivElement;
+  private _isCustomStage = false;
+  private _studioHref = './editor/';
+  private _studioLinkEls: HTMLAnchorElement[] = [];
+  private _studioBadgeEls: HTMLSpanElement[] = [];
+  private _studioPauseCaptionEl: HTMLSpanElement | null = null;
+  private _lastPhaseMeta: {
+    phaseCode: string;
+    name: string;
+    difficulty: 1 | 2 | 3 | 4 | 5;
+    worldName?: string;
+  } | null = null;
   private _hintEl!: HTMLDivElement;
   private _toastEl!: HTMLDivElement;
   private _modalEl!: HTMLDivElement;
@@ -309,6 +328,7 @@ export class HudUI {
     this._onTogglePause = opts.onTogglePause || null;
     this._onSelectStage = opts.onSelectStage || null;
     this._onNextStage = opts.onNextStage || null;
+    this._onOpenStudio = opts.onOpenStudio || null;
     this._onSettingsChange = opts.onSettingsChange || null;
     this._onTouchModeChange = opts.onTouchModeChange || null;
     this._onVolumeChange = opts.onVolumeChange || null;
@@ -426,7 +446,7 @@ export class HudUI {
     for (let i = 0; i < this._maxHearts; i++) {
       const img = document.createElement('img');
       img.className = 'hud-icon hud-heart';
-      img.src = './ui/icon_heart.svg';
+      img.src = assetUrl('ui/icon_heart.svg');
       img.alt = 'Heart';
       img.draggable = false;
       heartsGroup.appendChild(img);
@@ -440,7 +460,7 @@ export class HudUI {
     livesGroup.className = 'hud-group';
     const mangoImg = document.createElement('img');
     mangoImg.className = 'hud-icon';
-    mangoImg.src = './ui/icon_mango.svg';
+    mangoImg.src = assetUrl('ui/icon_mango.svg');
     mangoImg.alt = 'Lives';
     mangoImg.draggable = false;
     const livesVal = document.createElement('span');
@@ -484,7 +504,7 @@ export class HudUI {
     coinGroup.className = 'hud-group';
     const coinImg = document.createElement('img');
     coinImg.className = 'hud-icon hud-coin';
-    coinImg.src = './ui/icon_coin.svg';
+    coinImg.src = assetUrl('ui/icon_coin.svg');
     coinImg.alt = 'Coins';
     coinImg.draggable = false;
     this._coinImg = coinImg;
@@ -546,6 +566,7 @@ export class HudUI {
       this._clickSfx();
       this._onTogglePause?.(true, 'phases');
     });
+    this._phasePillBtn = phasePillBtn;
     this._phasePillCodeEl = phaseCodeEl;
     this._phasePillNameEl = phaseNameEl;
 
@@ -650,7 +671,7 @@ export class HudUI {
     progressPip.setAttribute('aria-hidden', 'true');
     const pipImg = document.createElement('img');
     pipImg.className = 'hud-progress-pip-img';
-    pipImg.src = './ui/icon_mango.svg';
+    pipImg.src = assetUrl('ui/icon_mango.svg');
     pipImg.alt = '';
     pipImg.draggable = false;
     progressPip.appendChild(pipImg);
@@ -672,7 +693,7 @@ export class HudUI {
     welcome.className = 'title-badge';
     const welcomeLogo = document.createElement('img');
     welcomeLogo.className = 'title-hero-logo';
-    welcomeLogo.src = './ui/super_mango_whimsy_logo.webp';
+    welcomeLogo.src = assetUrl('ui/super_mango_whimsy_logo.webp');
     welcomeLogo.alt = 'Super Mango Whimsy';
     welcomeLogo.draggable = false;
     const welcomePill = document.createElement('div');
@@ -720,7 +741,7 @@ export class HudUI {
     wipe.setAttribute('aria-hidden', 'true');
     const wipeEmblem = document.createElement('img');
     wipeEmblem.className = 'phase-wipe-emblem';
-    wipeEmblem.src = './ui/icon_mango.svg';
+    wipeEmblem.src = assetUrl('ui/icon_mango.svg');
     wipeEmblem.alt = '';
     wipeEmblem.draggable = false;
     wipe.appendChild(wipeEmblem);
@@ -927,6 +948,13 @@ export class HudUI {
     });
     pauseBtnRow.appendChild(resumeBtn);
     pauseBtnRow.appendChild(restartBtn);
+    pausePanel.appendChild(
+      this._createStudioRow({
+        id: 'btn-open-studio',
+        caption: 'Level Studio · Sculpt & Share',
+        captureCaptionRef: true,
+      })
+    );
     pausePanel.appendChild(pauseBtnRow);
     this._tabPanels.pause = pausePanel;
 
@@ -1198,6 +1226,12 @@ export class HudUI {
     this._phasesListEl = phasesList;
     phasesPanel.appendChild(worldBanner);
     phasesPanel.appendChild(phasesList);
+    phasesPanel.appendChild(
+      this._createStudioRow({
+        id: 'btn-open-studio-phases',
+        caption: 'Build or remix a 3D phase',
+      })
+    );
     this._tabPanels.phases = phasesPanel;
 
     drawer.appendChild(header);
@@ -1522,7 +1556,99 @@ export class HudUI {
     this._touchJumpBtn?.classList.remove('active');
   }
 
+  private _handleStudioLinkClick(e: MouseEvent): void {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    this._clickSfx();
+    if (this._onOpenStudio) {
+      e.preventDefault();
+      this._onOpenStudio();
+    }
+  }
+
+  private _createStudioLink(label: string, id?: string, compact = false): HTMLAnchorElement {
+    const link = document.createElement('a');
+    if (id) link.id = id;
+    link.className = compact ? 'win-btn secondary drawer-studio-btn' : 'win-btn secondary';
+    link.href = this._studioHref;
+    link.appendChild(createSvgIcon('ico-studio', 'hud-svg-ico'));
+    const txt = document.createElement('span');
+    txt.textContent = label;
+    link.appendChild(txt);
+    link.addEventListener('click', (e) => this._handleStudioLinkClick(e));
+    return link;
+  }
+
+  private _createStudioRow(options: {
+    id: string;
+    caption: string;
+    captureCaptionRef?: boolean;
+  }): HTMLDivElement {
+    const row = document.createElement('div');
+    row.className = 'drawer-studio-row';
+
+    const meta = document.createElement('div');
+    meta.className = 'drawer-studio-meta';
+
+    const badge = document.createElement('span');
+    badge.className = `drawer-studio-badge${this._isCustomStage ? '' : ' hidden'}`;
+    badge.textContent = 'CUSTOM';
+    this._studioBadgeEls.push(badge);
+
+    const cap = document.createElement('span');
+    cap.className = 'drawer-studio-caption';
+    cap.textContent = options.caption;
+    if (options.captureCaptionRef) {
+      this._studioPauseCaptionEl = cap;
+    }
+
+    meta.appendChild(badge);
+    meta.appendChild(cap);
+
+    const link = this._createStudioLink('Open Level Studio', options.id, true);
+    this._studioLinkEls.push(link);
+
+    row.appendChild(meta);
+    row.appendChild(link);
+    return row;
+  }
+
+  setCustomStageMode(enabled: boolean, studioHref?: string): void {
+    this._isCustomStage = Boolean(enabled);
+    if (typeof studioHref === 'string' && studioHref.trim()) {
+      this._studioHref = studioHref.trim();
+    } else if (!this._isCustomStage) {
+      this._studioHref = './editor/';
+    }
+    for (const linkEl of this._studioLinkEls) {
+      linkEl.href = this._studioHref;
+    }
+    for (const badgeEl of this._studioBadgeEls) {
+      badgeEl.classList.toggle('hidden', !this._isCustomStage);
+    }
+    if (this._studioPauseCaptionEl) {
+      this._studioPauseCaptionEl.textContent = this._isCustomStage
+        ? 'Custom Studio Stage'
+        : 'Level Studio · Sculpt & Share';
+    }
+    if (this._phasePillBtn) {
+      this._phasePillBtn.classList.toggle('is-custom-stage', this._isCustomStage);
+      this._phasePillBtn.setAttribute(
+        'aria-label',
+        this._isCustomStage ? 'Custom Studio Phase — Open Phase Selector' : 'Select World 1 Phase'
+      );
+      this._phasePillBtn.title = this._isCustomStage
+        ? 'Custom Studio Phase (Click for World 1 & Studio)'
+        : 'World 1: Sunpetal Meadow Phases';
+    }
+    if (this._lastPhaseMeta) {
+      this.setPhaseMeta(this._lastPhaseMeta);
+    }
+  }
+
   setPhaseMeta(meta: { phaseCode: string; name: string; difficulty: 1 | 2 | 3 | 4 | 5; worldName?: string }): void {
+    this._lastPhaseMeta = meta;
     if (this._phasePillCodeEl) this._phasePillCodeEl.textContent = meta.phaseCode;
     if (this._phasePillNameEl) this._phasePillNameEl.textContent = meta.name;
     if (this._welcomeTitleEl) this._welcomeTitleEl.textContent = `${meta.phaseCode} · ${meta.name}`;
@@ -1530,7 +1656,13 @@ export class HudUI {
       this._welcomeSubEl.textContent = `${meta.worldName || 'World 1: Sunpetal Meadow'} · Difficulty ${meta.difficulty}/5`;
     }
     if (this._drawerTitleEl) {
-      this._drawerTitleEl.textContent = `World 1 · ${meta.phaseCode} ${meta.name}`;
+      if (this._isCustomStage) {
+        const studioPrefix = meta.worldName || 'Custom Studio';
+        this._drawerTitleEl.textContent = `${studioPrefix} · ${meta.name}`;
+      } else {
+        const worldPrefix = meta.worldName ? meta.worldName.split(':')[0].trim() : 'World 1';
+        this._drawerTitleEl.textContent = `${worldPrefix} · ${meta.phaseCode} ${meta.name}`;
+      }
     }
   }
 
@@ -2264,10 +2396,13 @@ export class HudUI {
     nextPhaseCode = null,
     nextPhaseName = null,
     isWorldComplete = false,
+    isCustomStage,
     mastery,
     isNewPb = false,
   }: StageClearPayload): void {
-    this._modalTitle.textContent = isWorldComplete
+    const customMode = typeof isCustomStage === 'boolean' ? isCustomStage : this._isCustomStage;
+    const worldComplete = Boolean(isWorldComplete && !customMode);
+    this._modalTitle.textContent = worldComplete
       ? isNewPb
         ? 'WORLD 1 COMPLETE · NEW PB!'
         : 'WORLD 1 COMPLETE!'
@@ -2277,7 +2412,7 @@ export class HudUI {
     this._modalTitle.classList.remove('gameover');
 
     // Proudly display collected Whimsy Coins (X/3) medallions + Whimsy Seed badge
-    const wTotal = Math.max(0, Math.min(3, Math.round(wonderCoinsTotal || 3)));
+    const wTotal = Math.max(0, Math.min(3, Math.round(wonderCoinsTotal ?? 3)));
     const wEarned = Math.max(0, Math.min(wTotal, Math.round(wonderCoinsCollected || 0)));
 
     // Overall Stage Rank (S / A / B / C) synthesizing Mastery Stars + Whimsy Coins + Seed
@@ -2317,7 +2452,11 @@ export class HudUI {
       seedBadge.appendChild(seedTxt);
       this._modalWhimsyRow.appendChild(seedBadge);
     }
-    this._modalWhimsyRow.classList.remove('hidden');
+    if (wTotal === 0 && !hasWonderSeed) {
+      this._modalWhimsyRow.classList.add('hidden');
+    } else {
+      this._modalWhimsyRow.classList.remove('hidden');
+    }
 
     const timeStr = this._formatTime(timeSec);
     const bestStr = Number.isFinite(bestTimeSec) ? this._formatTime(bestTimeSec as number) : timeStr;
@@ -2386,6 +2525,9 @@ export class HudUI {
       this._replayBtn.className = 'win-btn';
       this._replayBtn.textContent = 'Play Again (R)';
       this._modalActionsEl.appendChild(this._replayBtn);
+      if (customMode) {
+        this._modalActionsEl.appendChild(this._createStudioLink('Edit in Studio'));
+      }
       const phasesBtn = document.createElement('button');
       phasesBtn.type = 'button';
       phasesBtn.className = 'win-btn secondary';
