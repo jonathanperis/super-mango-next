@@ -519,6 +519,58 @@ async function dispatchKey(cdp, type, key, code) {
   await cdp.send('Input.dispatchKeyEvent', { type, key, code });
 }
 
+async function installClipboardSpy(cdp) {
+  await evalJson(
+    cdp,
+    `(() => {
+      window.__E2E_LAST_CLIPBOARD__ = '';
+      if (window.Clipboard && Clipboard.prototype && !Clipboard.prototype.__e2eWrapped) {
+        const origWrite = Clipboard.prototype.writeText;
+        Clipboard.prototype.writeText = async function(txt) {
+          window.__E2E_LAST_CLIPBOARD__ = String(txt ?? '');
+          return origWrite ? origWrite.call(this, txt) : undefined;
+        };
+        Clipboard.prototype.__e2eWrapped = true;
+      }
+      if (typeof HTMLTextAreaElement !== 'undefined' && HTMLTextAreaElement.prototype && !HTMLTextAreaElement.prototype.__e2eWrapped) {
+        const origSel = HTMLTextAreaElement.prototype.select;
+        HTMLTextAreaElement.prototype.select = function(...a) {
+          if (this.style?.left === '-9999px' && this.value) {
+            window.__E2E_LAST_CLIPBOARD__ = String(this.value);
+          }
+          return origSel.apply(this, a);
+        };
+        HTMLTextAreaElement.prototype.__e2eWrapped = true;
+      }
+      return true;
+    })()`,
+  );
+}
+
+async function withFreshTab(mainCdp, cdpPort, width, height, fn) {
+  const res = await mainCdp.send('Target.createTarget', { url: 'about:blank' });
+  const tabId = res.targetId;
+  let tabCdp = null;
+  try {
+    const allTargets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`, 10000)).json();
+    const target = allTargets.find((t) => t.id === tabId);
+    tabCdp = await connectCdp(target.webSocketDebuggerUrl);
+    const trackers = createTrackers();
+    await setupTrackedTarget(tabCdp, trackers);
+    await tabCdp.send('Page.bringToFront');
+    await tabCdp.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    return await fn(tabCdp, trackers);
+  } finally {
+    try { tabCdp?.close(); } catch {}
+    try { await mainCdp.send('Target.closeTarget', { targetId: tabId }); } catch {}
+  }
+}
+
 async function captureShot(cdp, outDir, filename, shotsMap) {
   if (!outDir) return null;
   fs.mkdirSync(outDir, { recursive: true });
@@ -762,6 +814,12 @@ try {
       bootCheck.canvases.every((c) => c.w > 0 && c.h > 0 && c.rectW > 0 && c.rectH > 0),
     `Expected non-zero 2D & 3D canvases, got ${JSON.stringify(bootCheck?.canvases)}`,
   );
+  // Verify pre-gesture Escape & Tab keys on Studio never trigger Chrome AudioContext autoplay warnings
+  await dispatchKey(mainCdp, 'keyDown', 'Escape', 'Escape');
+  await dispatchKey(mainCdp, 'keyUp', 'Escape', 'Escape');
+  await dispatchKey(mainCdp, 'keyDown', 'Tab', 'Tab');
+  await dispatchKey(mainCdp, 'keyUp', 'Tab', 'Tab');
+  await sleep(60);
   assertTrackersClean(failures, 'Boot', mainTrackers);
 
   // 1c. Studio Mute Toggle UI + __EDITOR_API__.toggleMute() + Autoplay Hygiene
@@ -815,6 +873,43 @@ try {
     `Unexpected AudioContext autoplay warnings after mute toggles: ${JSON.stringify(mainTrackers.autoplayWarnings)}`,
   );
 
+  // 1d. Wave 5 Quick-Start Onboarding Banner visibility & persisted dismissal
+  logStep('[Step 1d] Verifying Quick-Start Onboarding banner visibility & persisted dismissal...');
+  const onboardBefore = await evalJson(
+    mainCdp,
+    `(() => {
+      const el = document.querySelector('[data-testid="onboarding-banner"]');
+      const r = el?.getBoundingClientRect();
+      return {
+        exists: Boolean(el),
+        visible: Boolean(el && !el.classList.contains('hidden') && r && r.width > 100 && r.height > 20),
+        storageBefore: localStorage.getItem('smw_editor_onboard_dismissed_v1'),
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    onboardBefore?.exists && onboardBefore.visible && onboardBefore.storageBefore === null,
+    `Expected visible onboarding banner on fresh boot: ${JSON.stringify(onboardBefore)}`,
+  );
+  await clickSelector(mainCdp, '[data-testid="onboard-dismiss"]');
+  const onboardAfter = await evalJson(
+    mainCdp,
+    `(() => {
+      const el = document.querySelector('[data-testid="onboarding-banner"]');
+      return {
+        hidden: Boolean(el?.classList.contains('hidden')),
+        storageAfter: localStorage.getItem('smw_editor_onboard_dismissed_v1'),
+      };
+    })()`,
+  );
+  report.wave5Onboarding = { before: onboardBefore, after: onboardAfter };
+  assertCheck(
+    failures,
+    onboardAfter?.hidden === true && onboardAfter.storageAfter === '1',
+    `Onboarding dismiss failed to hide banner or persist localStorage: ${JSON.stringify(onboardAfter)}`,
+  );
+
   // 2. Templates & World 1 Loading (1-5 Sunpetal Grand Gauntlet)
   logStep('[Step 2] Loading World 1 Phase 1-5 (Sunpetal Grand Gauntlet)...');
   const rebuildBefore15 = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats().rebuildCount');
@@ -859,6 +954,127 @@ try {
   assertCheck(failures, w15?.rails >= 3, `Expected rails >= 3 on 1-5, got ${w15?.rails}`);
   assertCheck(failures, w15?.coins >= 40, `Expected coins >= 40 on 1-5, got ${w15?.coins}`);
   await captureShot(mainCdp, SCREENSHOT_DIR, '01_split_world1_5.png', report.shots);
+
+  // 2b. Wave 5 One-Click Full Course Recipe, Kishotenketsu Act Composer, Entity Outline & Ctrl+K Search
+  logStep('[Step 2b] Testing Wave 5 Course Recipe, Kishotenketsu Composer, Entity Outline & Ctrl+K search...');
+  await clickSelector(mainCdp, '[data-testid="left-tab-prefabs"]');
+  await waitForCondition(
+    mainCdp,
+    `Boolean(document.querySelector('[data-testid="btn-recipe-classic_6"]') && document.querySelector('[data-testid="btn-append-seg-timber_saw_mill"]'))`,
+    5000,
+    50,
+  );
+  const rebuildBeforeRecipe = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats().rebuildCount');
+  await clickSelector(mainCdp, '[data-testid="btn-recipe-classic_6"]');
+  await wait3dSettled(mainCdp, rebuildBeforeRecipe + 1);
+  const recipeState = await evalJson(
+    mainCdp,
+    `(() => ({
+      lvl: { screen_count: window.__EDITOR_API__.getLevel().screen_count, name: window.__EDITOR_API__.getLevel().name },
+      validation: window.__EDITOR_API__.runValidation(),
+      recipeCards: document.querySelectorAll('[data-testid^="recipe-"]').length,
+      composerCards: document.querySelectorAll('[data-testid^="composer-seg-"]').length,
+    }))()`,
+  );
+  assertCheck(
+    failures,
+    recipeState?.lvl?.screen_count === 6 && (recipeState?.validation?.issues?.length ?? 99) === 0,
+    `generateCourse('classic_6') failed: ${JSON.stringify(recipeState)}`,
+  );
+  assertCheck(
+    failures,
+    recipeState?.recipeCards === 3 && recipeState?.composerCards === 6,
+    `Expected 3 recipe cards and 6 composer act cards, got ${JSON.stringify(recipeState)}`,
+  );
+  await captureShot(mainCdp, SCREENSHOT_DIR, '02c_prefabs_composer.png', report.shots);
+
+  const appendRes = await evalJson(mainCdp, `window.__EDITOR_API__.appendSegment('timber_saw_mill')`);
+  const postAppendState = await evalJson(
+    mainCdp,
+    `(() => {
+      const lvl = window.__EDITOR_API__.getLevel();
+      return {
+        screenCount: lvl.screen_count,
+        floorGaps: (lvl.floor_gaps || []).length,
+        saws: (lvl.circular_saws || []).length,
+        validation: window.__EDITOR_API__.runValidation(),
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    postAppendState?.screenCount >= 8 && postAppendState?.floorGaps <= 8 && (postAppendState?.validation?.issues?.length ?? 99) === 0,
+    `appendSegment('timber_saw_mill') failed validation or screen/gap bounds: ${JSON.stringify(postAppendState)}`,
+  );
+  const undoAppendOk = await evalJson(mainCdp, 'window.__EDITOR_API__.undo()');
+  const screensAfterAppendUndo = await evalJson(mainCdp, 'window.__EDITOR_API__.getLevel().screen_count');
+  const redoAppendOk = await evalJson(mainCdp, 'window.__EDITOR_API__.redo()');
+  const screensAfterAppendRedo = await evalJson(mainCdp, 'window.__EDITOR_API__.getLevel().screen_count');
+  assertCheck(
+    failures,
+    undoAppendOk && screensAfterAppendUndo === 6 && redoAppendOk && screensAfterAppendRedo >= 8,
+    `Undo/redo on appendSegment failed (${screensAfterAppendUndo} -> ${screensAfterAppendRedo})`,
+  );
+
+  // Entity Outline filter & focus + Ctrl+K live entity search
+  await clickSelector(mainCdp, '[data-testid="left-tab-outline"]');
+  await waitForCondition(mainCdp, `Boolean(document.querySelector('[data-testid="outline-search-input"]'))`, 5000, 50);
+  await setInputValue(mainCdp, '[data-testid="outline-search-input"]', 'bridge');
+  await sleep(60);
+  const outlineCheck = await evalJson(
+    mainCdp,
+    `(() => ({
+      badge: document.querySelector('[data-testid="outline-count-badge"]')?.textContent?.trim() || '',
+      renderedBridges: document.querySelectorAll('[data-testid^="outline-item-bridge-"]').length,
+      apiBridges: window.__EDITOR_API__.searchEntities('bridge').length,
+    }))()`,
+  );
+  assertCheck(
+    failures,
+    outlineCheck?.renderedBridges >= 1 && outlineCheck.apiBridges === outlineCheck.renderedBridges,
+    `Outline filter for "bridge" mismatch: ${JSON.stringify(outlineCheck)}`,
+  );
+  await clickSelector(mainCdp, '[data-testid="outline-item-bridge-0"]');
+  await sleep(80);
+  const outlineSelectedKind = await evalJson(mainCdp, `window.__EDITOR_API__.getStats().selectionCount`);
+  assertCheck(failures, outlineSelectedKind === 1, `Clicking Outline item did not select entity (selectionCount=${outlineSelectedKind})`);
+  await captureShot(mainCdp, SCREENSHOT_DIR, '02b_outline_tab.png', report.shots);
+
+  await clickSelector(mainCdp, '[data-testid="btn-open-palette"]');
+  await waitForCondition(mainCdp, `Boolean(document.querySelector('[data-testid="palette-search-input"]'))`, 5000, 50);
+  await setInputValue(mainCdp, '[data-testid="palette-search-input"]', 'saw');
+  await sleep(60);
+  const paletteCheck = await evalJson(
+    mainCdp,
+    `(() => {
+      const items = [...document.querySelectorAll('[data-testid^="palette-item-"]')].map((el) => ({
+        group: el.querySelector('.smw-pal-grp')?.textContent?.trim() || '',
+        label: el.querySelector('.smw-pal-lbl')?.textContent?.trim() || '',
+        hint: el.querySelector('.smw-pal-hint')?.textContent?.trim() || '',
+      }));
+      return {
+        total: items.length,
+        hasLiveSawEntity: items.some((i) => /^S\\d+$/.test(i.group) && /saw/i.test(i.label) && /^\\(\\d+,\\s*\\d+\\)$/.test(i.hint)),
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    paletteCheck?.hasLiveSawEntity === true,
+    `Ctrl+K palette search "saw" missing live course entity match: ${JSON.stringify(paletteCheck)}`,
+  );
+  await clickSelector(mainCdp, '[data-testid="modal-close"]');
+  await clickSelector(mainCdp, '[data-testid="left-tab-assets"]');
+
+  report.wave5ComposerAndOutline = {
+    recipeScreenCount: recipeState?.lvl?.screen_count ?? 0,
+    appendStartX: appendRes?.startX ?? 0,
+    appendEndX: appendRes?.endX ?? 0,
+    postAppendScreens: postAppendState?.screenCount ?? 0,
+    postAppendGaps: postAppendState?.floorGaps ?? 0,
+    outlineBridges: outlineCheck?.renderedBridges ?? 0,
+    paletteLiveEntityMatch: paletteCheck?.hasLiveSawEntity ?? false,
+  };
 
   // 3. Full Editing, Handles, Prefabs, Arcs & 2D Live Sim
   logStep('[Step 3] Switching to Blank Meadow, 2D mode...');
@@ -1235,6 +1451,48 @@ try {
     `Library card thumbnail invalid: ${JSON.stringify(libraryCardCheck)}`,
   );
   await captureShot(mainCdp, SCREENSHOT_DIR, '07_library_modal.png', report.shots);
+
+  // 6b. Wave 5 Course Packs Tab inside Library Modal -> Build, Save & Copy Pack Play URL
+  logStep('[Step 6b] Building, saving & copying Course Pack URL in Library -> Course Packs tab...');
+  await clickSelector(mainCdp, '[data-testid="lib-tab-packs"]');
+  await waitForCondition(mainCdp, `Boolean(document.querySelector('[data-testid="pack-builder-card"]'))`, 5000, 50);
+  await setInputValue(mainCdp, '[data-testid="pack-name-input"]', 'E2E Pack Odyssey');
+  await clickSelector(mainCdp, '[data-testid="btn-pack-quick-3"]');
+  await waitForCondition(
+    mainCdp,
+    `document.querySelectorAll('[data-testid^="pack-draft-stage-"]').length === 3`,
+    5000,
+    50,
+  );
+  await clickSelector(mainCdp, '[data-testid="btn-pack-save"]');
+  await waitForCondition(
+    mainCdp,
+    `[...document.querySelectorAll('[data-testid^="saved-pack-"]')].some((el) => el.textContent?.includes('E2E Pack Odyssey'))`,
+    5000,
+    50,
+  );
+  await captureShot(mainCdp, SCREENSHOT_DIR, '07b_course_packs_tab.png', report.shots);
+
+  await installClipboardSpy(mainCdp);
+  await clickSelector(mainCdp, '[data-testid="btn-pack-copy-url"]');
+  const copiedPackUrl = await waitForCondition(
+    mainCdp,
+    `window.__E2E_LAST_CLIPBOARD__ && window.__E2E_LAST_CLIPBOARD__.includes('?pack=') ? window.__E2E_LAST_CLIPBOARD__ : null`,
+    5000,
+    50,
+  );
+  const apiPackUrl = await evalJson(mainCdp, `window.__EDITOR_API__.buildPackShareUrl('E2E Api Pack')`);
+  assertCheck(
+    failures,
+    typeof copiedPackUrl === 'string' && copiedPackUrl.startsWith(MAIN_GAME_URL) && copiedPackUrl.includes('?pack=smwp1'),
+    `Course Pack copied Play URL invalid (expected ${MAIN_GAME_URL}?pack=smwp1...): ${copiedPackUrl}`,
+  );
+  assertCheck(
+    failures,
+    typeof apiPackUrl === 'string' && apiPackUrl.startsWith(MAIN_GAME_URL) && apiPackUrl.includes('?pack=smwp1'),
+    `__EDITOR_API__.buildPackShareUrl() returned invalid URL: ${apiPackUrl}`,
+  );
+
   await clickSelector(mainCdp, '[data-testid="modal-close"]');
 
   // Open Share Modal -> test Download .json, Copy TypeScript, Share Links & QR SVG
@@ -1286,31 +1544,7 @@ try {
   assertCheck(failures, Boolean(jsonFilePath) && exportedJsonValid, `Downloaded JSON missing or schema invalid (${jsonFilePath})`);
 
   // Trigger Copy TypeScript and capture exact copied text (via Clipboard.prototype + textarea fallback spy)
-  await evalJson(
-    mainCdp,
-    `(() => {
-      window.__E2E_LAST_CLIPBOARD__ = '';
-      if (window.Clipboard && Clipboard.prototype && !Clipboard.prototype.__e2eWrapped) {
-        const origWrite = Clipboard.prototype.writeText;
-        Clipboard.prototype.writeText = async function(txt) {
-          window.__E2E_LAST_CLIPBOARD__ = String(txt ?? '');
-          return origWrite ? origWrite.call(this, txt) : undefined;
-        };
-        Clipboard.prototype.__e2eWrapped = true;
-      }
-      if (typeof HTMLTextAreaElement !== 'undefined' && HTMLTextAreaElement.prototype && !HTMLTextAreaElement.prototype.__e2eWrapped) {
-        const origSel = HTMLTextAreaElement.prototype.select;
-        HTMLTextAreaElement.prototype.select = function(...a) {
-          if (this.style?.left === '-9999px' && this.value) {
-            window.__E2E_LAST_CLIPBOARD__ = String(this.value);
-          }
-          return origSel.apply(this, a);
-        };
-        HTMLTextAreaElement.prototype.__e2eWrapped = true;
-      }
-      return true;
-    })()`,
-  );
+  await installClipboardSpy(mainCdp);
   await clickSelector(mainCdp, '[data-testid="btn-copy-typescript"]');
   const copiedTs = await waitForCondition(
     mainCdp,
@@ -1393,23 +1627,8 @@ try {
 
   // 7a. Open Studio Share URL in a fresh tab & verify 100% lossless round-trip
   logStep('[Step 7a] Opening Studio Share URL in fresh tab...');
-  const studioTabRes = await mainCdp.send('Target.createTarget', { url: 'about:blank' });
-  const studioTabId = studioTabRes.targetId;
-  let studioTabCdp = null;
   let studioRoundTripOk = false;
-  try {
-    const allTargets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`, 10000)).json();
-    const target = allTargets.find((t) => t.id === studioTabId);
-    studioTabCdp = await connectCdp(target.webSocketDebuggerUrl);
-    const studioTabTrackers = createTrackers();
-    await setupTrackedTarget(studioTabCdp, studioTabTrackers);
-    await studioTabCdp.send('Page.bringToFront');
-    await studioTabCdp.send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 900,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+  await withFreshTab(mainCdp, cdpPort, 1440, 900, async (studioTabCdp, studioTabTrackers) => {
     await studioTabCdp.send('Page.navigate', { url: shareModalData.editorUrl });
     const tabBootMs = await waitEditorReady(studioTabCdp);
     assertCheck(failures, tabBootMs > 0, 'Studio Share URL tab timed out waiting for __EDITOR_READY__');
@@ -1426,34 +1645,34 @@ try {
       'Studio Share URL round-trip differed from original LevelData',
     );
     assertTrackersClean(failures, 'StudioShareTab', studioTabTrackers);
-  } finally {
-    try { studioTabCdp?.close(); } catch {}
-    try { await mainCdp.send('Target.closeTarget', { targetId: studioTabId }); } catch {}
-  }
+  });
 
   // 7b. Open Play Share URL in main game tab & verify gameplay movement
   logStep('[Step 7b] Opening Play Share URL in main game tab...');
-  const playTabRes = await mainCdp.send('Target.createTarget', { url: 'about:blank' });
-  const playTabId = playTabRes.targetId;
-  let playTabCdp = null;
   let playCheck = null;
-  try {
-    const allTargets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`, 10000)).json();
-    const target = allTargets.find((t) => t.id === playTabId);
-    playTabCdp = await connectCdp(target.webSocketDebuggerUrl);
-    const playTrackers = createTrackers();
-    await setupTrackedTarget(playTabCdp, playTrackers);
-    await playTabCdp.send('Page.bringToFront');
-    await playTabCdp.send('Emulation.setDeviceMetricsOverride', {
-      width: 1280,
-      height: 720,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+  await withFreshTab(mainCdp, cdpPort, 1280, 720, async (playTabCdp, playTrackers) => {
     await playTabCdp.send('Page.navigate', { url: shareModalData.playUrl });
     const playBootMs = await waitSandboxReady(playTabCdp);
     assertCheck(failures, playBootMs > 0, 'Play Share URL tab timed out waiting for __SANDBOX_READY__');
     await sleep(300);
+
+    // Verify pre-gesture Escape toggles pause cleanly with 0 Chrome AudioContext autoplay warnings
+    await dispatchKey(playTabCdp, 'keyDown', 'Escape', 'Escape');
+    await dispatchKey(playTabCdp, 'keyUp', 'Escape', 'Escape');
+    await waitForCondition(
+      playTabCdp,
+      `window.__SANDBOX_API__.getStats().paused === true && !document.querySelector('.drawer-backdrop')?.classList.contains('hidden')`,
+      5000,
+      50,
+    );
+    assertCheck(
+      failures,
+      playTrackers.autoplayWarnings.length === 0,
+      `Pre-gesture Escape triggered AudioContext autoplay warnings on Play Share URL: ${JSON.stringify(playTrackers.autoplayWarnings)}`,
+    );
+    await dispatchKey(playTabCdp, 'keyDown', 'Escape', 'Escape');
+    await dispatchKey(playTabCdp, 'keyUp', 'Escape', 'Escape');
+    await waitForCondition(playTabCdp, `window.__SANDBOX_API__.getStats().paused === false`, 5000, 50);
 
     const beforePlay = await evalJson(playTabCdp, 'window.__SANDBOX_API__.getStats()');
     await dispatchKey(playTabCdp, 'keyDown', 'ArrowRight', 'ArrowRight');
@@ -1494,10 +1713,62 @@ try {
       `Play Share URL Right+Jump did not move Mango (startWx=${playCheck.startWx}, endWx=${playCheck.endWx})`,
     );
     assertTrackersClean(failures, 'PlayShareTab', playTrackers);
-  } finally {
-    try { playTabCdp?.close(); } catch {}
-    try { await mainCdp.send('Target.closeTarget', { targetId: playTabId }); } catch {}
-  }
+  });
+
+  // 7c. Open Wave 5 Course Pack Play URL (?pack=...) in main game tab & verify Pause Drawer pack phases
+  logStep('[Step 7c] Opening Course Pack Play URL (?pack=...) in main game tab...');
+  let packPlayCheck = null;
+  await withFreshTab(mainCdp, cdpPort, 1280, 720, async (packTabCdp, packTrackers) => {
+    await packTabCdp.send('Page.navigate', { url: copiedPackUrl });
+    const packBootMs = await waitSandboxReady(packTabCdp);
+    assertCheck(failures, packBootMs > 0, 'Course Pack Play URL tab timed out waiting for __SANDBOX_READY__');
+    await sleep(250);
+
+    const stats = await evalJson(packTabCdp, 'window.__SANDBOX_API__.getStats()');
+    await dispatchKey(packTabCdp, 'keyDown', 'Escape', 'Escape');
+    await dispatchKey(packTabCdp, 'keyUp', 'Escape', 'Escape');
+    await waitForCondition(
+      packTabCdp,
+      `!document.querySelector('.drawer-backdrop')?.classList.contains('hidden')`,
+      5000,
+      50,
+    );
+    await clickSelector(packTabCdp, '.drawer-tab[data-tab="phases"]');
+    await sleep(100);
+    const drawerInfo = await evalJson(
+      packTabCdp,
+      `(() => {
+        const exitBtn = document.querySelector('#btn-exit-pack-world1');
+        return {
+          phaseCardCount: document.querySelectorAll('.phase-card').length,
+          hasExitWorld1Btn: Boolean(exitBtn && !exitBtn.classList.contains('hidden')),
+          exitWorld1Label: exitBtn?.textContent?.trim() || '',
+          worldTitle: document.querySelector('.phase-world-title')?.textContent?.trim() || '',
+        };
+      })()`,
+    );
+
+    packPlayCheck = {
+      packBootMs,
+      packUrlLength: copiedPackUrl?.length ?? 0,
+      isCustomPack: Boolean(stats?.isCustomPack),
+      packStageIndex: stats?.packStageIndex ?? null,
+      packStageCount: stats?.packStageCount ?? null,
+      lightingPreset: stats?.lightingPreset ?? null,
+      ...drawerInfo,
+    };
+    assertCheck(
+      failures,
+      packPlayCheck.isCustomPack === true && packPlayCheck.packStageIndex === 0 && (packPlayCheck.packStageCount ?? 0) >= 2,
+      `Main game ?pack= failed to register pack progression: ${JSON.stringify(packPlayCheck)}`,
+    );
+    assertCheck(
+      failures,
+      packPlayCheck.phaseCardCount >= 2 && packPlayCheck.hasExitWorld1Btn && packPlayCheck.exitWorld1Label.includes('World 1 Campaign'),
+      `Main game Pack Phases drawer missing pack cards or "World 1 Campaign" button: ${JSON.stringify(packPlayCheck)}`,
+    );
+    assertTrackersClean(failures, 'PackPlayTab', packTrackers);
+  });
 
   report.shareAndRoundTrip = {
     playUrlLength: shareModalData?.playUrl?.length ?? 0,
@@ -1508,6 +1779,7 @@ try {
     shareCard: shareCardStats,
     studioRoundTripOk,
     playCheck,
+    packPlayCheck,
   };
 
   // 8. Real-Time 3D Clay Preview + Whimsy Glow + Instant Playtest + Ghost Trail
