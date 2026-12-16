@@ -33,6 +33,7 @@ export type DrawerTabId = 'pause' | 'phases' | 'settings';
 
 export interface WorldPhaseCardInfo {
   id: string;
+  selectKey?: string;
   phaseCode: string;
   name: string;
   difficulty: 1 | 2 | 3 | 4 | 5;
@@ -45,10 +46,18 @@ export interface WorldPhaseCardInfo {
   active?: boolean;
 }
 
+export interface CustomPackHudInfo {
+  name: string;
+  author?: string;
+  stageCount: number;
+  stageIndex: number;
+}
+
 export interface HudCallbacks {
   onRestart?: () => void;
   onTogglePause?: (wantPaused?: boolean, tab?: DrawerTabId) => void;
   onSelectStage?: (stageId: string) => void;
+  onExitPack?: () => void;
   onNextStage?: () => void;
   onOpenStudio?: () => void;
   onSettingsChange?: <K extends keyof GameSettings>(
@@ -91,6 +100,8 @@ export interface StageClearPayload {
   nextPhaseName?: string | null;
   isWorldComplete?: boolean;
   isCustomStage?: boolean;
+  isCustomPack?: boolean;
+  packName?: string;
   mastery?: {
     allCoins: boolean;
     noDamage: boolean;
@@ -194,6 +205,7 @@ export class HudUI {
   private _onRestart: (() => void) | null;
   private _onTogglePause: ((wantPaused?: boolean, tab?: DrawerTabId) => void) | null;
   private _onSelectStage: ((stageId: string) => void) | null;
+  private _onExitPack: (() => void) | null;
   private _onNextStage: (() => void) | null;
   private _onOpenStudio: (() => void) | null;
   private _onSettingsChange:
@@ -269,7 +281,13 @@ export class HudUI {
   private _phasePillNameEl!: HTMLSpanElement;
   private _drawerTitleEl!: HTMLDivElement;
   private _phasesListEl!: HTMLDivElement;
+  private _phaseWorldBannerEl!: HTMLDivElement;
+  private _phaseWorldTitleEl!: HTMLSpanElement;
+  private _phaseWorldSubEl!: HTMLSpanElement;
+  private _exitPackBtn!: HTMLButtonElement;
   private _isCustomStage = false;
+  private _isCustomPack = false;
+  private _customPackInfo: CustomPackHudInfo | null = null;
   private _studioHref = './editor/';
   private _studioLinkEls: HTMLAnchorElement[] = [];
   private _studioBadgeEls: HTMLSpanElement[] = [];
@@ -327,6 +345,7 @@ export class HudUI {
     this._onRestart = opts.onRestart || null;
     this._onTogglePause = opts.onTogglePause || null;
     this._onSelectStage = opts.onSelectStage || null;
+    this._onExitPack = opts.onExitPack || null;
     this._onNextStage = opts.onNextStage || null;
     this._onOpenStudio = opts.onOpenStudio || null;
     this._onSettingsChange = opts.onSettingsChange || null;
@@ -1208,19 +1227,37 @@ export class HudUI {
     addSlider('ambience', 'Ambience Volume', 0.24);
     this._tabPanels.settings = settingsPanel;
 
-    // Panel 2: World 1 Phase Selector (5 Progressively Escalating Phases)
+    // Panel 2: World 1 Phase Selector (5 Progressively Escalating Phases) or Custom Course Pack Phases
     const phasesPanel = document.createElement('div');
     phasesPanel.className = 'drawer-panel hidden';
     const worldBanner = document.createElement('div');
     worldBanner.className = 'phase-world-banner';
+    this._phaseWorldBannerEl = worldBanner;
+    const worldMeta = document.createElement('div');
+    worldMeta.className = 'phase-world-meta';
     const wbTitle = document.createElement('span');
     wbTitle.className = 'phase-world-title';
     wbTitle.textContent = 'WORLD 1 · SUNPETAL MEADOW';
+    this._phaseWorldTitleEl = wbTitle;
     const wbSub = document.createElement('span');
     wbSub.className = 'phase-world-sub';
     wbSub.textContent = '5 Escalating Phases (Same Biome)';
-    worldBanner.appendChild(wbTitle);
-    worldBanner.appendChild(wbSub);
+    this._phaseWorldSubEl = wbSub;
+    worldMeta.appendChild(wbTitle);
+    worldMeta.appendChild(wbSub);
+    const exitPackBtn = document.createElement('button');
+    exitPackBtn.type = 'button';
+    exitPackBtn.id = 'btn-exit-pack-world1';
+    exitPackBtn.className = 'phase-world-exit-btn hidden';
+    exitPackBtn.textContent = 'World 1 Campaign';
+    exitPackBtn.addEventListener('click', () => {
+      this._clickSfx();
+      this._onTogglePause?.(false);
+      this._onExitPack?.();
+    });
+    this._exitPackBtn = exitPackBtn;
+    worldBanner.appendChild(worldMeta);
+    worldBanner.appendChild(exitPackBtn);
     const phasesList = document.createElement('div');
     phasesList.className = 'phase-list-grid';
     this._phasesListEl = phasesList;
@@ -1614,6 +1651,42 @@ export class HudUI {
     return row;
   }
 
+  private _syncCustomModeChrome(): void {
+    for (const linkEl of this._studioLinkEls) {
+      linkEl.href = this._studioHref;
+    }
+    for (const badgeEl of this._studioBadgeEls) {
+      badgeEl.classList.toggle('hidden', !this._isCustomStage && !this._isCustomPack);
+      badgeEl.textContent = this._isCustomPack ? 'PACK' : 'CUSTOM';
+    }
+    if (this._studioPauseCaptionEl) {
+      this._studioPauseCaptionEl.textContent = this._customPackInfo
+        ? `${this._customPackInfo.name} · Stage ${this._customPackInfo.stageIndex + 1}/${this._customPackInfo.stageCount}`
+        : this._isCustomPack
+          ? 'Custom Course Pack'
+          : this._isCustomStage
+            ? 'Custom Studio Stage'
+            : 'Level Studio · Sculpt & Share';
+    }
+    if (this._phasePillBtn) {
+      this._phasePillBtn.classList.toggle('is-custom-stage', this._isCustomStage);
+      this._phasePillBtn.classList.toggle('is-custom-pack', this._isCustomPack);
+      this._phasePillBtn.setAttribute(
+        'aria-label',
+        this._isCustomPack
+          ? 'Custom Course Pack — Open Pack Stages'
+          : this._isCustomStage
+            ? 'Custom Studio Phase — Open Phase Selector'
+            : 'Select World 1 Phase',
+      );
+      this._phasePillBtn.title = this._isCustomPack
+        ? 'Custom Course Pack (Click for Pack Stages & World 1)'
+        : this._isCustomStage
+          ? 'Custom Studio Phase (Click for World 1 & Studio)'
+          : 'World 1: Sunpetal Meadow Phases';
+    }
+  }
+
   setCustomStageMode(enabled: boolean, studioHref?: string): void {
     this._isCustomStage = Boolean(enabled);
     if (typeof studioHref === 'string' && studioHref.trim()) {
@@ -1621,27 +1694,36 @@ export class HudUI {
     } else if (!this._isCustomStage) {
       this._studioHref = './editor/';
     }
-    for (const linkEl of this._studioLinkEls) {
-      linkEl.href = this._studioHref;
+    this._syncCustomModeChrome();
+    if (this._lastPhaseMeta) {
+      this.setPhaseMeta(this._lastPhaseMeta);
     }
-    for (const badgeEl of this._studioBadgeEls) {
-      badgeEl.classList.toggle('hidden', !this._isCustomStage);
+  }
+
+  setCustomPackMode(info: CustomPackHudInfo | null): void {
+    this._customPackInfo = info;
+    this._isCustomPack = Boolean(info);
+    const phasesTabBtn = this._tabBtns.phases;
+    if (phasesTabBtn) {
+      phasesTabBtn.textContent = info ? 'Pack' : 'World 1';
     }
-    if (this._studioPauseCaptionEl) {
-      this._studioPauseCaptionEl.textContent = this._isCustomStage
-        ? 'Custom Studio Stage'
-        : 'Level Studio · Sculpt & Share';
+    if (this._phaseWorldBannerEl) {
+      this._phaseWorldBannerEl.classList.toggle('is-pack', Boolean(info));
     }
-    if (this._phasePillBtn) {
-      this._phasePillBtn.classList.toggle('is-custom-stage', this._isCustomStage);
-      this._phasePillBtn.setAttribute(
-        'aria-label',
-        this._isCustomStage ? 'Custom Studio Phase — Open Phase Selector' : 'Select World 1 Phase'
-      );
-      this._phasePillBtn.title = this._isCustomStage
-        ? 'Custom Studio Phase (Click for World 1 & Studio)'
-        : 'World 1: Sunpetal Meadow Phases';
+    if (this._phaseWorldTitleEl) {
+      this._phaseWorldTitleEl.textContent = info
+        ? `PACK · ${info.name.toUpperCase()}`
+        : 'WORLD 1 · SUNPETAL MEADOW';
     }
+    if (this._phaseWorldSubEl) {
+      this._phaseWorldSubEl.textContent = info
+        ? `Stage ${info.stageIndex + 1} of ${info.stageCount}${info.author ? ` · by ${info.author}` : ''}`
+        : '5 Escalating Phases (Same Biome)';
+    }
+    if (this._exitPackBtn) {
+      this._exitPackBtn.classList.toggle('hidden', !info);
+    }
+    this._syncCustomModeChrome();
     if (this._lastPhaseMeta) {
       this.setPhaseMeta(this._lastPhaseMeta);
     }
@@ -1717,20 +1799,22 @@ export class HudUI {
 
       const wcTotal = Math.max(0, Math.min(3, p.wonderCoinsTotal ?? 3));
       const wcEarned = Math.max(0, Math.min(wcTotal, p.record?.wonderCoins ?? 0));
-      const wcGroup = document.createElement('span');
-      wcGroup.className = 'phase-collect-group';
-      wcGroup.setAttribute('aria-label', `Whimsy Coins ${wcEarned} of ${wcTotal}`);
-      for (let wi = 0; wi < wcTotal; wi++) {
-        const pip = document.createElement('span');
-        pip.className = `phase-wcoin${wi < wcEarned ? ' earned' : ''}`;
-        pip.appendChild(createSvgIcon('ico-whimsy-coin', 'hud-svg-ico'));
-        wcGroup.appendChild(pip);
+      if (wcTotal > 0) {
+        const wcGroup = document.createElement('span');
+        wcGroup.className = 'phase-collect-group';
+        wcGroup.setAttribute('aria-label', `Whimsy Coins ${wcEarned} of ${wcTotal}`);
+        for (let wi = 0; wi < wcTotal; wi++) {
+          const pip = document.createElement('span');
+          pip.className = `phase-wcoin${wi < wcEarned ? ' earned' : ''}`;
+          pip.appendChild(createSvgIcon('ico-whimsy-coin', 'hud-svg-ico'));
+          wcGroup.appendChild(pip);
+        }
+        const wcLbl = document.createElement('span');
+        wcLbl.className = 'phase-collect-count';
+        wcLbl.textContent = `${wcEarned}/${wcTotal}`;
+        wcGroup.appendChild(wcLbl);
+        collectRow.appendChild(wcGroup);
       }
-      const wcLbl = document.createElement('span');
-      wcLbl.className = 'phase-collect-count';
-      wcLbl.textContent = `${wcEarned}/${wcTotal}`;
-      wcGroup.appendChild(wcLbl);
-      collectRow.appendChild(wcGroup);
 
       if (p.hasWonderSeedGoal !== false) {
         const seedBadge = document.createElement('span');
@@ -1795,12 +1879,14 @@ export class HudUI {
       botRow.appendChild(statusEl);
 
       card.appendChild(topRow);
-      card.appendChild(collectRow);
+      if (collectRow.childElementCount > 0) {
+        card.appendChild(collectRow);
+      }
       card.appendChild(botRow);
       card.addEventListener('click', () => {
         this._clickSfx();
         this._onTogglePause?.(false);
-        this._onSelectStage?.(p.id);
+        this._onSelectStage?.(p.selectKey ?? p.id);
       });
       this._phasesListEl.appendChild(card);
     }
@@ -2397,18 +2483,25 @@ export class HudUI {
     nextPhaseName = null,
     isWorldComplete = false,
     isCustomStage,
+    isCustomPack,
     mastery,
     isNewPb = false,
   }: StageClearPayload): void {
     const customMode = typeof isCustomStage === 'boolean' ? isCustomStage : this._isCustomStage;
-    const worldComplete = Boolean(isWorldComplete && !customMode);
-    this._modalTitle.textContent = worldComplete
+    const packMode = typeof isCustomPack === 'boolean' ? isCustomPack : this._isCustomPack;
+    const packComplete = Boolean(isWorldComplete && packMode);
+    const worldComplete = Boolean(isWorldComplete && !customMode && !packMode);
+    this._modalTitle.textContent = packComplete
       ? isNewPb
-        ? 'WORLD 1 COMPLETE · NEW PB!'
-        : 'WORLD 1 COMPLETE!'
-      : isNewPb
-        ? 'STAGE CLEAR · NEW PB!'
-        : 'STAGE CLEAR!';
+        ? 'PACK COMPLETE! · NEW PB!'
+        : 'PACK COMPLETE!'
+      : worldComplete
+        ? isNewPb
+          ? 'WORLD 1 COMPLETE · NEW PB!'
+          : 'WORLD 1 COMPLETE!'
+        : isNewPb
+          ? 'STAGE CLEAR · NEW PB!'
+          : 'STAGE CLEAR!';
     this._modalTitle.classList.remove('gameover');
 
     // Proudly display collected Whimsy Coins (X/3) medallions + Whimsy Seed badge
@@ -2531,7 +2624,7 @@ export class HudUI {
       const phasesBtn = document.createElement('button');
       phasesBtn.type = 'button';
       phasesBtn.className = 'win-btn secondary';
-      phasesBtn.textContent = 'World 1 Phases';
+      phasesBtn.textContent = packMode ? 'Custom Pack Phases' : 'World 1 Phases';
       phasesBtn.addEventListener('click', () => {
         this._clickSfx();
         this.hideModal();

@@ -275,6 +275,10 @@ select:focus-visible,
   font-size: 12px;
   font-weight: 700;
   text-shadow: 0 1px 0 rgba(255, 252, 232, 0.6);
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .phase-pill-btn.is-custom-stage .phase-pill-code {
@@ -285,10 +289,22 @@ select:focus-visible,
   text-shadow: 0 1px 0 rgba(10, 48, 86, 0.55);
 }
 
+.phase-pill-btn.is-custom-pack .phase-pill-code {
+  background: linear-gradient(180deg, #ffd166 0%, #ef6c2f 100%);
+  border-color: #ffffff;
+  box-shadow: 0 1.5px 0 rgba(132, 46, 12, 0.48);
+  color: #ffffff;
+  text-shadow: 0 1px 0 rgba(96, 28, 6, 0.55);
+}
+
 .phase-pill-name {
   color: var(--parchment-ink);
   font-weight: 700;
   letter-spacing: 0.01em;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Storybook Clay-and-Parchment Chunky Sunlit HUD Pill */
@@ -831,12 +847,20 @@ select:focus-visible,
   color: #b82236;
   letter-spacing: 0.01em;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.92);
+  max-width: calc(100vw - 44px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .title-badge-sub {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--parchment-ink-soft);
+  max-width: calc(100vw - 44px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Bottom Controls Hint Pill (Cream Parchment + Keycaps, auto-fades 4.5s after first move) */
@@ -1393,17 +1417,66 @@ kbd.kbd-ico {
   box-shadow: 0 2.5px 0 rgba(154, 98, 44, 0.32);
 }
 
+.phase-world-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.phase-world-banner.is-pack .phase-world-meta {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
 .phase-world-title {
   font-size: 12.5px;
   font-weight: 700;
   color: #b82236;
   letter-spacing: 0.04em;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .phase-world-sub {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--parchment-ink-soft);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phase-world-exit-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 2px solid #ffffff;
+  background: linear-gradient(180deg, #ffe264 0%, #f09d18 100%);
+  box-shadow: 0 2px 0 rgba(148, 86, 12, 0.38);
+  color: #3e2414;
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.14s cubic-bezier(0.22, 1.5, 0.36, 1), filter 0.14s ease;
+}
+
+.phase-world-exit-btn:hover {
+  transform: translateY(-1px) scale(1.03);
+  filter: brightness(1.04);
+}
+
+.phase-world-exit-btn.hidden {
+  display: none;
 }
 
 .phase-list-grid {
