@@ -1758,7 +1758,7 @@ export interface StarterTemplate {
   level: LevelData;
 }
 
-const DEFAULT_NULL_PHYSICS: LevelPhysicsOverrides = {
+export const DEFAULT_NULL_PHYSICS: LevelPhysicsOverrides = {
   walk_max_speed: -1.0,
   run_max_speed: -1.0,
   walk_ground_accel: -1.0,

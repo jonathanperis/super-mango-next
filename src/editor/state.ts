@@ -6,6 +6,7 @@ import {
   BRIDGE_TILE_W,
   FLOOR_GAP_W,
   FLOOR_Y,
+  GAME_W,
   SAW_DISPLAY_H,
   SPIKE_TILE_H,
   TILE_SIZE,
@@ -15,8 +16,10 @@ import {
   worldWidthPx,
 } from '../level/coordinates';
 import type {
+  AxeTrapData,
   BirdData,
   BouncepadData,
+  BridgeData,
   CircularSawData,
   ClimbableData,
   FishData,
@@ -28,6 +31,7 @@ import type {
   Point2D,
   RailData,
   SpiderData,
+  SpikeBlockData,
   WonderBudData,
 } from '../level/types';
 import { PhysicsWorld, isTerracePlatform } from '../physics/physicsWorld';
@@ -43,10 +47,28 @@ import {
   type EntityKind,
   type Rect2D,
 } from './catalog';
+import {
+  appendSegmentToLevel,
+  composeFullCourseFromRecipe,
+  type AppendSegmentResult,
+  type ComposerSegmentId,
+  type CourseRecipeId,
+} from './composer';
 
 export interface EntityRef {
   kind: EntityKind;
   index: number;
+}
+
+export interface EntitySearchItem {
+  ref: EntityRef;
+  label: string;
+  kind: EntityKind;
+  category: string;
+  xPx: number;
+  yPx: number;
+  screenIndex: number;
+  summary: string;
 }
 
 export type LayerId =
@@ -499,6 +521,210 @@ export function getEntityBoundsPx(level: LevelData, ref: EntityRef): Rect2D | nu
   const spec = ENTITY_CATALOG[ref.kind];
   if (!spec) return null;
   return spec.getBoundsPx(data, level);
+}
+
+function buildEntitySummary(
+  kind: EntityKind,
+  data: unknown,
+  xPx: number,
+  yPx: number,
+  screenIndex: number,
+): { summary: string; extraTokens: string } {
+  const prefix = `S${screenIndex} · X:${xPx}px`;
+  switch (kind) {
+    case 'platform_terrace':
+    case 'platform_pillar': {
+      const p = data as Partial<PlatformData>;
+      const tw = Math.max(1, Math.floor(Number(p.tile_width ?? 1)));
+      const th = Math.max(1, Math.floor(Number(p.tile_height ?? 1)));
+      const surf = p.surface ?? (kind === 'platform_terrace' ? 'terrace' : 'pillar');
+      return {
+        summary: `${prefix} · ${tw}x${th}t (${surf})`,
+        extraTokens: `${surf} ${tw}x${th}`,
+      };
+    }
+    case 'bridge': {
+      const b = data as Partial<BridgeData>;
+      const planks = Math.max(2, Math.floor(Number(b.brick_count ?? 6)));
+      return {
+        summary: `${prefix} Y:${yPx}px · ${planks} planks`,
+        extraTokens: `bridge ${planks}`,
+      };
+    }
+    case 'float_platform': {
+      const fp = data as Partial<FloatPlatformData>;
+      const mode = String(fp.mode ?? 'STATIC').toUpperCase();
+      const tc = Math.max(2, Math.floor(Number(fp.tile_count ?? 3)));
+      return {
+        summary: `${prefix} Y:${yPx}px · ${mode} (${tc}t)`,
+        extraTokens: `${mode} ${mode === 'WONDER_WAVE' ? 'wonder whimsy wave' : ''}`,
+      };
+    }
+    case 'rail': {
+      const r = data as Partial<RailData>;
+      const layout = String(r.layout ?? 'HORIZ').toUpperCase();
+      return {
+        summary: `${prefix} Y:${yPx}px · ${layout} ${r.w ?? 4}x${r.h ?? 1}t`,
+        extraTokens: `${layout}`,
+      };
+    }
+    case 'axe_trap': {
+      const ax = data as Partial<AxeTrapData>;
+      const mode = String(ax.mode ?? 'PENDULUM').toUpperCase();
+      return {
+        summary: `${prefix} Y:${yPx}px · ${mode}`,
+        extraTokens: `${mode}`,
+      };
+    }
+    case 'spike_block': {
+      const sb = data as Partial<SpikeBlockData>;
+      const railNum = Math.floor(Number(sb.rail_index ?? 0)) + 1;
+      return {
+        summary: `${prefix} Y:${yPx}px · rail #${railNum}`,
+        extraTokens: `rail #${railNum}`,
+      };
+    }
+    case 'wonder_bud': {
+      const wb = data as Partial<WonderBudData>;
+      const reward = String(wb.reward ?? 'coins');
+      return {
+        summary: `${prefix} · ${reward}`,
+        extraTokens: `${reward}`,
+      };
+    }
+    case 'bouncepad_small':
+    case 'bouncepad_medium':
+    case 'bouncepad_high': {
+      const bp = data as Partial<BouncepadData>;
+      const vy = Number(bp.launch_vy ?? -410);
+      const padType = String(bp.pad_type ?? 'GREEN');
+      return {
+        summary: `${prefix} · vy=${vy} (${padType})`,
+        extraTokens: `${padType} bouncepad spring`,
+      };
+    }
+    default: {
+      const spec = ENTITY_CATALOG[kind];
+      if (spec?.hasPatrol && data && typeof data === 'object') {
+        const pt = data as { patrol_x0?: number; patrol_x1?: number };
+        if (Number.isFinite(pt.patrol_x0) && Number.isFinite(pt.patrol_x1)) {
+          return {
+            summary: `${prefix} · patrol [${Math.round(pt.patrol_x0!)}..${Math.round(pt.patrol_x1!)}]`,
+            extraTokens: 'patrol',
+          };
+        }
+      }
+      return {
+        summary: `${prefix} Y:${yPx}px`,
+        extraTokens: '',
+      };
+    }
+  }
+}
+
+export function searchEntities(level: LevelData, query: string): EntitySearchItem[] {
+  const refs = listEntityRefs(level);
+  const entries: Array<{
+    item: EntitySearchItem;
+    ordinal: number;
+    explicitId?: number;
+    isSingleton: boolean;
+    haystack: string;
+  }> = [];
+
+  for (const ref of refs) {
+    const spec = ENTITY_CATALOG[ref.kind];
+    const data = getEntityData(level, ref);
+    const bounds = getEntityBoundsPx(level, ref);
+    if (!spec || data === null || !bounds) continue;
+
+    let rawX = bounds.x;
+    if (ref.kind === 'axe_trap') {
+      rawX = Number((data as Partial<AxeTrapData>).pillar_x ?? bounds.x);
+    } else if (ref.kind === 'spike_block') {
+      rawX = bounds.x + bounds.w * 0.5;
+    } else if (typeof data === 'object' && data !== null && 'x' in data && Number.isFinite(Number((data as { x?: number }).x))) {
+      rawX = Number((data as { x: number }).x);
+    }
+
+    const xPx = Math.round(rawX);
+    const yPx = Math.round(bounds.y);
+    const screenIndex = Math.max(1, Math.floor(Math.max(0, xPx) / GAME_W) + 1);
+    const ordinal = ref.index + 1;
+    const explicitId =
+      ref.kind === 'wonder_coin' || ref.kind === 'secret_stash'
+        ? Math.floor(Number((data as { id?: number }).id ?? ordinal))
+        : undefined;
+    const displayNum = explicitId && explicitId > 0 ? explicitId : ordinal;
+    const label = spec.singleton ? spec.label : `${spec.label} #${displayNum}`;
+    const { summary, extraTokens } = buildEntitySummary(ref.kind, data, xPx, yPx, screenIndex);
+
+    const item: EntitySearchItem = {
+      ref,
+      label,
+      kind: ref.kind,
+      category: spec.category,
+      xPx,
+      yPx,
+      screenIndex,
+      summary,
+    };
+
+    const haystack = [
+      label,
+      ref.kind,
+      spec.shortLabel,
+      spec.category,
+      summary,
+      `s${screenIndex}`,
+      `screen${screenIndex}`,
+      `#${ordinal}`,
+      explicitId ? `#${explicitId}` : '',
+      extraTokens,
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    entries.push({
+      item,
+      ordinal,
+      explicitId,
+      isSingleton: Boolean(spec.singleton),
+      haystack,
+    });
+  }
+
+  const trimmed = query.trim().toLowerCase();
+  const tokens = trimmed.length > 0 ? trimmed.split(/\s+/).filter(Boolean) : [];
+
+  const filtered =
+    tokens.length === 0
+      ? entries
+      : entries.filter((entry) =>
+          tokens.every((tok) => {
+            const screenMatch = /^s(\d+)$/i.exec(tok);
+            if (screenMatch) {
+              return entry.item.screenIndex === Number(screenMatch[1]);
+            }
+            const idMatch = /^#(\d+)$/.exec(tok);
+            if (idMatch) {
+              if (entry.isSingleton) return false;
+              const targetNum = Number(idMatch[1]);
+              return entry.ordinal === targetNum || entry.explicitId === targetNum;
+            }
+            return entry.haystack.includes(tok);
+          }),
+        );
+
+  return filtered
+    .map((e) => e.item)
+    .sort(
+      (a, b) =>
+        a.xPx - b.xPx ||
+        a.yPx - b.yPx ||
+        a.ref.kind.localeCompare(b.ref.kind) ||
+        a.ref.index - b.ref.index,
+    );
 }
 
 function sameRef(a: EntityRef, b: EntityRef): boolean {
@@ -2790,6 +3016,29 @@ export class EditorStore {
       this.selection = this.selection.filter((r) => getEntityLayer(r.kind) !== layer);
     }
     this._notify();
+  }
+
+  appendComposerSegment(segmentId: ComposerSegmentId, insertAtX?: number): AppendSegmentResult {
+    let result: AppendSegmentResult | null = null;
+    this._mutate(() => {
+      result = appendSegmentToLevel(this.level, segmentId, insertAtX);
+      this.level = normalizeLevelShape(result.level);
+      this.selection = [];
+    });
+    return result!;
+  }
+
+  generateCourseFromRecipe(
+    recipeId: CourseRecipeId,
+    opts?: { name?: string; lighting?: LightingPreset },
+  ): LevelData {
+    let generated: LevelData | null = null;
+    this._mutate(() => {
+      generated = composeFullCourseFromRecipe(recipeId, opts);
+      this.level = normalizeLevelShape(generated);
+      this.selection = [];
+    });
+    return generated!;
   }
 }
 
