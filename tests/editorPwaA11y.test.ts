@@ -18,7 +18,17 @@ const ORIG_GLOBALS = {
   cancelAnimationFrame: Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame'),
 };
 
+const PENDING_RAF_TIMERS = new Set<ReturnType<typeof setTimeout>>();
+
+function clearPendingMockRafTimers(): void {
+  for (const timer of PENDING_RAF_TIMERS) {
+    clearTimeout(timer);
+  }
+  PENDING_RAF_TIMERS.clear();
+}
+
 function restoreGlobals(): void {
+  clearPendingMockRafTimers();
   for (const [key, desc] of Object.entries(ORIG_GLOBALS)) {
     if (desc) {
       Object.defineProperty(globalThis, key, desc);
@@ -268,6 +278,7 @@ class MockFocusElement {
 }
 
 function installFocusMockDom(viewportWidth = 1440, viewportHeight = 900) {
+  clearPendingMockRafTimers();
   const docState: { activeElement: MockFocusElement | null } = { activeElement: null };
   const head = new MockFocusElement('head', docState);
   const body = new MockFocusElement('body', docState);
@@ -317,12 +328,23 @@ function installFocusMockDom(viewportWidth = 1440, viewportHeight = 900) {
   });
   Object.defineProperty(globalThis, 'HTMLSelectElement', { value: MockFocusElement, configurable: true, writable: true });
   Object.defineProperty(globalThis, 'requestAnimationFrame', {
-    value: (cb: () => void) => setTimeout(cb, 0),
+    value: (cb: FrameRequestCallback) => {
+      const timer = setTimeout(() => {
+        PENDING_RAF_TIMERS.delete(timer);
+        cb(Date.now());
+      }, 0);
+      PENDING_RAF_TIMERS.add(timer);
+      return timer as unknown as number;
+    },
     configurable: true,
     writable: true,
   });
   Object.defineProperty(globalThis, 'cancelAnimationFrame', {
-    value: (id: number) => clearTimeout(id),
+    value: (id: number) => {
+      const timer = id as unknown as ReturnType<typeof setTimeout>;
+      PENDING_RAF_TIMERS.delete(timer);
+      clearTimeout(timer);
+    },
     configurable: true,
     writable: true,
   });
@@ -584,115 +606,172 @@ describe('Wave 8: Visual HUD Polish & ARIA Focus-Trap Accessibility', () => {
     const { win, doc, root } = installFocusMockDom(1440, 900);
     const store = new EditorStore();
     const chrome = new StudioChrome(root as unknown as HTMLElement, store, createStubActions());
+    try {
+      // 1. Fix 1: .has-rulers on 2D pane starts true and toggles cleanly
+      const pane2d = root.querySelector('.smw-2d-pane')!;
+      const rulersBtn = root.querySelector('[data-testid="btn-toggle-rulers"]')!;
+      expect(pane2d).toBeTruthy();
+      expect(pane2d.classList.contains('smw-pane-2d')).toBe(true);
+      expect(pane2d.classList.contains('has-rulers')).toBe(true);
+      expect(rulersBtn.getAttribute('aria-pressed')).toBe('true');
 
-    // 1. Fix 1: .has-rulers on 2D pane starts true and toggles cleanly
-    const pane2d = root.querySelector('.smw-2d-pane')!;
-    const rulersBtn = root.querySelector('[data-testid="btn-toggle-rulers"]')!;
-    expect(pane2d).toBeTruthy();
-    expect(pane2d.classList.contains('smw-pane-2d')).toBe(true);
-    expect(pane2d.classList.contains('has-rulers')).toBe(true);
-    expect(rulersBtn.getAttribute('aria-pressed')).toBe('true');
+      rulersBtn.click();
+      expect(pane2d.classList.contains('has-rulers')).toBe(false);
+      expect(rulersBtn.getAttribute('aria-pressed')).toBe('false');
 
-    rulersBtn.click();
-    expect(pane2d.classList.contains('has-rulers')).toBe(false);
-    expect(rulersBtn.getAttribute('aria-pressed')).toBe('false');
+      chrome.setRulersVisible(true);
+      expect(pane2d.classList.contains('has-rulers')).toBe(true);
+      expect(rulersBtn.getAttribute('aria-pressed')).toBe('true');
 
-    chrome.setRulersVisible(true);
-    expect(pane2d.classList.contains('has-rulers')).toBe(true);
-    expect(rulersBtn.getAttribute('aria-pressed')).toBe('true');
+      // 2. Fix 2: Camera preset group lives inside .smw-3d-preset-dock, separate from .smw-3d-overlay
+      const pane3d = root.querySelector('.smw-3d-pane')!;
+      const overlay3d = pane3d.querySelector('.smw-3d-overlay')!;
+      const dock3d = pane3d.querySelector('.smw-3d-preset-dock')!;
+      const camGroup = dock3d.querySelector('[data-testid="cam-preset-group"]')!;
+      expect(overlay3d).toBeTruthy();
+      expect(dock3d).toBeTruthy();
+      expect(camGroup).toBeTruthy();
+      expect(overlay3d.querySelector('[data-testid="cam-preset-group"]')).toBeNull();
+      expect(overlay3d.querySelector('[data-testid="status-3d-pill"]')).toBeTruthy();
+      expect(overlay3d.querySelector('[data-testid="select-3d-mood"]')).toBeTruthy();
+      expect(overlay3d.querySelector('[data-testid="btn-3d-wonder-preview"]')).toBeTruthy();
 
-    // 2. Fix 2: Camera preset group lives inside .smw-3d-preset-dock, separate from .smw-3d-overlay
-    const pane3d = root.querySelector('.smw-3d-pane')!;
-    const overlay3d = pane3d.querySelector('.smw-3d-overlay')!;
-    const dock3d = pane3d.querySelector('.smw-3d-preset-dock')!;
-    const camGroup = dock3d.querySelector('[data-testid="cam-preset-group"]')!;
-    expect(overlay3d).toBeTruthy();
-    expect(dock3d).toBeTruthy();
-    expect(camGroup).toBeTruthy();
-    expect(overlay3d.querySelector('[data-testid="cam-preset-group"]')).toBeNull();
-    expect(overlay3d.querySelector('[data-testid="status-3d-pill"]')).toBeTruthy();
-    expect(overlay3d.querySelector('[data-testid="select-3d-mood"]')).toBeTruthy();
-    expect(overlay3d.querySelector('[data-testid="btn-3d-wonder-preview"]')).toBeTruthy();
+      // 3. Fix 3: setPlaytestState toggles .is-playing on stage & 3D pane
+      const splitStage = root.querySelector('[data-testid="split-stage"]')!;
+      chrome.setPlaytestState(true, { hearts: 3, coins: 0, timeSec: 0, xPx: 64, yPx: 252, wonder: false });
+      expect(splitStage.classList.contains('is-playing')).toBe(true);
+      expect(pane3d.classList.contains('is-playing')).toBe(true);
+      chrome.setPlaytestState(false);
+      expect(splitStage.classList.contains('is-playing')).toBe(false);
+      expect(pane3d.classList.contains('is-playing')).toBe(false);
 
-    // 3. Fix 3: setPlaytestState toggles .is-playing on stage & 3D pane
-    const splitStage = root.querySelector('[data-testid="split-stage"]')!;
-    chrome.setPlaytestState(true, { hearts: 3, coins: 0, timeSec: 0, xPx: 64, yPx: 252, wonder: false });
-    expect(splitStage.classList.contains('is-playing')).toBe(true);
-    expect(pane3d.classList.contains('is-playing')).toBe(true);
-    chrome.setPlaytestState(false);
-    expect(splitStage.classList.contains('is-playing')).toBe(false);
-    expect(pane3d.classList.contains('is-playing')).toBe(false);
+      // 4. ARIA attributes on view mode, tools, guides, history timeline, creator lock overlay
+      expect(root.querySelector('[data-testid="view-mode-split"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(root.querySelector('[data-testid="view-mode-2d"]')?.getAttribute('aria-pressed')).toBe('false');
+      chrome.setViewMode('3d');
+      expect(root.querySelector('[data-testid="view-mode-3d"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(root.querySelector('[data-testid="view-mode-split"]')?.getAttribute('aria-pressed')).toBe('false');
 
-    // 4. ARIA attributes on view mode, tools, guides, history timeline, creator lock overlay
-    expect(root.querySelector('[data-testid="view-mode-split"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(root.querySelector('[data-testid="view-mode-2d"]')?.getAttribute('aria-pressed')).toBe('false');
-    chrome.setViewMode('3d');
-    expect(root.querySelector('[data-testid="view-mode-3d"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(root.querySelector('[data-testid="view-mode-split"]')?.getAttribute('aria-pressed')).toBe('false');
+      expect(root.querySelector('[data-testid="tool-select"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(root.querySelector('[data-testid="btn-smart-guides"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(root.querySelector('[data-testid="history-timeline-popover"]')?.getAttribute('role')).toBe('dialog');
+      const lockOverlay = root.querySelector('[data-testid="creator-lock-overlay"]')!;
+      expect(lockOverlay.getAttribute('role')).toBe('dialog');
+      expect(lockOverlay.getAttribute('aria-modal')).toBe('true');
+      expect(lockOverlay.getAttribute('aria-labelledby')).toBe('smw-creator-lock-title');
 
-    expect(root.querySelector('[data-testid="tool-select"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(root.querySelector('[data-testid="btn-smart-guides"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(root.querySelector('[data-testid="history-timeline-popover"]')?.getAttribute('role')).toBe('dialog');
-    const lockOverlay = root.querySelector('[data-testid="creator-lock-overlay"]')!;
-    expect(lockOverlay.getAttribute('role')).toBe('dialog');
-    expect(lockOverlay.getAttribute('aria-modal')).toBe('true');
-    expect(lockOverlay.getAttribute('aria-labelledby')).toBe('smw-creator-lock-title');
+      const historyBtn = root.querySelector('[data-testid="btn-history-timeline"]')!;
+      expect(historyBtn.getAttribute('aria-expanded')).toBe('false');
+      historyBtn.click();
+      expect(historyBtn.getAttribute('aria-expanded')).toBe('true');
+      win.dispatchEvent({ type: 'keydown', key: 'Escape' });
+      expect(historyBtn.getAttribute('aria-expanded')).toBe('false');
 
-    const historyBtn = root.querySelector('[data-testid="btn-history-timeline"]')!;
-    expect(historyBtn.getAttribute('aria-expanded')).toBe('false');
-    historyBtn.click();
-    expect(historyBtn.getAttribute('aria-expanded')).toBe('true');
-    win.dispatchEvent({ type: 'keydown', key: 'Escape' });
-    expect(historyBtn.getAttribute('aria-expanded')).toBe('false');
+      // 5. Modal ARIA + focus capture + Tab/Shift+Tab trap + Escape/Close focus restoration
+      const shortcutsTrigger = root.querySelector('[data-testid="btn-shortcuts"]')!;
+      shortcutsTrigger.focus();
+      expect(doc.activeElement).toBe(shortcutsTrigger);
 
-    // 5. Modal ARIA + focus capture + Tab/Shift+Tab trap + Escape/Close focus restoration
-    const shortcutsTrigger = root.querySelector('[data-testid="btn-shortcuts"]')!;
-    shortcutsTrigger.focus();
-    expect(doc.activeElement).toBe(shortcutsTrigger);
+      chrome.openModal('shortcuts');
+      const modal = root.querySelector('[data-testid="modal-shortcuts"]')!;
+      const closeBtn = modal.querySelector('[data-testid="modal-close"]')!;
+      const titleId = modal.getAttribute('aria-labelledby')!;
+      expect(modal.getAttribute('role')).toBe('dialog');
+      expect(modal.getAttribute('aria-modal')).toBe('true');
+      expect(titleId).toMatch(/^smw-modal-title-\d+$/);
+      expect(modal.querySelector(`#${titleId}`)?.textContent).toContain('Shortcuts');
+      expect(closeBtn.getAttribute('aria-label')).toBe('Close dialog');
 
-    chrome.openModal('shortcuts');
-    const modal = root.querySelector('[data-testid="modal-shortcuts"]')!;
-    const closeBtn = modal.querySelector('[data-testid="modal-close"]')!;
-    const titleId = modal.getAttribute('aria-labelledby')!;
-    expect(modal.getAttribute('role')).toBe('dialog');
-    expect(modal.getAttribute('aria-modal')).toBe('true');
-    expect(titleId).toMatch(/^smw-modal-title-\d+$/);
-    expect(modal.querySelector(`#${titleId}`)?.textContent).toContain('Shortcuts');
-    expect(closeBtn.getAttribute('aria-label')).toBe('Close dialog');
+      // Focus entered modal (close button)
+      expect(doc.activeElement).toBe(closeBtn);
 
-    // Focus entered modal (close button)
-    expect(doc.activeElement).toBe(closeBtn);
+      // Shift+Tab from first focusable wraps to last focusable inside modal
+      const modalButtons = modal.querySelectorAll('button');
+      expect(modalButtons.length).toBeGreaterThan(1);
+      const lastModalBtn = modalButtons[modalButtons.length - 1];
+      win.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: true });
+      expect(doc.activeElement).toBe(lastModalBtn);
 
-    // Shift+Tab from first focusable wraps to last focusable inside modal
-    const modalButtons = modal.querySelectorAll('button');
-    expect(modalButtons.length).toBeGreaterThan(1);
-    const lastModalBtn = modalButtons[modalButtons.length - 1];
-    win.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: true });
-    expect(doc.activeElement).toBe(lastModalBtn);
+      // Tab from last focusable wraps back to first focusable (close button)
+      win.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false });
+      expect(doc.activeElement).toBe(closeBtn);
 
-    // Tab from last focusable wraps back to first focusable (close button)
-    win.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false });
-    expect(doc.activeElement).toBe(closeBtn);
+      // Escape closes modal and restores focus to trigger button
+      win.dispatchEvent({ type: 'keydown', key: 'Escape' });
+      expect(doc.activeElement).toBe(shortcutsTrigger);
 
-    // Escape closes modal and restores focus to trigger button
-    win.dispatchEvent({ type: 'keydown', key: 'Escape' });
-    expect(doc.activeElement).toBe(shortcutsTrigger);
+      // Command palette focuses search input immediately and restores focus on close button click
+      const paletteTrigger = root.querySelector('[data-testid="btn-open-palette"]')!;
+      paletteTrigger.focus();
+      chrome.openModal('palette');
+      const paletteModal = root.querySelector('[data-testid="modal-palette"]')!;
+      const paletteInput = paletteModal.querySelector('[data-testid="palette-search-input"]')!;
+      expect(paletteModal.getAttribute('role')).toBe('dialog');
+      expect(paletteModal.getAttribute('aria-modal')).toBe('true');
+      expect(paletteModal.getAttribute('aria-labelledby')).toMatch(/^smw-modal-title-\d+$/);
+      expect(doc.activeElement).toBe(paletteInput);
 
-    // Command palette focuses search input immediately and restores focus on close button click
-    const paletteTrigger = root.querySelector('[data-testid="btn-open-palette"]')!;
-    paletteTrigger.focus();
-    chrome.openModal('palette');
-    const paletteModal = root.querySelector('[data-testid="modal-palette"]')!;
-    const paletteInput = paletteModal.querySelector('[data-testid="palette-search-input"]')!;
-    expect(paletteModal.getAttribute('role')).toBe('dialog');
-    expect(paletteModal.getAttribute('aria-modal')).toBe('true');
-    expect(paletteModal.getAttribute('aria-labelledby')).toMatch(/^smw-modal-title-\d+$/);
-    expect(doc.activeElement).toBe(paletteInput);
+      paletteModal.querySelector('[data-testid="modal-close"]')!.click();
+      expect(doc.activeElement).toBe(paletteTrigger);
+      expect(PENDING_RAF_TIMERS.size).toBeGreaterThan(0);
+    } finally {
+      chrome.dispose();
+    }
+    expect(PENDING_RAF_TIMERS.size).toBe(0);
+  });
 
-    paletteModal.querySelector('[data-testid="modal-close"]')!.click();
-    expect(doc.activeElement).toBe(paletteTrigger);
+  test('StudioChrome.dispose() cancels pending RAF resize/focus callbacks and guards against post-teardown ticks', async () => {
+    const { win, root } = installFocusMockDom(1440, 900);
+    let resizeCalls = 0;
+    win.addEventListener('resize', () => {
+      resizeCalls += 1;
+    });
 
-    chrome.dispose();
+    const store = new EditorStore();
+    const chrome = new StudioChrome(root as unknown as HTMLElement, store, createStubActions());
+    try {
+      chrome.setViewMode('2d');
+      chrome.openModal('palette');
+      expect(PENDING_RAF_TIMERS.size).toBeGreaterThan(0);
+    } finally {
+      chrome.dispose();
+    }
+
+    expect(PENDING_RAF_TIMERS.size).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(resizeCalls).toBe(0);
+
+    // Even if an external harness omits cancelAnimationFrame and teardown deletes window,
+    // any late-firing callback remains a safe no-op.
+    const capturedCallbacks: FrameRequestCallback[] = [];
+    Object.defineProperty(globalThis, 'requestAnimationFrame', {
+      value: (cb: FrameRequestCallback) => {
+        capturedCallbacks.push(cb);
+        return capturedCallbacks.length;
+      },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+
+    const chrome2 = new StudioChrome(root as unknown as HTMLElement, store, createStubActions());
+    try {
+      chrome2.setViewMode('3d');
+      chrome2.openModal('palette');
+      expect(capturedCallbacks.length).toBeGreaterThan(0);
+    } finally {
+      chrome2.dispose();
+    }
+
+    restoreGlobals();
+    expect(() => {
+      for (const cb of capturedCallbacks) cb(Date.now());
+    }).not.toThrow();
+    expect(resizeCalls).toBe(0);
   });
 
   test('editor.css enforces focus-visible, .has-rulers offset, .smw-3d-preset-dock, and playtest HUD clearance', () => {

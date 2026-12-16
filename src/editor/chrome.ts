@@ -455,6 +455,7 @@ export class StudioChrome {
   private _lastFocusBeforeModal: HTMLElement | null = null;
   private _activeModalCloseBtn: HTMLButtonElement | null = null;
   private _toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private _pendingRafIds = new Set<number>();
   private _lastCamXPx = 240;
   private _lastLeftSig = '';
   private _lastKnownLocked = false;
@@ -760,9 +761,7 @@ export class StudioChrome {
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
-    if (typeof window !== 'undefined') {
-      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
-    }
+    this._scheduleWindowResize();
   }
 
   getViewMode(): StudioViewMode {
@@ -891,8 +890,9 @@ export class StudioChrome {
     this._toastEl.dataset.variant = variant;
     this._toastEl.classList.remove('hidden');
     this._toastTimer = setTimeout(() => {
-      this._toastEl.classList.add('hidden');
       this._toastTimer = null;
+      if (this._disposed) return;
+      this._toastEl.classList.add('hidden');
     }, 3200);
   }
 
@@ -1328,9 +1328,7 @@ export class StudioChrome {
   private _setOnboardingVisible(visible: boolean): void {
     if (!this._onboardStrip) return;
     this._onboardStrip.classList.toggle('hidden', !visible);
-    if (typeof window !== 'undefined') {
-      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
-    }
+    this._scheduleWindowResize();
   }
 
   private _runQuickGenerate6(): void {
@@ -1608,22 +1606,57 @@ export class StudioChrome {
 
   dispose(): void {
     this._disposed = true;
+    this._activeModal = null;
     this._lastFocusBeforeModal = null;
     this._activeModalCloseBtn = null;
     if (this._toastTimer !== null) {
       clearTimeout(this._toastTimer);
       this._toastTimer = null;
     }
-    window.removeEventListener('pointermove', this._onSplitPointerMove);
-    window.removeEventListener('pointerup', this._onSplitPointerUp);
-    window.removeEventListener('pointerdown', this._onGlobalPointerDown);
-    window.removeEventListener('keydown', this._onGlobalKeyDown, true);
-    window.removeEventListener('resize', this._onWindowResize);
+    if (this._pendingRafIds.size > 0) {
+      if (typeof cancelAnimationFrame === 'function') {
+        for (const rafId of this._pendingRafIds) {
+          cancelAnimationFrame(rafId);
+        }
+      }
+      this._pendingRafIds.clear();
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointermove', this._onSplitPointerMove);
+      window.removeEventListener('pointerup', this._onSplitPointerUp);
+      window.removeEventListener('pointerdown', this._onGlobalPointerDown);
+      window.removeEventListener('keydown', this._onGlobalKeyDown, true);
+      window.removeEventListener('resize', this._onWindowResize);
+    }
     this._unsub?.();
     this._unsub = null;
     this._minimap.dispose();
     this._inspector.dispose();
     this._shell.remove();
+  }
+
+  private _scheduleRaf(cb: () => void): void {
+    if (this._disposed || typeof requestAnimationFrame !== 'function') return;
+    let finished = false;
+    let rafId: number | undefined;
+    rafId = requestAnimationFrame(() => {
+      finished = true;
+      if (rafId !== undefined) {
+        this._pendingRafIds.delete(rafId);
+      }
+      if (this._disposed || typeof window === 'undefined') return;
+      cb();
+    });
+    if (!finished && rafId !== undefined) {
+      this._pendingRafIds.add(rafId);
+    }
+  }
+
+  private _scheduleWindowResize(): void {
+    if (this._disposed || typeof window === 'undefined') return;
+    this._scheduleRaf(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -2351,9 +2384,7 @@ export class StudioChrome {
 
   private _syncRailVisibility(): void {
     this._syncDrawerAriaAndScrim();
-    if (typeof window !== 'undefined') {
-      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
-    }
+    this._scheduleWindowResize();
   }
 
   private _computeLeftSig(): string {
@@ -4678,7 +4709,7 @@ export class StudioChrome {
 
     this._paletteIdx = 0;
     renderMatches();
-    requestAnimationFrame(() => {
+    this._scheduleRaf(() => {
       if (this._activeModal === 'palette') {
         input.focus?.();
       }
