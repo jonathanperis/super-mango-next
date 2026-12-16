@@ -2,12 +2,14 @@
  * Main entry point for Super Mango Whimsy Studio (`/editor/`).
  */
 import { AudioManager } from '../audio/audioManager';
+import { assetUrl } from '../core/assetBase';
 import { disposeSharedDracoLoader } from '../core/assetLoader';
 import {
   buildEditorShareUrl,
   buildPlayShareUrl,
   decodeLevelShareCode,
   encodeLevelShareCode,
+  encodeLevelShareCodeSync,
   exportLevelAsJson,
   exportLevelAsTypeScript,
   importLevelFromJson,
@@ -23,8 +25,17 @@ import type { LevelData } from '../level/types';
 import { BlueprintCanvas } from './canvas2d';
 import { STARTER_TEMPLATES, cloneWorld1Phase, type EntityKind } from './catalog';
 import { StudioChrome, type StudioHostActions, type StudioViewMode } from './chrome';
+import { renderShareCardPngBlob } from './shareCard';
 import { EditorStore, type EntityRef, type GhostPoint, type ToolMode } from './state';
 import { StudioViewport3D, type Viewport3DStats } from './viewport3d';
+
+type StudioAudioCue = 'place' | 'erase' | 'undo' | 'redo' | 'assist' | 'prefab';
+
+type ExtendedHostActions = StudioHostActions & {
+  onToggleMute?: () => boolean;
+  isMuted?: () => boolean;
+  onEntityAudioCue?: (cue: StudioAudioCue) => void;
+};
 
 declare global {
   interface Window {
@@ -58,6 +69,8 @@ declare global {
       applyAutoResolve: () => number;
       saveToLibrary: () => SavedStageEntry;
       exportShareLinks: () => Promise<{ playUrl: string; editorUrl: string; code: string }>;
+      exportShareCardBlob: () => Promise<{ width: number; height: number; sizeBytes: number }>;
+      toggleMute: () => boolean;
       startPlaytest: (pos?: { x: number; y: number }) => Promise<void>;
       stopPlaytest: () => GhostPoint[];
       wait3dReady: () => Promise<void>;
@@ -205,109 +218,63 @@ async function resolveInitialLevel(): Promise<{
   };
 }
 
-async function renderShareCardPngBlob(
-  level: LevelData,
-  thumbUrl: string | undefined,
-  analytics: EditorStore['analytics'],
-  qrSvgElement: SVGElement | null,
-): Promise<Blob> {
-  const W = 760;
-  const H = 420;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D unavailable for share card export.');
-
-  // Background gradient
-  const bg = ctx.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, '#0f172a');
-  bg.addColorStop(1, '#1e293b');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-
-  // Warm Studio border accent
-  ctx.strokeStyle = 'rgba(255, 185, 56, 0.55)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(12, 12, W - 24, H - 24);
-
-  // Header
-  ctx.fillStyle = '#ffb938';
-  ctx.font = '700 13px system-ui, sans-serif';
-  ctx.fillText('SUPER MANGO WHIMSY STUDIO · CUSTOM COURSE', 32, 44);
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '700 28px system-ui, sans-serif';
-  ctx.fillText(level.name.slice(0, 32), 32, 80);
-
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '500 15px system-ui, sans-serif';
-  const diff = Math.max(1, Math.min(5, Math.round(level.difficulty ?? 2)));
-  const stars = '★'.repeat(diff) + '☆'.repeat(5 - diff);
-  ctx.fillText(
-    `Phase ${level.phaseCode || 'C-1'}  ·  ${stars}  ·  ${level.screen_count} Screens (${analytics.widthMeters}m)  ·  Par ${level.par_time}s`,
-    32,
-    108,
-  );
-
-  // Thumbnail preview
-  if (thumbUrl) {
-    try {
-      const thumbImg = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = reject;
-        img.src = thumbUrl;
-      });
-      ctx.drawImage(thumbImg, 32, 130, 460, 230);
-      ctx.strokeStyle = 'rgba(60, 230, 210, 0.4)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(32, 130, 460, 230);
-    } catch {
-      // ignore thumbnail load error
-    }
-  }
-
-  // Stats panel
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = '600 15px system-ui, sans-serif';
-  const statLines = [
-    `Coins: ${analytics.totalCoins}   ·   Whimsy Coins: ${analytics.totalWonderCoins}`,
-    `Enemies: ${analytics.totalEnemies}   ·   Hazards: ${analytics.totalHazards}`,
-    `Waterfalls: ${analytics.waterGapCount}/8   ·   ${analytics.difficultyLabel}`,
+function countLevelEntities(level: LevelData): number {
+  let count = 0;
+  if (level.last_star) count++;
+  if (level.wonder_flower) count++;
+  if (level.wonder_seed) count++;
+  const arrays = [
+    level.floor_gaps,
+    level.rails,
+    level.platforms,
+    level.coins,
+    level.star_yellows,
+    level.star_greens,
+    level.star_reds,
+    level.spiders,
+    level.jumping_spiders,
+    level.birds,
+    level.faster_birds,
+    level.fish,
+    level.faster_fish,
+    level.axe_traps,
+    level.circular_saws,
+    level.spike_rows,
+    level.spike_platforms,
+    level.spike_blocks,
+    level.blue_flames,
+    level.fire_flames,
+    level.float_platforms,
+    level.bridges,
+    level.bouncepads_small,
+    level.bouncepads_medium,
+    level.bouncepads_high,
+    level.vines,
+    level.ladders,
+    level.ropes,
+    level.checkpoints,
+    level.wonder_coins,
+    level.wonder_buds,
+    level.secret_stashes,
   ];
-  statLines.forEach((line, idx) => {
-    ctx.fillText(line, 32, 382 + idx * 14);
-  });
-
-  // Optional QR code from modal if present
-  if (qrSvgElement) {
-    try {
-      const svgXml = new XMLSerializer().serializeToString(qrSvgElement);
-      const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`;
-      const qrImg = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = reject;
-        img.src = svgUrl;
-      });
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(524, 130, 200, 200);
-      ctx.drawImage(qrImg, 534, 140, 180, 180);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '600 13px system-ui, sans-serif';
-      ctx.fillText('Scan to Play on Mobile', 552, 354);
-    } catch {
-      // ignore QR rasterization error
-    }
+  for (const arr of arrays) {
+    if (Array.isArray(arr)) count += arr.length;
   }
+  return count;
+}
 
-  return await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(new Error('Failed to encode share card PNG.'));
-    }, 'image/png');
-  });
+async function decodePngBlobDimensions(blob: Blob): Promise<{ width: number; height: number }> {
+  const url = URL.createObjectURL(blob);
+  try {
+    return await new Promise<{ width: number; height: number }>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      img.onerror = () => reject(new Error('Failed to decode share card PNG dimensions.'));
+      img.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 async function bootStudio(): Promise<void> {
@@ -329,8 +296,12 @@ async function bootStudio(): Promise<void> {
 
   const audio = new AudioManager({ deferPreload: true, autoMusic: false });
   let audioPreloaded = false;
+  let audioGestureUnlocked = false;
   const unlockAudioOnGesture = (): void => {
-    audio.unlock();
+    const ctx = audio.unlock();
+    if (ctx) {
+      audioGestureUnlocked = true;
+    }
     if (!audioPreloaded) {
       audioPreloaded = true;
       void audio.preloadRaw().catch(() => {});
@@ -350,8 +321,84 @@ async function bootStudio(): Promise<void> {
   let canvas2d!: BlueprintCanvas;
   let viewport3d!: StudioViewport3D;
 
-  const isCurrentLevelVerified = (): boolean =>
-    verifiedLevelSnapshotJson !== null && verifiedLevelSnapshotJson === JSON.stringify(store.level);
+  const isCurrentLevelVerified = (): boolean => {
+    if (verifiedLevelSnapshotJson !== null && verifiedLevelSnapshotJson === JSON.stringify(store.level)) {
+      return true;
+    }
+    if (currentSavedEntryId && !store.dirty) {
+      const savedEntry = loadStageFromLibrary(currentSavedEntryId);
+      if (savedEntry?.creatorVerified) return true;
+    }
+    return false;
+  };
+
+  const lastCuePlayedAt = new Map<StudioAudioCue, number>();
+  let lastDirectCueAtMs = -Infinity;
+  let suppressAutoAudioSync = false;
+
+  const withSilentAutoAudio = <T>(fn: () => T): T => {
+    suppressAutoAudioSync = true;
+    try {
+      return fn();
+    } finally {
+      suppressAutoAudioSync = false;
+    }
+  };
+
+  const playEntityCue = (cue: StudioAudioCue): void => {
+    if (disposed || !audioGestureUnlocked || audio.isMuted()) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    lastDirectCueAtMs = nowMs;
+    const prevMs = lastCuePlayedAt.get(cue) ?? -Infinity;
+    if (nowMs - prevMs < 65) return;
+    lastCuePlayedAt.set(cue, nowMs);
+
+    switch (cue) {
+      case 'place':
+        audio.playCoin(0);
+        break;
+      case 'erase':
+        audio.playBridgeCreak();
+        break;
+      case 'undo':
+      case 'redo':
+        audio.playUiClick();
+        break;
+      case 'assist':
+      case 'prefab':
+        audio.playCheckpoint();
+        break;
+    }
+  };
+
+  const toggleStudioMute = (fromGesture = true): boolean => {
+    const nextMuted = audio.toggleMute();
+    if (fromGesture && !nextMuted) {
+      unlockAudioOnGesture();
+    }
+    chrome.setSavedToast(nextMuted ? 'Audio Muted' : 'Audio On', nextMuted ? 'default' : 'ok');
+    return nextMuted;
+  };
+
+  const createShareCardPngBlob = async (): Promise<Blob> => {
+    const thumb = canvas2d.renderThumbnailDataUrl(788, 240);
+    const qrSvg = root.querySelector('.qr-box svg');
+    let qrUrlFallback = '';
+    try {
+      qrUrlFallback = await buildPlayShareUrl(store.level);
+    } catch {
+      qrUrlFallback = encodeLevelShareCodeSync(store.level);
+    }
+    return await renderShareCardPngBlob({
+      level: store.level,
+      analytics: store.analytics,
+      thumbUrl: thumb,
+      qrSvgElement: qrSvg instanceof SVGElement ? qrSvg : null,
+      qrUrlFallback,
+      creatorVerified: isCurrentLevelVerified(),
+      logoUrl: assetUrl('ui/super_mango_whimsy_logo.webp'),
+    });
+  };
 
   const syncDocumentTitle = (): void => {
     document.title = `${store.level.name}${store.dirty ? ' •' : ''} — Super Mango Whimsy Studio`;
@@ -425,7 +472,7 @@ async function bootStudio(): Promise<void> {
     }
   };
 
-  const actions: StudioHostActions = {
+  const actions: ExtendedHostActions = {
     onViewModeChange: (mode) => {
       if (chrome.getViewMode() !== mode) {
         chrome.setViewMode(mode);
@@ -467,7 +514,9 @@ async function bootStudio(): Promise<void> {
       if (starterOrWorld) {
         currentSavedEntryId = null;
         verifiedLevelSnapshotJson = null;
-        store.setLevel(starterOrWorld, { resetHistory: true, markDirty: false });
+        withSilentAutoAudio(() => {
+          store.setLevel(starterOrWorld, { resetHistory: true, markDirty: false });
+        });
         canvas2d.fitCourse();
         chrome.setSavedToast(`Loaded "${starterOrWorld.name}"`, 'ok');
         return;
@@ -478,8 +527,10 @@ async function bootStudio(): Promise<void> {
         return;
       }
       currentSavedEntryId = entry.id;
-      verifiedLevelSnapshotJson = entry.creatorVerified ? JSON.stringify(entry.level) : null;
-      store.setLevel(entry.level, { resetHistory: true, markDirty: false });
+      withSilentAutoAudio(() => {
+        store.setLevel(entry.level, { resetHistory: true, markDirty: false });
+      });
+      verifiedLevelSnapshotJson = entry.creatorVerified ? JSON.stringify(store.level) : null;
       canvas2d.fitCourse();
       chrome.setSavedToast(`Loaded "${entry.level.name}"`, 'ok');
     },
@@ -487,7 +538,9 @@ async function bootStudio(): Promise<void> {
       const decoded = await decodeLevelShareCode(input);
       currentSavedEntryId = null;
       verifiedLevelSnapshotJson = null;
-      store.setLevel(decoded, { resetHistory: true, markDirty: true });
+      withSilentAutoAudio(() => {
+        store.setLevel(decoded, { resetHistory: true, markDirty: true });
+      });
       canvas2d.fitCourse();
       chrome.setSavedToast(`Imported "${decoded.name}"`, 'ok');
     },
@@ -496,7 +549,9 @@ async function bootStudio(): Promise<void> {
       const imported = importLevelFromJson(raw);
       currentSavedEntryId = null;
       verifiedLevelSnapshotJson = null;
-      store.setLevel(imported, { resetHistory: true, markDirty: true });
+      withSilentAutoAudio(() => {
+        store.setLevel(imported, { resetHistory: true, markDirty: true });
+      });
       canvas2d.fitCourse();
       chrome.setSavedToast(`Imported "${imported.name}"`, 'ok');
     },
@@ -550,14 +605,7 @@ async function bootStudio(): Promise<void> {
       chrome.setWonderPreview(enabled);
     },
     onExportShareCardPng: async () => {
-      const thumb = canvas2d.renderThumbnailDataUrl(460, 230);
-      const qrSvg = root.querySelector('.qr-box svg');
-      const blob = await renderShareCardPngBlob(
-        store.level,
-        thumb,
-        store.analytics,
-        qrSvg instanceof SVGElement ? qrSvg : null,
-      );
+      const blob = await createShareCardPngBlob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -568,13 +616,18 @@ async function bootStudio(): Promise<void> {
       URL.revokeObjectURL(url);
       chrome.setSavedToast('Downloaded Studio Share Card PNG!', 'ok');
     },
+    onToggleMute: () => toggleStudioMute(true),
+    isMuted: () => audio.isMuted(),
+    onEntityAudioCue: (cue) => {
+      playEntityCue(cue);
+    },
     onUiClick: () => {
       unlockAudioOnGesture();
       audio.playUiClick();
     },
   };
 
-  chrome = new StudioChrome(root, store, actions);
+  chrome = new StudioChrome(root, store, actions as StudioHostActions);
   const slots = chrome.getSlots();
 
   canvas2d = new BlueprintCanvas(slots.canvas2dHost, store, {
@@ -665,8 +718,11 @@ async function bootStudio(): Promise<void> {
     chrome.setSavedToast(bootNotice.msg, bootNotice.variant);
   }
 
-  // Subscribe to store updates -> sync 3D viewport, document title & debounced autosave
+  // Subscribe to store updates -> sync 3D viewport, document title, tactile SFX & debounced autosave
   let lastSyncedLevelJson = JSON.stringify(store.level);
+  let prevUndoLen = store.undoStack.length;
+  let prevRedoLen = store.redoStack.length;
+  let prevEntityCount = countLevelEntities(store.level);
   const unsubscribeStore = store.subscribe((s) => {
     syncDocumentTitle();
     viewport3d.setLightingPreset(s.level.defaultLighting ?? 'sunny');
@@ -674,6 +730,31 @@ async function bootStudio(): Promise<void> {
     const nextJson = JSON.stringify(s.level);
     if (nextJson !== lastSyncedLevelJson) {
       lastSyncedLevelJson = nextJson;
+      const nextUndoLen = s.undoStack.length;
+      const nextRedoLen = s.redoStack.length;
+      const nextEntityCount = countLevelEntities(s.level);
+
+      if (suppressAutoAudioSync) {
+        suppressAutoAudioSync = false;
+      } else if (audioGestureUnlocked && !audio.isMuted()) {
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (nowMs - lastDirectCueAtMs > 40) {
+          if (nextUndoLen < prevUndoLen && nextRedoLen > prevRedoLen) {
+            playEntityCue('undo');
+          } else if (nextRedoLen < prevRedoLen && nextUndoLen > prevUndoLen) {
+            playEntityCue('redo');
+          } else if (nextEntityCount > prevEntityCount) {
+            playEntityCue(s.tool === 'prefab' ? 'prefab' : 'place');
+          } else if (nextEntityCount < prevEntityCount) {
+            playEntityCue('erase');
+          }
+        }
+      }
+
+      prevUndoLen = nextUndoLen;
+      prevRedoLen = nextRedoLen;
+      prevEntityCount = nextEntityCount;
+
       viewport3d.syncLevel(s.level);
 
       if (autosaveTimer !== null) clearTimeout(autosaveTimer);
@@ -709,13 +790,17 @@ async function bootStudio(): Promise<void> {
       return;
     }
 
+    if (!e.isComposing && e.code !== 'Escape') {
+      unlockAudioOnGesture();
+    }
+
     if (mod) {
       if (keyLower === 'z' && !e.shiftKey) {
         e.preventDefault();
-        store.undo();
+        if (store.undo()) playEntityCue('undo');
       } else if ((keyLower === 'z' && e.shiftKey) || keyLower === 'y') {
         e.preventDefault();
-        store.redo();
+        if (store.redo()) playEntityCue('redo');
       } else if (keyLower === 'c') {
         if (store.selection.length > 0) {
           e.preventDefault();
@@ -728,13 +813,14 @@ async function bootStudio(): Promise<void> {
           const range = canvas2d.getViewportRange();
           const pasted = store.pasteAt(range.centerX, FLOOR_Y - 48);
           if (pasted.length > 0) {
+            playEntityCue('place');
             chrome.setSavedToast(`Pasted ${pasted.length} item${pasted.length === 1 ? '' : 's'}`);
           }
         }
       } else if (keyLower === 'd') {
         if (store.selection.length > 0) {
           e.preventDefault();
-          store.duplicateSelection();
+          if (store.duplicateSelection().length > 0) playEntityCue('place');
         }
       } else if (keyLower === 's') {
         e.preventDefault();
@@ -751,7 +837,7 @@ async function bootStudio(): Promise<void> {
     if (e.code === 'Delete' || e.code === 'Backspace') {
       if (store.selection.length > 0) {
         e.preventDefault();
-        store.deleteSelection();
+        if (store.deleteSelection() > 0) playEntityCue('erase');
       }
     } else if (e.code === 'Escape') {
       chrome.openModal(null);
@@ -768,10 +854,14 @@ async function bootStudio(): Promise<void> {
       chrome.setSavedToast(nextGrid > 0 ? `Grid Snap: ${nextGrid}px` : 'Grid Snap: Free');
     } else if (e.code === 'KeyM' && !e.repeat) {
       e.preventDefault();
-      const nextSim = !canvas2d.isMotionSimEnabled();
-      canvas2d.setMotionSimEnabled(nextSim);
-      chrome.setMotionSim(nextSim);
-      chrome.setSavedToast(nextSim ? '2D Motion Sim: ON' : '2D Motion Sim: OFF');
+      if (e.shiftKey) {
+        const nextSim = !canvas2d.isMotionSimEnabled();
+        canvas2d.setMotionSimEnabled(nextSim);
+        chrome.setMotionSim(nextSim);
+        chrome.setSavedToast(nextSim ? '2D Motion Sim: ON' : '2D Motion Sim: OFF');
+      } else {
+        toggleStudioMute(true);
+      }
     } else if (e.code === 'KeyF' && !e.repeat) {
       e.preventDefault();
       canvas2d.fitCourse();
@@ -823,7 +913,9 @@ async function bootStudio(): Promise<void> {
         const imported = importLevelFromJson(raw);
         currentSavedEntryId = null;
         verifiedLevelSnapshotJson = null;
-        store.setLevel(imported, { resetHistory: true, markDirty: true });
+        withSilentAutoAudio(() => {
+          store.setLevel(imported, { resetHistory: true, markDirty: true });
+        });
         canvas2d.fitCourse();
         chrome.setSavedToast(`Imported "${imported.name}"`, 'ok');
       })
@@ -833,7 +925,14 @@ async function bootStudio(): Promise<void> {
       });
   };
 
+  const onRootPointerDown = (): void => {
+    if (!disposed) {
+      unlockAudioOnGesture();
+    }
+  };
+
   window.addEventListener('keydown', onKeyDown);
+  root.addEventListener('pointerdown', onRootPointerDown, { passive: true });
   root.addEventListener('dragover', onDragOver);
   root.addEventListener('drop', onDrop);
 
@@ -846,6 +945,7 @@ async function bootStudio(): Promise<void> {
     }
     unsubscribeStore();
     window.removeEventListener('keydown', onKeyDown);
+    root.removeEventListener('pointerdown', onRootPointerDown);
     root.removeEventListener('dragover', onDragOver);
     root.removeEventListener('drop', onDrop);
     window.removeEventListener('pagehide', onPageHide);
@@ -872,6 +972,7 @@ async function bootStudio(): Promise<void> {
       activePrefabId: store.activePrefabId,
       gridSizePx: store.gridSizePx,
       dirty: store.dirty,
+      muted: audio.isMuted(),
       canUndo: store.canUndo,
       canRedo: store.canRedo,
       undoCount: store.undoStack.length,
@@ -896,7 +997,9 @@ async function bootStudio(): Promise<void> {
       if (!resolved) return false;
       currentSavedEntryId = null;
       verifiedLevelSnapshotJson = null;
-      store.setLevel(resolved, { resetHistory: true, markDirty: false });
+      withSilentAutoAudio(() => {
+        store.setLevel(resolved, { resetHistory: true, markDirty: false });
+      });
       canvas2d.fitCourse();
       return true;
     },
@@ -911,7 +1014,7 @@ async function bootStudio(): Promise<void> {
       store.setActiveBrushKind(k);
     },
     addEntity: (kind: EntityKind, x: number, y: number, overrides?: Record<string, unknown>) =>
-      store.addEntity(kind, x, y, overrides),
+      withSilentAutoAudio(() => store.addEntity(kind, x, y, overrides)),
     stampCoinArc: (
       x0: number,
       y0: number,
@@ -919,13 +1022,13 @@ async function bootStudio(): Promise<void> {
       y1: number,
       count = 5,
       arcHeightPx = 48,
-    ) => store.stampCoinArc(x0, y0, x1, y1, count, arcHeightPx),
+    ) => withSilentAutoAudio(() => store.stampCoinArc(x0, y0, x1, y1, count, arcHeightPx)),
     stampPrefab: (prefabId: string, xPx: number, yPx = FLOOR_Y) =>
-      store.stampPrefab(prefabId, xPx, yPx),
-    undo: () => store.undo(),
-    redo: () => store.redo(),
+      withSilentAutoAudio(() => store.stampPrefab(prefabId, xPx, yPx)),
+    undo: () => withSilentAutoAudio(() => store.undo()),
+    redo: () => withSilentAutoAudio(() => store.redo()),
     runValidation: () => store.runValidationNow(),
-    applyAutoResolve: () => store.applyAutoResolve(),
+    applyAutoResolve: () => withSilentAutoAudio(() => store.applyAutoResolve()),
     saveToLibrary: () => saveCurrentToLibrary(),
     exportShareLinks: async () => {
       const [playUrl, editorUrl, code] = await Promise.all([
@@ -935,6 +1038,16 @@ async function bootStudio(): Promise<void> {
       ]);
       return { playUrl, editorUrl, code };
     },
+    exportShareCardBlob: async () => {
+      const blob = await createShareCardPngBlob();
+      const dims = await decodePngBlobDimensions(blob);
+      return {
+        width: dims.width,
+        height: dims.height,
+        sizeBytes: blob.size,
+      };
+    },
+    toggleMute: () => toggleStudioMute(false),
     startPlaytest: (pos?: { x: number; y: number }) => startPlaytest(pos),
     stopPlaytest: () => stopPlaytest(),
     wait3dReady: () => viewport3d.whenReady(),
