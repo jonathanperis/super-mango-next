@@ -25,6 +25,7 @@ import { createDioramaComposer, type DioramaComposerHandle } from '../render/pos
 import { updateWaterTime } from '../render/waterShader';
 import {
   buildSandboxWorld,
+  clearSharedHeroPropsAtlasCache,
   updateWorldClouds,
   updateWorldFoliage,
   type SandboxWorldHandle,
@@ -75,6 +76,16 @@ export interface Viewport3DStats {
   zoom: number;
   ghostPoints: number;
   rebuildCount: number;
+}
+
+export interface Viewport3DMemorySnapshot {
+  geometries: number;
+  textures: number;
+  programs: number;
+  calls: number;
+  tris: number;
+  rebuildCount: number;
+  contextLost: boolean;
 }
 
 interface DioramaFxHandle {
@@ -164,6 +175,11 @@ export class StudioViewport3D {
   private _isReady = false;
   private _isPlaying = false;
   private _disposed = false;
+  private _contextLost = false;
+  private _pendingDioramaRestore = false;
+  private _restoreToken = 0;
+  private _restoreInFlight: Promise<void> | null = null;
+  private _persistentSceneRoots = new Set<THREE.Object3D>();
 
   private _currentLevel: LevelData = createBlankLevel();
   private _builtWorldKey = '';
@@ -262,8 +278,14 @@ export class StudioViewport3D {
   }
 
   isSynced(): boolean {
-    if (this._disposed || !this._isReady) return false;
-    if (this._syncTimer !== null || this._rebuildInFlight !== null || this._rebuildingScene) {
+    if (this._disposed || !this._isReady || this._isContextLost()) return false;
+    if (
+      this._syncTimer !== null ||
+      this._rebuildInFlight !== null ||
+      this._pendingRebuildAfterCurrent !== null ||
+      this._restoreInFlight !== null ||
+      this._rebuildingScene
+    ) {
       return false;
     }
     const latest = this._queuedLevel ?? this._currentLevel;
@@ -273,16 +295,31 @@ export class StudioViewport3D {
   async waitSynced(): Promise<void> {
     await this._initPromise;
     if (this._disposed || !this._isReady) return;
-    if (this._syncTimer !== null) {
-      clearTimeout(this._syncTimer);
-      this._syncTimer = null;
-      const latest = this._queuedLevel;
-      if (latest && !this._isPlaying && this._computeWorldSignature(latest) !== this._builtWorldKey) {
-        this._scheduleRebuild(latest, this._rebuildSeq);
+    while (!this._disposed && !this._isContextLost()) {
+      if (this._restoreInFlight) {
+        await this._restoreInFlight;
+        continue;
       }
-    }
-    while (this._rebuildInFlight && !this._disposed) {
-      await this._rebuildInFlight;
+      if (this._syncTimer !== null) {
+        clearTimeout(this._syncTimer);
+        this._syncTimer = null;
+        const latest = this._queuedLevel;
+        if (latest && !this._isPlaying && this._computeWorldSignature(latest) !== this._builtWorldKey) {
+          this._scheduleRebuild(latest, this._rebuildSeq);
+        }
+        continue;
+      }
+      if (this._rebuildInFlight) {
+        await this._rebuildInFlight;
+        continue;
+      }
+      if (this._pendingRebuildAfterCurrent) {
+        const nextJob = this._pendingRebuildAfterCurrent;
+        this._pendingRebuildAfterCurrent = null;
+        this._scheduleRebuild(nextJob.level, nextJob.seq);
+        continue;
+      }
+      break;
     }
   }
 
@@ -308,6 +345,16 @@ export class StudioViewport3D {
     this._callbacks.onStatusChange?.(status, detail);
   }
 
+  private _isContextLost(): boolean {
+    return this._contextLost || Boolean(this._diorama?.isContextLost?.());
+  }
+
+  private _ensureRafLoop(): void {
+    if (this._disposed || this._isContextLost() || this._rafId !== 0) return;
+    this._lastTs = performance.now();
+    this._rafId = requestAnimationFrame(this._frame);
+  }
+
   private _bindDomEvents(): void {
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => {
@@ -322,6 +369,8 @@ export class StudioViewport3D {
     window.addEventListener('pointerup', this._onPointerUp);
     window.addEventListener('pointercancel', this._onPointerUp);
     this._canvas.addEventListener('wheel', this._onWheel, { passive: false });
+    this._canvas.addEventListener('webglcontextlost', this._onCanvasContextLost, false);
+    this._canvas.addEventListener('webglcontextrestored', this._onCanvasContextRestored, false);
   }
 
   private _unbindDomEvents(): void {
@@ -334,7 +383,31 @@ export class StudioViewport3D {
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerUp);
     this._canvas.removeEventListener('wheel', this._onWheel);
+    this._canvas.removeEventListener('webglcontextlost', this._onCanvasContextLost, false);
+    this._canvas.removeEventListener('webglcontextrestored', this._onCanvasContextRestored, false);
   }
+
+  private readonly _onCanvasContextLost = (e: Event): void => {
+    if (typeof e.preventDefault === 'function') {
+      e.preventDefault();
+    }
+    this._handleContextLost();
+  };
+
+  private readonly _onCanvasContextRestored = (): void => {
+    if (this._disposed) return;
+    if (!this._diorama) {
+      this._contextLost = false;
+      return;
+    }
+    this._pendingDioramaRestore = true;
+    queueMicrotask(() => {
+      if (this._pendingDioramaRestore && !this._disposed) {
+        this._pendingDioramaRestore = false;
+        void this._handleContextRestored();
+      }
+    });
+  };
 
   private readonly _onWindowResize = (): void => {
     this.syncSize();
@@ -434,13 +507,11 @@ export class StudioViewport3D {
         quality: this._quality,
         preset: this._lightingPreset,
         onContextLost: () => {
-          if (this._isPlaying) {
-            this.stopPlaytest();
-          }
-          this._callbacks.onToast?.('3D graphics context paused - restoring...', 'warn');
+          this._handleContextLost();
         },
         onContextRestored: () => {
-          this._handleContextRestored();
+          this._pendingDioramaRestore = false;
+          void this._handleContextRestored();
         },
       });
       this._diorama = diorama;
@@ -488,6 +559,7 @@ export class StudioViewport3D {
       const player = this._createPlayer(scene, particles);
       this._player = player;
 
+      this._capturePersistentSceneRoots();
       this._setStatus('loading', 'Preloading sculpted 3D clay cast...');
 
       // Preload EVERY sculpted clay entity GLB + Mango GLB once so edits never stall!
@@ -509,9 +581,17 @@ export class StudioViewport3D {
         this._syncTimer = null;
       }
 
+      if (this._isContextLost()) {
+        this._currentLevel = buildSource;
+        return;
+      }
+
       await this._buildWorldAndEntities(buildSource);
       if (this._disposed) {
         this._cleanupInstances();
+        return;
+      }
+      if (this._isContextLost()) {
         return;
       }
 
@@ -521,18 +601,31 @@ export class StudioViewport3D {
         this._cleanupInstances();
         return;
       }
+      if (this._isContextLost()) {
+        return;
+      }
 
       this._isReady = true;
       this._canvas.style.cursor = 'grab';
       this._setStatus('ready');
       this._callbacks.onReady?.();
 
-      this._lastTs = performance.now();
-      this._rafId = requestAnimationFrame(this._frame);
+      if (this._queuedLevel && !this._isPlaying && !this._isContextLost()) {
+        if (this._computeWorldSignature(this._queuedLevel) !== this._builtWorldKey) {
+          this._scheduleRebuild(this._queuedLevel, ++this._rebuildSeq);
+        } else {
+          this._queuedLevel = null;
+        }
+      }
+
+      this._ensureRafLoop();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err || 'Failed to initialize 3D Viewport');
-      console.error('[StudioViewport3D] init failed:', err);
-      this._setStatus('error', msg);
+      if (!this._disposed) {
+        const msg = err instanceof Error ? err.message : String(err || 'Failed to initialize 3D Viewport');
+        console.error('[StudioViewport3D] init failed:', err);
+        this._cleanupInstances();
+        this._setStatus('error', msg);
+      }
     }
   }
 
@@ -768,6 +861,360 @@ export class StudioViewport3D {
     (this._particles as unknown as ParticlesFxHandle).prewarmWaterfallMist?.(this._waterfallAnchors);
   }
 
+  private _capturePersistentSceneRoots(): void {
+    const scene = this._diorama?.scene;
+    if (!scene) return;
+    this._persistentSceneRoots.clear();
+    for (let i = 0; i < scene.children.length; i++) {
+      this._persistentSceneRoots.add(scene.children[i]);
+    }
+  }
+
+  private _collectMaterialTextures(
+    mat: THREE.Material | null | undefined,
+    out: Set<THREE.Texture>,
+  ): void {
+    if (!mat) return;
+    const rec = mat as unknown as Record<string, unknown>;
+    const slots = [
+      'map',
+      'normalMap',
+      'roughnessMap',
+      'metalnessMap',
+      'emissiveMap',
+      'aoMap',
+      'alphaMap',
+      'bumpMap',
+      'specularMap',
+      'gradientMap',
+      'lightMap',
+    ];
+    for (let i = 0; i < slots.length; i++) {
+      const candidate = rec[slots[i]];
+      if (candidate && (candidate as THREE.Texture).isTexture) {
+        out.add(candidate as THREE.Texture);
+      }
+    }
+    const uniforms = (mat as THREE.ShaderMaterial).uniforms;
+    if (uniforms && typeof uniforms === 'object') {
+      for (const u of Object.values(uniforms)) {
+        const val = u?.value;
+        if (val && (val as THREE.Texture).isTexture) {
+          out.add(val as THREE.Texture);
+        } else if (Array.isArray(val)) {
+          for (let i = 0; i < val.length; i++) {
+            const elem = val[i];
+            if (elem && (elem as THREE.Texture).isTexture) {
+              out.add(elem as THREE.Texture);
+            }
+          }
+        }
+      }
+    }
+    const userData = (mat as { userData?: { clayRoughnessMap?: unknown; clayMaskMap?: unknown } }).userData;
+    if (userData?.clayRoughnessMap && (userData.clayRoughnessMap as THREE.Texture).isTexture) {
+      out.add(userData.clayRoughnessMap as THREE.Texture);
+    }
+    if (userData?.clayMaskMap && (userData.clayMaskMap as THREE.Texture).isTexture) {
+      out.add(userData.clayMaskMap as THREE.Texture);
+    }
+  }
+
+  private _collectProtectedGpuResources(): {
+    geos: Set<THREE.BufferGeometry>;
+    mats: Set<THREE.Material>;
+    texs: Set<THREE.Texture>;
+    skeletons: Set<THREE.Skeleton>;
+  } {
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
+    const texs = new Set<THREE.Texture>();
+    const skeletons = new Set<THREE.Skeleton>();
+
+    const protectTree = (root: THREE.Object3D | null | undefined, skipTexs?: Set<THREE.Texture>) => {
+      if (!root) return;
+      root.traverse((obj) => {
+        const skinned = obj as THREE.SkinnedMesh;
+        if (skinned.isSkinnedMesh && skinned.skeleton) {
+          skeletons.add(skinned.skeleton);
+        }
+        const mesh = obj as THREE.Mesh & THREE.Sprite & THREE.Points;
+        if (mesh.geometry && typeof mesh.geometry.dispose === 'function') {
+          geos.add(mesh.geometry);
+        }
+        const rawMat = mesh.material;
+        const matList = Array.isArray(rawMat) ? rawMat : rawMat ? [rawMat] : [];
+        for (let i = 0; i < matList.length; i++) {
+          const m = matList[i];
+          if (!m) continue;
+          mats.add(m);
+          const foundTexs = new Set<THREE.Texture>();
+          this._collectMaterialTextures(m, foundTexs);
+          for (const t of foundTexs) {
+            if (!skipTexs || !skipTexs.has(t)) {
+              texs.add(t);
+            }
+          }
+        }
+      });
+    };
+
+    const entInternal = this._entities as unknown as {
+      _assets?: Record<string, { scene?: THREE.Object3D } | null>;
+      _heroPropsAtlas?: {
+        albedo?: THREE.Texture | null;
+        normal?: THREE.Texture | null;
+        mask?: THREE.Texture | null;
+      };
+      _ropeTex?: THREE.Texture;
+      _glintTex?: THREE.Texture;
+      _shadowTex?: THREE.Texture;
+      _shadowGeo?: THREE.BufferGeometry;
+      _shadowMat?: THREE.Material;
+      _floatTopMaps?: Record<string, THREE.Texture>;
+    } | null;
+
+    if (entInternal) {
+      const transientAtlas = new Set<THREE.Texture>();
+      if (entInternal._heroPropsAtlas?.albedo) transientAtlas.add(entInternal._heroPropsAtlas.albedo);
+      if (entInternal._heroPropsAtlas?.normal) transientAtlas.add(entInternal._heroPropsAtlas.normal);
+      if (entInternal._heroPropsAtlas?.mask) transientAtlas.add(entInternal._heroPropsAtlas.mask);
+
+      if (entInternal._assets) {
+        for (const gltf of Object.values(entInternal._assets)) {
+          protectTree(gltf?.scene, transientAtlas);
+        }
+      }
+      if (entInternal._shadowGeo) geos.add(entInternal._shadowGeo);
+      if (entInternal._shadowMat) mats.add(entInternal._shadowMat);
+      if (entInternal._ropeTex) texs.add(entInternal._ropeTex);
+      if (entInternal._glintTex) texs.add(entInternal._glintTex);
+      if (entInternal._shadowTex) texs.add(entInternal._shadowTex);
+      if (entInternal._floatTopMaps) {
+        for (const t of Object.values(entInternal._floatTopMaps)) {
+          if (t) texs.add(t);
+        }
+      }
+    }
+
+    const playerInternal = this._player as unknown as {
+      root?: THREE.Object3D;
+      _shadowMesh?: THREE.Object3D;
+      _shadowRingMesh?: THREE.Object3D;
+      _ribbonMesh?: THREE.Object3D;
+      _shadowTex?: THREE.Texture;
+    } | null;
+    if (playerInternal) {
+      protectTree(playerInternal.root);
+      protectTree(playerInternal._shadowMesh);
+      protectTree(playerInternal._shadowRingMesh);
+      protectTree(playerInternal._ribbonMesh);
+      if (playerInternal._shadowTex) texs.add(playerInternal._shadowTex);
+    }
+
+    const particlesInternal = this._particles as unknown as {
+      group?: THREE.Object3D;
+      _puffTex?: THREE.Texture;
+      _glintTex?: THREE.Texture;
+      _popupAtlasTex?: THREE.Texture;
+    } | null;
+    if (particlesInternal) {
+      protectTree(particlesInternal.group);
+      if (particlesInternal._puffTex) texs.add(particlesInternal._puffTex);
+      if (particlesInternal._glintTex) texs.add(particlesInternal._glintTex);
+      if (particlesInternal._popupAtlasTex) texs.add(particlesInternal._popupAtlasTex);
+    }
+
+    if (this._diorama) {
+      protectTree(this._diorama.skyDome);
+      if (this._diorama.scene.environment) texs.add(this._diorama.scene.environment);
+      if (this._diorama.sunLight.shadow?.map?.texture) texs.add(this._diorama.sunLight.shadow.map.texture);
+    }
+
+    return { geos, mats, texs, skeletons };
+  }
+
+  private _isSharedStaticTexture(tex: THREE.Texture): boolean {
+    if ((tex as unknown as { isRenderTargetTexture?: boolean }).isRenderTargetTexture) return true;
+    const isData = Boolean((tex as THREE.DataTexture).isDataTexture);
+    if (!isData) return false;
+    const img = tex.image as { width?: number; height?: number } | undefined;
+    return (img?.width ?? 0) <= 1 && (img?.height ?? 0) <= 1;
+  }
+
+  private _disposeCurrentLevelScene(fullTeardown = false): void {
+    const protectedRes = this._collectProtectedGpuResources();
+    const levelInstanced = new Set<THREE.InstancedMesh>();
+    const levelGeos = new Set<THREE.BufferGeometry>();
+    const levelMats = new Set<THREE.Material>();
+    const levelTexs = new Set<THREE.Texture>();
+    const levelSkeletons = new Set<THREE.Skeleton>();
+
+    const collectSubtree = (root: THREE.Object3D | null | undefined) => {
+      if (!root) return;
+      root.traverse((obj) => {
+        const skinned = obj as THREE.SkinnedMesh;
+        if (skinned.isSkinnedMesh && skinned.skeleton && (fullTeardown || !protectedRes.skeletons.has(skinned.skeleton))) {
+          levelSkeletons.add(skinned.skeleton);
+        }
+        if ((obj as THREE.InstancedMesh).isInstancedMesh) {
+          levelInstanced.add(obj as THREE.InstancedMesh);
+        }
+        const mesh = obj as THREE.Mesh & THREE.Sprite & THREE.Points;
+        if (mesh.geometry && !protectedRes.geos.has(mesh.geometry)) {
+          levelGeos.add(mesh.geometry);
+        }
+        const rawMat = mesh.material;
+        const matList = Array.isArray(rawMat) ? rawMat : rawMat ? [rawMat] : [];
+        for (let i = 0; i < matList.length; i++) {
+          const m = matList[i];
+          if (!m || protectedRes.mats.has(m)) continue;
+          levelMats.add(m);
+          const foundTexs = new Set<THREE.Texture>();
+          this._collectMaterialTextures(m, foundTexs);
+          for (const t of foundTexs) {
+            if (!protectedRes.texs.has(t) && !this._isSharedStaticTexture(t)) {
+              levelTexs.add(t);
+            }
+          }
+        }
+      });
+    };
+
+    collectSubtree(this._world?.worldGroup);
+    collectSubtree(this._entities?.group);
+
+    const scene = this._diorama?.scene;
+    if (scene && this._persistentSceneRoots.size > 0) {
+      for (let i = 0; i < scene.children.length; i++) {
+        const child = scene.children[i];
+        if (!this._persistentSceneRoots.has(child)) {
+          collectSubtree(child);
+        }
+      }
+    }
+
+    this._entities?.clearLevel();
+    this._world?.dispose();
+    this._world = null;
+    this._physics?.dispose();
+    this._physics = null;
+    clearSharedHeroPropsAtlasCache(this._texLoader);
+
+    if (this._entities?.group) {
+      while (this._entities.group.children.length > 0) {
+        this._entities.group.remove(this._entities.group.children[0]);
+      }
+    }
+
+    if (scene && this._persistentSceneRoots.size > 0) {
+      for (const child of [...scene.children]) {
+        if (!this._persistentSceneRoots.has(child)) {
+          scene.remove(child);
+        }
+      }
+    }
+
+    for (const skel of levelSkeletons) {
+      skel.dispose();
+    }
+    for (const inst of levelInstanced) {
+      inst.dispose();
+    }
+    for (const geo of levelGeos) {
+      geo.dispose();
+    }
+    for (const mat of levelMats) {
+      mat.dispose();
+    }
+    for (const tex of levelTexs) {
+      tex.dispose();
+    }
+
+    if (!fullTeardown) {
+      this._diorama?.invalidateSceneCache?.();
+      this._diorama?.renderer?.renderLists?.dispose?.();
+    }
+  }
+
+  private _markPersistentResourcesNeedsUpdate(): void {
+    if (this._diorama?.skyDome?.material) {
+      this._diorama.skyDome.material.needsUpdate = true;
+    }
+
+    const markTree = (root: THREE.Object3D | null | undefined, skipTexs?: Set<THREE.Texture>) => {
+      if (!root) return;
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh & THREE.Sprite & THREE.Points;
+        const rawMat = mesh.material;
+        const matList = Array.isArray(rawMat) ? rawMat : rawMat ? [rawMat] : [];
+        for (let i = 0; i < matList.length; i++) {
+          const m = matList[i];
+          if (!m) continue;
+          const texs = new Set<THREE.Texture>();
+          this._collectMaterialTextures(m, texs);
+          for (const t of texs) {
+            if (!skipTexs || !skipTexs.has(t)) {
+              t.needsUpdate = true;
+            }
+          }
+          m.needsUpdate = true;
+        }
+      });
+    };
+
+    const entInternal = this._entities as unknown as {
+      _assets?: Record<string, { scene?: THREE.Object3D } | null>;
+      _heroPropsAtlas?: {
+        albedo?: THREE.Texture | null;
+        normal?: THREE.Texture | null;
+        mask?: THREE.Texture | null;
+      };
+      _ropeTex?: THREE.Texture;
+      _glintTex?: THREE.Texture;
+      _shadowTex?: THREE.Texture;
+      _shadowMat?: THREE.Material;
+      _floatTopMaps?: Record<string, THREE.Texture>;
+    } | null;
+
+    if (entInternal) {
+      const transientAtlas = new Set<THREE.Texture>();
+      if (entInternal._heroPropsAtlas?.albedo) transientAtlas.add(entInternal._heroPropsAtlas.albedo);
+      if (entInternal._heroPropsAtlas?.normal) transientAtlas.add(entInternal._heroPropsAtlas.normal);
+      if (entInternal._heroPropsAtlas?.mask) transientAtlas.add(entInternal._heroPropsAtlas.mask);
+
+      if (entInternal._ropeTex) entInternal._ropeTex.needsUpdate = true;
+      if (entInternal._glintTex) entInternal._glintTex.needsUpdate = true;
+      if (entInternal._shadowTex) entInternal._shadowTex.needsUpdate = true;
+      if (entInternal._shadowMat) entInternal._shadowMat.needsUpdate = true;
+      if (entInternal._floatTopMaps) {
+        for (const t of Object.values(entInternal._floatTopMaps)) {
+          if (t) t.needsUpdate = true;
+        }
+      }
+      if (entInternal._assets) {
+        for (const gltf of Object.values(entInternal._assets)) {
+          markTree(gltf?.scene, transientAtlas);
+        }
+      }
+    }
+
+    const playerInternal = this._player as unknown as {
+      root?: THREE.Object3D;
+      _shadowMesh?: THREE.Object3D;
+      _shadowRingMesh?: THREE.Object3D;
+      _ribbonMesh?: THREE.Object3D;
+      _shadowTex?: THREE.Texture;
+    } | null;
+    if (playerInternal) {
+      if (playerInternal._shadowTex) playerInternal._shadowTex.needsUpdate = true;
+      markTree(playerInternal.root);
+      markTree(playerInternal._shadowMesh);
+      markTree(playerInternal._shadowRingMesh);
+      markTree(playerInternal._ribbonMesh);
+    }
+  }
+
   private async _buildWorldAndEntities(rawLevel: LevelData, seq?: number): Promise<void> {
     const diorama = this._diorama;
     const entities = this._entities;
@@ -781,7 +1228,7 @@ export class StudioViewport3D {
     const validated = validateAndResolveWorldVolumes(clonedInput, nextPhysics);
     const nextLevel = validated.level;
 
-    if (this._disposed || (typeof seq === 'number' && seq !== this._rebuildSeq)) {
+    if (this._disposed || this._isContextLost() || (typeof seq === 'number' && seq !== this._rebuildSeq)) {
       nextPhysics.dispose();
       return;
     }
@@ -791,20 +1238,32 @@ export class StudioViewport3D {
     const prevRebuilding = this._rebuildingScene;
     this._rebuildingScene = true;
     try {
-      entities.clearLevel();
-      this._world?.dispose();
-      this._world = null;
-      this._physics?.dispose();
-      this._physics = null;
+      this._disposeCurrentLevelScene(false);
 
-      const [nextWorld] = await Promise.all([
+      const [worldRes, assetsRes] = await Promise.allSettled([
         buildSandboxWorld(diorama.scene, nextLevel, gltfLoader, texLoader),
         // Refreshes _heroPropsAtlas cleanly after world.dispose() while all 24 GLBs stay hot-cached
         entities.loadAssets(gltfLoader, texLoader, ALL_ASSETS_PRELOAD_LEVEL),
       ]);
 
-      if (this._disposed) {
-        nextWorld.dispose();
+      const nextWorld = worldRes.status === 'fulfilled' ? worldRes.value : null;
+
+      if (this._disposed || this._isContextLost()) {
+        nextWorld?.dispose();
+        nextPhysics.dispose();
+        return;
+      }
+
+      if (worldRes.status === 'rejected') {
+        nextPhysics.dispose();
+        throw worldRes.reason;
+      }
+      if (assetsRes.status === 'rejected') {
+        nextWorld?.dispose();
+        nextPhysics.dispose();
+        throw assetsRes.reason;
+      }
+      if (!nextWorld) {
         nextPhysics.dispose();
         return;
       }
@@ -830,9 +1289,14 @@ export class StudioViewport3D {
       entities.physics = nextPhysics;
       player.physicsWorld = nextPhysics;
 
-      entities.buildLevel(nextLevel);
-      this._disablePointLights();
-      player.configureLevel(nextLevel);
+      try {
+        entities.buildLevel(nextLevel);
+        this._disablePointLights();
+        player.configureLevel(nextLevel);
+      } catch (buildErr) {
+        this._disposeCurrentLevelScene(false);
+        throw buildErr;
+      }
 
       this._cameraRig?.setWorldBounds(this._worldWPx, nextLevel.last_star ?? null, nextLevel.physics);
 
@@ -864,7 +1328,7 @@ export class StudioViewport3D {
     const composer = this._composer;
     const entities = this._entities;
     const particles = this._particles;
-    if (!diorama || !composer || !entities || !particles) return;
+    if (!diorama || !composer || !entities || !particles || this._disposed || this._isContextLost()) return;
 
     const { renderer, scene, camera } = diorama;
     const pFx = particles as unknown as ParticlesFxHandle;
@@ -911,70 +1375,184 @@ export class StudioViewport3D {
         renderer.compile(scene, camera);
       }
     } catch {
-      try {
-        renderer.compile(scene, camera);
-      } catch {
-        // safe fallback
+      if (!this._disposed && !this._isContextLost()) {
+        try {
+          renderer.compile(scene, camera);
+        } catch {
+          // safe fallback
+        }
       }
     } finally {
       if (compileTimer !== null) clearTimeout(compileTimer);
       renderer.setRenderTarget(null);
     }
 
-    if (this._disposed) return;
-
-    // Warm Wonder + daylight composer path once if viewport has non-zero size
-    if (this._viewportW >= 16 && this._viewportH >= 16) {
-      const savedFrustumCulled: THREE.Object3D[] = [];
-      scene.traverse((obj) => {
-        if (
-          obj.frustumCulled &&
-          ((obj as THREE.Mesh).isMesh ||
-            (obj as THREE.Sprite).isSprite ||
-            (obj as THREE.Points).isPoints)
-        ) {
-          savedFrustumCulled.push(obj);
-          obj.frustumCulled = false;
+    try {
+      if (!this._disposed && !this._isContextLost() && this._viewportW >= 16 && this._viewportH >= 16) {
+        const savedFrustumCulled: THREE.Object3D[] = [];
+        scene.traverse((obj) => {
+          if (
+            obj.frustumCulled &&
+            ((obj as THREE.Mesh).isMesh ||
+              (obj as THREE.Sprite).isSprite ||
+              (obj as THREE.Points).isPoints)
+          ) {
+            savedFrustumCulled.push(obj);
+            obj.frustumCulled = false;
+          }
+        });
+        try {
+          this._applyPreviewCameraPose();
+          diorama.setWonderMode(true, 1, true);
+          composer.render();
+          diorama.setWonderMode(this._wonderPreview, this._wonderPreview ? 1 : 0, true);
+          composer.render();
+        } finally {
+          for (let i = 0; i < savedFrustumCulled.length; i++) {
+            savedFrustumCulled[i].frustumCulled = true;
+          }
         }
-      });
-      this._applyPreviewCameraPose();
-      diorama.setWonderMode(true, 1, true);
-      composer.render();
-      for (let i = 0; i < savedFrustumCulled.length; i++) {
-        savedFrustumCulled[i].frustumCulled = true;
       }
-      diorama.setWonderMode(this._wonderPreview, this._wonderPreview ? 1 : 0, true);
-      composer.render();
+    } finally {
+      for (let i = 0; i < savedHidden.length; i++) {
+        savedHidden[i].visible = false;
+      }
+      particles.clearDynamic();
+      this._prewarmMist();
+      entities.setCullingEnabled(true);
+      (entities as { _applyOffscreenCulling?: (x: number, d?: number) => void })._applyOffscreenCulling?.(
+        this._previewCurrentX / TILE_SIZE,
+        Math.max(7.2, 8.5 / this._previewZoom),
+      );
     }
-
-    for (let i = 0; i < savedHidden.length; i++) {
-      savedHidden[i].visible = false;
-    }
-    particles.clearDynamic();
-    this._prewarmMist();
-    entities.setCullingEnabled(true);
-    (entities as { _applyOffscreenCulling?: (x: number, d?: number) => void })._applyOffscreenCulling?.(
-      this._previewCurrentX / TILE_SIZE,
-      Math.max(7.2, 8.5 / this._previewZoom),
-    );
   }
 
-  private _handleContextRestored(): void {
-    const diorama = this._diorama;
-    const composer = this._composer;
-    if (!diorama || !composer) return;
-    composer.handleContextRestored?.();
-    (this._particles as unknown as ParticlesFxHandle | null)?.handleContextRestored?.();
-    this.syncSize(true);
-    diorama.setLightingPreset(this._lightingPreset);
-    composer.setEffectToggles({ gtao: false, dof: true, bloom: true });
-    this._disablePointLights();
-    if (this._viewportW >= 16 && this._viewportH >= 16) {
-      diorama.updateShadowFocus(this._previewCurrentX / TILE_SIZE, 2.0);
-      composer.render();
+  private _handleContextLost(): void {
+    if (this._disposed) return;
+    const wasLost = this._contextLost;
+    this._contextLost = true;
+    this._restoreToken += 1;
+
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = 0;
     }
-    this._markPreviewDirty();
-    this._callbacks.onToast?.('3D graphics restored!', 'ok');
+    if (this._syncTimer !== null) {
+      clearTimeout(this._syncTimer);
+      this._syncTimer = null;
+    }
+    this._dragActive = false;
+    this._dragPointerId = -1;
+    this._canvas.style.cursor = 'default';
+
+    if (this._isPlaying) {
+      try {
+        this.stopPlaytest();
+      } catch (err) {
+        console.warn('[StudioViewport3D] safe playtest pause on context loss:', err);
+        this._isPlaying = false;
+        this._inputCtrl?.clearKeys();
+      }
+    }
+
+    if (!wasLost) {
+      this._setStatus('error', 'WebGL context lost — restoring...');
+      this._callbacks.onToast?.('WebGL context lost — restoring...', 'warn');
+    }
+  }
+
+  private _handleContextRestored(): Promise<void> {
+    this._pendingDioramaRestore = false;
+    if (this._disposed) return Promise.resolve();
+    const restoreToken = ++this._restoreToken;
+    this._contextLost = false;
+
+    const run = async (): Promise<void> => {
+      const diorama = this._diorama;
+      const composer = this._composer;
+      if (!diorama || !composer || this._disposed || this._isContextLost()) return;
+
+      try {
+        this._setStatus('loading', 'Restoring 3D clay diorama...');
+
+        composer.handleContextRestored?.();
+        (this._particles as unknown as ParticlesFxHandle | null)?.handleContextRestored?.();
+        this._markPersistentResourcesNeedsUpdate();
+        this.syncSize(true);
+        diorama.setLightingPreset(this._lightingPreset);
+        composer.setEffectToggles({ gtao: false, dof: true, bloom: true });
+        this._disablePointLights();
+
+        if (this._syncTimer !== null) {
+          clearTimeout(this._syncTimer);
+          this._syncTimer = null;
+        }
+        if (this._rebuildInFlight) {
+          this._pendingRebuildAfterCurrent = null;
+          await this._rebuildInFlight;
+        }
+        if (this._disposed || this._isContextLost() || restoreToken !== this._restoreToken) return;
+
+        const levelToRebuild = structuredClone(this._queuedLevel ?? this._currentLevel);
+        this._queuedLevel = null;
+        this._rebuildingScene = true;
+        try {
+          await this._buildWorldAndEntities(levelToRebuild, ++this._rebuildSeq);
+          if (this._disposed || this._isContextLost() || restoreToken !== this._restoreToken) return;
+
+          diorama.setLightingPreset(this._lightingPreset);
+          diorama.setWonderMode(this._wonderPreview, this._wonderPreview ? 1 : 0, true);
+          this._entities?.setWonderActive(this._wonderPreview);
+          this.syncSize(true);
+          await this._warmUpShaders();
+        } finally {
+          this._rebuildingScene = false;
+        }
+
+        if (this._disposed || this._isContextLost() || restoreToken !== this._restoreToken) return;
+
+        this._particles?.clearDynamic();
+        this._prewarmMist();
+        this._applyPreviewCameraPose();
+        if (this._viewportW >= 16 && this._viewportH >= 16) {
+          diorama.updateShadowFocus(this._previewCurrentX / TILE_SIZE, 2.0);
+          composer.render();
+        }
+
+        const wasReady = this._isReady;
+        this._isReady = true;
+        this._canvas.style.cursor = this._isPlaying ? 'default' : 'grab';
+        this._markPreviewDirty();
+        this._setStatus('ready');
+        if (!wasReady) {
+          this._callbacks.onReady?.();
+        }
+        this._callbacks.onToast?.('3D graphics restored!', 'ok');
+        if (this._queuedLevel && !this._isPlaying && !this._isContextLost()) {
+          if (this._computeWorldSignature(this._queuedLevel) !== this._builtWorldKey) {
+            this._scheduleRebuild(this._queuedLevel, ++this._rebuildSeq);
+          } else {
+            this._queuedLevel = null;
+          }
+        }
+        this._ensureRafLoop();
+      } catch (err) {
+        if (!this._disposed && restoreToken === this._restoreToken) {
+          const msg = err instanceof Error ? err.message : String(err || 'Failed to restore 3D graphics');
+          console.error('[StudioViewport3D] context restore failed:', err);
+          this._setStatus('error', msg);
+        }
+      }
+    };
+
+    const chained = (this._restoreInFlight ?? Promise.resolve()).then(run, run);
+    const tracked = chained.finally(() => {
+      if (this._restoreInFlight === tracked) {
+        this._restoreInFlight = null;
+      }
+    });
+    this._restoreInFlight = tracked;
+    return tracked;
   }
 
   private _computeWorldSignature(level: LevelData): string {
@@ -1001,7 +1579,7 @@ export class StudioViewport3D {
       this.setLightingPreset(snapshot.defaultLighting);
     }
 
-    if (!this._isReady || this._isPlaying) {
+    if (!this._isReady || this._isPlaying || this._isContextLost()) {
       return;
     }
 
@@ -1012,7 +1590,7 @@ export class StudioViewport3D {
     this._syncTimer = setTimeout(() => {
       this._syncTimer = null;
       const latest = this._queuedLevel;
-      if (!latest || this._disposed || this._isPlaying) return;
+      if (!latest || this._disposed || this._isPlaying || this._isContextLost()) return;
       if (this._computeWorldSignature(latest) === this._builtWorldKey) {
         this._cameraRig?.setWorldBounds(worldWidthPx(latest), latest.last_star ?? null, latest.physics);
         return;
@@ -1022,7 +1600,7 @@ export class StudioViewport3D {
   }
 
   private _scheduleRebuild(level: LevelData, seq: number): void {
-    if (this._disposed) return;
+    if (this._disposed || this._isContextLost()) return;
     if (this._rebuildInFlight) {
       this._pendingRebuildAfterCurrent = { level, seq };
       return;
@@ -1034,7 +1612,7 @@ export class StudioViewport3D {
       }
       try {
         let nextJob: { level: LevelData; seq: number } | null = { level, seq };
-        while (nextJob && !this._disposed) {
+        while (nextJob && !this._disposed && !this._isContextLost()) {
           const job = nextJob;
           this._pendingRebuildAfterCurrent = null;
           if (job.seq === this._rebuildSeq) {
@@ -1045,7 +1623,7 @@ export class StudioViewport3D {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err || 'Failed to rebuild 3D viewport');
         console.error('[StudioViewport3D] rebuild failed:', err);
-        if (!this._disposed) {
+        if (!this._disposed && !this._isContextLost()) {
           this._setStatus('error', msg);
         }
         return;
@@ -1053,7 +1631,7 @@ export class StudioViewport3D {
         this._rebuildingScene = false;
         this._markPreviewDirty();
       }
-      if (!this._disposed && this._isReady) {
+      if (!this._disposed && this._isReady && !this._isContextLost()) {
         this._setStatus('ready');
       }
     };
@@ -1068,10 +1646,14 @@ export class StudioViewport3D {
       this._syncTimer = null;
     }
     this._queuedLevel = null;
+    if (this._restoreInFlight) {
+      await this._restoreInFlight;
+    }
     if (this._rebuildInFlight) {
       this._pendingRebuildAfterCurrent = null;
       await this._rebuildInFlight;
     }
+    if (this._disposed || this._isContextLost()) return;
     const sig = this._computeWorldSignature(level);
     if (sig !== this._builtWorldKey) {
       const seq = ++this._rebuildSeq;
@@ -1085,7 +1667,7 @@ export class StudioViewport3D {
         this._rebuildingScene = false;
         this._markPreviewDirty();
       }
-      if (!this._disposed && this._isReady) {
+      if (!this._disposed && this._isReady && !this._isContextLost()) {
         this._setStatus('ready');
       }
     }
@@ -1109,7 +1691,7 @@ export class StudioViewport3D {
         this._world &&
         this._viewportW >= 16 &&
         this._viewportH >= 16 &&
-        !this._diorama?.isContextLost?.()
+        !this._isContextLost()
       ) {
         this._tickPreview(1 / 60);
         this._composer?.render();
@@ -1150,12 +1732,16 @@ export class StudioViewport3D {
 
   async startPlaytest(level: LevelData, startPos?: { x: number; y: number }): Promise<void> {
     await this._initPromise;
-    if (this._disposed || !this._isReady) {
-      throw new Error('3D Viewport is not available.');
+    if (this._disposed || !this._isReady || this._isContextLost()) {
+      throw new Error(
+        this._isContextLost()
+          ? '3D Viewport graphics context is temporarily lost — restoring...'
+          : '3D Viewport is not available.',
+      );
     }
 
     await this._ensureLatestLevelBuilt(level);
-    if (this._disposed) return;
+    if (this._disposed || this._isContextLost()) return;
 
     const entities = this._entities;
     const player = this._player;
@@ -1301,14 +1887,19 @@ export class StudioViewport3D {
     }
 
     const wasCleared = this._playState.cleared;
+    const contextLost = this._isContextLost();
     this._isPlaying = false;
-    this._canvas.style.cursor = 'grab';
+    this._canvas.style.cursor = contextLost ? 'default' : 'grab';
     this._inputCtrl?.clearKeys();
-    this._audio?.setSawProximity?.(0, 0);
-    this._audio?.setWaterfallProximity?.(0, 0);
-    this._audio?.setWonderTempo?.(false);
+    try {
+      this._audio?.setSawProximity?.(0, 0);
+      this._audio?.setWaterfallProximity?.(0, 0);
+      this._audio?.setWonderTempo?.(false);
+    } catch {
+      // ignore audio reset errors during context loss
+    }
 
-    if (this._entities && this._player && this._diorama) {
+    if (!contextLost && this._entities && this._player && this._diorama) {
       this._entities.resetFull();
       this._entities.setWonderActive(this._wonderPreview);
       this._diorama.setWonderMode(this._wonderPreview, this._wonderPreview ? 1 : 0, true);
@@ -1327,8 +1918,12 @@ export class StudioViewport3D {
 
     this._callbacks.onPlaytestStopped?.(ghostCopy, wasCleared);
 
-    // If edits arrived during playtest, rebuild cleanly now
-    if (this._queuedLevel && this._computeWorldSignature(this._queuedLevel) !== this._builtWorldKey) {
+    // If edits arrived during playtest, rebuild cleanly once context is available
+    if (
+      !contextLost &&
+      this._queuedLevel &&
+      this._computeWorldSignature(this._queuedLevel) !== this._builtWorldKey
+    ) {
       const seq = ++this._rebuildSeq;
       this._scheduleRebuild(this._queuedLevel, seq);
     }
@@ -1506,11 +2101,8 @@ export class StudioViewport3D {
   }
 
   private readonly _frame = (now: number): void => {
-    if (this._disposed) return;
-
-    if (this._diorama?.isContextLost?.()) {
-      this._lastTs = now;
-      this._rafId = requestAnimationFrame(this._frame);
+    this._rafId = 0;
+    if (this._disposed || this._isContextLost()) {
       return;
     }
 
@@ -1579,28 +2171,57 @@ export class StudioViewport3D {
   };
 
   getStats(): Viewport3DStats {
-    const renderer = this._diorama?.renderer;
-    const programs = renderer?.info?.programs;
+    const snap = this.getMemorySnapshot();
     return {
-      programCount: Array.isArray(programs) ? programs.length : 0,
-      geometries: renderer?.info?.memory?.geometries ?? 0,
-      textures: renderer?.info?.memory?.textures ?? 0,
-      tris: renderer?.info?.render?.triangles ?? 0,
-      calls: renderer?.info?.render?.calls ?? 0,
+      programCount: snap.programs,
+      geometries: snap.geometries,
+      textures: snap.textures,
+      tris: snap.tris,
+      calls: snap.calls,
       isReady: this._isReady,
       isPlaying: this._isPlaying,
       lightingPreset: this._lightingPreset,
-      contextLost: Boolean(this._diorama?.isContextLost?.()),
+      contextLost: snap.contextLost,
       wonderPreview: this._wonderPreview,
       status: this._status,
       cameraX: Math.round(this._previewCurrentX),
       zoom: Number(this._previewZoom.toFixed(2)),
       ghostPoints: this._ghostTrail.length,
+      rebuildCount: snap.rebuildCount,
+    };
+  }
+
+  getMemorySnapshot(): Viewport3DMemorySnapshot {
+    const renderer = this._diorama?.renderer;
+    const programs = renderer?.info?.programs;
+    return {
+      geometries: renderer?.info?.memory?.geometries ?? 0,
+      textures: renderer?.info?.memory?.textures ?? 0,
+      programs: Array.isArray(programs) ? programs.length : 0,
+      calls: renderer?.info?.render?.calls ?? 0,
+      tris: renderer?.info?.render?.triangles ?? 0,
       rebuildCount: this._rebuildCount,
+      contextLost: this._isContextLost(),
     };
   }
 
   private _cleanupInstances(): void {
+    const protectedRes = this._collectProtectedGpuResources();
+    const dioramaTexs = new Set<THREE.Texture>();
+    if (this._diorama) {
+      this._diorama.skyDome?.traverse((obj) => {
+        const rawMat = (obj as THREE.Mesh).material;
+        const mats = Array.isArray(rawMat) ? rawMat : rawMat ? [rawMat] : [];
+        for (let i = 0; i < mats.length; i++) {
+          if (mats[i]) this._collectMaterialTextures(mats[i], dioramaTexs);
+        }
+      });
+      if (this._diorama.scene.environment) dioramaTexs.add(this._diorama.scene.environment);
+      if (this._diorama.sunLight.shadow?.map?.texture) dioramaTexs.add(this._diorama.sunLight.shadow.map.texture);
+    }
+
+    this._disposeCurrentLevelScene(true);
+    clearSharedHeroPropsAtlasCache(this._texLoader);
     this._inputCtrl?.dispose();
     this._inputCtrl = null;
     this._entities?.dispose();
@@ -1609,20 +2230,38 @@ export class StudioViewport3D {
     this._player = null;
     this._particles?.dispose();
     this._particles = null;
+    for (const skel of protectedRes.skeletons) {
+      skel.dispose();
+    }
+    for (const tex of protectedRes.texs) {
+      if (!dioramaTexs.has(tex) && !this._isSharedStaticTexture(tex)) {
+        tex.dispose();
+      }
+    }
     this._world?.dispose();
     this._world = null;
     this._physics?.dispose();
     this._physics = null;
     this._composer?.dispose();
     this._composer = null;
+    this._diorama?.renderer?.renderLists?.dispose?.();
     this._diorama?.dispose();
     this._diorama = null;
+    this._persistentSceneRoots.clear();
+    this._texLoader = null;
+    this._gltfLoader = null;
   }
 
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
     this._isPlaying = false;
+    this._isReady = false;
+    this._restoreToken += 1;
+    this._rebuildSeq += 1;
+    this._queuedLevel = null;
+    this._pendingRebuildAfterCurrent = null;
+    this._pendingDioramaRestore = false;
     if (this._syncTimer !== null) {
       clearTimeout(this._syncTimer);
       this._syncTimer = null;
