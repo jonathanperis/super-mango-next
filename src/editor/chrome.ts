@@ -13,6 +13,16 @@ import {
   toggleStarStage,
   type SavedStageEntry,
 } from '../level/codec';
+import {
+  buildPackPlayUrl,
+  deletePackFromLibrary,
+  exportPackAsJson,
+  importPackFromJson,
+  listSavedPacks,
+  normalizeCoursePack,
+  savePackToLibrary,
+  type CoursePack,
+} from '../level/packCodec';
 import { FLOOR_Y } from '../level/coordinates';
 import type { LevelData, LightingPreset } from '../level/types';
 import {
@@ -22,9 +32,12 @@ import {
   LIGHTING_MOOD_META,
   PHYSICS_PRESETS,
   STARTER_TEMPLATES,
+  cloneLevelData,
+  cloneWorld1Phase,
   listWorld1Templates,
   type EntityCategory,
 } from './catalog';
+import { COMPOSER_SEGMENTS, COURSE_RECIPES } from './composer';
 import { PropertyInspector } from './inspector';
 import { CourseMinimap } from './minimap';
 import { renderQrSvg } from './qr';
@@ -33,6 +46,7 @@ import {
   EditorStore,
   canSnapEntityToGround,
   getEntityLayer,
+  searchEntities,
   supportsCoinArc,
   type BalanceReportItem,
   type EntityRef,
@@ -198,7 +212,82 @@ const UI_ICONS = {
   ctxPaste: uiSvg('<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/>', 14, { strokeWidth: 2 }),
   ctxPrefab: uiSvg('<polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/><polyline points="3 7 12 12 21 7"/><line x1="12" y1="12" x2="12" y2="22"/>', 14, { strokeWidth: 2 }),
   ctxFit: uiSvg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', 14, { strokeWidth: 2 }),
+  arrowUp: uiSvg('<path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>', 13, { strokeWidth: 2.2 }),
+  arrowDown: uiSvg('<path d="M12 5v14"/><path d="M19 12l-7 7-7-7"/>', 13, { strokeWidth: 2.2 }),
+  editBox: uiSvg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', 13, { strokeWidth: 2 }),
+  sparkles: uiSvg('<path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z"/><path d="M19 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>', 14, { strokeWidth: 2 }),
+  external: uiSvg('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>', 13, { strokeWidth: 2 }),
+  download: uiSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>', 13, { strokeWidth: 2 }),
+  upload: uiSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>', 13, { strokeWidth: 2 }),
 } as const;
+
+const ONBOARD_DISMISSED_KEY = 'smw_editor_onboard_dismissed_v1';
+
+function readOnboardDismissed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(ONBOARD_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeOnboardDismissed(dismissed: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (dismissed) {
+      localStorage.setItem(ONBOARD_DISMISSED_KEY, '1');
+    } else {
+      localStorage.removeItem(ONBOARD_DISMISSED_KEY);
+    }
+  } catch {
+    // Ignore storage quota/privacy failures
+  }
+}
+
+async function copyTextSafe(text: string): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
+}
+
+function slugifyPackName(name: string): string {
+  const clean = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return clean || 'mango-course-pack';
+}
+
+function downloadTextFile(filename: string, content: string, mime = 'application/json'): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
 
 function ensureStudioFontFace(): void {
   if (typeof document === 'undefined') return;
@@ -250,9 +339,17 @@ export class StudioChrome {
   private readonly _inspector: PropertyInspector;
 
   private _viewMode: StudioViewMode = 'split';
-  private _leftTab: 'assets' | 'prefabs' | 'layers' | 'stats' = 'assets';
-  private _libraryTab: 'saved' | 'starters' | 'world1' = 'saved';
+  private _leftTab: 'assets' | 'prefabs' | 'outline' | 'layers' | 'stats' = 'assets';
+  private _libraryTab: 'saved' | 'packs' | 'starters' | 'world1' = 'saved';
   private _assetSearch = '';
+  private _outlineSearch = '';
+  private _outlineCountEl: HTMLElement | null = null;
+  private _outlineListEl: HTMLElement | null = null;
+  private _draftPackId: string | null = null;
+  private _draftPackName = '';
+  private _draftPackStages: LevelData[] = [];
+  private _packImportErrMsg = '';
+  private _onboardStrip!: HTMLElement;
   private _collapsedCategories = new Set<EntityCategory>();
   private _leftCollapsed = false;
   private _rightCollapsed = false;
@@ -307,9 +404,10 @@ export class StudioChrome {
     this._shell.className = 'smw-studio-shell';
     this._shell.setAttribute('data-testid', 'studio-shell');
 
-    // 1. Top Bar
+    // 1. Top Bar + Dismissible Quick-Start Onboarding Strip
     const topBar = this._buildTopBar();
-    this._shell.appendChild(topBar);
+    this._onboardStrip = this._buildOnboardingStrip();
+    this._shell.append(topBar, this._onboardStrip);
 
     // 2. Main Body (Left Rail + Center Stage + Right Rail)
     const mainArea = document.createElement('div');
@@ -324,6 +422,7 @@ export class StudioChrome {
     for (const t of [
       { id: 'assets', label: 'Assets' },
       { id: 'prefabs', label: 'Prefabs' },
+      { id: 'outline', label: 'Outline' },
       { id: 'layers', label: 'Layers' },
       { id: 'stats', label: 'Stats' },
     ] as const) {
@@ -993,6 +1092,94 @@ export class StudioChrome {
     this._minimap.syncViewport(camXPx, visibleWidthPx);
   }
 
+  seedDraftPack(pack: CoursePack): void {
+    const norm = normalizeCoursePack(pack);
+    this._draftPackId = null;
+    this._draftPackName = norm.name;
+    this._draftPackStages = norm.stages.map((s) => cloneLevelData(s));
+    this._packImportErrMsg = '';
+    if (this._activeModal === 'library' && this._libraryTab === 'packs') {
+      this._renderLibraryModal();
+    }
+  }
+
+  private _setOnboardingVisible(visible: boolean): void {
+    if (!this._onboardStrip) return;
+    this._onboardStrip.classList.toggle('hidden', !visible);
+    if (typeof window !== 'undefined') {
+      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    }
+  }
+
+  private _runQuickGenerate6(): void {
+    const generated = this._store.generateCourseFromRecipe('classic_6');
+    this._actions.onFitCourse();
+    if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('prefab');
+    else this._actions.onUiClick?.();
+    this.setSavedToast(`Generated "${generated.name}" (${generated.screen_count} screens)`, 'ok');
+  }
+
+  private _runQuickRemix15(): void {
+    this._actions.onUiClick?.();
+    this._store.loadTemplate('1-5');
+    this._actions.onFitCourse();
+    this.setSavedToast('Loaded 1-5 Sunpetal Grand Gauntlet for Remix', 'ok');
+  }
+
+  private _buildOnboardingStrip(): HTMLElement {
+    const strip = document.createElement('div');
+    strip.className = `smw-onboard-strip${readOnboardDismissed() ? ' hidden' : ''}`;
+    strip.setAttribute('data-testid', 'onboarding-banner');
+
+    const msg = document.createElement('div');
+    msg.className = 'smw-onboard-msg';
+    msg.innerHTML = `${UI_ICONS.sparkles}<span class="smw-onboard-title">Quick Start</span><span class="smw-onboard-sub">Compose a multi-act course, remix World 1-5, or playtest live.</span>`;
+
+    const actions = document.createElement('div');
+    actions.className = 'smw-onboard-actions';
+
+    const genBtn = document.createElement('button');
+    genBtn.type = 'button';
+    genBtn.className = 'smw-btn smw-btn-xs smw-btn-amber';
+    genBtn.textContent = 'Generate 6-Screen';
+    genBtn.setAttribute('data-testid', 'onboard-generate-6');
+    genBtn.addEventListener('click', () => this._runQuickGenerate6());
+
+    const remixBtn = document.createElement('button');
+    remixBtn.type = 'button';
+    remixBtn.className = 'smw-btn smw-btn-xs smw-btn-cyan';
+    remixBtn.textContent = 'Remix 1-5';
+    remixBtn.setAttribute('data-testid', 'onboard-remix-1-5');
+    remixBtn.addEventListener('click', () => this._runQuickRemix15());
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'smw-btn smw-btn-xs smw-btn-emerald';
+    playBtn.textContent = 'Playtest';
+    playBtn.setAttribute('data-testid', 'onboard-playtest');
+    playBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      this._actions.onStartPlaytest();
+    });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'smw-btn smw-btn-icon smw-onboard-dismiss';
+    dismissBtn.title = 'Dismiss Quick-Start Banner';
+    dismissBtn.setAttribute('aria-label', 'Dismiss Quick-Start Banner');
+    dismissBtn.setAttribute('data-testid', 'onboard-dismiss');
+    dismissBtn.innerHTML = UI_ICONS.closeX;
+    dismissBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      writeOnboardDismissed(true);
+      this._setOnboardingVisible(false);
+    });
+
+    actions.append(genBtn, remixBtn, playBtn, dismissBtn);
+    strip.append(msg, actions);
+    return strip;
+  }
+
   dispose(): void {
     this._disposed = true;
     if (this._toastTimer !== null) {
@@ -1444,6 +1631,10 @@ export class StudioChrome {
     if (this._leftTab === 'prefabs') {
       return `prefabs:${this._store.tool}:${this._store.activePrefabId}`;
     }
+    if (this._leftTab === 'outline') {
+      const selSig = this._store.selection.map((s) => `${s.kind}:${s.index}`).join(',');
+      return `outline:${this._outlineSearch}:${selSig}:${this._store.undoStack.length}:${this._store.redoStack.length}:${this._store.level.id}:${this._store.level.screen_count}`;
+    }
     if (this._leftTab === 'layers') {
       return `layers:${JSON.stringify(this._store.layerVisible)}:${JSON.stringify(this._store.layerLocked)}`;
     }
@@ -1456,9 +1647,12 @@ export class StudioChrome {
     this._lastLeftSig = this._computeLeftSig();
     const prevScroll = this._leftBody.scrollTop;
     this._leftBody.innerHTML = '';
+    this._outlineCountEl = null;
+    this._outlineListEl = null;
 
     if (this._leftTab === 'assets') this._renderAssetsTab();
     else if (this._leftTab === 'prefabs') this._renderPrefabsTab();
+    else if (this._leftTab === 'outline') this._renderOutlineTab();
     else if (this._leftTab === 'layers') this._renderLayersTab();
     else this._renderStatsTab();
 
@@ -1574,6 +1768,98 @@ export class StudioChrome {
   }
 
   private _renderPrefabsTab(): void {
+    // 1. One-Click Full Courses
+    const recipesHeader = document.createElement('div');
+    recipesHeader.className = 'smw-rail-section-head';
+    recipesHeader.innerHTML = `<span>One-Click Full Courses</span><span class="smw-badge">${COURSE_RECIPES.length} recipes</span>`;
+    this._leftBody.appendChild(recipesHeader);
+
+    const recipesList = document.createElement('div');
+    recipesList.className = 'smw-composer-list';
+    for (const recipe of COURSE_RECIPES) {
+      const card = document.createElement('div');
+      card.className = 'smw-recipe-card';
+      card.setAttribute('data-testid', `recipe-${recipe.id}`);
+      const totalScreens = recipe.segments.reduce(
+        (acc, segId) => acc + (COMPOSER_SEGMENTS.find((s) => s.id === segId)?.screens ?? 2),
+        0,
+      );
+      card.innerHTML = `
+        <div class="smw-prefab-head">
+          <strong>${escapeHtml(recipe.name)}</strong>
+          <span class="smw-badge">Lv ${recipe.difficulty} · ${recipe.parTime}s</span>
+        </div>
+        <p class="smw-prefab-desc">${escapeHtml(recipe.subtitle)}</p>
+      `;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'smw-btn smw-btn-xs smw-btn-amber smw-full-btn';
+      btn.textContent = `Generate ${totalScreens}-Screen Course`;
+      btn.setAttribute('data-testid', `btn-recipe-${recipe.id}`);
+      btn.addEventListener('click', () => {
+        const generated = this._store.generateCourseFromRecipe(recipe.id);
+        this._actions.onFitCourse();
+        if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('prefab');
+        else this._actions.onUiClick?.();
+        this.setSavedToast(`Generated "${generated.name}" (${generated.screen_count} screens)`, 'ok');
+      });
+      card.appendChild(btn);
+      recipesList.appendChild(card);
+    }
+    this._leftBody.appendChild(recipesList);
+
+    // 2. Kishotenketsu Act Composer
+    const actsHeader = document.createElement('div');
+    actsHeader.className = 'smw-rail-section-head';
+    actsHeader.innerHTML = `<span>Kishotenketsu Act Composer</span><span class="smw-badge">${COMPOSER_SEGMENTS.length} acts</span>`;
+    this._leftBody.appendChild(actsHeader);
+
+    const actsList = document.createElement('div');
+    actsList.className = 'smw-composer-list';
+    for (const seg of COMPOSER_SEGMENTS) {
+      const card = document.createElement('div');
+      card.className = 'smw-composer-card';
+      card.setAttribute('data-testid', `composer-seg-${seg.id}`);
+      card.style.setProperty('--composer-accent', seg.accentColor);
+      card.innerHTML = `
+        <div class="smw-composer-head">
+          <span class="smw-composer-title-wrap">
+            <span class="smw-composer-dot" style="background:${seg.accentColor}"></span>
+            <strong>${escapeHtml(seg.name)}</strong>
+          </span>
+          <span class="smw-badge">${seg.screens} sc</span>
+        </div>
+        <div class="smw-composer-tag">${escapeHtml(seg.actTag)} · Lv ${seg.difficulty}</div>
+        <p class="smw-prefab-desc">${escapeHtml(seg.subtitle)}</p>
+      `;
+      const appendBtn = document.createElement('button');
+      appendBtn.type = 'button';
+      appendBtn.className = 'smw-btn smw-btn-xs smw-btn-cyan smw-full-btn';
+      appendBtn.textContent = '+ Append Act';
+      appendBtn.setAttribute('data-testid', `btn-append-seg-${seg.id}`);
+      appendBtn.addEventListener('click', () => {
+        const res = this._store.appendComposerSegment(seg.id);
+        const focusX = Math.round(res.startX + Math.min(360, (res.endX - res.startX) * 0.4));
+        this._actions.onPanToX(focusX);
+        if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('prefab');
+        else this._actions.onUiClick?.();
+        const skippedNote = res.skippedGaps > 0 ? ` (${res.skippedGaps} gap skipped: 8 max)` : '';
+        this.setSavedToast(
+          `Appended ${seg.name} at ${res.startX}px (+${res.addedCount} items)${skippedNote}`,
+          res.skippedGaps > 0 ? 'warn' : 'ok',
+        );
+      });
+      card.appendChild(appendBtn);
+      actsList.appendChild(card);
+    }
+    this._leftBody.appendChild(actsList);
+
+    // 3. Architectural Prefabs
+    const prefabsHeader = document.createElement('div');
+    prefabsHeader.className = 'smw-rail-section-head';
+    prefabsHeader.innerHTML = `<span>Architectural Prefabs</span><span class="smw-badge">${ARCHITECTURAL_PREFABS.length} kits</span>`;
+    this._leftBody.appendChild(prefabsHeader);
+
     const intro = document.createElement('div');
     intro.className = 'smw-rail-note';
     intro.textContent = 'Arm a multi-entity prefab to stamp on click, or stamp directly at the current camera view.';
@@ -1640,6 +1926,88 @@ export class StudioChrome {
     }
 
     this._leftBody.appendChild(list);
+  }
+
+  private _renderOutlineTab(): void {
+    const header = document.createElement('div');
+    header.className = 'smw-outline-top';
+
+    const searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'smw-input smw-search-input';
+    searchInput.placeholder = 'Filter by name, S1..S20, #id...';
+    searchInput.value = this._outlineSearch;
+    searchInput.setAttribute('data-testid', 'outline-search-input');
+
+    const countBadge = document.createElement('span');
+    countBadge.className = 'smw-badge smw-outline-count';
+    countBadge.setAttribute('data-testid', 'outline-count-badge');
+
+    const listEl = document.createElement('div');
+    listEl.className = 'smw-outline-list';
+    listEl.setAttribute('data-testid', 'outline-list');
+
+    this._outlineCountEl = countBadge;
+    this._outlineListEl = listEl;
+
+    searchInput.addEventListener('input', () => {
+      this._outlineSearch = searchInput.value;
+      this._refreshOutlineList();
+    });
+
+    header.append(searchInput, countBadge);
+    this._leftBody.append(header, listEl);
+    this._refreshOutlineList();
+  }
+
+  private _refreshOutlineList(): void {
+    if (!this._outlineListEl || !this._outlineCountEl) return;
+    const matches = searchEntities(this._store.level, this._outlineSearch);
+    this._outlineCountEl.textContent = `${matches.length} ${matches.length === 1 ? 'item' : 'items'}`;
+    this._outlineListEl.innerHTML = '';
+
+    if (matches.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'smw-empty-state smw-outline-empty';
+      empty.textContent = 'No matching entities in course.';
+      this._outlineListEl.appendChild(empty);
+      return;
+    }
+
+    const MAX_RENDER = 400;
+    const slice = matches.slice(0, MAX_RENDER);
+    for (const item of slice) {
+      const spec = ENTITY_CATALOG[item.kind];
+      const isSelected = this._store.selection.some(
+        (s) => s.kind === item.ref.kind && s.index === item.ref.index,
+      );
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `smw-outline-item${isSelected ? ' active' : ''}`;
+      row.setAttribute('data-testid', `outline-item-${item.kind}-${item.ref.index}`);
+      row.title = item.summary;
+      row.innerHTML = `
+        <span class="smw-outline-icon" style="--item-accent:${spec?.accentColor ?? '#ffb938'}">${spec?.iconSvg ?? ''}</span>
+        <span class="smw-outline-main">
+          <span class="smw-outline-label">${escapeHtml(item.label)}</span>
+          <span class="smw-outline-coords">(${item.xPx}, ${item.yPx})</span>
+        </span>
+        <span class="smw-outline-screen">S${item.screenIndex}</span>
+      `;
+      row.addEventListener('click', () => {
+        this._actions.onUiClick?.();
+        this._store.setSelection([item.ref]);
+        this._actions.onFocusEntity(item.ref);
+      });
+      this._outlineListEl.appendChild(row);
+    }
+
+    if (matches.length > MAX_RENDER) {
+      const note = document.createElement('div');
+      note.className = 'smw-rail-note';
+      note.textContent = `Showing first ${MAX_RENDER} of ${matches.length} matches. Narrow filter above.`;
+      this._outlineListEl.appendChild(note);
+    }
   }
 
   private _renderLayersTab(): void {
@@ -1879,9 +2247,14 @@ export class StudioChrome {
       document.activeElement !== null &&
       this._leftBody.contains(document.activeElement) &&
       document.activeElement.tagName === 'INPUT';
-    const nextLeftSig = this._computeLeftSig();
-    if (!searchFocused && nextLeftSig !== this._lastLeftSig) {
-      this._renderLeftRailBody();
+    if (this._leftTab === 'outline' && this._outlineListEl?.isConnected) {
+      this._lastLeftSig = this._computeLeftSig();
+      this._refreshOutlineList();
+    } else {
+      const nextLeftSig = this._computeLeftSig();
+      if (!searchFocused && nextLeftSig !== this._lastLeftSig) {
+        this._renderLeftRailBody();
+      }
     }
 
     if (this._activeModal === 'validator') {
@@ -1987,6 +2360,8 @@ export class StudioChrome {
   }
 
   private _renderLibraryModal(): void {
+    const prevBodyScroll =
+      this._modalBackdrop.querySelector<HTMLElement>('.smw-modal-body')?.scrollTop ?? 0;
     this._modalBackdrop.innerHTML = '';
     const { body } = this._createModalShell('Course Library & Templates', 'modal-library', 'smw-modal-wide');
 
@@ -1994,8 +2369,9 @@ export class StudioChrome {
     tabsBar.className = 'smw-modal-tabs';
     for (const t of [
       { id: 'saved' as const, label: 'Saved Stages' },
+      { id: 'packs' as const, label: 'Course Packs' },
       { id: 'starters' as const, label: 'Starter Templates' },
-      { id: 'world1' as const, label: 'World 1 Remixes (1-1..1-5)' },
+      { id: 'world1' as const, label: 'World 1 Remixes' },
     ]) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -2022,6 +2398,12 @@ export class StudioChrome {
     });
     tabsBar.appendChild(saveNowBtn);
     body.appendChild(tabsBar);
+
+    if (this._libraryTab === 'packs') {
+      this._renderCoursePacksTab(body);
+      body.scrollTop = prevBodyScroll;
+      return;
+    }
 
     const grid = document.createElement('div');
     grid.className = 'smw-library-grid';
@@ -2067,6 +2449,438 @@ export class StudioChrome {
     }
 
     body.appendChild(grid);
+  }
+
+  private _buildDraftPack(forSave = false): CoursePack {
+    const resolvedName =
+      this._draftPackName.trim() ||
+      `${this._store.level.name.trim() || 'Custom'} Pack`.slice(0, 120);
+    const stages = this._draftPackStages.map((st) => cloneLevelData(st));
+    return normalizeCoursePack({
+      id: forSave ? (this._draftPackId ?? undefined) : (this._draftPackId ?? 'custom_pack'),
+      name: resolvedName,
+      description: `${stages.length}-phase course pack crafted in Super Mango Whimsy Studio`,
+      stages,
+    });
+  }
+
+  private _renderCoursePacksTab(container: HTMLElement): void {
+    const view = document.createElement('div');
+    view.className = 'smw-packs-view';
+    view.setAttribute('data-testid', 'course-packs-panel');
+
+    // 1. Draft Pack Builder Card
+    const builder = document.createElement('div');
+    builder.className = 'smw-pack-builder';
+    builder.setAttribute('data-testid', 'pack-builder-card');
+
+    const builderHead = document.createElement('div');
+    builderHead.className = 'smw-pack-builder-head';
+    builderHead.innerHTML = `
+      <div>
+        <h3>Draft Pack Builder</h3>
+        <span class="smw-pack-sub">Combine 1 to 5 stages into a sequential multi-phase Course Pack (P-1..P-5).</span>
+      </div>
+      <span class="smw-badge">${this._draftPackStages.length} / 5 Stages</span>
+    `;
+    builder.appendChild(builderHead);
+
+    const topRow = document.createElement('div');
+    topRow.className = 'smw-pack-name-row';
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'smw-input';
+    nameInput.placeholder = 'Pack Name (e.g. Sunpetal Trio Pack)';
+    nameInput.value = this._draftPackName;
+    nameInput.setAttribute('data-testid', 'pack-name-input');
+    nameInput.addEventListener('input', () => {
+      this._draftPackName = nameInput.value;
+    });
+
+    const addCurBtn = document.createElement('button');
+    addCurBtn.type = 'button';
+    addCurBtn.className = 'smw-btn smw-btn-sm smw-btn-amber';
+    addCurBtn.textContent = '+ Add Current Stage';
+    addCurBtn.setAttribute('data-testid', 'btn-pack-add-current');
+    addCurBtn.disabled = this._draftPackStages.length >= 5;
+    addCurBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      if (this._draftPackStages.length >= 5) {
+        this.setSavedToast('Course Packs support up to 5 stages max', 'warn');
+        return;
+      }
+      this._draftPackStages.push(cloneLevelData(this._store.level));
+      if (!this._draftPackName.trim()) {
+        this._draftPackName = `${this._store.level.name.trim() || 'Custom'} Pack`;
+      }
+      this._packImportErrMsg = '';
+      this._renderLibraryModal();
+      this.setSavedToast(`Added "${this._store.level.name}" as P-${this._draftPackStages.length}`, 'ok');
+    });
+
+    topRow.append(nameInput, addCurBtn);
+    builder.appendChild(topRow);
+
+    // Quick populate row
+    const quickRow = document.createElement('div');
+    quickRow.className = 'smw-pack-quick-row';
+
+    const fillSavedBtn = document.createElement('button');
+    fillSavedBtn.type = 'button';
+    fillSavedBtn.className = 'smw-btn smw-btn-xs';
+    fillSavedBtn.textContent = 'Fill from Saved Stages';
+    fillSavedBtn.setAttribute('data-testid', 'btn-pack-fill-saved');
+    fillSavedBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      const saved = listSavedStages();
+      if (saved.length === 0) {
+        this.setSavedToast('No saved stages in Library yet — save stages or try Quick 3-Phase Pack', 'warn');
+        return;
+      }
+      this._draftPackId = null;
+      this._draftPackStages = saved.slice(0, 5).map((e) => cloneLevelData(e.level));
+      if (!this._draftPackName.trim()) {
+        this._draftPackName = 'Saved Stages Pack';
+      }
+      this._packImportErrMsg = '';
+      this._renderLibraryModal();
+      this.setSavedToast(`Loaded ${this._draftPackStages.length} stage(s) from Saved Stages`, 'ok');
+    });
+
+    const quick3Btn = document.createElement('button');
+    quick3Btn.type = 'button';
+    quick3Btn.className = 'smw-btn smw-btn-xs smw-btn-cyan';
+    quick3Btn.textContent = 'Quick 3-Phase Pack (Current + 1-2 + 1-5)';
+    quick3Btn.setAttribute('data-testid', 'btn-pack-quick-3');
+    quick3Btn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      this._draftPackId = null;
+      this._draftPackStages = [
+        cloneLevelData(this._store.level),
+        cloneWorld1Phase('1-2'),
+        cloneWorld1Phase('1-5'),
+      ];
+      if (!this._draftPackName.trim()) {
+        this._draftPackName = 'Sunpetal Trio Pack';
+      }
+      this._packImportErrMsg = '';
+      this._renderLibraryModal();
+      this.setSavedToast('Built 3-Phase Draft Pack (P-1..P-3)', 'ok');
+    });
+
+    quickRow.append(fillSavedBtn, quick3Btn);
+    builder.appendChild(quickRow);
+
+    // Draft Stage List
+    const stageList = document.createElement('div');
+    stageList.className = 'smw-pack-stage-list';
+    stageList.setAttribute('data-testid', 'pack-draft-list');
+
+    if (this._draftPackStages.length === 0) {
+      const emptyDraft = document.createElement('div');
+      emptyDraft.className = 'smw-empty-state smw-pack-empty';
+      emptyDraft.textContent =
+        'No stages in draft pack yet. Click "+ Add Current Stage" or "Quick 3-Phase Pack (Current + 1-2 + 1-5)".';
+      stageList.appendChild(emptyDraft);
+    } else {
+      this._draftPackStages.forEach((stage, idx) => {
+        const row = document.createElement('div');
+        row.className = 'smw-pack-stage-row';
+        row.setAttribute('data-testid', `pack-draft-stage-${idx}`);
+
+        const phaseBadge = document.createElement('span');
+        phaseBadge.className = 'smw-pack-phase-badge';
+        phaseBadge.textContent = `P-${idx + 1}`;
+
+        const info = document.createElement('div');
+        info.className = 'smw-pack-stage-info';
+        info.innerHTML = `
+          <div class="smw-pack-stage-title">${escapeHtml(stage.name || `Stage ${idx + 1}`)}</div>
+          <div class="smw-pack-stage-meta">${escapeHtml(stage.phaseCode || `P-${idx + 1}`)} · ${stage.screen_count} screens · ${stage.coins?.length ?? 0} coins</div>
+        `;
+
+        const btns = document.createElement('div');
+        btns.className = 'smw-pack-stage-btns';
+
+        const upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.className = 'smw-btn smw-btn-icon smw-btn-xs';
+        upBtn.title = 'Move Up';
+        upBtn.setAttribute('aria-label', 'Move Up');
+        upBtn.setAttribute('data-testid', `btn-pack-stage-up-${idx}`);
+        upBtn.innerHTML = UI_ICONS.arrowUp;
+        upBtn.disabled = idx === 0;
+        upBtn.addEventListener('click', () => {
+          if (idx <= 0) return;
+          this._actions.onUiClick?.();
+          const tmp = this._draftPackStages[idx - 1];
+          this._draftPackStages[idx - 1] = this._draftPackStages[idx];
+          this._draftPackStages[idx] = tmp;
+          this._renderLibraryModal();
+        });
+
+        const downBtn = document.createElement('button');
+        downBtn.type = 'button';
+        downBtn.className = 'smw-btn smw-btn-icon smw-btn-xs';
+        downBtn.title = 'Move Down';
+        downBtn.setAttribute('aria-label', 'Move Down');
+        downBtn.setAttribute('data-testid', `btn-pack-stage-down-${idx}`);
+        downBtn.innerHTML = UI_ICONS.arrowDown;
+        downBtn.disabled = idx >= this._draftPackStages.length - 1;
+        downBtn.addEventListener('click', () => {
+          if (idx >= this._draftPackStages.length - 1) return;
+          this._actions.onUiClick?.();
+          const tmp = this._draftPackStages[idx + 1];
+          this._draftPackStages[idx + 1] = this._draftPackStages[idx];
+          this._draftPackStages[idx] = tmp;
+          this._renderLibraryModal();
+        });
+
+        const loadBtn = document.createElement('button');
+        loadBtn.type = 'button';
+        loadBtn.className = 'smw-btn smw-btn-icon smw-btn-xs smw-btn-cyan';
+        loadBtn.title = 'Load into Editor';
+        loadBtn.setAttribute('aria-label', 'Load into Editor');
+        loadBtn.setAttribute('data-testid', `btn-pack-stage-load-${idx}`);
+        loadBtn.innerHTML = UI_ICONS.editBox;
+        loadBtn.addEventListener('click', () => {
+          this._actions.onUiClick?.();
+          this._store.setLevel(cloneLevelData(stage), { resetHistory: true, markDirty: true });
+          this._actions.onFitCourse();
+          this.openModal(null);
+          this.setSavedToast(`Loaded P-${idx + 1}: "${stage.name}" into Studio`, 'ok');
+        });
+
+        const remBtn = document.createElement('button');
+        remBtn.type = 'button';
+        remBtn.className = 'smw-btn smw-btn-icon smw-btn-xs smw-btn-danger';
+        remBtn.title = 'Remove Stage';
+        remBtn.setAttribute('aria-label', 'Remove Stage');
+        remBtn.setAttribute('data-testid', `btn-pack-stage-remove-${idx}`);
+        remBtn.innerHTML = UI_ICONS.ctxDelete;
+        remBtn.addEventListener('click', () => {
+          this._actions.onUiClick?.();
+          this._draftPackStages.splice(idx, 1);
+          this._renderLibraryModal();
+        });
+
+        btns.append(upBtn, downBtn, loadBtn, remBtn);
+        row.append(phaseBadge, info, btns);
+        stageList.appendChild(row);
+      });
+    }
+    builder.appendChild(stageList);
+
+    // Pack Actions Row
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'smw-pack-actions-row';
+
+    const ensureNonEmpty = (): boolean => {
+      if (this._draftPackStages.length === 0) {
+        this.setSavedToast('Add 1-5 stages first (or click Quick 3-Phase Pack)', 'warn');
+        return false;
+      }
+      return true;
+    };
+
+    const savePackBtn = document.createElement('button');
+    savePackBtn.type = 'button';
+    savePackBtn.className = 'smw-btn smw-btn-sm smw-btn-emerald';
+    savePackBtn.textContent = 'Save Pack';
+    savePackBtn.setAttribute('data-testid', 'btn-pack-save');
+    savePackBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      if (!ensureNonEmpty()) return;
+      const draft = this._buildDraftPack(true);
+      const saved = savePackToLibrary({
+        id: this._draftPackId ?? undefined,
+        name: draft.name,
+        description: draft.description,
+        stages: draft.stages,
+      });
+      this._draftPackId = saved.id;
+      this._draftPackName = saved.name;
+      this._draftPackStages = saved.stages.map((s) => cloneLevelData(s));
+      this._packImportErrMsg = '';
+      this._renderLibraryModal();
+      this.setSavedToast(`Saved pack "${saved.name}" (${saved.stages.length} stages)`, 'ok');
+    });
+
+    const copyUrlBtn = document.createElement('button');
+    copyUrlBtn.type = 'button';
+    copyUrlBtn.className = 'smw-btn smw-btn-sm smw-btn-cyan';
+    copyUrlBtn.innerHTML = `${UI_ICONS.ctxCopy}<span>Copy Pack Play URL</span>`;
+    copyUrlBtn.setAttribute('data-testid', 'btn-pack-copy-url');
+    copyUrlBtn.addEventListener('click', async () => {
+      this._actions.onUiClick?.();
+      if (!ensureNonEmpty()) return;
+      const url = await buildPackPlayUrl(this._buildDraftPack());
+      await copyTextSafe(url);
+      this.setSavedToast('Copied Pack Play URL!', 'ok');
+    });
+
+    const openPlayBtn = document.createElement('button');
+    openPlayBtn.type = 'button';
+    openPlayBtn.className = 'smw-btn smw-btn-sm smw-btn-amber';
+    openPlayBtn.innerHTML = `${UI_ICONS.external}<span>Open Pack Play</span>`;
+    openPlayBtn.setAttribute('data-testid', 'btn-pack-open-play');
+    openPlayBtn.addEventListener('click', async () => {
+      this._actions.onUiClick?.();
+      if (!ensureNonEmpty()) return;
+      const url = await buildPackPlayUrl(this._buildDraftPack());
+      const opened = typeof window !== 'undefined' ? window.open(url, '_blank', 'noopener') : null;
+      if (!opened) {
+        await copyTextSafe(url);
+        this.setSavedToast('Pack Play URL copied (allow popups to auto-open)', 'default');
+      } else {
+        this.setSavedToast('Opened Course Pack in Main Game!', 'ok');
+      }
+    });
+
+    const dlJsonBtn = document.createElement('button');
+    dlJsonBtn.type = 'button';
+    dlJsonBtn.className = 'smw-btn smw-btn-sm';
+    dlJsonBtn.innerHTML = `${UI_ICONS.download}<span>Download .pack.json</span>`;
+    dlJsonBtn.setAttribute('data-testid', 'btn-pack-download-json');
+    dlJsonBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      if (!ensureNonEmpty()) return;
+      const pack = this._buildDraftPack();
+      const json = exportPackAsJson(pack);
+      downloadTextFile(`${slugifyPackName(pack.name)}.pack.json`, json, 'application/json');
+      this.setSavedToast(`Downloaded ${slugifyPackName(pack.name)}.pack.json`, 'ok');
+    });
+
+    const importLabel = document.createElement('label');
+    importLabel.className = 'smw-btn smw-btn-sm smw-upload-label';
+    importLabel.setAttribute('data-testid', 'btn-pack-import-json');
+    importLabel.innerHTML = `${UI_ICONS.upload}<span>Import .pack.json</span>`;
+    const importInput = document.createElement('input');
+    importInput.type = 'file';
+    importInput.accept = '.pack.json,.json,application/json';
+    importInput.hidden = true;
+    importInput.setAttribute('data-testid', 'input-pack-import-json');
+    importInput.addEventListener('change', async () => {
+      const f = importInput.files?.[0];
+      if (!f) return;
+      try {
+        const raw = await f.text();
+        const imported = importPackFromJson(raw);
+        this._draftPackId = null;
+        this._draftPackName = imported.name;
+        this._draftPackStages = imported.stages.map((s) => cloneLevelData(s));
+        this._packImportErrMsg = '';
+        this._renderLibraryModal();
+        this.setSavedToast(`Imported pack "${imported.name}" (${imported.stages.length} stages)`, 'ok');
+      } catch (err) {
+        this._packImportErrMsg = err instanceof Error ? err.message : String(err);
+        this._renderLibraryModal();
+      }
+    });
+    importLabel.appendChild(importInput);
+
+    actionsRow.append(savePackBtn, copyUrlBtn, openPlayBtn, dlJsonBtn, importLabel);
+    builder.appendChild(actionsRow);
+
+    if (this._packImportErrMsg) {
+      const errBox = document.createElement('div');
+      errBox.className = 'smw-import-error';
+      errBox.setAttribute('data-testid', 'pack-import-error');
+      errBox.textContent = this._packImportErrMsg;
+      builder.appendChild(errBox);
+    }
+
+    view.appendChild(builder);
+
+    // 2. Saved Course Packs List
+    const savedPacks = listSavedPacks();
+    const savedSec = document.createElement('div');
+    savedSec.className = 'smw-saved-packs-section';
+
+    const savedHead = document.createElement('div');
+    savedHead.className = 'smw-pack-saved-head';
+    savedHead.innerHTML = `<h3>Saved Course Packs</h3><span class="smw-badge">${savedPacks.length} saved</span>`;
+    savedSec.appendChild(savedHead);
+
+    if (savedPacks.length === 0) {
+      const emptySaved = document.createElement('div');
+      emptySaved.className = 'smw-empty-state';
+      emptySaved.innerHTML = `<p>No saved Course Packs yet.</p><p>Build a 1-5 stage pack above and click <strong>Save Pack</strong>.</p>`;
+      savedSec.appendChild(emptySaved);
+    } else {
+      const savedList = document.createElement('div');
+      savedList.className = 'smw-saved-packs-list';
+      for (const pack of savedPacks) {
+        const card = document.createElement('div');
+        card.className = 'smw-saved-pack-card';
+        card.setAttribute('data-testid', `saved-pack-${pack.id}`);
+
+        const info = document.createElement('div');
+        info.className = 'smw-saved-pack-info';
+        const phaseTags = pack.stages
+          .map((st, i) => `<span class="smw-pack-mini-chip">P-${i + 1}: ${escapeHtml(st.name)}</span>`)
+          .join('');
+        info.innerHTML = `
+          <div class="smw-saved-pack-title-row">
+            <strong>${escapeHtml(pack.name)}</strong>
+            <span class="smw-badge">${pack.stages.length} stage${pack.stages.length === 1 ? '' : 's'}</span>
+          </div>
+          <div class="smw-pack-mini-chips">${phaseTags}</div>
+        `;
+
+        const btns = document.createElement('div');
+        btns.className = 'smw-saved-pack-btns';
+
+        const loadPackBtn = this._makeTopBtn(
+          'Load',
+          `pack-load-${pack.id}`,
+          () => {
+            this._draftPackId = pack.id;
+            this._draftPackName = pack.name;
+            this._draftPackStages = pack.stages.map((s) => cloneLevelData(s));
+            this._packImportErrMsg = '';
+            this._renderLibraryModal();
+            this.setSavedToast(`Loaded "${pack.name}" into Draft Pack Builder`, 'ok');
+          },
+          'smw-btn smw-btn-xs smw-btn-amber',
+        );
+
+        const copyLinkBtn = this._makeTopBtn(
+          'Copy Play Link',
+          `pack-copy-link-${pack.id}`,
+          () => {
+            void buildPackPlayUrl(pack).then(async (url) => {
+              await copyTextSafe(url);
+              this.setSavedToast(`Copied Play URL for "${pack.name}"`, 'ok');
+            });
+          },
+          'smw-btn smw-btn-xs smw-btn-cyan',
+        );
+
+        const delPackBtn = this._makeTopBtn(
+          'Delete',
+          `pack-delete-${pack.id}`,
+          () => {
+            deletePackFromLibrary(pack.id);
+            if (this._draftPackId === pack.id) {
+              this._draftPackId = null;
+            }
+            this._renderLibraryModal();
+            this.setSavedToast(`Deleted pack "${pack.name}"`, 'default');
+          },
+          'smw-btn smw-btn-xs smw-btn-danger',
+        );
+
+        btns.append(loadPackBtn, copyLinkBtn, delPackBtn);
+        card.append(info, btns);
+        savedList.appendChild(card);
+      }
+      savedSec.appendChild(savedList);
+    }
+
+    view.appendChild(savedSec);
+    container.appendChild(view);
   }
 
   private _buildSavedStageCard(entry: SavedStageEntry): HTMLElement {
@@ -2497,7 +3311,7 @@ export class StudioChrome {
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'smw-input smw-palette-input';
-    input.placeholder = 'Search templates, 37 brushes, 6 prefabs, physics presets, or actions...';
+    input.placeholder = 'Search commands, recipes, templates, or entities (e.g. S4 Bridge, Wonder Flower)...';
     input.setAttribute('data-testid', 'palette-search-input');
 
     const list = document.createElement('div');
@@ -2517,6 +3331,15 @@ export class StudioChrome {
       { group: 'Action', label: 'Save Stage to Library', hint: 'Ctrl+S', run: () => void this._actions.onSaveToLibrary() },
       { group: 'Action', label: 'Open Share & QR Modal', hint: 'Share', run: () => this.openModal('share') },
       { group: 'Action', label: 'Open Course Library', hint: 'Library', run: () => this.openModal('library') },
+      {
+        group: 'Action',
+        label: 'Open Course Packs Builder',
+        hint: 'Packs',
+        run: () => {
+          this._libraryTab = 'packs';
+          this.openModal('library');
+        },
+      },
       { group: 'Action', label: 'Open Validator & Balance Report', hint: 'Check', run: () => this.openModal('validator') },
       { group: 'Action', label: 'Auto-Resolve All Volumes', hint: 'Fix', run: () => this._store.applyAutoResolve() },
       {
@@ -2602,6 +3425,32 @@ export class StudioChrome {
       },
     ];
 
+    for (const r of COURSE_RECIPES) {
+      allCmds.push({
+        group: 'Recipe',
+        label: `Generate Course: ${r.name}`,
+        hint: `${r.parTime}s`,
+        run: () => {
+          const gen = this._store.generateCourseFromRecipe(r.id);
+          this._actions.onFitCourse();
+          if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('prefab');
+          this.setSavedToast(`Generated "${gen.name}" (${gen.screen_count} screens)`, 'ok');
+        },
+      });
+    }
+    for (const seg of COMPOSER_SEGMENTS) {
+      allCmds.push({
+        group: 'Act',
+        label: `Append Act: ${seg.name}`,
+        hint: `${seg.screens} sc`,
+        run: () => {
+          const res = this._store.appendComposerSegment(seg.id);
+          this._actions.onPanToX(Math.round(res.startX + Math.min(360, (res.endX - res.startX) * 0.4)));
+          if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('prefab');
+          this.setSavedToast(`Appended ${seg.name} at ${res.startX}px`, 'ok');
+        },
+      });
+    }
     for (const tpl of STARTER_TEMPLATES) {
       allCmds.push({
         group: 'Template',
@@ -2651,26 +3500,52 @@ export class StudioChrome {
     }
 
     const renderMatches = () => {
-      const q = input.value.trim().toLowerCase();
-      const matched = allCmds
-        .filter(
-          (c) =>
-            !q ||
-            c.label.toLowerCase().includes(q) ||
-            c.group.toLowerCase().includes(q) ||
-            c.hint.toLowerCase().includes(q),
-        )
-        .slice(0, 24);
+      const rawQ = input.value.trim();
+      const q = rawQ.toLowerCase();
+      const qTokens = q ? q.split(/\s+/).filter(Boolean) : [];
+
+      const matchedCmdsAll = allCmds.filter((c) => {
+        if (qTokens.length === 0) return true;
+        const hay = `${c.group} ${c.label} ${c.hint}`.toLowerCase();
+        return qTokens.every((tok) => hay.includes(tok));
+      });
+
+      const entityMatches = searchEntities(this._store.level, rawQ).slice(0, qTokens.length > 0 ? 12 : 6);
+      const entityCmds: CmdEntry[] = entityMatches.map((item) => ({
+        group: `S${item.screenIndex}`,
+        label: item.label,
+        hint: `(${item.xPx}, ${item.yPx})`,
+        run: () => {
+          this._store.setSelection([item.ref]);
+          this._actions.onFocusEntity(item.ref);
+          this.setSavedToast(`Focused ${item.label} (S${item.screenIndex})`, 'ok');
+        },
+      }));
+
+      const cmdCap = entityCmds.length > 0 ? Math.max(12, 24 - entityCmds.length) : 24;
+      const matched =
+        qTokens.length > 0
+          ? [...matchedCmdsAll.slice(0, cmdCap), ...entityCmds].slice(0, 24)
+          : [...matchedCmdsAll.slice(0, 18), ...entityCmds].slice(0, 24);
+
       this._paletteIdx = Math.max(0, Math.min(matched.length - 1, this._paletteIdx));
       this._paletteExecs = matched.map((m) => () => {
         this.openModal(null);
         m.run();
       });
       list.innerHTML = '';
+      if (matched.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'smw-empty-state';
+        empty.textContent = 'No matching commands or course entities.';
+        list.appendChild(empty);
+        return;
+      }
       matched.forEach((m, idx) => {
         const item = document.createElement('button');
         item.type = 'button';
         item.className = `smw-palette-item${idx === this._paletteIdx ? ' active' : ''}`;
+        item.setAttribute('data-testid', `palette-item-${idx}`);
         item.innerHTML = `<span class="smw-pal-grp">${escapeHtml(m.group)}</span><span class="smw-pal-lbl">${escapeHtml(m.label)}</span><span class="smw-pal-hint">${escapeHtml(m.hint)}</span>`;
         item.addEventListener('click', () => {
           this._actions.onUiClick?.();
@@ -2706,35 +3581,90 @@ export class StudioChrome {
 
   private _renderShortcutsModal(): void {
     this._modalBackdrop.innerHTML = '';
-    const { body } = this._createModalShell('Studio Keyboard Shortcuts & Gestures', 'modal-shortcuts');
+    const { body } = this._createModalShell('Studio Quick-Start & Keyboard Shortcuts', 'modal-shortcuts');
 
-    body.innerHTML = `
-      <div class="smw-shortcuts-grid">
-        <div class="smw-sc-group">
-          <h3>Editing & Selection</h3>
-          <div class="smw-sc-row"><kbd>Ctrl / Cmd + Z</kbd><span>Undo</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / Cmd + Shift + Z</kbd><span>Redo</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / Cmd + C / V</kbd><span>Copy / Paste at Cursor</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / Cmd + D</kbd><span>Duplicate Selection</span></div>
-          <div class="smw-sc-row"><kbd>Del / Backspace</kbd><span>Delete Selection</span></div>
-          <div class="smw-sc-row"><kbd>Arrow Keys</kbd><span>Nudge Selection (Shift = 16px)</span></div>
-          <div class="smw-sc-row"><kbd>Shift + Drag</kbd><span>Multi-select / Axis-lock move</span></div>
-        </div>
+    const welcomeCard = document.createElement('div');
+    welcomeCard.className = 'smw-welcome-card';
+    welcomeCard.setAttribute('data-testid', 'shortcuts-welcome-card');
+    welcomeCard.innerHTML = `
+      <div class="smw-welcome-head">
+        <span class="smw-welcome-title">${UI_ICONS.sparkles}<strong>Studio Pro Quick-Start</strong></span>
+        <span class="smw-badge">Wave 5 Pro</span>
+      </div>
+      <p class="smw-welcome-desc">Compose multi-act courses in Prefabs, search live entities in Outline or Ctrl+K, and package 1-5 stages in Library -&gt; Course Packs.</p>
+    `;
+    const welcomeBtns = document.createElement('div');
+    welcomeBtns.className = 'smw-welcome-actions';
 
-        <div class="smw-sc-group">
-          <h3>Tools & Navigation</h3>
-          <div class="smw-sc-row"><kbd>1 .. 7</kbd><span>Switch Studio Tool</span></div>
-          <div class="smw-sc-row"><kbd>Space + Drag / Middle</kbd><span>Pan 2D Blueprint</span></div>
-          <div class="smw-sc-row"><kbd>Mouse Wheel</kbd><span>Zoom 2D Blueprint at Cursor</span></div>
-          <div class="smw-sc-row"><kbd>G</kbd><span>Cycle Snap Grid (48 / 16 / 8 / Free)</span></div>
-          <div class="smw-sc-row"><kbd>M</kbd><span>Toggle 2D Live Motion Sim</span></div>
-          <div class="smw-sc-row"><kbd>P / F5</kbd><span>Start / Stop Playtest</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / Cmd + K</kbd><span>Open Command Palette</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / Cmd + S</kbd><span>Save Stage to Library</span></div>
-          <div class="smw-sc-row"><kbd>Esc</kbd><span>Stop Playtest / Close Modal</span></div>
-        </div>
+    const genBtn = this._makeTopBtn(
+      'Generate 6-Screen',
+      'help-generate-6',
+      () => {
+        this.openModal(null);
+        this._runQuickGenerate6();
+      },
+      'smw-btn smw-btn-xs smw-btn-amber',
+    );
+    const remixBtn = this._makeTopBtn(
+      'Remix 1-5',
+      'help-remix-1-5',
+      () => {
+        this.openModal(null);
+        this._runQuickRemix15();
+      },
+      'smw-btn smw-btn-xs smw-btn-cyan',
+    );
+    const playBtn = this._makeTopBtn(
+      'Playtest Now',
+      'help-playtest',
+      () => {
+        this.openModal(null);
+        this._actions.onStartPlaytest();
+      },
+      'smw-btn smw-btn-xs smw-btn-emerald',
+    );
+    const restoreBtn = this._makeTopBtn(
+      'Show Top Banner',
+      'btn-restore-onboard',
+      () => {
+        writeOnboardDismissed(false);
+        this._setOnboardingVisible(true);
+        this.setSavedToast('Quick-Start banner restored', 'ok');
+      },
+      'smw-btn smw-btn-xs',
+    );
+    welcomeBtns.append(genBtn, remixBtn, playBtn, restoreBtn);
+    welcomeCard.appendChild(welcomeBtns);
+    body.appendChild(welcomeCard);
+
+    const grid = document.createElement('div');
+    grid.className = 'smw-shortcuts-grid';
+    grid.innerHTML = `
+      <div class="smw-sc-group">
+        <h3>Editing & Selection</h3>
+        <div class="smw-sc-row"><kbd>Ctrl / Cmd + Z</kbd><span>Undo</span></div>
+        <div class="smw-sc-row"><kbd>Ctrl / Cmd + Shift + Z</kbd><span>Redo</span></div>
+        <div class="smw-sc-row"><kbd>Ctrl / Cmd + C / V</kbd><span>Copy / Paste at Cursor</span></div>
+        <div class="smw-sc-row"><kbd>Ctrl / Cmd + D</kbd><span>Duplicate Selection</span></div>
+        <div class="smw-sc-row"><kbd>Del / Backspace</kbd><span>Delete Selection</span></div>
+        <div class="smw-sc-row"><kbd>Arrow Keys</kbd><span>Nudge Selection (Shift = 16px)</span></div>
+        <div class="smw-sc-row"><kbd>Shift + Drag</kbd><span>Multi-select / Axis-lock move</span></div>
+      </div>
+
+      <div class="smw-sc-group">
+        <h3>Tools & Navigation</h3>
+        <div class="smw-sc-row"><kbd>1 .. 7</kbd><span>Switch Studio Tool</span></div>
+        <div class="smw-sc-row"><kbd>Space + Drag / Middle</kbd><span>Pan 2D Blueprint</span></div>
+        <div class="smw-sc-row"><kbd>Mouse Wheel</kbd><span>Zoom 2D Blueprint at Cursor</span></div>
+        <div class="smw-sc-row"><kbd>G</kbd><span>Cycle Snap Grid (48 / 16 / 8 / Free)</span></div>
+        <div class="smw-sc-row"><kbd>M</kbd><span>Toggle 2D Live Motion Sim</span></div>
+        <div class="smw-sc-row"><kbd>P / F5</kbd><span>Start / Stop Playtest</span></div>
+        <div class="smw-sc-row"><kbd>Ctrl / Cmd + K</kbd><span>Open Command & Entity Palette</span></div>
+        <div class="smw-sc-row"><kbd>Ctrl / Cmd + S</kbd><span>Save Stage to Library</span></div>
+        <div class="smw-sc-row"><kbd>Esc</kbd><span>Stop Playtest / Close Modal</span></div>
       </div>
     `;
+    body.appendChild(grid);
   }
 }
 

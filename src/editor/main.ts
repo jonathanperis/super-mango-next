@@ -20,13 +20,27 @@ import {
   saveStageToLibrary,
   type SavedStageEntry,
 } from '../level/codec';
+import {
+  buildPackPlayUrl,
+  decodePackShareCode,
+  normalizeCoursePack,
+  type CoursePack,
+} from '../level/packCodec';
 import { FLOOR_Y, TILE_SIZE, worldWidthPx } from '../level/coordinates';
 import type { LevelData } from '../level/types';
 import { BlueprintCanvas } from './canvas2d';
-import { STARTER_TEMPLATES, cloneWorld1Phase, type EntityKind } from './catalog';
+import { STARTER_TEMPLATES, cloneLevelData, cloneWorld1Phase, type EntityKind } from './catalog';
 import { StudioChrome, type StudioHostActions, type StudioViewMode } from './chrome';
+import type { AppendSegmentResult, ComposerSegmentId, CourseRecipeId } from './composer';
 import { renderShareCardPngBlob } from './shareCard';
-import { EditorStore, type EntityRef, type GhostPoint, type ToolMode } from './state';
+import {
+  EditorStore,
+  searchEntities,
+  type EntityRef,
+  type EntitySearchItem,
+  type GhostPoint,
+  type ToolMode,
+} from './state';
 import { StudioViewport3D, type Viewport3DStats } from './viewport3d';
 
 type StudioAudioCue = 'place' | 'erase' | 'undo' | 'redo' | 'assist' | 'prefab';
@@ -69,6 +83,10 @@ declare global {
       stopPlaytest: () => GhostPoint[];
       wait3dReady: () => Promise<void>;
       get3dStats: () => Viewport3DStats;
+      appendSegment: (segmentId: ComposerSegmentId, insertAtX?: number) => AppendSegmentResult;
+      generateCourse: (recipeId: CourseRecipeId) => LevelData;
+      searchEntities: (query: string) => EntitySearchItem[];
+      buildPackShareUrl: (name: string, stages?: LevelData[]) => Promise<string>;
     };
   }
 }
@@ -165,11 +183,13 @@ async function copyTextToClipboard(text: string): Promise<void> {
 
 async function resolveInitialLevel(): Promise<{
   level: LevelData;
+  loadedPack?: CoursePack;
   notice?: { msg: string; variant: 'default' | 'ok' | 'warn' };
 }> {
   const params = new URLSearchParams(window.location.search);
   const hashRaw = window.location.hash || '';
-  const hasLevelParam = params.has('level') || /(?:^#|&)level=/i.test(hashRaw);
+  const hasLevelParam = params.has('level') || /^#\??(?:.*&)?level=/i.test(hashRaw);
+  const hasPackParam = params.has('pack') || /^#\??(?:.*&)?pack=/i.test(hashRaw);
 
   if (hasLevelParam) {
     try {
@@ -184,6 +204,28 @@ async function resolveInitialLevel(): Promise<{
       return {
         level: fallback,
         notice: { msg: `Invalid share link (${detail}) — loaded 1-1 Remix`, variant: 'warn' },
+      };
+    }
+  }
+
+  if (hasPackParam) {
+    try {
+      const pack = await decodePackShareCode(window.location.href);
+      const stage0 = cloneLevelData(pack.stages[0]);
+      return {
+        level: stage0,
+        loadedPack: pack,
+        notice: {
+          msg: `Loaded Pack "${pack.name}" (Stage 1/${pack.stages.length}: "${stage0.name}")`,
+          variant: 'ok',
+        },
+      };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'invalid pack link';
+      const fallback = createRemixCopy(cloneWorld1Phase('1-1'));
+      return {
+        level: fallback,
+        notice: { msg: `Invalid pack share link (${detail}) — loaded 1-1 Remix`, variant: 'warn' },
       };
     }
   }
@@ -286,7 +328,7 @@ async function bootStudio(): Promise<void> {
         ? 'split'
         : '2d';
 
-  const { level: initialLevel, notice: bootNotice } = await resolveInitialLevel();
+  const { level: initialLevel, loadedPack, notice: bootNotice } = await resolveInitialLevel();
 
   const audio = new AudioManager({ deferPreload: true, autoMusic: false });
   let audioPreloaded = false;
@@ -709,6 +751,9 @@ async function bootStudio(): Promise<void> {
   viewport3d.setCameraX(initialRange.centerX);
 
   syncDocumentTitle();
+  if (loadedPack) {
+    chrome.seedDraftPack(loadedPack);
+  }
   if (bootNotice) {
     chrome.setSavedToast(bootNotice.msg, bootNotice.variant);
   }
@@ -1047,6 +1092,27 @@ async function bootStudio(): Promise<void> {
     stopPlaytest: () => stopPlaytest(),
     wait3dReady: () => viewport3d.whenReady(),
     get3dStats: () => viewport3d.getStats(),
+    appendSegment: (segmentId: ComposerSegmentId, insertAtX?: number) =>
+      withSilentAutoAudio(() => store.appendComposerSegment(segmentId, insertAtX)),
+    generateCourse: (recipeId: CourseRecipeId) => {
+      currentSavedEntryId = null;
+      verifiedLevelSnapshotJson = null;
+      const generated = withSilentAutoAudio(() => store.generateCourseFromRecipe(recipeId));
+      canvas2d.fitCourse();
+      return structuredClone(generated);
+    },
+    searchEntities: (query: string) => searchEntities(store.level, query),
+    buildPackShareUrl: async (name: string, stages?: LevelData[]) => {
+      const packStages =
+        Array.isArray(stages) && stages.length > 0
+          ? stages.map((s) => cloneLevelData(s))
+          : [cloneLevelData(store.level), cloneWorld1Phase('1-2')];
+      const pack = normalizeCoursePack({
+        name: name?.trim() || 'Custom Course Pack',
+        stages: packStages,
+      });
+      return await buildPackPlayUrl(pack);
+    },
   };
 
   // Mark Studio immediately ready after 2D Canvas + Chrome mount (non-blocking of 3D preload)
