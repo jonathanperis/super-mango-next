@@ -129,8 +129,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 5px 12px;
+  gap: 5px;
+  padding: 5px 10px;
   background: rgba(15, 22, 36, 0.96);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--smw-border);
@@ -140,7 +140,7 @@ body,
 .smw-topbar-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
 }
 
@@ -212,7 +212,7 @@ body,
 }
 
 .smw-name-input {
-  width: clamp(114px, 9.5vw, 148px);
+  width: clamp(104px, 8.8vw, 144px);
   height: 28px;
   padding: 0 8px;
   border-radius: var(--smw-radius-sm);
@@ -304,7 +304,7 @@ body,
 
 .smw-btn-sm {
   height: 28px;
-  padding: 0 8px;
+  padding: 0 7px;
   font-size: 11.5px;
 }
 
@@ -319,6 +319,17 @@ body,
   width: 28px;
   height: 28px;
   padding: 0;
+}
+
+.smw-mute-btn.is-muted {
+  background: rgba(244, 63, 94, 0.16);
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #fda4af;
+}
+
+.smw-mute-btn.is-muted:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.28);
+  border-color: var(--smw-danger);
 }
 
 .smw-btn-play {
@@ -916,6 +927,81 @@ body,
   font-family: var(--smw-mono);
   font-size: 9px;
   color: var(--smw-text-soft);
+}
+
+/* Stats Balance Summary Card */
+.smw-balance-mini-card {
+  gap: 8px;
+}
+
+.smw-balance-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.smw-bal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--smw-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.smw-bal-pill.status-ok {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+}
+
+.smw-bal-pill.status-warn {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+}
+
+.smw-bal-pill.status-tip {
+  background: rgba(60, 230, 210, 0.16);
+  border-color: rgba(60, 230, 210, 0.45);
+  color: #7af5e6;
+}
+
+.smw-balance-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.smw-bal-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--smw-border);
+  background: var(--smw-bg-deep);
+}
+
+.smw-bal-chip.status-ok {
+  border-color: rgba(34, 197, 94, 0.38);
+  color: #bbf7d0;
+}
+
+.smw-bal-chip.status-warn {
+  border-color: rgba(245, 158, 11, 0.52);
+  color: #fde68a;
+}
+
+.smw-bal-chip.status-tip {
+  border-color: rgba(60, 230, 210, 0.42);
+  color: #a5f3fc;
 }
 
 /* --------------------------------------------------------------------------
@@ -1803,6 +1889,119 @@ body,
   gap: 6px;
 }
 
+/* Course Balance & Pacing Report inside Validator Modal */
+.smw-balance-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--smw-border);
+}
+
+.smw-balance-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.smw-balance-header h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--smw-cyan);
+  letter-spacing: 0.02em;
+}
+
+.smw-balance-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.smw-balance-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--smw-border);
+  background: var(--smw-bg-surface);
+  color: var(--smw-text);
+  font-family: var(--smw-font);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.smw-balance-item:not(.is-static):hover {
+  background: var(--smw-bg-hover);
+  border-color: var(--smw-border-strong);
+}
+
+.smw-balance-item.is-static {
+  cursor: default;
+}
+
+.smw-bal-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.smw-balance-item.status-ok .smw-bal-icon {
+  color: #4ade80;
+}
+
+.smw-balance-item.status-warn .smw-bal-icon {
+  color: #fbbf24;
+}
+
+.smw-balance-item.status-tip .smw-bal-icon {
+  color: var(--smw-cyan);
+}
+
+.smw-bal-cat {
+  font-family: var(--smw-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--smw-text-soft);
+  min-width: 92px;
+  flex-shrink: 0;
+}
+
+.smw-bal-msg {
+  flex: 1;
+  line-height: 1.35;
+}
+
+.smw-bal-status {
+  font-family: var(--smw-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.smw-balance-item.status-ok .smw-bal-status {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+}
+
+.smw-balance-item.status-warn .smw-bal-status {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
+.smw-balance-item.status-tip .smw-bal-status {
+  background: rgba(60, 230, 210, 0.2);
+  color: #7af5e6;
+}
+
 /* Command Palette & Shortcuts */
 .smw-palette-input {
   height: 36px;
@@ -1897,7 +2096,9 @@ body,
 .smw-context-menu {
   position: fixed;
   z-index: 95;
-  width: 216px;
+  width: 236px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 5px;
   border-radius: 10px;
   border: 1px solid var(--smw-border-strong);
@@ -1917,6 +2118,9 @@ body,
 
 .smw-ctx-item {
   width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   text-align: left;
   padding: 6px 8px;
   border: none;
@@ -1928,8 +2132,30 @@ body,
   cursor: pointer;
 }
 
+.smw-ctx-icon {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--smw-text-soft);
+}
+
+.smw-ctx-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .smw-ctx-item:hover:not(:disabled) {
   background: var(--smw-bg-hover);
+}
+
+.smw-ctx-item:hover:not(:disabled) .smw-ctx-icon {
+  color: var(--smw-amber);
 }
 
 .smw-ctx-item:disabled {
@@ -1938,6 +2164,10 @@ body,
 }
 
 .smw-ctx-item.danger {
+  color: #fda4af;
+}
+
+.smw-ctx-item.danger .smw-ctx-icon {
   color: #fda4af;
 }
 

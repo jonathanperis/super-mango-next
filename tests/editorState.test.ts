@@ -20,7 +20,7 @@ import {
   listEntityRefs,
   type EntityRef,
 } from '../src/editor/state';
-import { FLOOR_Y } from '../src/level/coordinates';
+import { FLOOR_Y, platformTopY } from '../src/level/coordinates';
 import type { LightingPreset } from '../src/level/types';
 import { WORLD_1_PHASES } from '../src/level/world1';
 import { PhysicsWorld } from '../src/physics/physicsWorld';
@@ -457,5 +457,181 @@ describe('Live Validator & Auto-Fix Helpers', () => {
     expect(
       store.validation.issues.some((i) => i.severity === 'error' && i.message.includes('rail_index')),
     ).toBe(true);
+  });
+});
+
+describe('Wave 4 Smart Co-Designer Assists, Rail Pruning & Course Balance Report', () => {
+  test('generateCoinArcForSelection() adds non-overlapping parabolic coins above bridge/terrace/gap in 1 Undo step', () => {
+    const store = new EditorStore();
+    store.loadTemplate('blank_meadow');
+    store.setSnapToGrid(false);
+    // Clear starter coins so test surface arcs cleanly
+    store.level.coins = [];
+    store.undoStack = [];
+
+    // 1. Bridge arc
+    const bridgeRef = store.addEntity('bridge', 600, 172, { brick_count: 6 }, { snapOverride: false });
+    const undoBeforeBridgeArc = store.undoStack.length;
+    store.setSelection([bridgeRef]);
+    const addedBridge = store.generateCoinArcForSelection(5, 56);
+    expect(addedBridge).toBe(5);
+    expect(store.undoStack.length).toBe(undoBeforeBridgeArc + 1);
+    const bridgeCoins = store.level.coins.slice(-5);
+    for (const c of bridgeCoins) {
+      // Top surface is y=172; coin bottom (c.y + 16) must stay >= 28px above 172
+      expect(172 - (c.y + 16)).toBeGreaterThanOrEqual(28);
+    }
+    // Parabolic vertex sits strictly higher (smaller y) than endpoints
+    expect(bridgeCoins[2].y).toBeLessThan(bridgeCoins[0].y);
+    expect(bridgeCoins[2].y).toBeLessThan(bridgeCoins[4].y);
+
+    // Repeating on same bridge skips all 5 overlapping coins (distance < 24px)
+    expect(store.generateCoinArcForSelection(5, 56)).toBe(0);
+    expect(store.undoStack.length).toBe(undoBeforeBridgeArc + 1);
+
+    // Undo removes the whole bridge coin arc in 1 step
+    expect(store.undo()).toBe(true);
+    expect(store.level.coins.length).toBe(0);
+
+    // 2. Terrace arc skipping a slot blocked by an existing star_yellow
+    const terraceRef = store.addEntity('platform_terrace', 1000, 220, { tile_width: 3, tile_height: 1 }, { snapOverride: false });
+    const terraceTop = platformTopY(1); // 220
+    // Terrace center is x=1072; middle arc coin vertex will be at (1064, 120). Place star nearby within <24px.
+    store.addEntity('star_yellow', 1064, 122, undefined, { snapOverride: false });
+    store.setSelection([terraceRef]);
+    const addedTerrace = store.generateCoinArcForSelection(5, 56);
+    expect(addedTerrace).toBe(4);
+    for (const c of store.level.coins) {
+      expect(terraceTop - (c.y + 16)).toBeGreaterThanOrEqual(28);
+      expect(Math.hypot(c.x - 1064, c.y - 122)).toBeGreaterThanOrEqual(24);
+    }
+
+    // 3. Floor gap & bouncepad arcs + unsupported entity returns 0
+    const gapRef = store.addEntity('floor_gap', 1400, FLOOR_Y, undefined, { snapOverride: false });
+    store.setSelection([gapRef]);
+    const addedGap = store.generateCoinArcForSelection(5, 56);
+    expect(addedGap).toBe(5);
+    for (const c of store.level.coins.slice(-5)) {
+      expect(FLOOR_Y - (c.y + 16)).toBeGreaterThanOrEqual(28);
+    }
+
+    const padRef = store.addEntity('bouncepad_medium', 1650, FLOOR_Y, undefined, { snapOverride: false });
+    store.setSelection([padRef]);
+    const addedPad = store.generateCoinArcForSelection(5, 56);
+    expect(addedPad).toBe(5);
+    for (const c of store.level.coins.slice(-5)) {
+      expect(FLOOR_Y - 18 - (c.y + 16)).toBeGreaterThanOrEqual(28);
+    }
+
+    const spiderRef = store.addEntity('spider', 1800, FLOOR_Y, undefined, { snapOverride: false });
+    store.setSelection([spiderRef]);
+    expect(store.generateCoinArcForSelection()).toBe(0);
+  });
+
+  test('pruneUnusedRails() removes unreferenced rails, preserves referenced rails & remaps rail_index accurately', () => {
+    const store = new EditorStore();
+    store.loadTemplate('blank_meadow');
+    store.setSnapToGrid(false);
+
+    // Add 4 rails: r0 (unused), r1 (used by RAIL float), r2 (referenced only by STATIC float -> unused), r3 (used by spike_block)
+    const r0 = store.addEntity('rail', 300, 140, { layout: 'HORIZ', w: 6, h: 1 }, { snapOverride: false });
+    const r1 = store.addEntity('rail', 600, 140, { layout: 'VERT', w: 1, h: 6 }, { snapOverride: false });
+    const r2 = store.addEntity('rail', 900, 140, { layout: 'HORIZ', w: 6, h: 1 }, { snapOverride: false });
+    const r3 = store.addEntity('rail', 1200, 100, { layout: 'RECT', w: 5, h: 4 }, { snapOverride: false });
+
+    const fpRail = store.addEntity(
+      'float_platform',
+      600,
+      140,
+      { mode: 'RAIL', rail_index: r1.index, t_offset: 1, speed: 2 },
+      { snapOverride: false },
+    );
+    const fpStatic = store.addEntity(
+      'float_platform',
+      900,
+      180,
+      { mode: 'STATIC', rail_index: r2.index, t_offset: 0, speed: 0 },
+      { snapOverride: false },
+    );
+    const sb = store.addEntity(
+      'spike_block',
+      1200,
+      100,
+      { rail_index: r3.index, t_offset: 0, speed: 3 },
+      { snapOverride: false },
+    );
+    expect(r0.index).toBe(0);
+    expect(store.level.rails.length).toBe(4);
+
+    // Select r1 and r0 to verify selection remapping
+    store.setSelection([r0, r1]);
+    const undoBefore = store.undoStack.length;
+    const removed = store.pruneUnusedRails();
+    expect(removed).toBe(2);
+    expect(store.undoStack.length).toBe(undoBefore + 1);
+    expect(store.level.rails.length).toBe(2);
+    expect(store.level.rails[0].x).toBe(600);
+    expect(store.level.rails[1].x).toBe(1200);
+
+    // Rail references accurately remapped (1 -> 0, 3 -> 1)
+    expect(store.level.float_platforms[fpRail.index].rail_index).toBe(0);
+    expect(store.level.float_platforms[fpStatic.index].mode).toBe('STATIC');
+    expect(store.level.float_platforms[fpStatic.index].rail_index).toBe(0);
+    expect(store.level.spike_blocks[sb.index].rail_index).toBe(1);
+    expect(store.selection).toEqual([{ kind: 'rail', index: 0 }]);
+
+    // Second prune is a no-op
+    expect(store.pruneUnusedRails()).toBe(0);
+
+    // Undo cleanly restores all 4 rails and old rail_index bindings
+    expect(store.undo()).toBe(true);
+    expect(store.level.rails.length).toBe(4);
+    expect(store.level.float_platforms[fpRail.index].rail_index).toBe(1);
+    expect(store.level.spike_blocks[sb.index].rail_index).toBe(3);
+  });
+
+  test('computeBalanceReport() compares World 1-5 against a sparse blank stage', () => {
+    // 1. World 1-5 (CREATORS_PLAYGROUND) is well-balanced with all items 'ok'
+    const store = new EditorStore(cloneWorld1Phase('1-5'));
+    const report15 = store.computeBalanceReport();
+    expect(report15.length).toBeGreaterThanOrEqual(5);
+    expect(report15.every((item) => item.status === 'ok')).toBe(true);
+    expect(report15.some((item) => item.category === 'Checkpoints' && item.status === 'ok')).toBe(true);
+    expect(report15.some((item) => item.category === 'Whimsy' && item.status === 'ok')).toBe(true);
+    expect(report15.some((item) => item.category === 'Water Shader' && item.status === 'ok')).toBe(true);
+    expect(report15.some((item) => item.category === 'Pacing' && item.status === 'ok')).toBe(true);
+
+    // 2. Sparse blank stage flags long >1600px checkpoint gap, 0 coins, missing Whimsy items & 0 threats
+    store.loadTemplate('blank_meadow');
+    store.level.coins = [];
+    store.level.checkpoints = [];
+    store.level.wonder_coins = [];
+    store.level.wonder_flower = null;
+    store.level.wonder_seed = null;
+    store.runValidationNow();
+
+    const sparseReport = store.computeBalanceReport();
+    expect(
+      sparseReport.some((r) => r.status === 'warn' && r.category === 'Checkpoints' && r.message.includes('1600px')),
+    ).toBe(true);
+    expect(sparseReport.some((r) => r.status === 'warn' && r.category === 'Coins')).toBe(true);
+    expect(sparseReport.some((r) => r.status === 'warn' && r.category === 'Whimsy')).toBe(true);
+    expect(sparseReport.some((r) => r.status === 'ok' && r.category === 'Water Shader')).toBe(true);
+    expect(sparseReport.some((r) => r.status === 'tip' && r.category === 'Pacing')).toBe(true);
+
+    // 3. Crowded screen + >8 water gaps + unused rail trigger warnings/tips
+    for (let i = 0; i < 9; i++) {
+      store.level.floor_gaps.push(300 + i * 100);
+    }
+    for (let i = 0; i < 5; i++) {
+      store.level.spiders.push({ x: 120 + i * 40, vx: 40, patrol_x0: 100, patrol_x1: 350, frame_index: 0 });
+    }
+    store.level.rails.push({ layout: 'HORIZ', x: 500, y: 120, w: 4, h: 1, end_cap: 1 });
+    store.runValidationNow();
+
+    const overloadedReport = store.computeBalanceReport();
+    expect(overloadedReport.some((r) => r.status === 'warn' && r.category === 'Water Shader')).toBe(true);
+    expect(overloadedReport.some((r) => r.status === 'warn' && r.category === 'Pacing')).toBe(true);
+    expect(overloadedReport.some((r) => r.status === 'tip' && r.category === 'Rails')).toBe(true);
   });
 });

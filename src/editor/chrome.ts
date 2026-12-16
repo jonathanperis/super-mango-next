@@ -31,6 +31,10 @@ import { renderQrSvg } from './qr';
 import {
   ALL_LAYERS,
   EditorStore,
+  canSnapEntityToGround,
+  getEntityLayer,
+  supportsCoinArc,
+  type BalanceReportItem,
   type EntityRef,
   type LayerId,
   type ToolMode,
@@ -71,6 +75,9 @@ export interface StudioHostActions {
   onToggleWonderPreview?: (enabled: boolean) => void;
   onExportShareCardPng?: () => Promise<void> | void;
   onUiClick?: () => void;
+  onToggleMute?: () => boolean;
+  isMuted?: () => boolean;
+  onEntityAudioCue?: (cue: 'place' | 'erase' | 'undo' | 'redo' | 'assist' | 'prefab') => void;
 }
 
 export type StudioModalKind = 'library' | 'share' | 'validator' | 'shortcuts' | 'palette' | null;
@@ -171,6 +178,26 @@ const UI_ICONS = {
   closeX: uiSvg('<path d="M18 6L6 18M6 6l12 12"/>', 15, { strokeWidth: 2.2 }),
   starFilled: uiSvg('<polygon points="12,2.5 15.1,8.8 22,9.7 17,14.5 18.2,21.4 12,18.1 5.8,21.4 7,14.5 2,9.7 8.9,8.8"/>', 14, { fill: 'currentColor', strokeWidth: 1.8 }),
   starOutline: uiSvg('<polygon points="12,2.5 15.1,8.8 22,9.7 17,14.5 18.2,21.4 12,18.1 5.8,21.4 7,14.5 2,9.7 8.9,8.8"/>', 14, { fill: 'none', strokeWidth: 2 }),
+  speakerOn: uiSvg('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>', 15, { strokeWidth: 2 }),
+  speakerMuted: uiSvg('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="currentColor"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>', 15, { strokeWidth: 2 }),
+  infoCircle: uiSvg('<circle cx="12" cy="12" r="9"/><line x1="12" y1="10" x2="12" y2="16"/><line x1="12" y1="7" x2="12.01" y2="7"/>', 13, { strokeWidth: 2.2 }),
+  ctxFocus: uiSvg('<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>', 14, { strokeWidth: 2 }),
+  ctxDuplicate: uiSvg('<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 16H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1"/>', 14, { strokeWidth: 2 }),
+  ctxCopy: uiSvg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 14, { strokeWidth: 2 }),
+  ctxCoinArc: uiSvg('<path d="M4 17 Q12 5 20 17" stroke-dasharray="3 2"/><circle cx="6" cy="14" r="1.5" fill="currentColor"/><circle cx="12" cy="9" r="1.5" fill="currentColor"/><circle cx="18" cy="14" r="1.5" fill="currentColor"/>', 14, { strokeWidth: 2 }),
+  ctxSnapGround: uiSvg('<path d="M12 4v12M7 11l5 5 5-5"/><line x1="4" y1="20" x2="20" y2="20"/>', 14, { strokeWidth: 2 }),
+  ctxWaterGap: uiSvg('<path d="M3 16c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/><path d="M12 4v8M8 8l4 4 4-4"/>', 14, { strokeWidth: 2 }),
+  ctxBridgePier: uiSvg('<line x1="6" y1="6" x2="6" y2="20"/><line x1="18" y1="6" x2="18" y2="20"/><path d="M4 8h16"/>', 14, { strokeWidth: 2 }),
+  ctxPruneRails: uiSvg('<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><line x1="8" y1="7.5" x2="20" y2="18"/><line x1="8" y1="16.5" x2="20" y2="6"/>', 14, { strokeWidth: 2 }),
+  ctxMirror: uiSvg('<line x1="12" y1="3" x2="12" y2="21" stroke-dasharray="3 2"/><polygon points="9,7 4,12 9,17"/><polygon points="15,7 20,12 15,17"/>', 14, { strokeWidth: 2 }),
+  ctxLock: uiSvg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 14, { strokeWidth: 2 }),
+  ctxUnlock: uiSvg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.5"/>', 14, { strokeWidth: 2 }),
+  ctxPlay: uiSvg('<polygon points="6,4 20,12 6,20"/>', 14, { fill: 'currentColor', stroke: 'none' }),
+  ctxDelete: uiSvg('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>', 14, { strokeWidth: 2 }),
+  ctxPlace: uiSvg('<circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/>', 14, { strokeWidth: 2 }),
+  ctxPaste: uiSvg('<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/>', 14, { strokeWidth: 2 }),
+  ctxPrefab: uiSvg('<polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/><polyline points="3 7 12 12 21 7"/><line x1="12" y1="12" x2="12" y2="22"/>', 14, { strokeWidth: 2 }),
+  ctxFit: uiSvg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', 14, { strokeWidth: 2 }),
 } as const;
 
 function ensureStudioFontFace(): void {
@@ -255,6 +282,8 @@ export class StudioChrome {
   private _redoBtn!: HTMLButtonElement;
   private _gridSelect!: HTMLSelectElement;
   private _validatorBtn!: HTMLButtonElement;
+  private _muteBtn!: HTMLButtonElement;
+  private _localMuted = false;
   private _status3dPill!: HTMLElement;
   private _mood3dSelect!: HTMLSelectElement;
   private _smartGuidesBtn!: HTMLButtonElement;
@@ -445,6 +474,8 @@ export class StudioChrome {
       onFocusEntity: (ref) => this._actions.onFocusEntity(ref),
       onPlayFromCursor: (x, y) => this._actions.onStartPlaytest({ x, y }),
       onUiClick: this._actions.onUiClick,
+      onEntityAudioCue: this._actions.onEntityAudioCue,
+      onToast: (msg, variant) => this.setSavedToast(msg, variant),
     });
 
     window.addEventListener('pointermove', this._onSplitPointerMove);
@@ -532,6 +563,23 @@ export class StudioChrome {
     this._wonder3dStripBtn.classList.toggle('active', active);
   }
 
+  syncMuteState(muted?: boolean): void {
+    if (typeof muted === 'boolean') {
+      this._localMuted = muted;
+    }
+    this._syncMuteButton();
+  }
+
+  private _syncMuteButton(): void {
+    if (!this._muteBtn) return;
+    const muted = this._actions.isMuted ? this._actions.isMuted() : this._localMuted;
+    this._muteBtn.classList.toggle('is-muted', muted);
+    this._muteBtn.setAttribute('aria-pressed', String(muted));
+    this._muteBtn.title = muted ? 'Unmute Studio Audio' : 'Mute Studio Audio';
+    this._muteBtn.setAttribute('aria-label', muted ? 'Unmute Studio Audio' : 'Mute Studio Audio');
+    this._muteBtn.innerHTML = muted ? UI_ICONS.speakerMuted : UI_ICONS.speakerOn;
+  }
+
   set3dStatus(status: 'loading' | 'ready' | 'error', detail?: string): void {
     this._3dStatus = status;
     this._3dDetail = detail ?? '';
@@ -593,14 +641,19 @@ export class StudioChrome {
   ): void {
     this._contextMenuEl.innerHTML = '';
 
-    const addItem = (label: string, onClick: () => void, danger = false, disabled = false) => {
+    const addItem = (
+      label: string,
+      iconSvg: string,
+      onClick: () => void,
+      opts: { danger?: boolean; disabled?: boolean; testId?: string } = {},
+    ) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `smw-ctx-item${danger ? ' danger' : ''}`;
-      btn.textContent = label;
-      btn.disabled = disabled;
+      btn.className = `smw-ctx-item${opts.danger ? ' danger' : ''}`;
+      btn.innerHTML = `<span class="smw-ctx-icon">${iconSvg}</span><span class="smw-ctx-label">${escapeHtml(label)}</span>`;
+      btn.disabled = Boolean(opts.disabled);
+      if (opts.testId) btn.setAttribute('data-testid', opts.testId);
       btn.addEventListener('click', () => {
-        this._actions.onUiClick?.();
         this.closeContextMenu();
         onClick();
       });
@@ -613,71 +666,322 @@ export class StudioChrome {
       this._contextMenuEl.appendChild(hr);
     };
 
+    const cueOrClick = (cue: 'place' | 'erase' | 'undo' | 'redo' | 'assist' | 'prefab') => {
+      if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue(cue);
+      else this._actions.onUiClick?.();
+    };
+
     if (ref) {
       const spec = ENTITY_CATALOG[ref.kind];
+      const inMulti =
+        this._store.selection.length > 1 &&
+        this._store.selection.some((s) => s.kind === ref.kind && s.index === ref.index);
+      const activeRefs = inMulti ? this._store.selection : [ref];
+      const layer = getEntityLayer(ref.kind);
+      const isLocked = this._store.layerLocked[layer];
+
       const hdr = document.createElement('div');
       hdr.className = 'smw-ctx-header';
-      hdr.textContent = `${spec.label} #${ref.index + 1}`;
+      hdr.textContent = inMulti
+        ? `${activeRefs.length} Selected · ${spec.label}`
+        : `${spec.label} #${ref.index + 1}`;
       this._contextMenuEl.appendChild(hdr);
 
-      addItem('Select & Focus', () => {
-        this._store.setSelection([ref]);
-        this._actions.onFocusEntity(ref);
-      });
       addItem(
-        'Duplicate (+24px)',
+        'Select & Focus',
+        UI_ICONS.ctxFocus,
         () => {
+          this._actions.onUiClick?.();
           this._store.setSelection([ref]);
-          this._store.duplicateSelection(24);
+          this._actions.onFocusEntity(ref);
         },
-        false,
-        Boolean(spec.singleton),
+        { testId: 'ctx-focus' },
       );
-      addItem('Copy', () => {
-        this._store.setSelection([ref]);
-        this._store.copySelection();
-        this.setSavedToast(`Copied ${spec.label}`, 'ok');
-      });
-      addItem('Playtest From Here', () => {
-        this._actions.onStartPlaytest({ x: Math.max(0, Math.round(worldX)), y: Math.min(FLOOR_Y, Math.round(worldY)) });
-      });
+
+      addItem(
+        inMulti ? `Duplicate Selection (${activeRefs.length})` : 'Duplicate (+24px)',
+        UI_ICONS.ctxDuplicate,
+        () => {
+          if (!inMulti) this._store.setSelection([ref]);
+          if (this._store.duplicateSelection(24).length > 0) cueOrClick('place');
+          else this._actions.onUiClick?.();
+        },
+        { disabled: !inMulti && Boolean(spec.singleton), testId: 'ctx-duplicate' },
+      );
+
+      addItem(
+        'Copy',
+        UI_ICONS.ctxCopy,
+        () => {
+          this._actions.onUiClick?.();
+          if (!inMulti) this._store.setSelection([ref]);
+          const n = this._store.copySelection();
+          this.setSavedToast(n > 1 ? `Copied ${n} items` : `Copied ${spec.label}`, 'ok');
+        },
+        { testId: 'ctx-copy' },
+      );
+
+      const hasAssist =
+        activeRefs.some((r) => supportsCoinArc(r.kind)) ||
+        canSnapEntityToGround(ref.kind) ||
+        ref.kind === 'fish' ||
+        ref.kind === 'faster_fish' ||
+        ref.kind === 'blue_flame' ||
+        ref.kind === 'fire_flame' ||
+        ref.kind === 'bridge' ||
+        ref.kind === 'rail';
+
+      if (hasAssist) {
+        addDivider();
+      }
+
+      if (activeRefs.some((r) => supportsCoinArc(r.kind))) {
+        addItem(
+          'Auto-Coin Arc Above',
+          UI_ICONS.ctxCoinArc,
+          () => {
+            if (!inMulti) this._store.setSelection([ref]);
+            const added = this._store.generateCoinArcForSelection();
+            if (added > 0) {
+              cueOrClick('assist');
+              this.setSavedToast(`Added ${added} coin(s) in parabolic arc`, 'ok');
+            } else {
+              this._actions.onUiClick?.();
+              this.setSavedToast('Coins already present along selection arc', 'default');
+            }
+          },
+          { testId: 'ctx-coin-arc' },
+        );
+      }
+
+      if (canSnapEntityToGround(ref.kind)) {
+        addItem(
+          'Snap to Ground',
+          UI_ICONS.ctxSnapGround,
+          () => {
+            if (this._store.snapEntityToGround(ref)) {
+              cueOrClick('assist');
+              this.setSavedToast(`Snapped ${spec.label} to ground`, 'ok');
+            } else {
+              this._actions.onUiClick?.();
+            }
+          },
+          { disabled: isLocked, testId: 'ctx-snap-ground' },
+        );
+      }
+
+      if (
+        ref.kind === 'fish' ||
+        ref.kind === 'faster_fish' ||
+        ref.kind === 'blue_flame' ||
+        ref.kind === 'fire_flame'
+      ) {
+        addItem(
+          'Snap to Nearest Water Gap',
+          UI_ICONS.ctxWaterGap,
+          () => {
+            if (this._store.snapEntityToNearestGap(ref)) {
+              cueOrClick('assist');
+              this.setSavedToast(`Aligned ${spec.label} to nearest water gap`, 'ok');
+            } else {
+              this._actions.onUiClick?.();
+              this.setSavedToast('No water gaps in course yet', 'warn');
+            }
+          },
+          { disabled: isLocked, testId: 'ctx-snap-water-gap' },
+        );
+      }
+
+      if (ref.kind === 'bridge') {
+        addItem(
+          'Add Twin Piers',
+          UI_ICONS.ctxBridgePier,
+          () => {
+            const added = this._store.addTwinPiersForBridge(ref);
+            cueOrClick('assist');
+            this.setSavedToast(
+              added > 0 ? `Added ${added} bridge support(s)` : 'Bridge piers already aligned',
+              'ok',
+            );
+          },
+          { testId: 'ctx-add-twin-piers' },
+        );
+      }
+
+      if (ref.kind === 'rail') {
+        addItem(
+          'Prune Unused Rails',
+          UI_ICONS.ctxPruneRails,
+          () => {
+            const pruned = this._store.pruneUnusedRails();
+            if (pruned > 0) {
+              cueOrClick('assist');
+              this.setSavedToast(`Pruned ${pruned} unused rail(s)`, 'ok');
+            } else {
+              this._actions.onUiClick?.();
+              this.setSavedToast('All rails are currently in use', 'default');
+            }
+          },
+          { testId: 'ctx-prune-rails' },
+        );
+      }
+
       addDivider();
+
+      addItem(
+        'Mirror Selection',
+        UI_ICONS.ctxMirror,
+        () => {
+          if (!inMulti) this._store.setSelection([ref]);
+          this._store.mirrorSelectionHoriz();
+          cueOrClick('assist');
+        },
+        { disabled: isLocked, testId: 'ctx-mirror' },
+      );
+
+      addItem(
+        `${isLocked ? 'Unlock' : 'Lock'} ${LAYER_LABELS[layer]}`,
+        isLocked ? UI_ICONS.ctxUnlock : UI_ICONS.ctxLock,
+        () => {
+          this._actions.onUiClick?.();
+          this._store.setLayerLocked(layer, !isLocked);
+          this.setSavedToast(`${!isLocked ? 'Locked' : 'Unlocked'} ${LAYER_LABELS[layer]}`, 'default');
+        },
+        { testId: 'ctx-toggle-layer-lock' },
+      );
+
+      addItem(
+        'Playtest From Here',
+        UI_ICONS.ctxPlay,
+        () => {
+          this._actions.onUiClick?.();
+          this._actions.onStartPlaytest({
+            x: Math.max(0, Math.round(worldX)),
+            y: Math.min(FLOOR_Y, Math.round(worldY)),
+          });
+        },
+        { testId: 'ctx-play-here' },
+      );
+
+      addDivider();
+
       addItem(
         'Delete',
+        UI_ICONS.ctxDelete,
         () => {
-          this._store.setSelection([ref]);
-          this._store.deleteSelection();
+          if (!inMulti) this._store.setSelection([ref]);
+          if (this._store.deleteSelection() > 0) cueOrClick('erase');
+          else this._actions.onUiClick?.();
         },
-        true,
-        ref.kind === 'player_start',
+        { danger: true, disabled: !inMulti && ref.kind === 'player_start', testId: 'ctx-delete' },
       );
     } else {
       const brushSpec = ENTITY_CATALOG[this._store.activeBrushKind];
-      addItem(`Place ${brushSpec.label} Here`, () => {
-        this._store.addEntity(this._store.activeBrushKind, worldX, worldY);
-      });
+      addItem(
+        `Place ${brushSpec.label} Here`,
+        UI_ICONS.ctxPlace,
+        () => {
+          this._store.addEntity(this._store.activeBrushKind, worldX, worldY);
+          cueOrClick('place');
+        },
+        { testId: 'ctx-place-here' },
+      );
       if (this._store.clipboard.length > 0) {
-        addItem(`Paste (${this._store.clipboard.length}) Here`, () => {
-          this._store.pasteAt(worldX, worldY);
-        });
+        addItem(
+          `Paste (${this._store.clipboard.length}) Here`,
+          UI_ICONS.ctxPaste,
+          () => {
+            if (this._store.pasteAt(worldX, worldY).length > 0) cueOrClick('place');
+            else this._actions.onUiClick?.();
+          },
+          { testId: 'ctx-paste-here' },
+        );
       }
-      addItem('Playtest From Here', () => {
-        this._actions.onStartPlaytest({ x: Math.max(0, Math.round(worldX)), y: Math.min(FLOOR_Y, Math.round(worldY)) });
-      });
+      addItem(
+        'Playtest From Here',
+        UI_ICONS.ctxPlay,
+        () => {
+          this._actions.onUiClick?.();
+          this._actions.onStartPlaytest({
+            x: Math.max(0, Math.round(worldX)),
+            y: Math.min(FLOOR_Y, Math.round(worldY)),
+          });
+        },
+        { testId: 'ctx-play-here' },
+      );
       addDivider();
       const prefab =
         ARCHITECTURAL_PREFABS.find((p) => p.id === this._store.activePrefabId) ?? ARCHITECTURAL_PREFABS[0];
-      addItem(`Stamp Prefab: ${prefab.name}`, () => {
-        this._store.stampPrefab(prefab.id, worldX, FLOOR_Y);
-      });
-      addItem('Fit Whole Course', () => this._actions.onFitCourse());
+      addItem(
+        `Stamp Prefab: ${prefab.name}`,
+        UI_ICONS.ctxPrefab,
+        () => {
+          this._store.stampPrefab(prefab.id, worldX, FLOOR_Y);
+          cueOrClick('prefab');
+        },
+        { testId: 'ctx-stamp-prefab' },
+      );
+      if (this._store.selection.some((s) => supportsCoinArc(s.kind))) {
+        addItem(
+          'Auto-Coin Arc Above',
+          UI_ICONS.ctxCoinArc,
+          () => {
+            const added = this._store.generateCoinArcForSelection();
+            if (added > 0) {
+              cueOrClick('assist');
+              this.setSavedToast(`Added ${added} coin(s) in parabolic arc`, 'ok');
+            } else {
+              this._actions.onUiClick?.();
+            }
+          },
+          { testId: 'ctx-coin-arc' },
+        );
+      }
+      if (this._store.selection.length > 0) {
+        addItem(
+          'Mirror Selection',
+          UI_ICONS.ctxMirror,
+          () => {
+            this._store.mirrorSelectionHoriz();
+            cueOrClick('assist');
+          },
+          { testId: 'ctx-mirror' },
+        );
+      }
+      if ((this._store.level.rails?.length ?? 0) > 0) {
+        addItem(
+          'Prune Unused Rails',
+          UI_ICONS.ctxPruneRails,
+          () => {
+            const pruned = this._store.pruneUnusedRails();
+            if (pruned > 0) {
+              cueOrClick('assist');
+              this.setSavedToast(`Pruned ${pruned} unused rail(s)`, 'ok');
+            } else {
+              this._actions.onUiClick?.();
+              this.setSavedToast('All rails are currently in use', 'default');
+            }
+          },
+          { testId: 'ctx-prune-rails' },
+        );
+      }
+      addItem(
+        'Fit Whole Course',
+        UI_ICONS.ctxFit,
+        () => {
+          this._actions.onUiClick?.();
+          this._actions.onFitCourse();
+        },
+        { testId: 'ctx-fit-course' },
+      );
     }
 
     this._contextMenuEl.classList.remove('hidden');
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
-    const menuW = 216;
-    const menuH = 220;
+    const rect = this._contextMenuEl.getBoundingClientRect();
+    const menuW = rect.width > 0 ? rect.width : 232;
+    const menuH = rect.height > 0 ? rect.height : 280;
     const left = Math.max(8, Math.min(vw - menuW - 8, clientX));
     const top = Math.max(8, Math.min(vh - menuH - 8, clientY));
     this._contextMenuEl.style.left = `${left}px`;
@@ -872,8 +1176,12 @@ export class StudioChrome {
     this._undoBtn.setAttribute('data-testid', 'btn-undo');
     this._undoBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`;
     this._undoBtn.addEventListener('click', () => {
-      this._actions.onUiClick?.();
-      this._store.undo();
+      if (this._store.undo()) {
+        if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('undo');
+        else this._actions.onUiClick?.();
+      } else {
+        this._actions.onUiClick?.();
+      }
     });
 
     this._redoBtn = document.createElement('button');
@@ -883,8 +1191,12 @@ export class StudioChrome {
     this._redoBtn.setAttribute('data-testid', 'btn-redo');
     this._redoBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>`;
     this._redoBtn.addEventListener('click', () => {
-      this._actions.onUiClick?.();
-      this._store.redo();
+      if (this._store.redo()) {
+        if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('redo');
+        else this._actions.onUiClick?.();
+      } else {
+        this._actions.onUiClick?.();
+      }
     });
 
     this._gridSelect = document.createElement('select');
@@ -937,6 +1249,21 @@ export class StudioChrome {
       this.openModal('share');
     }, 'smw-btn smw-btn-sm smw-btn-cyan');
 
+    this._muteBtn = document.createElement('button');
+    this._muteBtn.type = 'button';
+    this._muteBtn.id = 'btn-studio-mute';
+    this._muteBtn.className = 'smw-btn smw-btn-icon smw-mute-btn';
+    this._muteBtn.setAttribute('data-testid', 'btn-studio-mute');
+    this._muteBtn.addEventListener('click', () => {
+      const nextMuted = this._actions.onToggleMute ? this._actions.onToggleMute() : !this._localMuted;
+      this._localMuted = nextMuted;
+      this._syncMuteButton();
+      if (!nextMuted) {
+        this._actions.onUiClick?.();
+      }
+    });
+    this._syncMuteButton();
+
     const helpBtn = document.createElement('button');
     helpBtn.type = 'button';
     helpBtn.className = 'smw-btn smw-btn-icon';
@@ -969,6 +1296,7 @@ export class StudioChrome {
       saveBtn,
       libraryBtn,
       shareBtn,
+      this._muteBtn,
       helpBtn,
       toggleRightBtn,
     );
@@ -1120,7 +1448,8 @@ export class StudioChrome {
       return `layers:${JSON.stringify(this._store.layerVisible)}:${JSON.stringify(this._store.layerLocked)}`;
     }
     const a = this._store.analytics;
-    return `stats:${a.widthPx}:${a.totalCollectibles}:${a.totalEnemies}:${a.totalHazards}:${a.waterGapCount}:${a.difficultyScore}:${this._store.level.par_time}`;
+    const lvl = this._store.level;
+    return `stats:${a.widthPx}:${a.totalCollectibles}:${a.totalEnemies}:${a.totalHazards}:${a.waterGapCount}:${a.difficultyScore}:${lvl.par_time}:${lvl.checkpoints?.length ?? 0}:${lvl.rails?.length ?? 0}:${Boolean(lvl.wonder_flower)}:${Boolean(lvl.wonder_seed)}:${Boolean(lvl.last_star)}`;
   }
 
   private _renderLeftRailBody(): void {
@@ -1298,9 +1627,10 @@ export class StudioChrome {
       stampNowBtn.className = 'smw-btn smw-btn-xs smw-btn-amber';
       stampNowBtn.textContent = 'Stamp at View';
       stampNowBtn.addEventListener('click', () => {
-        this._actions.onUiClick?.();
         const targetX = Math.max(48, Math.round(this._lastCamXPx - p.widthPx * 0.5));
         this._store.stampPrefab(p.id, targetX, FLOOR_Y);
+        if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('prefab');
+        else this._actions.onUiClick?.();
         this.setSavedToast(`Stamped ${p.name}`, 'ok');
       });
 
@@ -1440,6 +1770,60 @@ export class StudioChrome {
 
     chartCard.appendChild(barsRow);
     wrap.appendChild(chartCard);
+
+    // Course Balance Report Summary Card
+    const report = this._store.computeBalanceReport();
+    const okCnt = report.filter((r) => r.status === 'ok').length;
+    const warnCnt = report.filter((r) => r.status === 'warn').length;
+    const tipCnt = report.filter((r) => r.status === 'tip').length;
+
+    const balanceCard = document.createElement('div');
+    balanceCard.className = 'smw-stat-card smw-balance-mini-card';
+    balanceCard.setAttribute('data-testid', 'stats-balance-summary');
+
+    const balHead = document.createElement('div');
+    balHead.className = 'smw-insp-section-title-row';
+    balHead.innerHTML = `<span class="smw-insp-section-title">Balance Report</span>`;
+
+    const countsEl = document.createElement('div');
+    countsEl.className = 'smw-balance-counts';
+    countsEl.innerHTML = `
+      <span class="smw-bal-pill status-ok">${UI_ICONS.checkSm}<span>${okCnt} OK</span></span>
+      ${warnCnt > 0 ? `<span class="smw-bal-pill status-warn">${UI_ICONS.warnTriangle}<span>${warnCnt} Warn</span></span>` : ''}
+      ${tipCnt > 0 ? `<span class="smw-bal-pill status-tip">${UI_ICONS.infoCircle}<span>${tipCnt} Tip</span></span>` : ''}
+    `;
+    balHead.appendChild(countsEl);
+    balanceCard.appendChild(balHead);
+
+    const chipsWrap = document.createElement('div');
+    chipsWrap.className = 'smw-balance-chip-list';
+    for (const item of report) {
+      const chip = document.createElement('div');
+      chip.className = `smw-bal-chip status-${item.status}`;
+      chip.title = item.message;
+      const icon =
+        item.status === 'ok'
+          ? UI_ICONS.checkSm
+          : item.status === 'warn'
+            ? UI_ICONS.warnTriangle
+            : UI_ICONS.infoCircle;
+      chip.innerHTML = `${icon}<span>${escapeHtml(item.category)}</span>`;
+      chipsWrap.appendChild(chip);
+    }
+    balanceCard.appendChild(chipsWrap);
+
+    const openValBtn = document.createElement('button');
+    openValBtn.type = 'button';
+    openValBtn.className = 'smw-btn smw-btn-sm smw-btn-cyan';
+    openValBtn.textContent = 'Open Balance & Validator';
+    openValBtn.setAttribute('data-testid', 'btn-open-balance-validator');
+    openValBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      this.openModal('validator');
+    });
+    balanceCard.appendChild(openValBtn);
+
+    wrap.appendChild(balanceCard);
     this._leftBody.appendChild(wrap);
   }
 
@@ -1474,6 +1858,7 @@ export class StudioChrome {
     }
 
     // Validator Pill
+    this._syncMuteButton();
     const issues = this._store.validation.issues;
     const errors = issues.filter((i) => i.severity === 'error').length;
     const warnings = issues.filter((i) => i.severity === 'warning').length;
@@ -1542,6 +1927,11 @@ export class StudioChrome {
   };
 
   private _onGlobalKeyDown = (e: KeyboardEvent): void => {
+    if (this._actions.isMuted) {
+      queueMicrotask(() => {
+        if (!this._disposed) this._syncMuteButton();
+      });
+    }
     if (e.key === 'Escape') {
       if (!this._contextMenuEl.classList.contains('hidden')) {
         e.preventDefault();
@@ -1949,7 +2339,7 @@ export class StudioChrome {
 
   private _renderValidatorModal(): void {
     this._modalBackdrop.innerHTML = '';
-    const { body } = this._createModalShell('Physics & Volume Validator', 'modal-validator', 'smw-modal-wide');
+    const { body } = this._createModalShell('Physics Validator & Course Balance', 'modal-validator', 'smw-modal-wide');
 
     const issues = this._store.validation.issues;
     const summaryBar = document.createElement('div');
@@ -1960,23 +2350,50 @@ export class StudioChrome {
         <button type="button" class="smw-btn smw-btn-sm smw-btn-emerald" data-testid="btn-auto-resolve">Auto-Resolve Volumes</button>
         <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-auto-brace-bridges">Auto-Brace All Bridges</button>
         <button type="button" class="smw-btn smw-btn-sm smw-btn-cyan" data-testid="btn-snap-fish-flames">Snap Fish &amp; Flames to Gaps</button>
+        <button type="button" class="smw-btn smw-btn-sm" data-testid="btn-prune-unused-rails">Clean Unused Rails</button>
+        <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-coin-arc-selection">Coin Arc on Selection</button>
       </div>
     `;
 
+    const fireAssistCue = (didWork: boolean) => {
+      if (didWork && this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('assist');
+      else this._actions.onUiClick?.();
+    };
+
     summaryBar.querySelector('[data-testid="btn-auto-resolve"]')?.addEventListener('click', () => {
-      this._actions.onUiClick?.();
       const n = this._store.applyAutoResolve();
+      fireAssistCue(n > 0);
       this.setSavedToast(n > 0 ? `Auto-resolved ${n} volume issue(s)` : 'Volumes already optimal', 'ok');
     });
     summaryBar.querySelector('[data-testid="btn-auto-brace-bridges"]')?.addEventListener('click', () => {
-      this._actions.onUiClick?.();
       const n = this._store.autoBraceBridgesWithPiers();
+      fireAssistCue(n > 0);
       this.setSavedToast(n > 0 ? `Added ${n} support pier(s)/vine(s)` : 'All bridges already braced', 'ok');
     });
     summaryBar.querySelector('[data-testid="btn-snap-fish-flames"]')?.addEventListener('click', () => {
-      this._actions.onUiClick?.();
       const n = this._store.snapFishAndFlamesToGaps();
+      fireAssistCue(n > 0);
       this.setSavedToast(n > 0 ? `Snapped ${n} aquatic/geyser entity(s)` : 'All fish & flames already aligned', 'ok');
+    });
+    summaryBar.querySelector('[data-testid="btn-prune-unused-rails"]')?.addEventListener('click', () => {
+      const removed = this._store.pruneUnusedRails();
+      fireAssistCue(removed > 0);
+      this.setSavedToast(
+        removed > 0 ? `Pruned ${removed} unused rail(s)` : 'No unused rails to clean',
+        removed > 0 ? 'ok' : 'default',
+      );
+    });
+    summaryBar.querySelector('[data-testid="btn-coin-arc-selection"]')?.addEventListener('click', () => {
+      const hasSupported = this._store.selection.some((ref) => supportsCoinArc(ref.kind));
+      const added = this._store.generateCoinArcForSelection();
+      fireAssistCue(added > 0);
+      if (added > 0) {
+        this.setSavedToast(`Added ${added} coin(s) in parabolic arc`, 'ok');
+      } else if (hasSupported) {
+        this.setSavedToast('Coins already present along selection arc', 'default');
+      } else {
+        this.setSavedToast('Select a bridge, terrace, pillar, float, gap, or bouncepad first', 'warn');
+      }
     });
 
     body.appendChild(summaryBar);
@@ -2015,6 +2432,62 @@ export class StudioChrome {
     }
 
     body.appendChild(list);
+
+    // Course Balance & Pacing Report section
+    const report: BalanceReportItem[] = this._store.computeBalanceReport();
+    const okCount = report.filter((r) => r.status === 'ok').length;
+    const warnCount = report.filter((r) => r.status === 'warn').length;
+    const tipCount = report.filter((r) => r.status === 'tip').length;
+
+    const balSec = document.createElement('div');
+    balSec.className = 'smw-balance-section';
+    balSec.setAttribute('data-testid', 'balance-report-section');
+
+    const balHdr = document.createElement('div');
+    balHdr.className = 'smw-balance-header';
+    balHdr.innerHTML = `
+      <h3>Course Balance &amp; Pacing Report</h3>
+      <div class="smw-balance-counts">
+        <span class="smw-bal-pill status-ok">${UI_ICONS.checkSm}<span>${okCount} OK</span></span>
+        ${warnCount > 0 ? `<span class="smw-bal-pill status-warn">${UI_ICONS.warnTriangle}<span>${warnCount} Warn</span></span>` : ''}
+        ${tipCount > 0 ? `<span class="smw-bal-pill status-tip">${UI_ICONS.infoCircle}<span>${tipCount} Tip</span></span>` : ''}
+      </div>
+    `;
+    balSec.appendChild(balHdr);
+
+    const balList = document.createElement('div');
+    balList.className = 'smw-balance-list';
+    report.forEach((item, idx) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `smw-balance-item status-${item.status}`;
+      row.setAttribute('data-testid', `balance-item-${idx}`);
+      if (item.xPx === undefined) {
+        row.classList.add('is-static');
+      }
+      const icon =
+        item.status === 'ok'
+          ? UI_ICONS.checkCircle
+          : item.status === 'warn'
+            ? UI_ICONS.warnTriangle
+            : UI_ICONS.infoCircle;
+      row.innerHTML = `
+        <span class="smw-bal-icon">${icon}</span>
+        <span class="smw-bal-cat">${escapeHtml(item.category)}</span>
+        <span class="smw-bal-msg">${escapeHtml(item.message)}</span>
+        <span class="smw-bal-status">${item.status.toUpperCase()}</span>
+      `;
+      row.addEventListener('click', () => {
+        this._actions.onUiClick?.();
+        if (item.xPx !== undefined) {
+          this._actions.onPanToX(item.xPx);
+          this.openModal(null);
+        }
+      });
+      balList.appendChild(row);
+    });
+    balSec.appendChild(balList);
+    body.appendChild(balSec);
   }
 
   private _renderPaletteModal(): void {
@@ -2044,8 +2517,41 @@ export class StudioChrome {
       { group: 'Action', label: 'Save Stage to Library', hint: 'Ctrl+S', run: () => void this._actions.onSaveToLibrary() },
       { group: 'Action', label: 'Open Share & QR Modal', hint: 'Share', run: () => this.openModal('share') },
       { group: 'Action', label: 'Open Course Library', hint: 'Library', run: () => this.openModal('library') },
-      { group: 'Action', label: 'Open Validator & Auto-Fix', hint: 'Check', run: () => this.openModal('validator') },
+      { group: 'Action', label: 'Open Validator & Balance Report', hint: 'Check', run: () => this.openModal('validator') },
       { group: 'Action', label: 'Auto-Resolve All Volumes', hint: 'Fix', run: () => this._store.applyAutoResolve() },
+      {
+        group: 'Action',
+        label: 'Clean Unused Rails',
+        hint: 'Assist',
+        run: () => {
+          const n = this._store.pruneUnusedRails();
+          if (n > 0) this._actions.onEntityAudioCue?.('assist');
+          this.setSavedToast(n > 0 ? `Pruned ${n} unused rail(s)` : 'No unused rails to clean', n > 0 ? 'ok' : 'default');
+        },
+      },
+      {
+        group: 'Action',
+        label: 'Coin Arc on Selection',
+        hint: 'Assist',
+        run: () => {
+          const n = this._store.generateCoinArcForSelection();
+          if (n > 0) this._actions.onEntityAudioCue?.('assist');
+          this.setSavedToast(
+            n > 0 ? `Added ${n} coin(s) in parabolic arc` : 'Select a platform, bridge, gap, or bouncepad first',
+            n > 0 ? 'ok' : 'warn',
+          );
+        },
+      },
+      {
+        group: 'Action',
+        label: 'Toggle Studio Audio Mute',
+        hint: 'Audio',
+        run: () => {
+          const next = this._actions.onToggleMute ? this._actions.onToggleMute() : !this._localMuted;
+          this._localMuted = next;
+          this._syncMuteButton();
+        },
+      },
       { group: 'Action', label: 'Fit Whole Course in 2D', hint: 'View', run: () => this._actions.onFitCourse() },
       {
         group: 'View',

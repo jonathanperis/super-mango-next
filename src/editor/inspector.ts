@@ -2,16 +2,8 @@
  * Dynamic Property Inspector, Multi-Selection Batch Bar, and Course & Physics Studio
  * for Super Mango Whimsy Studio.
  */
-import {
-  BRIDGE_TILE_W,
-  FLOOR_GAP_W,
-  FLOOR_Y,
-  SAW_DISPLAY_H,
-  SPIKE_TILE_H,
-  TILE_SIZE,
-  platformTopY,
-} from '../level/coordinates';
-import type { LevelData, LevelPhysicsOverrides, LightingPreset, PlatformData } from '../level/types';
+import { FLOOR_Y } from '../level/coordinates';
+import type { LevelData, LevelPhysicsOverrides, LightingPreset } from '../level/types';
 import {
   ENTITY_CATALOG,
   LIGHTING_MOOD_META,
@@ -21,15 +13,19 @@ import {
 } from './catalog';
 import {
   EditorStore,
-  type EntityRef,
+  canSnapEntityToGround,
   getEntityBoundsPx,
   getEntityData,
+  supportsCoinArc,
+  type EntityRef,
 } from './state';
 
 export interface PropertyInspectorOptions {
   onFocusEntity?: (ref: EntityRef) => void;
   onPlayFromCursor?: (xPx: number, yPx: number) => void;
   onUiClick?: () => void;
+  onEntityAudioCue?: (cue: 'place' | 'erase' | 'undo' | 'redo' | 'assist' | 'prefab') => void;
+  onToast?: (msg: string, variant?: 'default' | 'ok' | 'warn') => void;
 }
 
 const LIGHTING_ORDER: readonly LightingPreset[] = [
@@ -117,7 +113,7 @@ export class PropertyInspector {
       return `none:${this._courseTab}`;
     }
     if (sel.length > 1) {
-      return `multi:${sel.length}`;
+      return `multi:${sel.length}:${sel.some((r) => supportsCoinArc(r.kind)) ? 1 : 0}`;
     }
     const ref = sel[0];
     if (ref.kind === 'float_platform') {
@@ -218,15 +214,21 @@ export class PropertyInspector {
     btnFocus.setAttribute('data-testid', 'insp-focus');
 
     const btnDup = this._makeBtn('Duplicate', 'smw-btn smw-btn-xs', () => {
-      this._opts.onUiClick?.();
-      this._store.duplicateSelection(24);
+      if (this._store.duplicateSelection(24).length > 0 && this._opts.onEntityAudioCue) {
+        this._opts.onEntityAudioCue('place');
+      } else {
+        this._opts.onUiClick?.();
+      }
     });
     btnDup.setAttribute('data-testid', 'insp-duplicate');
     if (spec.singleton) btnDup.disabled = true;
 
     const btnDel = this._makeBtn('Delete', 'smw-btn smw-btn-xs smw-btn-danger', () => {
-      this._opts.onUiClick?.();
-      this._store.deleteSelection();
+      if (this._store.deleteSelection() > 0 && this._opts.onEntityAudioCue) {
+        this._opts.onEntityAudioCue('erase');
+      } else {
+        this._opts.onUiClick?.();
+      }
     });
     btnDel.setAttribute('data-testid', 'insp-delete');
     if (ref.kind === 'player_start') btnDel.disabled = true;
@@ -271,10 +273,17 @@ export class PropertyInspector {
     const actionGrid = document.createElement('div');
     actionGrid.className = 'smw-quick-actions';
 
-    if (this._canSnapToGround(ref.kind)) {
+    if (supportsCoinArc(ref.kind)) {
+      actionGrid.appendChild(this._makeCoinArcButton());
+    }
+
+    if (canSnapEntityToGround(ref.kind)) {
       const snapGroundBtn = this._makeBtn('Snap to Ground', 'smw-btn smw-btn-sm', () => {
-        this._opts.onUiClick?.();
-        this._snapEntityToGround(this._activeRef ?? ref);
+        if (this._store.snapEntityToGround(this._activeRef ?? ref) && this._opts.onEntityAudioCue) {
+          this._opts.onEntityAudioCue('assist');
+        } else {
+          this._opts.onUiClick?.();
+        }
       });
       snapGroundBtn.setAttribute('data-testid', 'insp-snap-ground');
       actionGrid.appendChild(snapGroundBtn);
@@ -287,8 +296,11 @@ export class PropertyInspector {
       ref.kind === 'fire_flame'
     ) {
       const snapGapBtn = this._makeBtn('Snap to Nearest Water Gap', 'smw-btn smw-btn-sm smw-btn-cyan', () => {
-        this._opts.onUiClick?.();
-        this._snapEntityToNearestGap(this._activeRef ?? ref);
+        if (this._store.snapEntityToNearestGap(this._activeRef ?? ref) && this._opts.onEntityAudioCue) {
+          this._opts.onEntityAudioCue('assist');
+        } else {
+          this._opts.onUiClick?.();
+        }
       });
       snapGapBtn.setAttribute('data-testid', 'insp-snap-gap');
       actionGrid.appendChild(snapGapBtn);
@@ -296,8 +308,9 @@ export class PropertyInspector {
 
     if (ref.kind === 'bridge') {
       const pierBtn = this._makeBtn('Add Twin Piers', 'smw-btn smw-btn-sm', () => {
-        this._opts.onUiClick?.();
-        this._addTwinPiersForBridge(this._activeRef ?? ref);
+        this._store.addTwinPiersForBridge(this._activeRef ?? ref);
+        if (this._opts.onEntityAudioCue) this._opts.onEntityAudioCue('assist');
+        else this._opts.onUiClick?.();
       });
       pierBtn.setAttribute('data-testid', 'insp-add-twin-piers');
       actionGrid.appendChild(pierBtn);
@@ -305,8 +318,11 @@ export class PropertyInspector {
 
     if (spec.hasPatrol) {
       const centerPatrolBtn = this._makeBtn('Center Patrol Range', 'smw-btn smw-btn-sm', () => {
-        this._opts.onUiClick?.();
-        this._centerPatrolRange(this._activeRef ?? ref);
+        if (this._store.centerPatrolRange(this._activeRef ?? ref) && this._opts.onEntityAudioCue) {
+          this._opts.onEntityAudioCue('assist');
+        } else {
+          this._opts.onUiClick?.();
+        }
       });
       centerPatrolBtn.setAttribute('data-testid', 'insp-center-patrol');
       actionGrid.appendChild(centerPatrolBtn);
@@ -537,171 +553,6 @@ export class PropertyInspector {
     return row;
   }
 
-  private _canSnapToGround(kind: EntityRef['kind']): boolean {
-    return (
-      kind === 'player_start' ||
-      kind === 'last_star' ||
-      kind === 'checkpoint' ||
-      kind === 'coin' ||
-      kind === 'star_yellow' ||
-      kind === 'star_green' ||
-      kind === 'star_red' ||
-      kind === 'wonder_coin' ||
-      kind === 'wonder_bud' ||
-      kind === 'wonder_flower' ||
-      kind === 'wonder_seed' ||
-      kind === 'secret_stash' ||
-      kind === 'spike_row' ||
-      kind === 'circular_saw' ||
-      kind === 'bridge' ||
-      kind === 'float_platform'
-    );
-  }
-
-  private _surfaceYBelowX(xPx: number): number {
-    let bestY = FLOOR_Y;
-    for (const p of this._store.level.platforms || []) {
-      const px = Number(p.x ?? 0);
-      const pw = Math.max(1, Number(p.tile_width ?? 1)) * TILE_SIZE;
-      if (xPx >= px && xPx <= px + pw) {
-        const topY = platformTopY(Math.max(1, Number(p.tile_height ?? 1)));
-        if (topY < bestY) bestY = topY;
-      }
-    }
-    return bestY;
-  }
-
-  private _snapEntityToGround(ref: EntityRef): void {
-    const b = getEntityBoundsPx(this._store.level, ref);
-    if (!b) return;
-    const cx = b.x + b.w * 0.5;
-    const surfY = this._surfaceYBelowX(cx);
-    let nextY = surfY;
-    switch (ref.kind) {
-      case 'player_start':
-      case 'checkpoint':
-      case 'secret_stash':
-      case 'bridge':
-        nextY = surfY;
-        break;
-      case 'circular_saw':
-        nextY = surfY - SAW_DISPLAY_H;
-        break;
-      case 'spike_row':
-        nextY = surfY - SPIKE_TILE_H;
-        break;
-      case 'wonder_bud':
-        nextY = surfY - 20;
-        break;
-      case 'wonder_flower':
-      case 'wonder_seed':
-        nextY = surfY - 36;
-        break;
-      case 'float_platform':
-        nextY = surfY - 18;
-        break;
-      default:
-        // collectibles & stars sit cleanly 28px above terrain top
-        nextY = surfY - 28;
-        break;
-    }
-    this._store.updateEntity(ref, { y: Math.max(16, Math.min(FLOOR_Y, Math.round(nextY))) });
-  }
-
-  private _snapEntityToNearestGap(ref: EntityRef): void {
-    const gaps = this._store.level.floor_gaps || [];
-    if (gaps.length === 0) return;
-    const data = getEntityData(this._store.level, ref) as { x?: number } | null;
-    const curX = Number(data?.x ?? 0);
-    const pool = gaps.filter((g) => g > 0);
-    const candidates = pool.length > 0 ? pool : gaps;
-    let best = candidates[0];
-    let bestD = Infinity;
-    for (const g of candidates) {
-      const center = g + FLOOR_GAP_W * 0.5;
-      const d = Math.abs(center - curX);
-      if (d < bestD) {
-        bestD = d;
-        best = g;
-      }
-    }
-    if (ref.kind === 'fish' || ref.kind === 'faster_fish') {
-      this._store.updateEntity(ref, {
-        x: best + FLOOR_GAP_W * 0.5,
-        patrol_x0: best + 4,
-        patrol_x1: best + FLOOR_GAP_W - 4,
-      });
-    } else {
-      this._store.updateEntity(ref, { x: best });
-    }
-  }
-
-  private _addTwinPiersForBridge(ref: EntityRef): void {
-    const data = getEntityData(this._store.level, ref) as { x?: number; y?: number; brick_count?: number } | null;
-    if (!data) return;
-    const brX = Number(data.x ?? 0);
-    const brY = Number(data.y ?? platformTopY(2));
-    const brW = Math.max(2, Math.floor(Number(data.brick_count ?? 6))) * BRIDGE_TILE_W;
-    const th = Math.max(1, Math.min(4, Math.round((FLOOR_Y + 16 - brY) / TILE_SIZE)));
-    const pTop = platformTopY(th);
-    const platforms = this._store.level.platforms || [];
-    const hasSupport = (edgeX: number, left: boolean) =>
-      platforms.some((p) => {
-        const pw = Math.max(1, Number(p.tile_width ?? 1)) * TILE_SIZE;
-        const pt = platformTopY(Math.max(1, Number(p.tile_height ?? 1)));
-        if (Math.abs(pt - brY) > 20) return false;
-        return left ? p.x <= edgeX && p.x + pw >= edgeX - 16 : p.x <= edgeX + 16 && p.x + pw >= edgeX;
-      });
-
-    const batch: Array<{ kind: 'platform_pillar' | 'vine'; data: unknown }> = [];
-    if (!hasSupport(brX, true)) {
-      const pierX = Math.max(0, Math.round(brX - TILE_SIZE));
-      batch.push({
-        kind: 'platform_pillar',
-        data: { x: pierX, tile_height: th, tile_width: 1, surface: 'pillar' } as PlatformData,
-      });
-      if (FLOOR_Y - pTop > 66) {
-        const tileCount = Math.max(3, Math.ceil((FLOOR_Y - pTop - 44) / 19) + 1);
-        batch.push({ kind: 'vine', data: { x: pierX + 8, y: pTop, tile_count: tileCount } });
-      }
-    }
-    if (!hasSupport(brX + brW, false)) {
-      batch.push({
-        kind: 'platform_pillar',
-        data: { x: Math.max(0, Math.round(brX + brW)), tile_height: th, tile_width: 1, surface: 'pillar' } as PlatformData,
-      });
-    }
-    if (batch.length > 0) {
-      this._store.addEntitiesBatch(batch, { selectNew: false });
-    } else {
-      this._store.autoBraceBridgesWithPiers();
-    }
-  }
-
-  private _centerPatrolRange(ref: EntityRef): void {
-    const data = getEntityData(this._store.level, ref) as {
-      x?: number;
-      patrol_x0?: number;
-      patrol_x1?: number;
-    } | null;
-    if (!data) return;
-    const x = Number(data.x ?? 0);
-    if (ref.kind === 'fish' || ref.kind === 'faster_fish') {
-      this._store.updateEntity(ref, {
-        patrol_x0: Math.max(0, Math.round(x - 12)),
-        patrol_x1: Math.round(x + 12),
-      });
-      return;
-    }
-    const curSpan = Math.max(64, Math.abs(Number(data.patrol_x1 ?? x + 64) - Number(data.patrol_x0 ?? x - 64)));
-    const half = Math.round(curSpan * 0.5);
-    const center = ref.kind === 'spider' || ref.kind === 'jumping_spider' ? x + 32 : x;
-    this._store.updateEntity(ref, {
-      patrol_x0: Math.max(0, Math.round(center - half)),
-      patrol_x1: Math.round(center + half),
-    });
-  }
-
   // -------------------------------------------------------------------------
   // Multi-Selection Batch Inspector
   // -------------------------------------------------------------------------
@@ -784,30 +635,41 @@ export class PropertyInspector {
     opsCol.className = 'smw-quick-actions';
 
     const btnDist = this._makeBtn('Distribute Horizontally', 'smw-btn smw-btn-sm', () => {
-      this._opts.onUiClick?.();
       this._store.distributeSelectionHoriz();
+      if (this._opts.onEntityAudioCue) this._opts.onEntityAudioCue('assist');
+      else this._opts.onUiClick?.();
     });
     btnDist.setAttribute('data-testid', 'insp-distribute-h');
     if (sel.length < 3) btnDist.disabled = true;
 
     const btnMirror = this._makeBtn('Mirror Horizontally', 'smw-btn smw-btn-sm', () => {
-      this._opts.onUiClick?.();
       this._store.mirrorSelectionHoriz();
+      if (this._opts.onEntityAudioCue) this._opts.onEntityAudioCue('assist');
+      else this._opts.onUiClick?.();
     });
     btnMirror.setAttribute('data-testid', 'insp-mirror-h');
 
     const btnDup = this._makeBtn('Duplicate Selection', 'smw-btn smw-btn-sm', () => {
-      this._opts.onUiClick?.();
-      this._store.duplicateSelection(24);
+      if (this._store.duplicateSelection(24).length > 0 && this._opts.onEntityAudioCue) {
+        this._opts.onEntityAudioCue('place');
+      } else {
+        this._opts.onUiClick?.();
+      }
     });
     btnDup.setAttribute('data-testid', 'insp-dup-multi');
 
     const btnDel = this._makeBtn('Delete Selection', 'smw-btn smw-btn-sm smw-btn-danger', () => {
-      this._opts.onUiClick?.();
-      this._store.deleteSelection();
+      if (this._store.deleteSelection() > 0 && this._opts.onEntityAudioCue) {
+        this._opts.onEntityAudioCue('erase');
+      } else {
+        this._opts.onUiClick?.();
+      }
     });
     btnDel.setAttribute('data-testid', 'insp-del-multi');
 
+    if (sel.some((r) => supportsCoinArc(r.kind))) {
+      opsCol.appendChild(this._makeCoinArcButton('insp-coin-arc-multi'));
+    }
     opsCol.append(btnDist, btnMirror, btnDup, btnDel);
     opsSec.appendChild(opsCol);
     this._scrollEl.appendChild(opsSec);
@@ -1359,6 +1221,22 @@ export class PropertyInspector {
     }
 
     this._scrollEl.appendChild(slidersSec);
+  }
+
+  private _makeCoinArcButton(testId = 'insp-coin-arc'): HTMLButtonElement {
+    const btn = this._makeBtn('Coin Arc Above', 'smw-btn smw-btn-sm smw-btn-amber', () => {
+      const added = this._store.generateCoinArcForSelection();
+      if (added > 0) {
+        if (this._opts.onEntityAudioCue) this._opts.onEntityAudioCue('assist');
+        else this._opts.onUiClick?.();
+        this._opts.onToast?.(`Added ${added} coin(s) in parabolic arc`, 'ok');
+      } else {
+        this._opts.onUiClick?.();
+        this._opts.onToast?.('Coins already present along selection arc', 'default');
+      }
+    });
+    btn.setAttribute('data-testid', testId);
+    return btn;
   }
 
   private _makeBtn(label: string, className: string, onClick: () => void): HTMLButtonElement {

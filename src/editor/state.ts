@@ -4,7 +4,10 @@
  */
 import {
   BRIDGE_TILE_W,
+  FLOOR_GAP_W,
   FLOOR_Y,
+  SAW_DISPLAY_H,
+  SPIKE_TILE_H,
   TILE_SIZE,
   effectiveSpawn,
   platformTopY,
@@ -86,6 +89,13 @@ export interface ValidationIssue {
   source: 'overlap' | 'reachability' | 'adjustment' | 'schema';
   message: string;
   ref?: EntityRef;
+  xPx?: number;
+}
+
+export interface BalanceReportItem {
+  status: 'ok' | 'warn' | 'tip';
+  category: string;
+  message: string;
   xPx?: number;
 }
 
@@ -196,6 +206,44 @@ const ARRAY_STORAGE_KEY: Partial<Record<EntityKind, keyof LevelData>> = {
 
 export function getEntityLayer(kind: EntityKind): LayerId {
   return LAYER_MAP[kind];
+}
+
+const COIN_ARC_KINDS = new Set<EntityKind>([
+  'bridge',
+  'platform_terrace',
+  'platform_pillar',
+  'float_platform',
+  'floor_gap',
+  'bouncepad_small',
+  'bouncepad_medium',
+  'bouncepad_high',
+]);
+
+export function supportsCoinArc(kind: EntityKind): boolean {
+  return COIN_ARC_KINDS.has(kind);
+}
+
+const GROUND_SNAP_KINDS = new Set<EntityKind>([
+  'player_start',
+  'last_star',
+  'checkpoint',
+  'coin',
+  'star_yellow',
+  'star_green',
+  'star_red',
+  'wonder_coin',
+  'wonder_bud',
+  'wonder_flower',
+  'wonder_seed',
+  'secret_stash',
+  'spike_row',
+  'circular_saw',
+  'bridge',
+  'float_platform',
+]);
+
+export function canSnapEntityToGround(kind: EntityKind): boolean {
+  return GROUND_SNAP_KINDS.has(kind);
 }
 
 function ensureArrayProp<T>(level: LevelData, key: keyof LevelData): T[] {
@@ -2225,6 +2273,472 @@ export class EditorStore {
 
   applyEstimatedParTime(): void {
     this.updateLevelMeta({ par_time: this.analytics.estimatedParSec });
+  }
+
+  generateCoinArcForSelection(count = 5, arcHeightPx = 56): number {
+    if (this.layerLocked.collectibles) return 0;
+    const targets = this.selection.filter((ref) => supportsCoinArc(ref.kind));
+    if (targets.length === 0) return 0;
+
+    const occupiedCenters: Point2D[] = [];
+    for (const c of this.level.coins || []) occupiedCenters.push({ x: c.x + 8, y: c.y + 8 });
+    for (const s of this.level.star_yellows || []) occupiedCenters.push({ x: s.x + 8, y: s.y + 8 });
+    for (const s of this.level.star_greens || []) occupiedCenters.push({ x: s.x + 8, y: s.y + 8 });
+    for (const s of this.level.star_reds || []) occupiedCenters.push({ x: s.x + 8, y: s.y + 8 });
+    for (const wc of this.level.wonder_coins || []) occupiedCenters.push({ x: wc.x + 12, y: wc.y + 12 });
+    if (this.level.last_star) {
+      occupiedCenters.push({ x: this.level.last_star.x + 12, y: this.level.last_star.y + 12 });
+    }
+
+    const n = Math.max(1, Math.min(24, Math.floor(count)));
+    const maxWorldCoinX = Math.max(0, worldWidthPx(this.level) - 16);
+    const toAdd: Point2D[] = [];
+
+    for (const ref of targets) {
+      const bounds = getEntityBoundsPx(this.level, ref);
+      if (!bounds) continue;
+
+      const topSurfaceY = bounds.y;
+      // Coin sprite is 16px tall; bottom edge stays >= 28px above topSurfaceY
+      const baseY = Math.max(16, Math.min(FLOOR_Y - 12, Math.round(topSurfaceY - 44)));
+      const effArcH = Math.max(0, Math.min(Math.max(0, arcHeightPx), baseY - 16));
+
+      const cx = bounds.x + bounds.w * 0.5;
+      const minSpan = n > 1 ? (n - 1) * 26 : 0;
+      const span = Math.max(bounds.w - 16, Math.max(96, Math.min(220, minSpan)));
+      const x0 = cx - span * 0.5 - 8;
+      const x1 = cx + span * 0.5 - 8;
+
+      for (let i = 0; i < n; i++) {
+        const t = n === 1 ? 0.5 : i / (n - 1);
+        const x = Math.max(0, Math.min(maxWorldCoinX, Math.round(x0 + (x1 - x0) * t)));
+        const rawY = n === 1 ? baseY - effArcH : baseY - 4 * effArcH * t * (1 - t);
+        const y = Math.max(16, Math.min(FLOOR_Y - 12, Math.round(rawY)));
+        const candCx = x + 8;
+        const candCy = y + 8;
+        const tooClose = occupiedCenters.some((pt) => Math.hypot(candCx - pt.x, candCy - pt.y) < 24);
+        if (tooClose) continue;
+        toAdd.push({ x, y });
+        occupiedCenters.push({ x: candCx, y: candCy });
+      }
+    }
+
+    if (toAdd.length === 0) return 0;
+
+    this._mutate(() => {
+      for (const pt of toAdd) {
+        this._insertRawEntity('coin', pt);
+      }
+    });
+    return toAdd.length;
+  }
+
+  pruneUnusedRails(): number {
+    const rails = this.level.rails || [];
+    if (rails.length === 0) return 0;
+
+    const used = new Set<number>();
+    for (const fp of this.level.float_platforms || []) {
+      if (String(fp.mode).toUpperCase() === 'RAIL') {
+        const idx = Math.floor(Number(fp.rail_index));
+        if (Number.isInteger(idx) && idx >= 0 && idx < rails.length) {
+          used.add(idx);
+        }
+      }
+    }
+    for (const sb of this.level.spike_blocks || []) {
+      const idx = Math.floor(Number(sb.rail_index));
+      if (Number.isInteger(idx) && idx >= 0 && idx < rails.length) {
+        used.add(idx);
+      }
+    }
+
+    if (used.size === rails.length) return 0;
+
+    let removed = 0;
+    this._mutate(() => {
+      const curRails = this.level.rails || [];
+      const nextRails: RailData[] = [];
+      const indexMap = new Map<number, number>();
+      for (let i = 0; i < curRails.length; i++) {
+        if (used.has(i)) {
+          indexMap.set(i, nextRails.length);
+          nextRails.push(curRails[i]);
+        } else {
+          removed++;
+        }
+      }
+      this.level.rails = nextRails;
+
+      for (const fp of this.level.float_platforms || []) {
+        const idx = Math.floor(Number(fp.rail_index));
+        const mapped = indexMap.get(idx);
+        if (String(fp.mode).toUpperCase() === 'RAIL') {
+          if (mapped !== undefined) fp.rail_index = mapped;
+        } else {
+          fp.rail_index = mapped !== undefined ? mapped : 0;
+        }
+      }
+
+      for (const sb of this.level.spike_blocks || []) {
+        const idx = Math.floor(Number(sb.rail_index));
+        const mapped = indexMap.get(idx);
+        if (mapped !== undefined) sb.rail_index = mapped;
+      }
+
+      this.selection = this.selection.flatMap((ref) => {
+        if (ref.kind !== 'rail') return [ref];
+        const mapped = indexMap.get(ref.index);
+        return mapped !== undefined ? [{ kind: 'rail', index: mapped }] : [];
+      });
+    });
+
+    return removed;
+  }
+
+  computeBalanceReport(): BalanceReportItem[] {
+    const report: BalanceReportItem[] = [];
+    const screens = screenCount(this.level);
+    const worldW = worldWidthPx(this.level);
+    const spawn = effectiveSpawn(this.level);
+    const goalX = this.level.last_star ? Number(this.level.last_star.x) : worldW;
+
+    // 1. Checkpoint Pacing (flag gaps > 1600px without a checkpoint or start-to-goal)
+    const cpXs = (this.level.checkpoints || [])
+      .map((c) => Number(c.x))
+      .filter((x) => Number.isFinite(x) && x > spawn.x && x < goalX)
+      .sort((a, b) => a - b);
+    const stops = [spawn.x, ...cpXs, Math.max(spawn.x, goalX)];
+    let maxGap = 0;
+    let cpWarnCount = 0;
+    for (let i = 0; i < stops.length - 1; i++) {
+      const span = Math.round(stops[i + 1] - stops[i]);
+      if (span > maxGap) maxGap = span;
+      if (span > 1600) {
+        cpWarnCount++;
+        const midX = Math.round((stops[i] + stops[i + 1]) * 0.5);
+        const startLbl = i === 0 ? 'Start' : `Checkpoint #${i}`;
+        const endLbl = i === stops.length - 2 ? (this.level.last_star ? 'Goal' : 'Course End') : `Checkpoint #${i + 1}`;
+        report.push({
+          status: 'warn',
+          category: 'Checkpoints',
+          message: `Long ${span}px stretch (${startLbl} to ${endLbl}) without a checkpoint (> 1600px).`,
+          xPx: midX,
+        });
+      }
+    }
+    if (cpWarnCount === 0) {
+      report.push({
+        status: 'ok',
+        category: 'Checkpoints',
+        message: `Checkpoint pacing balanced (max stretch ${maxGap}px <= 1600px, ${cpXs.length} checkpoint${cpXs.length === 1 ? '' : 's'}).`,
+      });
+    }
+
+    // 2. Coin & Collectible Richness
+    const a = computeCourseAnalytics(this.level);
+    if (a.totalCoins === 0) {
+      report.push({
+        status: 'warn',
+        category: 'Coins',
+        message: '0 coins placed. Use Coin Arc Above on platforms, bridges, or gaps to guide jumps.',
+      });
+    } else if (a.totalCoins < Math.max(4, screens * 2)) {
+      report.push({
+        status: 'tip',
+        category: 'Coins',
+        message: `Light coin density (${a.totalCoins} across ${screens} screens). Consider adding guiding coin arcs.`,
+      });
+    } else {
+      report.push({
+        status: 'ok',
+        category: 'Coins',
+        message: `${a.totalCoins} coins${a.totalStars > 0 ? ` and ${a.totalStars} heal star(s)` : ''} reward platforming lines.`,
+      });
+    }
+
+    // 3. Whimsy Flower, Seed & 3 Big Whimsy Coins
+    const hasFlower = Boolean(this.level.wonder_flower);
+    const hasSeed = Boolean(this.level.wonder_seed);
+    const wCoinCount = this.level.wonder_coins?.length ?? 0;
+    const missingWhimsy: string[] = [];
+    if (!hasFlower) missingWhimsy.push('Whimsy Flower');
+    if (!hasSeed) missingWhimsy.push('Whimsy Seed');
+    if (wCoinCount < 3) missingWhimsy.push(`${3 - wCoinCount} Big Whimsy Coin(s) (${wCoinCount}/3)`);
+    if (missingWhimsy.length > 0) {
+      report.push({
+        status: 'warn',
+        category: 'Whimsy',
+        message: `Missing ${missingWhimsy.join(', ')} for complete Whimsy progression.`,
+        xPx: this.level.wonder_flower?.x ?? this.level.wonder_seed?.x,
+      });
+    } else {
+      report.push({
+        status: 'ok',
+        category: 'Whimsy',
+        message: `Full Whimsy set present (Flower, Seed & ${wCoinCount} Big Whimsy Coins).`,
+      });
+    }
+
+    // 4. Water Gap Shader Cap (<= 8)
+    const gapCount = (this.level.floor_gaps || []).length;
+    if (gapCount > 8) {
+      report.push({
+        status: 'warn',
+        category: 'Water Shader',
+        message: `Water gap shader cap exceeded (${gapCount}/8 max). Remove ${gapCount - 8} gap(s) or run Auto-Resolve.`,
+        xPx: this.level.floor_gaps[8],
+      });
+    } else {
+      report.push({
+        status: 'ok',
+        category: 'Water Shader',
+        message: `Water gaps within WebGL2 shader cap (${gapCount}/8 used).`,
+      });
+    }
+
+    // 5. Enemy & Hazard Pacing Per Screen
+    const threatsPerScreen = new Array<number>(screens).fill(0);
+    const markThreat = (xPx: number) => {
+      const idx = Math.max(0, Math.min(screens - 1, Math.floor(xPx / 400)));
+      threatsPerScreen[idx]++;
+    };
+    for (const s of [
+      ...(this.level.spiders || []),
+      ...(this.level.jumping_spiders || []),
+      ...(this.level.birds || []),
+      ...(this.level.faster_birds || []),
+      ...(this.level.fish || []),
+      ...(this.level.faster_fish || []),
+    ]) {
+      markThreat(s.x);
+    }
+    for (const h of [
+      ...(this.level.circular_saws || []),
+      ...(this.level.spike_rows || []),
+      ...(this.level.spike_platforms || []),
+      ...(this.level.blue_flames || []),
+      ...(this.level.fire_flames || []),
+    ]) {
+      markThreat(h.x);
+    }
+    for (const ax of this.level.axe_traps || []) markThreat(ax.pillar_x);
+    for (const sb of this.level.spike_blocks || []) {
+      const r = this.level.rails?.[sb.rail_index];
+      markThreat(r ? r.x : 0);
+    }
+
+    const crowdedScreens: Array<{ screen: number; count: number }> = [];
+    let maxScreenThreats = 0;
+    threatsPerScreen.forEach((cnt, idx) => {
+      if (cnt > maxScreenThreats) maxScreenThreats = cnt;
+      if (cnt >= 5) crowdedScreens.push({ screen: idx + 1, count: cnt });
+    });
+
+    if (crowdedScreens.length > 0) {
+      for (const cs of crowdedScreens) {
+        report.push({
+          status: 'warn',
+          category: 'Pacing',
+          message: `Screen S${cs.screen} has ${cs.count} enemies/hazards — spread threats across screens for cleaner pacing.`,
+          xPx: (cs.screen - 1) * 400 + 200,
+        });
+      }
+    } else if (a.totalEnemies + a.totalHazards === 0) {
+      report.push({
+        status: 'tip',
+        category: 'Pacing',
+        message: 'No enemies or hazards placed — add light patrols or traps to build tension across acts.',
+      });
+    } else {
+      report.push({
+        status: 'ok',
+        category: 'Pacing',
+        message: `Even threat pacing (${a.totalEnemies} enemies, ${a.totalHazards} hazards, peak ${maxScreenThreats}/screen · ${a.difficultyLabel}).`,
+      });
+    }
+
+    // 6. Unused Steel Rails tip (only surfaced if unused rails exist)
+    const rails = this.level.rails || [];
+    if (rails.length > 0) {
+      const usedRails = new Set<number>();
+      for (const fp of this.level.float_platforms || []) {
+        if (String(fp.mode).toUpperCase() === 'RAIL') usedRails.add(Math.floor(Number(fp.rail_index)));
+      }
+      for (const sb of this.level.spike_blocks || []) usedRails.add(Math.floor(Number(sb.rail_index)));
+      let unusedCount = 0;
+      for (let i = 0; i < rails.length; i++) {
+        if (!usedRails.has(i)) unusedCount++;
+      }
+      if (unusedCount > 0) {
+        report.push({
+          status: 'tip',
+          category: 'Rails',
+          message: `${unusedCount} unused Steel Rail(s) found — run Clean Unused Rails to keep tracks tidy.`,
+        });
+      }
+    }
+
+    return report;
+  }
+
+  private _surfaceYBelowX(xPx: number): number {
+    let bestY = FLOOR_Y;
+    for (const p of this.level.platforms || []) {
+      const px = Number(p.x ?? 0);
+      const pw = Math.max(1, Number(p.tile_width ?? 1)) * TILE_SIZE;
+      if (xPx >= px && xPx <= px + pw) {
+        const topY = platformTopY(Math.max(1, Number(p.tile_height ?? 1)));
+        if (topY < bestY) bestY = topY;
+      }
+    }
+    return bestY;
+  }
+
+  snapEntityToGround(ref: EntityRef): boolean {
+    if (!canSnapEntityToGround(ref.kind) || this.layerLocked[getEntityLayer(ref.kind)]) return false;
+    const b = getEntityBoundsPx(this.level, ref);
+    if (!b) return false;
+    const cx = b.x + b.w * 0.5;
+    const surfY = this._surfaceYBelowX(cx);
+    let nextY = surfY;
+    switch (ref.kind) {
+      case 'player_start':
+      case 'checkpoint':
+      case 'secret_stash':
+      case 'bridge':
+        nextY = surfY;
+        break;
+      case 'circular_saw':
+        nextY = surfY - SAW_DISPLAY_H;
+        break;
+      case 'spike_row':
+        nextY = surfY - SPIKE_TILE_H;
+        break;
+      case 'wonder_bud':
+        nextY = surfY - 20;
+        break;
+      case 'wonder_flower':
+      case 'wonder_seed':
+        nextY = surfY - 36;
+        break;
+      case 'float_platform':
+        nextY = surfY - 18;
+        break;
+      default:
+        nextY = surfY - 28;
+        break;
+    }
+    this.updateEntity(ref, { y: Math.max(16, Math.min(FLOOR_Y, Math.round(nextY))) });
+    return true;
+  }
+
+  snapEntityToNearestGap(ref: EntityRef): boolean {
+    if (
+      ref.kind !== 'fish' &&
+      ref.kind !== 'faster_fish' &&
+      ref.kind !== 'blue_flame' &&
+      ref.kind !== 'fire_flame'
+    ) {
+      return false;
+    }
+    if (this.layerLocked[getEntityLayer(ref.kind)]) return false;
+    const gaps = this.level.floor_gaps || [];
+    if (gaps.length === 0) return false;
+    const data = getEntityData(this.level, ref) as { x?: number } | null;
+    const curX = Number(data?.x ?? 0);
+    const pool = gaps.filter((g) => g > 0);
+    const candidates = pool.length > 0 ? pool : gaps;
+    let best = candidates[0];
+    let bestD = Infinity;
+    for (const g of candidates) {
+      const center = g + FLOOR_GAP_W * 0.5;
+      const d = Math.abs(center - curX);
+      if (d < bestD) {
+        bestD = d;
+        best = g;
+      }
+    }
+    if (ref.kind === 'fish' || ref.kind === 'faster_fish') {
+      this.updateEntity(ref, {
+        x: best + FLOOR_GAP_W * 0.5,
+        patrol_x0: best + 4,
+        patrol_x1: best + FLOOR_GAP_W - 4,
+      });
+    } else {
+      this.updateEntity(ref, { x: best });
+    }
+    return true;
+  }
+
+  addTwinPiersForBridge(ref: EntityRef): number {
+    if (ref.kind !== 'bridge') return 0;
+    const data = getEntityData(this.level, ref) as { x?: number; y?: number; brick_count?: number } | null;
+    if (!data) return 0;
+    const brX = Number(data.x ?? 0);
+    const brY = Number(data.y ?? platformTopY(2));
+    const brW = Math.max(2, Math.floor(Number(data.brick_count ?? 6))) * BRIDGE_TILE_W;
+    const th = Math.max(1, Math.min(4, Math.round((FLOOR_Y + 16 - brY) / TILE_SIZE)));
+    const pTop = platformTopY(th);
+    const platforms = this.level.platforms || [];
+    const hasSupport = (edgeX: number, left: boolean) =>
+      platforms.some((p) => {
+        const pw = Math.max(1, Number(p.tile_width ?? 1)) * TILE_SIZE;
+        const pt = platformTopY(Math.max(1, Number(p.tile_height ?? 1)));
+        if (Math.abs(pt - brY) > 20) return false;
+        return left ? p.x <= edgeX && p.x + pw >= edgeX - 16 : p.x <= edgeX + 16 && p.x + pw >= edgeX;
+      });
+
+    const batch: Array<{ kind: EntityKind; data: unknown }> = [];
+    if (!hasSupport(brX, true)) {
+      const pierX = Math.max(0, Math.round(brX - TILE_SIZE));
+      batch.push({
+        kind: 'platform_pillar',
+        data: { x: pierX, tile_height: th, tile_width: 1, surface: 'pillar' } as PlatformData,
+      });
+      if (FLOOR_Y - pTop > 66) {
+        const tileCount = Math.max(3, Math.ceil((FLOOR_Y - pTop - 44) / 19) + 1);
+        batch.push({ kind: 'vine', data: { x: pierX + 8, y: pTop, tile_count: tileCount } });
+      }
+    }
+    if (!hasSupport(brX + brW, false)) {
+      batch.push({
+        kind: 'platform_pillar',
+        data: { x: Math.max(0, Math.round(brX + brW)), tile_height: th, tile_width: 1, surface: 'pillar' } as PlatformData,
+      });
+    }
+    if (batch.length > 0) {
+      this.addEntitiesBatch(batch, { selectNew: false });
+      return batch.length;
+    }
+    return this.autoBraceBridgesWithPiers();
+  }
+
+  centerPatrolRange(ref: EntityRef): boolean {
+    const spec = ENTITY_CATALOG[ref.kind];
+    if (!spec?.hasPatrol || this.layerLocked[getEntityLayer(ref.kind)]) return false;
+    const data = getEntityData(this.level, ref) as {
+      x?: number;
+      patrol_x0?: number;
+      patrol_x1?: number;
+    } | null;
+    if (!data) return false;
+    const x = Number(data.x ?? 0);
+    if (ref.kind === 'fish' || ref.kind === 'faster_fish') {
+      this.updateEntity(ref, {
+        patrol_x0: Math.max(0, Math.round(x - 12)),
+        patrol_x1: Math.round(x + 12),
+      });
+      return true;
+    }
+    const curSpan = Math.max(64, Math.abs(Number(data.patrol_x1 ?? x + 64) - Number(data.patrol_x0 ?? x - 64)));
+    const half = Math.round(curSpan * 0.5);
+    const center = ref.kind === 'spider' || ref.kind === 'jumping_spider' ? x + 32 : x;
+    this.updateEntity(ref, {
+      patrol_x0: Math.max(0, Math.round(center - half)),
+      patrol_x1: Math.round(center + half),
+    });
+    return true;
   }
 
   setGhostTrail(pts: GhostPoint[]): void {
