@@ -547,13 +547,26 @@ async function installClipboardSpy(cdp) {
   );
 }
 
-async function withFreshTab(mainCdp, cdpPort, width, height, fn) {
-  const res = await mainCdp.send('Target.createTarget', { url: 'about:blank' });
-  const tabId = res.targetId;
+async function withFreshTab(mainCdp, cdpPort, width, height, fn, opts = {}) {
+  let browserCdp = null;
+  let browserContextId = null;
+  let tabId = null;
   let tabCdp = null;
   try {
+    if (opts.incognito) {
+      const ver = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 10000)).json();
+      browserCdp = await connectCdp(ver.webSocketDebuggerUrl);
+      const ctxRes = await browserCdp.send('Target.createBrowserContext', { disposeOnDetach: true });
+      browserContextId = ctxRes.browserContextId;
+      const res = await browserCdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
+      tabId = res.targetId;
+    } else {
+      const res = await mainCdp.send('Target.createTarget', { url: 'about:blank' });
+      tabId = res.targetId;
+    }
     const allTargets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`, 10000)).json();
     const target = allTargets.find((t) => t.id === tabId);
+    if (!target) throw new Error(`Fresh target ${tabId} not found in /json/list`);
     tabCdp = await connectCdp(target.webSocketDebuggerUrl);
     const trackers = createTrackers();
     await setupTrackedTarget(tabCdp, trackers);
@@ -561,13 +574,23 @@ async function withFreshTab(mainCdp, cdpPort, width, height, fn) {
     await tabCdp.send('Emulation.setDeviceMetricsOverride', {
       width,
       height,
-      deviceScaleFactor: 1,
-      mobile: false,
+      deviceScaleFactor: opts.deviceScaleFactor ?? 1,
+      mobile: Boolean(opts.mobile),
     });
+    if (opts.touch) {
+      await tabCdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    }
     return await fn(tabCdp, trackers);
   } finally {
     try { tabCdp?.close(); } catch {}
-    try { await mainCdp.send('Target.closeTarget', { targetId: tabId }); } catch {}
+    const targetCtrl = browserCdp || mainCdp;
+    if (tabId) {
+      try { await targetCtrl.send('Target.closeTarget', { targetId: tabId }); } catch {}
+    }
+    if (browserContextId && browserCdp) {
+      try { await browserCdp.send('Target.disposeBrowserContext', { browserContextId }); } catch {}
+    }
+    try { browserCdp?.close(); } catch {}
   }
 }
 
@@ -1259,7 +1282,8 @@ try {
 
   await clickSelector(mainCdp, '[data-testid="mood-card-twilight_dusk"]');
   await setInputValue(mainCdp, '[data-testid="input-level-name"]', 'E2E Twilight Reef');
-  console.log('  [Step 4a] Mood + name set; opening Physics & Camera tab...');
+  await setInputValue(mainCdp, '[data-testid="meta-creatorName"]', 'Chef Mango');
+  console.log('  [Step 4a] Mood + name + creatorName set; opening Physics & Camera tab...');
 
   await clickSelector(mainCdp, '[data-testid="insp-tab-physics"]');
   await clickSelector(mainCdp, '[data-testid="physics-preset-tight_kaizo"]');
@@ -1503,7 +1527,8 @@ try {
     `(() => {
       const p = document.querySelector('[data-testid="share-play-url"]')?.value || '';
       const e = document.querySelector('[data-testid="share-editor-url"]')?.value || '';
-      return /^https?:\\/\\//i.test(p) && p.includes('level=') && /^https?:\\/\\//i.test(e) && e.includes('level=');
+      const k = document.querySelector('[data-testid="share-creator-key"]')?.value || '';
+      return /^https?:\\/\\//i.test(p) && p.includes('?level=') && /^https?:\\/\\//i.test(e) && e.includes('#editKey=smwk_') && /^smwk_/i.test(k);
     })()`,
     10000,
     80,
@@ -1573,12 +1598,14 @@ try {
     exportedTsValid: tsValid,
   };
 
-  // Validate Share Modal fields & QR SVG
+  // Validate Share Modal fields, Creator Auth keys & QR SVG
   const shareModalData = await evalJson(
     mainCdp,
     `(() => {
       const playUrl = document.querySelector('[data-testid="share-play-url"]')?.value || '';
       const editorUrl = document.querySelector('[data-testid="share-editor-url"]')?.value || '';
+      const creatorKey = document.querySelector('[data-testid="share-creator-key"]')?.value || '';
+      const privateBox = document.querySelector('[data-testid="private-creator-access"]');
       const shareCode = document.querySelector('[data-testid="share-code-output"]')?.value || '';
       const svg = document.querySelector('[data-testid="qr-box"] svg');
       const svgRect = svg ? svg.getBoundingClientRect() : null;
@@ -1586,6 +1613,8 @@ try {
       return {
         playUrl,
         editorUrl,
+        creatorKey,
+        hasPrivateBox: Boolean(privateBox),
         shareCode,
         hasQrSvg: Boolean(svg),
         qrWidth: svgRect ? Math.round(svgRect.width) : 0,
@@ -1596,13 +1625,23 @@ try {
   );
   assertCheck(
     failures,
-    shareModalData?.playUrl?.startsWith(MAIN_GAME_URL) && shareModalData.playUrl.includes('?level='),
-    `Play URL mismatch (expected prefix ${MAIN_GAME_URL}): ${shareModalData?.playUrl}`,
+    shareModalData?.playUrl?.startsWith(MAIN_GAME_URL) &&
+      shareModalData.playUrl.includes('?level=') &&
+      !shareModalData.playUrl.includes('smwk_') &&
+      !shareModalData.playUrl.includes('editKey'),
+    `Public Play URL mismatch or secret leaked: ${shareModalData?.playUrl}`,
   );
   assertCheck(
     failures,
-    shareModalData?.editorUrl?.startsWith(EDITOR_URL) && shareModalData.editorUrl.includes('?level='),
-    `Studio URL mismatch (expected prefix ${EDITOR_URL}): ${shareModalData?.editorUrl}`,
+    shareModalData?.editorUrl?.startsWith(EDITOR_URL) &&
+      shareModalData.editorUrl.includes('?level=') &&
+      shareModalData.editorUrl.includes('#editKey=smwk_'),
+    `Private Creator Continue URL missing #editKey=smwk_ or prefix ${EDITOR_URL}: ${shareModalData?.editorUrl}`,
+  );
+  assertCheck(
+    failures,
+    shareModalData?.hasPrivateBox && /^smwk_[A-Za-z0-9_-]{10,}/.test(shareModalData?.creatorKey || ''),
+    `Share Modal missing Private Creator Access box or smwk_ key: ${JSON.stringify({ hasPrivateBox: shareModalData?.hasPrivateBox, keyLen: shareModalData?.creatorKey?.length })}`,
   );
   assertCheck(
     failures,
@@ -1615,6 +1654,11 @@ try {
     `QR SVG invalid or empty: ${JSON.stringify(shareModalData)}`,
   );
   await captureShot(mainCdp, SCREENSHOT_DIR, '06_share_qr_modal.png', report.shots);
+  await evalJson(
+    mainCdp,
+    `(() => { document.querySelector('[data-testid="private-creator-access"]')?.scrollIntoView({ block: 'center' }); return true; })()`,
+  );
+  await captureShot(mainCdp, SCREENSHOT_DIR, '13_share_creator_access.png', report.shots);
   const shareCardStats = await evalJson(mainCdp, 'window.__EDITOR_API__.exportShareCardBlob()');
   assertCheck(
     failures,
@@ -1625,19 +1669,37 @@ try {
 
   const expectedLevel = await evalJson(mainCdp, 'window.__EDITOR_API__.getLevel()');
 
-  // 7a. Open Studio Share URL in a fresh tab & verify 100% lossless round-trip
+  // 7a. Open Studio Share URL in a fresh tab & verify 100% lossless round-trip + stripped #editKey
   logStep('[Step 7a] Opening Studio Share URL in fresh tab...');
   let studioRoundTripOk = false;
   await withFreshTab(mainCdp, cdpPort, 1440, 900, async (studioTabCdp, studioTabTrackers) => {
     await studioTabCdp.send('Page.navigate', { url: shareModalData.editorUrl });
     const tabBootMs = await waitEditorReady(studioTabCdp);
     assertCheck(failures, tabBootMs > 0, 'Studio Share URL tab timed out waiting for __EDITOR_READY__');
-    const roundTripped = await evalJson(studioTabCdp, 'window.__EDITOR_API__.getLevel()');
+    const studioMeta = await evalJson(
+      studioTabCdp,
+      `({
+        lvl: window.__EDITOR_API__.getLevel(),
+        access: window.__EDITOR_API__.getCreatorAccess(),
+        href: window.location.href,
+      })`,
+    );
+    const roundTripped = studioMeta?.lvl;
     studioRoundTripOk = deepEqualValues(expectedLevel, roundTripped);
     assertCheck(
       failures,
-      roundTripped?.name === 'E2E Twilight Reef' && roundTripped?.defaultLighting === 'twilight_dusk',
-      `Studio Share round-trip metadata mismatch: name=${roundTripped?.name}, lighting=${roundTripped?.defaultLighting}`,
+      roundTripped?.name === 'E2E Twilight Reef' && roundTripped?.defaultLighting === 'twilight_dusk' && roundTripped?.creatorName === 'Chef Mango',
+      `Studio Share round-trip metadata mismatch: ${JSON.stringify({ name: roundTripped?.name, lighting: roundTripped?.defaultLighting, creator: roundTripped?.creatorName })}`,
+    );
+    assertCheck(
+      failures,
+      studioMeta?.access?.sealed === true && studioMeta?.access?.isCreator === true && studioMeta?.access?.isLocked === false,
+      `Creator access check failed in StudioShareTab: ${JSON.stringify(studioMeta?.access)}`,
+    );
+    assertCheck(
+      failures,
+      typeof studioMeta?.href === 'string' && !studioMeta.href.includes('editKey') && !studioMeta.href.includes('smwk_'),
+      `Expected #editKey stripped from StudioShareTab URL, got ${studioMeta?.href}`,
     );
     assertCheck(
       failures,
@@ -1770,6 +1832,229 @@ try {
     assertTrackersClean(failures, 'PackPlayTab', packTrackers);
   });
 
+  // 7d. Wave 6B Incognito Stranger Context: Play-Only Game CTA, Studio Lock, Wrong Key & Creator Continue Unlock
+  logStep('[Step 7d] Testing Stranger Incognito Play-Only Game CTA, Studio Lock & Creator Continue Unlock...');
+  let wave6CreatorAuthReport = {};
+
+  // 7d-1. Stranger plays Public Play URL in incognito context (zero smw_creator_vault_v1)
+  await withFreshTab(
+    mainCdp,
+    cdpPort,
+    1280,
+    720,
+    async (strangerPlayCdp, strangerPlayTrackers) => {
+      await strangerPlayCdp.send('Page.navigate', { url: shareModalData.playUrl });
+      const bootMs7d1 = await waitSandboxReady(strangerPlayCdp);
+      assertCheck(failures, bootMs7d1 > 0, 'Stranger incognito play tab timed out');
+      await sleep(250);
+
+      await dispatchKey(strangerPlayCdp, 'keyDown', 'Escape', 'Escape');
+      await dispatchKey(strangerPlayCdp, 'keyUp', 'Escape', 'Escape');
+      await waitForCondition(
+        strangerPlayCdp,
+        `!document.querySelector('.drawer-backdrop')?.classList.contains('hidden')`,
+        5000,
+        50,
+      );
+
+      const strangerGameCheck = await evalJson(
+        strangerPlayCdp,
+        `(() => {
+          const vault = localStorage.getItem('smw_creator_vault_v1');
+          const studioPauseBtn = document.querySelector('#btn-open-studio');
+          const studioPhasesBtn = document.querySelector('#btn-open-studio-phases');
+          const badges = [...document.querySelectorAll('.drawer-studio-badge')].map((b) => b.textContent?.trim() || '');
+          const captions = [...document.querySelectorAll('.drawer-studio-caption')].map((c) => c.textContent?.trim() || '');
+          const hasEditInStudio = [...document.querySelectorAll('a, button')].some((el) => /edit in studio/i.test(el.textContent || ''));
+          return {
+            vaultIsNull: vault === null,
+            pauseStudioText: studioPauseBtn?.textContent?.trim() || '',
+            pauseStudioHref: studioPauseBtn?.getAttribute('href') || '',
+            phasesStudioText: studioPhasesBtn?.textContent?.trim() || '',
+            phasesStudioHref: studioPhasesBtn?.getAttribute('href') || '',
+            badges,
+            captions,
+            hasEditInStudio,
+            autoplayWarnings: 0,
+          };
+        })()`,
+      );
+      assertCheck(failures, strangerGameCheck?.vaultIsNull === true, 'Incognito stranger tab had unexpected creator vault');
+      assertCheck(
+        failures,
+        strangerGameCheck?.pauseStudioText === 'Create Your Own' &&
+          strangerGameCheck?.phasesStudioText === 'Create Your Own' &&
+          !strangerGameCheck.pauseStudioHref.includes('level=') &&
+          !strangerGameCheck.phasesStudioHref.includes('level='),
+        `Stranger pause CTA should be "Create Your Own" -> ./editor/ without ?level=: ${JSON.stringify(strangerGameCheck)}`,
+      );
+      assertCheck(
+        failures,
+        strangerGameCheck?.hasEditInStudio === false &&
+          strangerGameCheck?.badges?.some((b) => b === 'PLAY ONLY') &&
+          strangerGameCheck?.captions?.some((c) => c.includes('Play Only') && c.includes('Chef Mango')),
+        `Stranger Play-Only badge/attribution check failed: ${JSON.stringify(strangerGameCheck)}`,
+      );
+      assertTrackersClean(failures, 'StrangerPlayTab', strangerPlayTrackers);
+      wave6CreatorAuthReport.strangerPlay = strangerGameCheck;
+    },
+    { incognito: true },
+  );
+
+  // 7d-2. Stranger opens /editor/?level=<public-code> WITHOUT #editKey= in incognito
+  const publicEditorUrl = shareModalData.editorUrl.split('#')[0];
+  await withFreshTab(
+    mainCdp,
+    cdpPort,
+    1440,
+    900,
+    async (strangerLockCdp, lockTrackers) => {
+      await strangerLockCdp.send('Page.navigate', { url: publicEditorUrl });
+      const bootMs7d2 = await waitEditorReady(strangerLockCdp);
+      assertCheck(failures, bootMs7d2 > 0, 'Stranger locked Studio tab timed out');
+      await waitForCondition(
+        strangerLockCdp,
+        `(() => {
+          const ov = document.querySelector('[data-testid="creator-lock-overlay"]');
+          return Boolean(ov && !ov.classList.contains('hidden'));
+        })()`,
+        5000,
+        50,
+      );
+
+      const lockedCheck = await evalJson(
+        strangerLockCdp,
+        `(() => {
+          const access = window.__EDITOR_API__.getCreatorAccess();
+          const before = window.__EDITOR_API__.getLevel();
+          const beforeCoins = (before.coins || []).length;
+          const beforePlatforms = (before.platforms || []).length;
+          window.__EDITOR_API__.addEntity('coin', 320, 180);
+          window.__EDITOR_API__.undo();
+          window.__EDITOR_API__.generateCourse('sprint_4');
+          const after = window.__EDITOR_API__.getLevel();
+          return {
+            access,
+            attrText: document.querySelector('[data-testid="creator-lock-attribution"]')?.textContent?.trim() || '',
+            beforeCoins,
+            afterCoins: (after.coins || []).length,
+            beforePlatforms,
+            afterPlatforms: (after.platforms || []).length,
+            afterName: after.name,
+          };
+        })()`,
+      );
+      assertCheck(
+        failures,
+        lockedCheck?.access?.sealed === true && lockedCheck?.access?.isCreator === false && lockedCheck?.access?.isLocked === true,
+        `Stranger Studio should be locked without #editKey=: ${JSON.stringify(lockedCheck?.access)}`,
+      );
+      assertCheck(
+        failures,
+        lockedCheck?.afterCoins === lockedCheck?.beforeCoins &&
+          lockedCheck?.afterPlatforms === lockedCheck?.beforePlatforms &&
+          lockedCheck?.afterName === 'E2E Twilight Reef',
+        `Locked Studio allowed mutation!: ${JSON.stringify(lockedCheck)}`,
+      );
+
+      // Wrong key produces inline error
+      await setInputValue(strangerLockCdp, '[data-testid="input-creator-unlock-key"]', 'smwk_wrong_invalid_key_000000');
+      await clickSelector(strangerLockCdp, '[data-testid="btn-creator-unlock"]');
+      const errVisible = await waitForCondition(
+        strangerLockCdp,
+        `(() => {
+          const el = document.querySelector('[data-testid="creator-unlock-error"]');
+          return Boolean(el && !el.classList.contains('hidden') && el.textContent?.trim());
+        })()`,
+        5000,
+        50,
+      );
+      assertCheck(failures, Boolean(errVisible), 'Wrong Creator Key did not display [data-testid="creator-unlock-error"]');
+      await captureShot(strangerLockCdp, SCREENSHOT_DIR, '14_creator_locked_playonly.png', report.shots);
+
+      // Correct creatorKey unlocks Studio and re-enables mutations
+      await setInputValue(strangerLockCdp, '[data-testid="input-creator-unlock-key"]', shareModalData.creatorKey);
+      await clickSelector(strangerLockCdp, '[data-testid="btn-creator-unlock"]');
+      await waitForCondition(
+        strangerLockCdp,
+        `window.__EDITOR_API__.getCreatorAccess().isLocked === false`,
+        5000,
+        50,
+      );
+      const afterUnlockCheck = await evalJson(
+        strangerLockCdp,
+        `(() => {
+          const access = window.__EDITOR_API__.getCreatorAccess();
+          const overlayHidden = Boolean(document.querySelector('[data-testid="creator-lock-overlay"]')?.classList.contains('hidden'));
+          const beforeCoins = (window.__EDITOR_API__.getLevel().coins || []).length;
+          window.__EDITOR_API__.addEntity('coin', 320, 180);
+          const afterCoins = (window.__EDITOR_API__.getLevel().coins || []).length;
+          return { access, overlayHidden, beforeCoins, afterCoins };
+        })()`,
+      );
+      assertCheck(
+        failures,
+        afterUnlockCheck?.access?.isCreator === true &&
+          afterUnlockCheck?.access?.isLocked === false &&
+          afterUnlockCheck?.overlayHidden === true &&
+          afterUnlockCheck?.afterCoins === afterUnlockCheck?.beforeCoins + 1,
+        `Real creatorKey unlock failed: ${JSON.stringify(afterUnlockCheck)}`,
+      );
+      assertTrackersClean(failures, 'StrangerLockedStudioTab', lockTrackers);
+      wave6CreatorAuthReport.strangerLockedStudio = {
+        lockedAccess: lockedCheck?.access,
+        wrongKeyErrorShown: Boolean(errVisible),
+        unlockedAccess: afterUnlockCheck?.access,
+        postUnlockCoinsAdded: (afterUnlockCheck?.afterCoins ?? 0) - (afterUnlockCheck?.beforeCoins ?? 0),
+      };
+    },
+    { incognito: true },
+  );
+
+  // 7d-3. Fresh incognito context opens Private Continue Link (/editor/?level=...#editKey=smwk_...)
+  await withFreshTab(
+    mainCdp,
+    cdpPort,
+    1440,
+    900,
+    async (contCdp, contTrackers) => {
+      await contCdp.send('Page.navigate', { url: shareModalData.editorUrl });
+      const bootMs7d3 = await waitEditorReady(contCdp);
+      assertCheck(failures, bootMs7d3 > 0, 'Creator Continue Link tab timed out');
+      await sleep(120);
+      const contCheck = await evalJson(
+        contCdp,
+        `(() => {
+          const access = window.__EDITOR_API__.getCreatorAccess();
+          const overlayHidden = Boolean(document.querySelector('[data-testid="creator-lock-overlay"]')?.classList.contains('hidden'));
+          const href = window.location.href;
+          const beforeCoins = (window.__EDITOR_API__.getLevel().coins || []).length;
+          window.__EDITOR_API__.addEntity('coin', 320, 180);
+          const afterCoins = (window.__EDITOR_API__.getLevel().coins || []).length;
+          return { access, overlayHidden, href, beforeCoins, afterCoins };
+        })()`,
+      );
+      assertCheck(
+        failures,
+        contCheck?.access?.sealed === true &&
+          contCheck?.access?.isCreator === true &&
+          contCheck?.access?.isLocked === false &&
+          contCheck?.overlayHidden === true &&
+          !contCheck.href.includes('editKey') &&
+          !contCheck.href.includes('smwk_') &&
+          contCheck.afterCoins === contCheck.beforeCoins + 1,
+        `Creator Continue URL auto-unlock/strip check failed: ${JSON.stringify(contCheck)}`,
+      );
+      assertTrackersClean(failures, 'CreatorContinueTab', contTrackers);
+      wave6CreatorAuthReport.creatorContinue = {
+        access: contCheck?.access,
+        editKeyStrippedFromUrl: !contCheck?.href?.includes('editKey') && !contCheck?.href?.includes('smwk_'),
+        coinsAdded: (contCheck?.afterCoins ?? 0) - (contCheck?.beforeCoins ?? 0),
+      };
+    },
+    { incognito: true },
+  );
+
   report.shareAndRoundTrip = {
     playUrlLength: shareModalData?.playUrl?.length ?? 0,
     editorUrlLength: shareModalData?.editorUrl?.length ?? 0,
@@ -1780,6 +2065,7 @@ try {
     studioRoundTripOk,
     playCheck,
     packPlayCheck,
+    wave6CreatorAuth: wave6CreatorAuthReport,
   };
 
   // 8. Real-Time 3D Clay Preview + Whimsy Glow + Instant Playtest + Ghost Trail
@@ -1870,7 +2156,96 @@ try {
     ghostEndX,
   };
 
-  // 9. Responsive Tablet Viewport (1024x768)
+  // 8b. Wave 6A 10x Consecutive 3D Hot-Rebuild Leak Check + Sunpetal Skyway Showcase Template
+  logStep('[Step 8b] Running 10x consecutive 3D hot-rebuild leak check & loading Sunpetal Skyway showcase...');
+  await clickSelector(mainCdp, '[data-testid="view-mode-split"]');
+  await wait3dSettled(mainCdp);
+  const startRebuildSnap = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats()');
+  const rebuildSequence = [
+    'blank_meadow',
+    'sunpetal_skyway',
+    '1-1',
+    'sunpetal_skyway',
+    '1-2',
+    'sunpetal_skyway',
+    '1-3',
+    'sunpetal_skyway',
+    'blank_meadow',
+    'sunpetal_skyway',
+  ];
+  const rebuildSnapshots = [];
+  for (const tplId of rebuildSequence) {
+    const beforeRc = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats().rebuildCount');
+    const loadedOk = await evalJson(mainCdp, `window.__EDITOR_API__.loadTemplate(${JSON.stringify(tplId)})`);
+    assertCheck(failures, loadedOk === true, `loadTemplate(${JSON.stringify(tplId)}) returned false`);
+    await wait3dSettled(mainCdp, beforeRc + 1);
+    const snap = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats()');
+    rebuildSnapshots.push({ tplId, geometries: snap.geometries, textures: snap.textures, programCount: snap.programCount, rebuildCount: snap.rebuildCount, contextLost: snap.contextLost });
+  }
+  const skywaySnapFirst = rebuildSnapshots[1];
+  const skywaySnapLast = rebuildSnapshots[9];
+  const texLeakDelta = Math.abs((skywaySnapLast?.textures ?? 0) - (skywaySnapFirst?.textures ?? 0));
+  const geomLeakDelta = Math.abs((skywaySnapLast?.geometries ?? 0) - (skywaySnapFirst?.geometries ?? 0));
+  const progLeakDelta = Math.abs((skywaySnapLast?.programCount ?? 0) - (skywaySnapFirst?.programCount ?? 0));
+  assertCheck(
+    failures,
+    (skywaySnapLast?.rebuildCount ?? 0) >= (startRebuildSnap?.rebuildCount ?? 0) + 10,
+    `Expected >= 10 3D rebuilds (${startRebuildSnap?.rebuildCount} -> ${skywaySnapLast?.rebuildCount})`,
+  );
+  assertCheck(
+    failures,
+    texLeakDelta <= 4 && geomLeakDelta <= 12 && progLeakDelta <= 4 && skywaySnapLast?.contextLost === false,
+    `3D hot-rebuild memory growth exceeded bounds (first=${JSON.stringify(skywaySnapFirst)}, last=${JSON.stringify(skywaySnapLast)})`,
+  );
+
+  // Verify Sunpetal Skyway (currently loaded from step #10)
+  await clickSelector(mainCdp, '[data-testid="btn-fit-course"]');
+  const skywayCheck = await evalJson(
+    mainCdp,
+    `(() => {
+      const lvl = window.__EDITOR_API__.getLevel();
+      const s = window.__EDITOR_API__.getStats();
+      return {
+        id: lvl.id,
+        name: lvl.name,
+        phaseCode: lvl.phaseCode,
+        screen_count: lvl.screen_count,
+        defaultLighting: lvl.defaultLighting,
+        validationIssueCount: s.validationIssueCount,
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    skywayCheck?.screen_count === 6 && skywayCheck?.defaultLighting === 'golden_hour' && skywayCheck?.validationIssueCount === 0,
+    `Sunpetal Skyway metadata/validation mismatch: ${JSON.stringify(skywayCheck)}`,
+  );
+  // Frame Golden Hour skyway near world x~950px before screenshot
+  const skyMiniPt = await evalJson(
+    mainCdp,
+    `(() => {
+      const r = document.querySelector('[data-testid="minimap-canvas"]')?.getBoundingClientRect();
+      return r ? { x: r.left + r.width * 0.40, y: r.top + r.height * 0.5 } : null;
+    })()`,
+  );
+  if (skyMiniPt) {
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: skyMiniPt.x, y: skyMiniPt.y, button: 'none' });
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: skyMiniPt.x, y: skyMiniPt.y, button: 'left', clickCount: 1 });
+    await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: skyMiniPt.x, y: skyMiniPt.y, button: 'left', clickCount: 1 });
+  }
+  await waitForCondition(mainCdp, 'window.__EDITOR_API__.get3dStats().cameraX >= 700', IS_SOFTWARE_GL ? 30000 : 5000, 150);
+  await captureShot(mainCdp, SCREENSHOT_DIR, '10_sunpetal_skyway.png', report.shots);
+
+  report.wave6HotRebuildAndShowcase = {
+    startRebuildCount: startRebuildSnap?.rebuildCount ?? 0,
+    endRebuildCount: skywaySnapLast?.rebuildCount ?? 0,
+    skywayFirst: skywaySnapFirst,
+    skywayLast: skywaySnapLast,
+    deltas: { textures: texLeakDelta, geometries: geomLeakDelta, programs: progLeakDelta },
+    skywayCheck,
+  };
+
+  // 9. Responsive Tablet Viewport (1024x768) + Wave 6B Tablet (768x1024) & Mobile (390x844) Drawers
   logStep('[Step 9] Checking responsive 1024x768 tablet layout (zero horizontal overflow)...');
   await clickSelector(mainCdp, '[data-testid="view-mode-split"]');
   await mainCdp.send('Emulation.setDeviceMetricsOverride', {
@@ -1924,6 +2299,203 @@ try {
     collapsedRails: tabletCheckCollapsed,
   };
   await captureShot(mainCdp, SCREENSHOT_DIR, '09_tablet_1024.png', report.shots);
+
+  // 9b. Wave 6B Responsive Tablet (768x1024) & Mobile (390x844) Auto-Collapse, Mutual Exclusion & Scrim Dismiss
+  logStep('[Step 9b] Checking 768x1024 tablet & 390x844 mobile auto-collapsed drawers, scrim dismiss & 0px overflow...');
+  // Re-open both rails while still >= 1024px so crossing below 1024px tests responsive auto-collapse
+  await evalJson(
+    mainCdp,
+    `(() => {
+      const left = document.querySelector('[data-testid="left-rail"]');
+      const right = document.querySelector('[data-testid="right-rail"]');
+      if (left?.classList.contains('collapsed')) document.querySelector('[data-testid="btn-toggle-left-rail"]')?.click();
+      if (right?.classList.contains('collapsed')) document.querySelector('[data-testid="btn-toggle-right-rail"]')?.click();
+      window.dispatchEvent(new Event('resize'));
+      return true;
+    })()`,
+  );
+  await sleep(120);
+
+  await mainCdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 768,
+    height: 1024,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await evalJson(mainCdp, '(() => { window.dispatchEvent(new Event("resize")); return true; })()');
+  await sleep(350);
+  await wait3dSettled(mainCdp);
+
+  const tablet768Check = await evalJson(
+    mainCdp,
+    `(() => {
+      const left = document.querySelector('[data-testid="left-rail"]');
+      const right = document.querySelector('[data-testid="right-rail"]');
+      return {
+        innerW: window.innerWidth,
+        scrollW: document.documentElement.scrollWidth,
+        bodyScrollW: document.body.scrollWidth,
+        leftCollapsed: Boolean(left?.classList.contains('collapsed')),
+        rightCollapsed: Boolean(right?.classList.contains('collapsed')),
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    tablet768Check.scrollW <= 768 && tablet768Check.bodyScrollW <= 768,
+    `Tablet 768x1024 horizontal overflow: ${JSON.stringify(tablet768Check)}`,
+  );
+  assertCheck(
+    failures,
+    tablet768Check.leftCollapsed && tablet768Check.rightCollapsed,
+    `Drawers did not auto-collapse at 768x1024: ${JSON.stringify(tablet768Check)}`,
+  );
+  await captureShot(mainCdp, SCREENSHOT_DIR, '11_tablet_768.png', report.shots);
+
+  // Test Left toggle -> Right mutual exclusion -> Scrim click dismiss at 768x1024
+  await clickSelector(mainCdp, '[data-testid="btn-toggle-left-rail"]');
+  await sleep(120);
+  const drawer768Left = await evalJson(
+    mainCdp,
+    `({
+      leftCollapsed: document.querySelector('[data-testid="left-rail"]')?.classList.contains('collapsed') === true,
+      rightCollapsed: document.querySelector('[data-testid="right-rail"]')?.classList.contains('collapsed') === true,
+      scrimHidden: document.querySelector('.smw-drawer-scrim')?.classList.contains('hidden') === true,
+      ariaLeft: document.querySelector('[data-testid="btn-toggle-left-rail"]')?.getAttribute('aria-expanded'),
+    })`,
+  );
+  await clickSelector(mainCdp, '[data-testid="btn-toggle-right-rail"]');
+  await sleep(120);
+  const drawer768Right = await evalJson(
+    mainCdp,
+    `({
+      leftCollapsed: document.querySelector('[data-testid="left-rail"]')?.classList.contains('collapsed') === true,
+      rightCollapsed: document.querySelector('[data-testid="right-rail"]')?.classList.contains('collapsed') === true,
+      scrimHidden: document.querySelector('.smw-drawer-scrim')?.classList.contains('hidden') === true,
+      ariaRight: document.querySelector('[data-testid="btn-toggle-right-rail"]')?.getAttribute('aria-expanded'),
+    })`,
+  );
+  // Dismiss via .smw-drawer-scrim click on exposed left workspace edge
+  const scrimPt768 = await evalJson(
+    mainCdp,
+    `(() => {
+      const r = document.querySelector('.smw-drawer-scrim')?.getBoundingClientRect();
+      return r ? { x: r.left + 16, y: r.top + Math.max(24, r.height * 0.5) } : { x: 24, y: 420 };
+    })()`,
+  );
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: scrimPt768.x, y: scrimPt768.y, button: 'none' });
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: scrimPt768.x, y: scrimPt768.y, button: 'left', clickCount: 1 });
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: scrimPt768.x, y: scrimPt768.y, button: 'left', clickCount: 1 });
+  await sleep(120);
+  const drawer768Scrim = await evalJson(
+    mainCdp,
+    `({
+      leftCollapsed: document.querySelector('[data-testid="left-rail"]')?.classList.contains('collapsed') === true,
+      rightCollapsed: document.querySelector('[data-testid="right-rail"]')?.classList.contains('collapsed') === true,
+      scrimHidden: document.querySelector('.smw-drawer-scrim')?.classList.contains('hidden') === true,
+    })`,
+  );
+  assertCheck(
+    failures,
+    !drawer768Left.leftCollapsed && drawer768Left.rightCollapsed && !drawer768Left.scrimHidden && drawer768Left.ariaLeft === 'true',
+    `768px Left drawer toggle check failed: ${JSON.stringify(drawer768Left)}`,
+  );
+  assertCheck(
+    failures,
+    drawer768Right.leftCollapsed && !drawer768Right.rightCollapsed && !drawer768Right.scrimHidden && drawer768Right.ariaRight === 'true',
+    `768px Right drawer mutual-exclusion check failed: ${JSON.stringify(drawer768Right)}`,
+  );
+  assertCheck(
+    failures,
+    drawer768Scrim.leftCollapsed && drawer768Scrim.rightCollapsed && drawer768Scrim.scrimHidden,
+    `768px Scrim dismiss failed: ${JSON.stringify(drawer768Scrim)}`,
+  );
+
+  // Mobile 390x844 viewport check
+  await mainCdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 2,
+    mobile: true,
+  });
+  if (IS_SOFTWARE_GL) {
+    await mainCdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  }
+  await evalJson(mainCdp, '(() => { window.dispatchEvent(new Event("resize")); return true; })()');
+  await sleep(350);
+  await wait3dSettled(mainCdp);
+
+  const mobile390Check = await evalJson(
+    mainCdp,
+    `(() => {
+      const split = document.querySelector('[data-testid="split-stage"]');
+      return {
+        innerW: window.innerWidth,
+        scrollW: document.documentElement.scrollWidth,
+        bodyScrollW: document.body.scrollWidth,
+        splitFlexDir: split ? getComputedStyle(split).flexDirection : '',
+        leftCollapsed: document.querySelector('[data-testid="left-rail"]')?.classList.contains('collapsed') === true,
+        rightCollapsed: document.querySelector('[data-testid="right-rail"]')?.classList.contains('collapsed') === true,
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    mobile390Check.scrollW <= 390 && mobile390Check.bodyScrollW <= 390,
+    `Mobile 390x844 horizontal overflow: ${JSON.stringify(mobile390Check)}`,
+  );
+  assertCheck(
+    failures,
+    mobile390Check.splitFlexDir === 'column' && mobile390Check.leftCollapsed && mobile390Check.rightCollapsed,
+    `Mobile 390x844 stacked split or auto-collapse check failed: ${JSON.stringify(mobile390Check)}`,
+  );
+  await captureShot(mainCdp, SCREENSHOT_DIR, '12_mobile_390.png', report.shots);
+
+  // Verify 390px mobile drawer toggle + mutual exclusion + scrim dismiss with 0px overflow
+  await clickSelector(mainCdp, '[data-testid="btn-toggle-left-rail"]');
+  await sleep(100);
+  await clickSelector(mainCdp, '[data-testid="btn-toggle-right-rail"]');
+  await sleep(100);
+  const mobileDrawerCheck = await evalJson(
+    mainCdp,
+    `({
+      scrollW: document.documentElement.scrollWidth,
+      leftCollapsed: document.querySelector('[data-testid="left-rail"]')?.classList.contains('collapsed') === true,
+      rightCollapsed: document.querySelector('[data-testid="right-rail"]')?.classList.contains('collapsed') === true,
+      scrimHidden: document.querySelector('.smw-drawer-scrim')?.classList.contains('hidden') === true,
+    })`,
+  );
+  const scrimPtMobile = await evalJson(
+    mainCdp,
+    `(() => {
+      const r = document.querySelector('.smw-drawer-scrim')?.getBoundingClientRect();
+      return r ? { x: r.left + 14, y: r.top + Math.max(24, r.height * 0.5) } : { x: 24, y: 420 };
+    })()`,
+  );
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: scrimPtMobile.x, y: scrimPtMobile.y, button: 'none' });
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: scrimPtMobile.x, y: scrimPtMobile.y, button: 'left', clickCount: 1 });
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: scrimPtMobile.x, y: scrimPtMobile.y, button: 'left', clickCount: 1 });
+  await sleep(100);
+  const mobileScrimAfter = await evalJson(
+    mainCdp,
+    `document.querySelector('.smw-drawer-scrim')?.classList.contains('hidden') === true`,
+  );
+  assertCheck(
+    failures,
+    mobileDrawerCheck.scrollW <= 390 &&
+      mobileDrawerCheck.leftCollapsed &&
+      !mobileDrawerCheck.rightCollapsed &&
+      !mobileDrawerCheck.scrimHidden &&
+      mobileScrimAfter === true,
+    `Mobile 390x844 drawer mutual-exclusion or scrim dismiss failed: ${JSON.stringify({ mobileDrawerCheck, mobileScrimAfter })}`,
+  );
+
+  report.wave6ResponsiveDrawers = {
+    tablet768: tablet768Check,
+    drawer768: { left: drawer768Left, right: drawer768Right, scrim: drawer768Scrim },
+    mobile390: mobile390Check,
+    mobileDrawer: { ...mobileDrawerCheck, scrimDismissed: mobileScrimAfter },
+  };
 
   // Final runtime hygiene gate for primary Studio session
   assertTrackersClean(failures, 'StudioMainSession', mainTrackers);
