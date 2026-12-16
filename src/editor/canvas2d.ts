@@ -94,6 +94,10 @@ const APEX_VY_THRESHOLD = 75;
 const APEX_GRAVITY_MULT = 0.62;
 const FALL_GRAVITY_MULT = 1.12;
 const MAX_FALL_SPEED = 560;
+const ROLL_JUMP_SPEED_MULT = 1.16;
+const WALL_JUMP_VX = 215;
+const WALL_JUMP_VY = -310;
+const WALL_JUMP_MIN_HEIGHT_PX = 66;
 
 // Enemy & hazard motion simulation constants matching src/gameplay/entities/*.ts
 const AXE_SWING_AMPLITUDE = 60;
@@ -307,22 +311,37 @@ function resolveEffectivePhysics(level: LevelData): Required<LevelPhysicsOverrid
   return out;
 }
 
+interface TrajectoryResult {
+  points: Point2D[];
+  apex: Point2D;
+  landing: Point2D;
+  maxRisePx: number;
+  reachPx: number;
+}
+
+interface TrajectorySimOptions {
+  rollCarryMinSpeed?: number;
+  airFriction?: number;
+}
+
 function computeJumpTrajectory(
   startX: number,
   startY: number,
   vx: number,
   initVy: number,
   floorStopY: number,
-): { points: Point2D[]; apex: Point2D; maxRisePx: number } {
+  opts?: TrajectorySimOptions,
+): TrajectoryResult {
   const dt = 1 / 60;
   let x = startX;
   let y = startY;
+  let curVx = vx;
   let vy = initVy;
   let minY = startY;
   let apex: Point2D = { x: startX, y: startY };
   const points: Point2D[] = [{ x, y }];
 
-  for (let step = 0; step < 120; step++) {
+  for (let step = 0; step < 140; step++) {
     let effG = GRAVITY;
     if (Math.abs(vy) < APEX_VY_THRESHOLD) {
       effG = GRAVITY * APEX_GRAVITY_MULT;
@@ -330,17 +349,142 @@ function computeJumpTrajectory(
       effG = GRAVITY * FALL_GRAVITY_MULT;
     }
     vy = Math.min(MAX_FALL_SPEED, vy + effG * dt);
-    x += vx * dt;
+
+    if (opts?.rollCarryMinSpeed !== undefined && opts.airFriction !== undefined) {
+      const sign = Math.sign(curVx);
+      const drag = opts.airFriction * 0.22 * dt;
+      curVx = sign * Math.max(opts.rollCarryMinSpeed, Math.abs(curVx) - drag);
+    }
+
+    const prevX = x;
+    const prevY = y;
+    x += curVx * dt;
     y += vy * dt;
+
     if (y < minY) {
       minY = y;
       apex = { x, y };
     }
+
+    if (y >= floorStopY && vy > 0 && step > 4) {
+      const frac = clamp((floorStopY - prevY) / Math.max(1e-6, y - prevY), 0, 1);
+      const landPt: Point2D = { x: prevX + (x - prevX) * frac, y: floorStopY };
+      points.push(landPt);
+      return {
+        points,
+        apex,
+        landing: landPt,
+        maxRisePx: Math.max(0, Math.round(startY - minY)),
+        reachPx: Math.round(Math.abs(landPt.x - startX)),
+      };
+    }
+
     points.push({ x, y });
-    if (y >= floorStopY && vy > 0 && step > 4) break;
     if (y > GAME_H + 24) break;
   }
-  return { points, apex, maxRisePx: Math.max(0, Math.round(startY - minY)) };
+
+  const last = points[points.length - 1];
+  return {
+    points,
+    apex,
+    landing: last,
+    maxRisePx: Math.max(0, Math.round(startY - minY)),
+    reachPx: Math.round(Math.abs(last.x - startX)),
+  };
+}
+
+function measureArcReachAtY(arc: TrajectoryResult, startY: number, targetY: number): number {
+  const minY = startY - arc.maxRisePx;
+  if (targetY < minY - 4) return 0;
+  const clampedTarget = Math.max(minY, targetY);
+  let apexIdx = 0;
+  for (let i = 1; i < arc.points.length; i++) {
+    if (arc.points[i].y < arc.points[apexIdx].y) apexIdx = i;
+  }
+  for (let i = Math.max(1, apexIdx); i < arc.points.length; i++) {
+    const a = arc.points[i - 1];
+    const b = arc.points[i];
+    if (a.y <= clampedTarget && b.y >= clampedTarget) {
+      const frac = clamp((clampedTarget - a.y) / Math.max(1e-6, b.y - a.y), 0, 1);
+      return Math.abs(a.x + (b.x - a.x) * frac - arc.points[0].x);
+    }
+  }
+  return 0;
+}
+
+type GapReachTier = 'emerald' | 'amber' | 'rose';
+
+function evaluateGapClearance(
+  phys: Required<LevelPhysicsOverrides>,
+  gapPx: number,
+  yA: number,
+  yB: number,
+): { tier: GapReachTier; sprintReach: number; rollReach: number } {
+  const lowerY = Math.max(yA, yB);
+  const higherY = Math.min(yA, yB);
+  const sprintArc = computeJumpTrajectory(0, lowerY, phys.run_max_speed, JUMP_VY, GAME_H + 24);
+  const rollArc = computeJumpTrajectory(
+    0,
+    lowerY,
+    phys.run_max_speed * ROLL_JUMP_SPEED_MULT,
+    JUMP_VY,
+    GAME_H + 24,
+    { rollCarryMinSpeed: phys.run_max_speed, airFriction: phys.air_friction },
+  );
+  const sprintReach = measureArcReachAtY(sprintArc, lowerY, higherY);
+  const rollReach = measureArcReachAtY(rollArc, lowerY, higherY);
+
+  if (sprintReach <= 0 && rollReach <= 0) {
+    return { tier: 'rose', sprintReach: 0, rollReach: 0 };
+  }
+  if (gapPx <= sprintReach * 0.9) {
+    return { tier: 'emerald', sprintReach, rollReach };
+  }
+  if (gapPx <= rollReach) {
+    return { tier: 'amber', sprintReach, rollReach };
+  }
+  return { tier: 'rose', sprintReach, rollReach };
+}
+
+interface MergedFloorGap {
+  x0: number;
+  x1: number;
+  indices: number[];
+}
+
+function getMergedFloorGapIntervals(gaps: number[] | undefined, worldW: number): MergedFloorGap[] {
+  if (!Array.isArray(gaps) || gaps.length === 0) return [];
+  const items = gaps
+    .map((gx, idx) => ({ gx: Number(gx), idx }))
+    .filter((item) => Number.isFinite(item.gx))
+    .map((item) => ({
+      x0: clamp(item.gx, 0, worldW),
+      x1: clamp(item.gx + FLOOR_GAP_W, 0, worldW),
+      idx: item.idx,
+    }))
+    .filter((item) => item.x1 > item.x0)
+    .sort((a, b) => a.x0 - b.x0);
+
+  const merged: MergedFloorGap[] = [];
+  for (const item of items) {
+    const prev = merged[merged.length - 1];
+    if (prev && item.x0 <= prev.x1 + 1) {
+      prev.x1 = Math.max(prev.x1, item.x1);
+      prev.indices.push(item.idx);
+    } else {
+      merged.push({ x0: item.x0, x1: item.x1, indices: [item.idx] });
+    }
+  }
+  return merged;
+}
+
+function isPlatformSurfaceKind(kind: EntityKind): boolean {
+  return (
+    kind === 'platform_terrace' ||
+    kind === 'platform_pillar' ||
+    kind === 'bridge' ||
+    kind === 'float_platform'
+  );
 }
 
 function mergeFloorGaps(gaps: number[] | undefined, worldW: number): Array<{ x0: number; x1: number; rawX: number }> {
@@ -1960,11 +2104,17 @@ export class BlueprintCanvas {
         this._drawValidationIssues(ctx, level, this.store.validation.issues, nowMs, zoom);
       }
 
-      // 8. Selection outlines, resize handles, patrol brackets, smart guides & active tool ghosts
+      // 8. Selection outlines, resize handles, patrol brackets, smart guides, gap rulers & active tool ghosts
       this._drawSelectionAndToolOverlays(ctx, level, zoom);
     }
 
     ctx.restore();
+
+    // 9. Screen-space bottom-right world telemetry pill
+    if (!isThumbnail) {
+      this._drawBottomRightHud(ctx, level, cssW, cssH, zoom);
+    }
+
     ctx.restore();
   }
 
@@ -3739,21 +3889,109 @@ export class BlueprintCanvas {
   private _drawPhysicsArcs(ctx: CanvasRenderingContext2D, level: LevelData, zoom: number): void {
     const phys = resolveEffectivePhysics(level);
     const lw = clamp(1.6 / Math.min(zoom, 1.4), 1, 2.2);
+    const placedPills: Rect2D[] = [];
 
-    type TrajectoryLabelSpec = string | { text: string; t?: number; dx?: number; dy?: number };
+    type TrajectoryLabelSpec =
+      | string
+      | { text: string; t?: number; dx?: number; dy?: number; dir?: 1 | -1 };
+
+    const resolvePillPos = (
+      prefX: number,
+      prefY: number,
+      pillW: number,
+      pillH: number,
+      dir: 1 | -1,
+    ): { x: number; y: number } => {
+      const pad = 4;
+      const minY = 10 + pillH * 0.5;
+      const maxY = GAME_H - 12 - pillH * 0.5;
+      const toRect = (cx: number, cy: number): Rect2D => ({
+        x: cx - pillW * 0.5,
+        y: cy - pillH * 0.5,
+        w: pillW,
+        h: pillH,
+      });
+      const overlapsPlaced = (r: Rect2D): boolean =>
+        placedPills.some(
+          (p) =>
+            r.x - pad < p.x + p.w &&
+            r.x + r.w + pad > p.x &&
+            r.y - pad < p.y + p.h &&
+            r.y + r.h + pad > p.y,
+        );
+
+      const candidates: Array<[number, number]> = [
+        [0, 0],
+        [0, -16],
+        [0, 16],
+        [dir * 26, -14],
+        [dir * -26, -14],
+        [0, -32],
+        [0, 32],
+        [dir * 52, 0],
+        [dir * -52, 0],
+        [dir * 38, -28],
+        [dir * 38, 28],
+        [0, -48],
+        [0, 48],
+      ];
+
+      for (const [ox, oy] of candidates) {
+        const cx = prefX + ox;
+        const cy = clamp(prefY + oy, minY, maxY);
+        const rect = toRect(cx, cy);
+        if (!overlapsPlaced(rect)) {
+          placedPills.push(rect);
+          return { x: cx, y: cy };
+        }
+      }
+
+      for (let step = 1; step <= 14; step++) {
+        const cx = prefX + dir * step * 16;
+        const cy = clamp(prefY - step * (pillH + pad), minY, maxY);
+        const rect = toRect(cx, cy);
+        if (!overlapsPlaced(rect)) {
+          placedPills.push(rect);
+          return { x: cx, y: cy };
+        }
+      }
+
+      const fallbackCy = clamp(prefY, minY, maxY);
+      placedPills.push(toRect(prefX, fallbackCy));
+      return { x: prefX, y: fallbackCy };
+    };
+
+    const drawLandingDiamond = (pt: Point2D, color: string) => {
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(Math.PI * 0.25);
+      const d = 4.4;
+      ctx.fillStyle = color;
+      ctx.fillRect(-d * 0.5, -d * 0.5, d, d);
+      ctx.strokeStyle = '#0B1320';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(-d * 0.5, -d * 0.5, d, d);
+      ctx.restore();
+    };
 
     const drawTrajectory = (
-      pts: Point2D[],
-      apex: Point2D,
+      arc: TrajectoryResult,
       color: string,
-      dashed: boolean,
+      dashPattern: number[],
       label?: TrajectoryLabelSpec,
+      showLanding = true,
     ) => {
+      const pts = arc.points;
       if (pts.length < 2) return;
       ctx.save();
       ctx.strokeStyle = color;
       ctx.lineWidth = lw;
-      if (dashed) ctx.setLineDash([5, 4]);
+      if (dashPattern.length > 0) {
+        ctx.setLineDash(dashPattern);
+        if (dashPattern[0] <= 2.5) {
+          ctx.lineCap = 'round';
+        }
+      }
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (let i = 1; i < pts.length; i++) {
@@ -3761,26 +3999,48 @@ export class BlueprintCanvas {
       }
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.lineCap = 'butt';
 
+      // Apex marker dot
       ctx.beginPath();
-      ctx.arc(apex.x, apex.y, 3, 0, Math.PI * 2);
+      ctx.arc(arc.apex.x, arc.apex.y, 2.8, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
+
+      // Landing diamond marker
+      if (showLanding) {
+        drawLandingDiamond(arc.landing, color);
+      }
 
       if (label) {
         const spec = typeof label === 'string' ? { text: label } : label;
         const anchor =
           typeof spec.t === 'number'
             ? pts[clamp(Math.round((pts.length - 1) * spec.t), 0, pts.length - 1)]
-            : apex;
-        const lx = anchor.x + (spec.dx ?? 0);
-        const ly = anchor.y + (spec.dy ?? -10);
+            : arc.apex;
+        const prefX = anchor.x + (spec.dx ?? 0);
+        const prefY = anchor.y + (spec.dy ?? -12);
+        const dir: 1 | -1 = spec.dir ?? (pts[pts.length - 1].x >= pts[0].x ? 1 : -1);
 
         ctx.font = '700 8px system-ui, -apple-system, sans-serif';
         const pillW = Math.ceil(ctx.measureText(spec.text).width) + 8;
         const pillH = 12;
-        drawRoundedRectPath(ctx, lx - pillW * 0.5, ly - pillH * 0.5, pillW, pillH, 3);
-        ctx.fillStyle = 'rgba(13, 19, 31, 0.88)';
+        const pos = resolvePillPos(prefX, prefY, pillW, pillH, dir);
+
+        if (Math.hypot(pos.x - anchor.x, pos.y - anchor.y) > 20) {
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.globalAlpha *= 0.45;
+          ctx.lineWidth = 0.85;
+          ctx.beginPath();
+          ctx.moveTo(anchor.x, anchor.y);
+          ctx.lineTo(pos.x, pos.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        drawRoundedRectPath(ctx, pos.x - pillW * 0.5, pos.y - pillH * 0.5, pillW, pillH, 3);
+        ctx.fillStyle = 'rgba(13, 19, 31, 0.90)';
         ctx.fill();
         ctx.strokeStyle = color;
         ctx.lineWidth = 0.9;
@@ -3789,34 +4049,85 @@ export class BlueprintCanvas {
         ctx.fillStyle = '#F8FAFC';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(spec.text, lx, ly + 0.5);
+        ctx.fillText(spec.text, pos.x, pos.y + 0.5);
       }
       ctx.restore();
     };
 
-    // Player spawn walk & sprint jump envelopes
-    const spawn = effectiveSpawn(level);
-    const sx = Number(level.player_start_x ?? 0) === 0 && Number(level.player_start_y ?? 0) === 0
-      ? spawn.x + 24
-      : Number(level.player_start_x) + 24;
-    const sy = Number(level.player_start_x ?? 0) === 0 && Number(level.player_start_y ?? 0) === 0
-      ? spawn.y
-      : Number(level.player_start_y);
+    const drawLipEnvelope = (
+      lipX: number,
+      lipY: number,
+      dir: 1 | -1,
+      includeRoll: boolean,
+      alphaScale: number,
+    ) => {
+      const walkArc = computeJumpTrajectory(lipX, lipY, dir * phys.walk_max_speed, JUMP_VY, FLOOR_Y);
+      const runArc = computeJumpTrajectory(lipX, lipY, dir * phys.run_max_speed, JUMP_VY, FLOOR_Y);
+      drawTrajectory(walkArc, `rgba(62, 240, 255, ${(0.82 * alphaScale).toFixed(2)})`, [], {
+        text: `Walk ${walkArc.reachPx}px`,
+        t: 0.34,
+        dx: dir * -8,
+        dy: -10,
+        dir,
+      });
+      drawTrajectory(runArc, `rgba(255, 214, 56, ${(0.86 * alphaScale).toFixed(2)})`, [6, 4], {
+        text: `Sprint ${runArc.reachPx}px`,
+        t: 0.56,
+        dx: dir * 10,
+        dy: -18,
+        dir,
+      });
+      if (includeRoll) {
+        const rollArc = computeJumpTrajectory(
+          lipX,
+          lipY,
+          dir * phys.run_max_speed * ROLL_JUMP_SPEED_MULT,
+          JUMP_VY,
+          FLOOR_Y,
+          { rollCarryMinSpeed: phys.run_max_speed, airFriction: phys.air_friction },
+        );
+        drawTrajectory(rollArc, `rgba(244, 132, 188, ${(0.88 * alphaScale).toFixed(2)})`, [2, 3.5], {
+          text: `Roll ${rollArc.reachPx}px`,
+          t: 0.78,
+          dx: dir * 20,
+          dy: -8,
+          dir,
+        });
+      }
+    };
 
-    const walkArc = computeJumpTrajectory(sx, sy, phys.walk_max_speed, JUMP_VY, FLOOR_Y);
-    const runArc = computeJumpTrajectory(sx, sy, phys.run_max_speed, JUMP_VY, FLOOR_Y);
-    drawTrajectory(walkArc.points, walkArc.apex, 'rgba(62, 240, 255, 0.72)', false, {
-      text: `Walk ${walkArc.maxRisePx}px`,
-      t: 0.40,
-      dx: -10,
-      dy: -6,
-    });
-    drawTrajectory(runArc.points, runArc.apex, 'rgba(255, 214, 56, 0.75)', true, {
-      text: `Sprint ${runArc.maxRisePx}px`,
-      t: 0.64,
-      dx: 18,
-      dy: -16,
-    });
+    const drawWallJumpArc = (wallX: number, box: Rect2D, kickDir: 1 | -1) => {
+      const kickY = Math.round(box.y + Math.min(box.h - 16, Math.max(24, box.h * 0.48)));
+      const slideTopY = Math.min(kickY - 12, box.y + 12);
+      const wallCol = 'rgba(110, 231, 183, 0.90)';
+
+      // Wall-slide indicator rail + kickoff dot
+      ctx.save();
+      ctx.strokeStyle = wallCol;
+      ctx.lineWidth = lw * 1.1;
+      ctx.beginPath();
+      ctx.moveTo(wallX + kickDir * 2.5, slideTopY);
+      ctx.lineTo(wallX + kickDir * 2.5, kickY);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(wallX + kickDir * 2.5, kickY, 2.8, 0, Math.PI * 2);
+      ctx.fillStyle = '#6EE7B7';
+      ctx.fill();
+      ctx.restore();
+
+      const wjArc = computeJumpTrajectory(wallX, kickY, kickDir * WALL_JUMP_VX, WALL_JUMP_VY, FLOOR_Y);
+      drawTrajectory(wjArc, wallCol, [7, 3, 2, 3], {
+        text: `Wall ${wjArc.reachPx}px`,
+        t: 0.52,
+        dx: kickDir * 14,
+        dy: -12,
+        dir: kickDir,
+      });
+    };
+
+    // Player spawn walk, sprint & roll jump envelopes
+    const spawn = effectiveSpawn(level);
+    drawLipEnvelope(spawn.x + 24, spawn.y, 1, true, 1.0);
 
     // Bouncepad parabolic launch envelopes
     const allPads: Array<{ kind: EntityKind; index: number; bp: BouncepadData }> = [
@@ -3843,30 +4154,53 @@ export class BlueprintCanvas {
             ? `rgba(255, 214, 64, ${alpha})`
             : `rgba(82, 224, 108, ${alpha})`;
       drawTrajectory(
-        arc.points,
-        arc.apex,
+        arc,
         col,
-        true,
+        [5, 4],
         isSelected || isHovered ? `Apex +${arc.maxRisePx}px` : undefined,
+        isSelected || isHovered,
       );
     }
 
-    // Selected terrace / pillar / float platform / bridge jump reach arc
+    // Selected platform envelopes (Walk + Sprint + Roll from both lips, plus Wall-Jump on tall terraces)
+    const selectedPlatforms: EntityRef[] = [];
     for (const ref of this.store.selection) {
-      if (
-        ref.kind !== 'platform_terrace' &&
-        ref.kind !== 'platform_pillar' &&
-        ref.kind !== 'float_platform' &&
-        ref.kind !== 'bridge'
-      ) {
-        continue;
+      if (!isPlatformSurfaceKind(ref.kind)) continue;
+      if (this.store.layerVisible[getEntityLayer(ref.kind)] === false) continue;
+      if (!selectedPlatforms.some((r) => sameRef(r, ref))) {
+        selectedPlatforms.push(ref);
       }
+    }
+
+    for (const ref of selectedPlatforms) {
       const b = getEntityBoundsPx(level, ref);
       if (!b) continue;
-      const rightRun = computeJumpTrajectory(b.x + b.w, b.y, phys.run_max_speed, JUMP_VY, FLOOR_Y);
-      const leftRun = computeJumpTrajectory(b.x, b.y, -phys.run_max_speed, JUMP_VY, FLOOR_Y);
-      drawTrajectory(rightRun.points, rightRun.apex, 'rgba(62, 240, 255, 0.78)', true);
-      drawTrajectory(leftRun.points, leftRun.apex, 'rgba(62, 240, 255, 0.45)', true);
+      drawLipEnvelope(b.x + b.w, b.y, 1, true, 1.0);
+      if (b.x > 8) {
+        drawLipEnvelope(b.x, b.y, -1, true, 0.85);
+      }
+      if (ref.kind === 'platform_terrace' && b.h > WALL_JUMP_MIN_HEIGHT_PX) {
+        drawWallJumpArc(b.x + b.w, b, 1);
+        if (b.x >= 16) {
+          drawWallJumpArc(b.x, b, -1);
+        }
+      }
+    }
+
+    // Hovered (non-selected) platform Walk + Sprint reach envelopes
+    if (
+      this._hoverRef &&
+      isPlatformSurfaceKind(this._hoverRef.kind) &&
+      this.store.layerVisible[getEntityLayer(this._hoverRef.kind)] !== false &&
+      !selectedPlatforms.some((r) => sameRef(r, this._hoverRef))
+    ) {
+      const b = getEntityBoundsPx(level, this._hoverRef);
+      if (b) {
+        drawLipEnvelope(b.x + b.w, b.y, 1, false, 0.9);
+        if (b.x > 8) {
+          drawLipEnvelope(b.x, b.y, -1, false, 0.78);
+        }
+      }
     }
   }
 
@@ -4144,6 +4478,334 @@ export class BlueprintCanvas {
         ctx.restore();
       }
     }
+
+    // Gap Width & Jump-Clearance Dimension Calipers
+    this._drawGapClearanceRulers(ctx, level, zoom);
+  }
+
+  private _drawGapClearanceRulers(ctx: CanvasRenderingContext2D, level: LevelData, zoom: number): void {
+    const phys = resolveEffectivePhysics(level);
+    const worldW = worldWidthPx(level);
+    const mergedGaps = getMergedFloorGapIntervals(level.floor_gaps, worldW);
+    const invZoom = 1 / Math.min(zoom, 1.5);
+
+    interface CaliperSpec {
+      x0: number;
+      x1: number;
+      y0: number;
+      y1: number;
+      caliperY: number;
+      tier: GapReachTier;
+    }
+    const calipers: CaliperSpec[] = [];
+    const addCaliper = (x0: number, x1: number, y0: number, y1: number, caliperY: number) => {
+      const gapPx = x1 - x0;
+      if (gapPx <= 1) return;
+      if (
+        calipers.some(
+          (c) =>
+            Math.abs(c.x0 - x0) <= 2 &&
+            Math.abs(c.x1 - x1) <= 2 &&
+            Math.abs(c.caliperY - caliperY) <= 18,
+        )
+      ) {
+        return;
+      }
+      const { tier } = evaluateGapClearance(phys, gapPx, y0, y1);
+      calipers.push({ x0, x1, y0, y1, caliperY, tier });
+    };
+
+    // 1. Hovered or selected floor_gap(s)
+    const gapRefs: EntityRef[] = [];
+    if (this._hoverRef?.kind === 'floor_gap') gapRefs.push(this._hoverRef);
+    for (const ref of this.store.selection) {
+      if (ref.kind === 'floor_gap' && !gapRefs.some((r) => sameRef(r, ref))) {
+        gapRefs.push(ref);
+      }
+    }
+    if (gapRefs.length > 0 && this.store.layerVisible.terrain !== false) {
+      for (const ref of gapRefs) {
+        const mg = mergedGaps.find((g) => g.indices.includes(ref.index));
+        if (!mg) continue;
+        addCaliper(mg.x0, mg.x1, FLOOR_Y, FLOOR_Y, FLOOR_Y - 14);
+      }
+    }
+
+    // 2. Dragging or placing platform_* / bridge / float_platform horizontally near neighbors/gaps
+    let activeBox: Rect2D | null = null;
+    let excludeRefs: EntityRef[] = [];
+
+    if (this._drag?.mode === 'move') {
+      const platSel = this.store.selection.filter((r) => isPlatformSurfaceKind(r.kind));
+      if (platSel.length > 0) {
+        activeBox = getSelectionBoundingBox(level, platSel);
+        excludeRefs = this.store.selection;
+      }
+    } else if (this._drag?.mode === 'handle' && isPlatformSurfaceKind(this._drag.ref.kind)) {
+      activeBox = getEntityBoundsPx(level, this._drag.ref);
+      excludeRefs = [this._drag.ref];
+    } else if (this._drag?.mode === 'place' && isPlatformSurfaceKind(this._drag.kind)) {
+      activeBox = getEntityBoundsPx(level, this._drag.ref);
+      excludeRefs = [this._drag.ref];
+    } else if (
+      !this._drag &&
+      this._hoverWorld &&
+      (this.store.tool === 'place' || this.store.tool === 'paint') &&
+      isPlatformSurfaceKind(this.store.activeBrushKind)
+    ) {
+      const sx = this._snapCoord(this._hoverWorld.x, false);
+      const sy = this._snapCoord(this._hoverWorld.y, false);
+      const spec = ENTITY_CATALOG[this.store.activeBrushKind];
+      const preview = spec.createDefault(sx, sy, level);
+      activeBox = spec.getBoundsPx(preview, level);
+    }
+
+    if (activeBox) {
+      const maxNeighborDist = 420;
+      let bestLeft: { box: Rect2D; gap: number; dy: number } | null = null;
+      let bestRight: { box: Rect2D; gap: number; dy: number } | null = null;
+
+      for (const ref of listEntityRefs(level)) {
+        if (!isPlatformSurfaceKind(ref.kind)) continue;
+        if (excludeRefs.some((e) => sameRef(e, ref))) continue;
+        if (this.store.layerVisible[getEntityLayer(ref.kind)] === false) continue;
+        const nb = getEntityBoundsPx(level, ref);
+        if (!nb) continue;
+        const dy = Math.abs(nb.y - activeBox.y);
+
+        const gapL = activeBox.x - (nb.x + nb.w);
+        if (gapL > 1 && gapL <= maxNeighborDist) {
+          if (
+            !bestLeft ||
+            gapL < bestLeft.gap - 0.5 ||
+            (Math.abs(gapL - bestLeft.gap) <= 0.5 && dy < bestLeft.dy)
+          ) {
+            bestLeft = { box: nb, gap: gapL, dy };
+          }
+        }
+
+        const gapR = nb.x - (activeBox.x + activeBox.w);
+        if (gapR > 1 && gapR <= maxNeighborDist) {
+          if (
+            !bestRight ||
+            gapR < bestRight.gap - 0.5 ||
+            (Math.abs(gapR - bestRight.gap) <= 0.5 && dy < bestRight.dy)
+          ) {
+            bestRight = { box: nb, gap: gapR, dy };
+          }
+        }
+      }
+
+      if (bestLeft) {
+        const cy = clamp(Math.min(bestLeft.box.y, activeBox.y) - 10, 24, FLOOR_Y - 18);
+        addCaliper(bestLeft.box.x + bestLeft.box.w, activeBox.x, bestLeft.box.y, activeBox.y, cy);
+      }
+      if (bestRight) {
+        const cy = clamp(Math.min(activeBox.y, bestRight.box.y) - 10, 24, FLOOR_Y - 18);
+        addCaliper(activeBox.x + activeBox.w, bestRight.box.x, activeBox.y, bestRight.box.y, cy);
+      }
+
+      if (this.store.layerVisible.terrain !== false) {
+        for (const mg of mergedGaps) {
+          if (mg.x0 <= 0) continue;
+          const nearHoriz = mg.x0 <= activeBox.x + activeBox.w + 180 && mg.x1 >= activeBox.x - 180;
+          if (!nearHoriz) continue;
+          const alreadyMeasured = calipers.some(
+            (c) => Math.abs(c.x0 - mg.x0) <= 2 && Math.abs(c.x1 - mg.x1) <= 2,
+          );
+          if (!alreadyMeasured) {
+            addCaliper(mg.x0, mg.x1, FLOOR_Y, FLOOR_Y, FLOOR_Y - 14);
+          }
+        }
+      }
+    }
+
+    const placedCaliperPills: Rect2D[] = [];
+    for (const cal of calipers) {
+      this._drawBlueprintCaliper(
+        ctx,
+        cal.x0,
+        cal.x1,
+        cal.y0,
+        cal.y1,
+        cal.caliperY,
+        cal.tier,
+        invZoom,
+        placedCaliperPills,
+      );
+    }
+  }
+
+  private _drawBlueprintCaliper(
+    ctx: CanvasRenderingContext2D,
+    x0: number,
+    x1: number,
+    y0: number,
+    y1: number,
+    caliperY: number,
+    tier: GapReachTier,
+    invZoom: number,
+    placedPills: Rect2D[],
+  ): void {
+    const gapPx = x1 - x0;
+    if (gapPx <= 1) return;
+
+    const stroke = tier === 'emerald' ? '#34D399' : tier === 'amber' ? '#FBBF24' : '#FB7185';
+    const bandFill =
+      tier === 'emerald'
+        ? 'rgba(16, 185, 129, 0.12)'
+        : tier === 'amber'
+          ? 'rgba(245, 158, 11, 0.14)'
+          : 'rgba(244, 63, 94, 0.14)';
+    const textColor = tier === 'emerald' ? '#A7F3D0' : tier === 'amber' ? '#FDE68A' : '#FECDD3';
+
+    ctx.save();
+
+    // Subtle shaded clearance span
+    const bandBottom = Math.max(y0, y1, caliperY + 6);
+    ctx.fillStyle = bandFill;
+    ctx.fillRect(x0, caliperY, gapPx, bandBottom - caliperY);
+
+    // Witness extension dashed lines down to both entity surfaces
+    ctx.strokeStyle = stroke;
+    ctx.globalAlpha = 0.65;
+    ctx.lineWidth = 1.0 * invZoom;
+    ctx.setLineDash([3 * invZoom, 3 * invZoom]);
+    ctx.beginPath();
+    if (Math.abs(y0 - caliperY) > 2) {
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x0, caliperY);
+    }
+    if (Math.abs(y1 - caliperY) > 2) {
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1, caliperY);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+
+    // Main horizontal dimension line
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.6 * invZoom;
+    ctx.beginPath();
+    ctx.moveTo(x0, caliperY);
+    ctx.lineTo(x1, caliperY);
+    ctx.stroke();
+
+    // Perpendicular end serifs
+    const serifH = 5;
+    ctx.beginPath();
+    ctx.moveTo(x0, caliperY - serifH);
+    ctx.lineTo(x0, caliperY + serifH);
+    ctx.moveTo(x1, caliperY - serifH);
+    ctx.lineTo(x1, caliperY + serifH);
+    ctx.stroke();
+
+    // Sharp caliper arrowheads pointing outward
+    const arrowLen = Math.min(5.5, gapPx * 0.28);
+    const arrowHalfH = 2.8;
+    ctx.fillStyle = stroke;
+    ctx.beginPath();
+    ctx.moveTo(x0, caliperY);
+    ctx.lineTo(x0 + arrowLen, caliperY - arrowHalfH);
+    ctx.lineTo(x0 + arrowLen, caliperY + arrowHalfH);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(x1, caliperY);
+    ctx.lineTo(x1 - arrowLen, caliperY - arrowHalfH);
+    ctx.lineTo(x1 - arrowLen, caliperY + arrowHalfH);
+    ctx.closePath();
+    ctx.fill();
+
+    // Precision dimension pill reading e.g. "96px · 2.0t", nudged if overlapping another caliper pill
+    const label = `${Math.round(gapPx)}px · ${(gapPx / TILE_SIZE).toFixed(1)}t`;
+    const cx = (x0 + x1) * 0.5;
+    ctx.font = '700 8px ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
+    const pillW = Math.ceil(ctx.measureText(label).width) + 10;
+    const pillH = 13;
+    let py = Math.max(10, caliperY - 11);
+    for (let step = 0; step < 6; step++) {
+      const candidate: Rect2D = { x: cx - pillW * 0.5, y: py - pillH * 0.5, w: pillW, h: pillH };
+      const collides = placedPills.some(
+        (p) =>
+          candidate.x - 3 < p.x + p.w &&
+          candidate.x + candidate.w + 3 > p.x &&
+          candidate.y - 3 < p.y + p.h &&
+          candidate.y + candidate.h + 3 > p.y,
+      );
+      if (!collides) {
+        placedPills.push(candidate);
+        break;
+      }
+      py = Math.max(10, py - (pillH + 4));
+    }
+
+    drawRoundedRectPath(ctx, cx - pillW * 0.5, py - pillH * 0.5, pillW, pillH, 3.5);
+    ctx.fillStyle = 'rgba(11, 17, 30, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+
+    ctx.fillStyle = textColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx, py + 0.5);
+
+    ctx.restore();
+  }
+
+  private _drawBottomRightHud(
+    ctx: CanvasRenderingContext2D,
+    level: LevelData,
+    cssW: number,
+    cssH: number,
+    zoom: number,
+  ): void {
+    if (cssW < 180 || cssH < 80) return;
+    const zoomPct = Math.round(zoom * 100);
+    const screens = screenCount(level);
+
+    let hudText: string;
+    let dotColor: string;
+    if (this._hoverWorld) {
+      const wx = Math.round(this._hoverWorld.x);
+      const wy = Math.round(this._hoverWorld.y);
+      const screenIdx = clamp(Math.floor(wx / GAME_W) + 1, 1, screens);
+      hudText = `X: ${wx}px · Y: ${wy}px · S${screenIdx} · ${zoomPct}%`;
+      dotColor = '#3EF0FF';
+    } else {
+      hudText = `Course Fit · ${zoomPct}%`;
+      dotColor = '#FBBF24';
+    }
+
+    ctx.save();
+    ctx.font = '600 11px ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
+    const textW = Math.ceil(ctx.measureText(hudText).width);
+    const pillW = textW + 28;
+    const pillH = 24;
+    const px = cssW - pillW - 10;
+    const py = cssH - pillH - 10;
+
+    drawRoundedRectPath(ctx, px, py, pillW, pillH, 12);
+    ctx.fillStyle = 'rgba(11, 17, 30, 0.86)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(62, 240, 255, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(px + 11, py + pillH * 0.5, 3, 0, Math.PI * 2);
+    ctx.fillStyle = dotColor;
+    ctx.fill();
+
+    ctx.fillStyle = '#E2E8F0';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(hudText, px + 19, py + pillH * 0.5 + 0.5);
+    ctx.restore();
   }
 
   private _drawPrefabGhost(
