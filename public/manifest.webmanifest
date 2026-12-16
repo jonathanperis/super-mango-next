@@ -51,5 +51,33 @@
       "form_factor": "wide",
       "label": "Super Mango Whimsy — Theatrical 3D clay miniature diorama across World 1: Sunpetal Meadow"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Open Level Studio",
+      "short_name": "Level Studio",
+      "description": "Design, sculpt, playtest, and share custom 3D clay diorama stages",
+      "url": "./editor/",
+      "icons": [
+        {
+          "src": "./ui/icon_192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Play World 1",
+      "short_name": "Play World 1",
+      "description": "Jump into World 1: Sunpetal Meadow 3D clay diorama platformer",
+      "url": "./",
+      "icons": [
+        {
+          "src": "./ui/icon_192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

@@ -9,17 +9,19 @@ const CORE_ASSETS = [
   './manifest.webmanifest',
   './fonts/fredoka-latin.woff2',
   './ui/icon_heart.svg',
+  './ui/super_mango_whimsy_logo.webp',
+  './ui/icon_192.png',
   './draco/draco_decoder.wasm',
   './draco/draco_wasm_wrapper.js',
 ];
 
-const CACHEABLE_EXT = /\.(glb|webp|png|jpg|ogg|mp3|json|wasm|js|css|svg|woff2)$/i;
+const CACHEABLE_EXT = /\.(glb|webp|png|jpg|ogg|mp3|json|wasm|js|css|svg|woff2|webmanifest)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_ASSETS).catch(() => {}))
+      .then((cache) => Promise.all(CORE_ASSETS.map((asset) => cache.add(asset).catch(() => {}))))
       .then(() => self.skipWaiting()),
   );
 });
@@ -30,6 +32,46 @@ self.addEventListener('activate', (event) => {
       .keys()
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('message', (event) => {
+  const data = event?.data;
+  if (!data || data.type !== 'CACHE_URLS' || !Array.isArray(data.urls)) return;
+
+  const scopeBase = self.registration?.scope || self.location.href;
+  const safeUrls = [];
+  const seen = new Set();
+
+  for (const raw of data.urls) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    try {
+      const resolved = new URL(raw, scopeBase);
+      if (resolved.origin !== self.location.origin) continue;
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue;
+      if (resolved.searchParams.has('shot')) continue;
+      if (!seen.has(resolved.href)) {
+        seen.add(resolved.href);
+        safeUrls.push(resolved.href);
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+
+  if (safeUrls.length === 0) return;
+
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        safeUrls.map((targetUrl) =>
+          cache.match(targetUrl).then((existing) => {
+            if (existing) return existing;
+            return cache.addAll([targetUrl]).catch(() => {});
+          }),
+        ),
+      ),
+    ),
   );
 });
 
@@ -46,18 +88,20 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate') {
     const isEditorNav = /\/editor(?:\/(?:index\.html)?)?$/i.test(url.pathname);
     const navCacheKey = isEditorNav ? './editor/index.html' : './index.html';
+    const scopeBase = self.registration?.scope || self.location.href;
+    const navCacheUrl = new URL(navCacheKey, scopeBase).href;
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
         fetch(req)
           .then((res) => {
             if (res && res.ok && res.type === 'basic') {
-              cache.put(navCacheKey, res.clone()).catch(() => {});
+              cache.put(navCacheUrl, res.clone()).catch(() => {});
             }
             return res;
           })
           .catch(() =>
             cache
-              .match(navCacheKey, { ignoreSearch: true })
+              .match(navCacheUrl, { ignoreSearch: true })
               .then((fallback) => fallback || cache.match(req, { ignoreSearch: true })),
           ),
       ),

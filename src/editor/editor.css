@@ -116,9 +116,11 @@ body,
 .smw-studio-shell input:focus-visible,
 .smw-studio-shell select:focus-visible,
 .smw-studio-shell textarea:focus-visible,
-.smw-studio-shell a:focus-visible {
+.smw-studio-shell a:focus-visible,
+.smw-studio-shell [tabindex]:focus-visible,
+.smw-modal :focus-visible {
   outline: 2px solid var(--smw-cyan);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 /* --------------------------------------------------------------------------
@@ -1112,13 +1114,13 @@ body,
 
 .smw-pane-overlay {
   position: absolute;
-  top: 8px;
+  top: 10px;
   z-index: 10;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  max-width: calc(100% - 16px);
+  max-width: calc(100% - 20px);
   padding: 4px 6px;
   border-radius: 9px;
   background: rgba(13, 19, 31, 0.78);
@@ -1126,12 +1128,65 @@ body,
   border: 1px solid var(--smw-border);
 }
 
-.smw-pane-overlay-2d {
-  left: 8px;
+.smw-pane-overlay-2d,
+.smw-2d-overlay {
+  top: 10px;
+  left: 10px;
 }
 
-.smw-pane-overlay-3d {
-  right: 8px;
+.smw-pane-2d.has-rulers .smw-2d-overlay,
+.smw-2d-pane.has-rulers .smw-2d-overlay {
+  top: 28px;
+  left: 34px;
+  max-width: calc(100% - 42px);
+}
+
+.smw-pane-overlay-3d,
+.smw-3d-overlay {
+  top: 10px;
+  right: 10px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  transition: opacity 0.16s ease;
+}
+
+.smw-3d-overlay .smw-3d-status-pill {
+  white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.smw-3d-overlay .smw-select-xs {
+  min-width: 0;
+  max-width: 148px;
+  flex-shrink: 1;
+}
+
+.smw-3d-preset-dock {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100% - 20px);
+  padding: 3px 4px;
+  border-radius: 9px;
+  background: rgba(13, 19, 31, 0.78);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--smw-border);
+  box-shadow: 0 4px 14px rgba(3, 7, 18, 0.35);
+  transition: opacity 0.16s ease;
+}
+
+.smw-split-stage.is-playing .smw-3d-overlay,
+.smw-split-stage.is-playing .smw-3d-preset-dock,
+.smw-3d-pane.is-playing .smw-3d-overlay,
+.smw-3d-pane.is-playing .smw-3d-preset-dock {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .smw-3d-status-pill {
@@ -3486,14 +3541,42 @@ body,
     padding: 4px 5px;
   }
 
-  .smw-pane-overlay-2d {
-    left: 6px;
-    top: 6px;
+  .smw-pane-overlay-2d,
+  .smw-2d-overlay {
+    left: 8px;
+    top: 8px;
   }
 
-  .smw-pane-overlay-3d {
+  .smw-pane-2d.has-rulers .smw-2d-overlay,
+  .smw-2d-pane.has-rulers .smw-2d-overlay {
+    top: 26px;
+    left: 32px;
+    max-width: calc(100% - 38px);
+  }
+
+  .smw-pane-overlay-3d,
+  .smw-3d-overlay {
     right: 6px;
     top: 6px;
+    max-width: calc(100% - 12px);
+  }
+
+  .smw-3d-overlay .smw-3d-status-pill {
+    font-size: 10px;
+    padding: 2px 6px;
+  }
+
+  .smw-3d-overlay .smw-select-xs {
+    max-width: 112px;
+    font-size: 10px;
+    padding: 0 4px;
+  }
+
+  .smw-3d-preset-dock {
+    bottom: 6px;
+    right: 6px;
+    max-width: calc(100% - 12px);
+    padding: 3px;
   }
 
   .smw-cam-presets .smw-seg-btn {

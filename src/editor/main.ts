@@ -70,6 +70,14 @@ export interface CreatorAccessInfo {
   creatorName: string | null;
 }
 
+export interface StudioPwaStatus {
+  hasManifestLink: boolean;
+  manifestHref: string | null;
+  swSupported: boolean;
+  swControlled: boolean;
+  swScope: string | null;
+}
+
 declare global {
   interface Window {
     __EDITOR_READY__?: boolean;
@@ -127,6 +135,7 @@ declare global {
       isRulersVisible: () => boolean;
       setCameraBookmark: (slot: CameraBookmarkSlot, label?: string) => CameraBookmark | null;
       jumpToCameraBookmark: (slot: CameraBookmarkSlot) => boolean;
+      getPwaStatus: () => StudioPwaStatus;
     };
   }
 }
@@ -1497,10 +1506,107 @@ async function bootStudio(): Promise<void> {
       }
       return ok;
     },
+    getPwaStatus: () => getPwaStatus(),
   };
 
   // Mark Studio immediately ready after 2D Canvas + Chrome mount (non-blocking of 3D preload)
   window.__EDITOR_READY__ = true;
+
+  // Register Studio PWA Service Worker & warm loaded bundles non-blockingly after boot
+  registerStudioServiceWorker();
+}
+
+let registeredSwScope: string | null = null;
+
+/** Collect same-origin Studio entry, stylesheet, manifest, and script URLs to warm offline cache. */
+function collectStudioWarmUrls(): string[] {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return [];
+  const rawUrls: string[] = [];
+  document
+    .querySelectorAll(
+      'script[src], link[rel="stylesheet"][href], link[rel="modulepreload"][href], link[rel="manifest"][href]',
+    )
+    .forEach((el) => {
+      const val = el.getAttribute('src') || el.getAttribute('href');
+      if (val) rawUrls.push(val);
+    });
+  if (window.location.pathname) {
+    rawUrls.push(window.location.pathname);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawUrls) {
+    try {
+      const resolved = new URL(raw, window.location.href);
+      if (resolved.origin === window.location.origin && !seen.has(resolved.href)) {
+        seen.add(resolved.href);
+        out.push(resolved.href);
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+  return out;
+}
+
+/** Register root-scoped offline PWA Service Worker and warm visit #1 Studio bundles safely. */
+function registerStudioServiceWorker(): void {
+  try {
+    if (
+      typeof window === 'undefined' ||
+      typeof navigator === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      window.location.protocol === 'file:'
+    ) {
+      return;
+    }
+
+    navigator.serviceWorker
+      .register('../sw.js', { scope: '../' })
+      .then((reg) => {
+        if (reg?.scope) {
+          registeredSwScope = reg.scope;
+        }
+      })
+      .catch(() => {});
+
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        if (reg?.scope) {
+          registeredSwScope = reg.scope;
+        }
+        const target = navigator.serviceWorker.controller || reg?.active;
+        const urls = collectStudioWarmUrls();
+        if (target && urls.length > 0) {
+          target.postMessage({ type: 'CACHE_URLS', urls });
+        }
+      })
+      .catch(() => {});
+  } catch {
+    // Ignore restricted/headless contexts where Service Worker registration is unavailable
+  }
+}
+
+/** Inspect Studio PWA manifest link and Service Worker registration state. */
+function getPwaStatus(): StudioPwaStatus {
+  const manifestEl =
+    typeof document !== 'undefined' ? document.querySelector<HTMLLinkElement>('link[rel="manifest"]') : null;
+  const manifestAttr = manifestEl?.getAttribute('href') ?? null;
+  const hasManifestLink = Boolean(manifestEl && manifestAttr);
+  const manifestHref = hasManifestLink ? manifestEl?.href || manifestAttr : null;
+  const swSupported =
+    typeof window !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    window.location.protocol !== 'file:';
+  const swControlled = swSupported ? Boolean(navigator.serviceWorker.controller) : false;
+  return {
+    hasManifestLink,
+    manifestHref,
+    swSupported,
+    swControlled,
+    swScope: swSupported ? registeredSwScope : null,
+  };
 }
 
 bootStudio().catch((err) => {

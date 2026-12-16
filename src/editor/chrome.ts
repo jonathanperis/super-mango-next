@@ -451,6 +451,9 @@ export class StudioChrome {
   private _3dStatus: 'loading' | 'ready' | 'error' = 'loading';
   private _3dDetail = '';
   private _activeModal: StudioModalKind = null;
+  private _modalTitleSeq = 0;
+  private _lastFocusBeforeModal: HTMLElement | null = null;
+  private _activeModalCloseBtn: HTMLButtonElement | null = null;
   private _toastTimer: ReturnType<typeof setTimeout> | null = null;
   private _lastCamXPx = 240;
   private _lastLeftSig = '';
@@ -581,7 +584,7 @@ export class StudioChrome {
 
     // 2D Pane
     this._canvas2dPane = document.createElement('div');
-    this._canvas2dPane.className = 'smw-pane smw-pane-2d';
+    this._canvas2dPane.className = 'smw-pane smw-pane-2d smw-2d-pane has-rulers';
     this._canvas2dHost = document.createElement('div');
     this._canvas2dHost.className = 'smw-canvas2d-host';
     this._canvas2dHost.setAttribute('data-testid', 'canvas2d-host');
@@ -599,12 +602,13 @@ export class StudioChrome {
 
     // 3D Pane
     this._viewport3dPane = document.createElement('div');
-    this._viewport3dPane.className = 'smw-pane smw-pane-3d';
+    this._viewport3dPane.className = 'smw-pane smw-pane-3d smw-3d-pane';
     this._viewport3dHost = document.createElement('div');
     this._viewport3dHost.className = 'smw-viewport3d-host';
     this._viewport3dHost.setAttribute('data-testid', 'viewport3d-host');
     const strip3d = this._build3dOverlayStrip();
-    this._viewport3dPane.append(this._viewport3dHost, strip3d);
+    const dock3d = this._build3dPresetDock();
+    this._viewport3dPane.append(this._viewport3dHost, strip3d, dock3d);
 
     // Floating Playtest HUD inside stage
     this._playtestHudEl = this._buildPlaytestHud();
@@ -675,8 +679,10 @@ export class StudioChrome {
     this._contextMenuEl = document.createElement('div');
     this._contextMenuEl.className = 'smw-context-menu hidden';
     this._contextMenuEl.setAttribute('role', 'menu');
+    this._contextMenuEl.setAttribute('aria-label', 'Blueprint Context Menu');
 
     this._historyPopover = document.createElement('div');
+    this._historyPopover.id = 'smw-history-popover';
     this._historyPopover.className = 'smw-history-popover hidden';
     this._historyPopover.setAttribute('data-testid', 'history-timeline-popover');
     this._historyPopover.setAttribute('role', 'dialog');
@@ -720,6 +726,7 @@ export class StudioChrome {
     this._renderLeftRailBody();
     this._syncSplitOrientation();
     this._syncRailVisibility();
+    this.setRulersVisible(this._rulersVisible);
     this.setViewMode(this._viewMode);
     this._syncFromStore();
   }
@@ -748,7 +755,11 @@ export class StudioChrome {
     this._canvas2dPane.classList.toggle('hidden', mode === '3d');
     this._viewport3dPane.classList.toggle('hidden', mode === '2d');
     this._splitHandle.classList.toggle('hidden', mode !== 'split');
-    this._viewButtons.forEach((btn, k) => btn.classList.toggle('active', k === mode));
+    this._viewButtons.forEach((btn, k) => {
+      const active = k === mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
     if (typeof window !== 'undefined') {
       requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     }
@@ -760,7 +771,11 @@ export class StudioChrome {
 
   setPlaytestState(active: boolean, stats?: PlaytestStats): void {
     this._playtestActive = active;
+    this._splitContainer.classList.toggle('is-playing', active);
+    this._viewport3dPane.classList.toggle('is-playing', active);
     this._playBtn.classList.toggle('is-playing', active);
+    this._playBtn.setAttribute('aria-pressed', String(active));
+    this._playBtn.setAttribute('aria-label', active ? 'Stop Playtest' : 'Playtest Stage');
     this._playBtn.innerHTML = active
       ? `<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span>STOP</span>`
       : `<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg><span>PLAY</span>`;
@@ -805,10 +820,14 @@ export class StudioChrome {
     this._wonderBtn.classList.toggle('active', active);
     this._wonderBtn.setAttribute('aria-pressed', String(active));
     this._wonder3dStripBtn.classList.toggle('active', active);
+    this._wonder3dStripBtn.setAttribute('aria-pressed', String(active));
   }
 
   setRulersVisible(visible: boolean): void {
     this._rulersVisible = Boolean(visible);
+    if (this._canvas2dPane) {
+      this._canvas2dPane.classList.toggle('has-rulers', this._rulersVisible);
+    }
     if (this._rulersBtn) {
       this._rulersBtn.classList.toggle('active', this._rulersVisible);
       this._rulersBtn.setAttribute('aria-pressed', String(this._rulersVisible));
@@ -878,12 +897,31 @@ export class StudioChrome {
   }
 
   openModal(which: StudioModalKind): void {
+    const wasClosed = this._activeModal === null;
+    if (wasClosed && which !== null && typeof document !== 'undefined') {
+      const active = document.activeElement as HTMLElement | null;
+      const bodyEl = document.body;
+      const docEl = document.documentElement;
+      this._lastFocusBeforeModal =
+        active && active !== bodyEl && active !== docEl ? active : null;
+    }
+
     this._activeModal = which;
     this.closeContextMenu();
     this._closeHistoryPopover();
     if (!which) {
+      this._activeModalCloseBtn = null;
       this._modalBackdrop.classList.add('hidden');
       this._modalBackdrop.innerHTML = '';
+      const prev = this._lastFocusBeforeModal;
+      this._lastFocusBeforeModal = null;
+      if (prev && typeof prev.focus === 'function') {
+        const stillAttached =
+          typeof document !== 'undefined' && document.body ? document.body.contains(prev) : true;
+        if (stillAttached) {
+          prev.focus();
+        }
+      }
       return;
     }
 
@@ -895,6 +933,8 @@ export class StudioChrome {
     else if (which === 'validator') this._renderValidatorModal();
     else if (which === 'palette') this._renderPaletteModal();
     else if (which === 'shortcuts') this._renderShortcutsModal();
+
+    this._focusInitialModalElement(which === 'palette');
   }
 
   closeContextMenu(): void {
@@ -920,6 +960,7 @@ export class StudioChrome {
     ) => {
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
       btn.className = `smw-ctx-item${opts.danger ? ' danger' : ''}`;
       btn.innerHTML = `<span class="smw-ctx-icon">${iconSvg}</span><span class="smw-ctx-label">${escapeHtml(label)}</span>`;
       btn.disabled = Boolean(opts.disabled);
@@ -1385,6 +1426,9 @@ export class StudioChrome {
     const overlay = document.createElement('div');
     overlay.className = 'smw-creator-lock-overlay hidden';
     overlay.setAttribute('data-testid', 'creator-lock-overlay');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'smw-creator-lock-title');
 
     const card = document.createElement('div');
     card.className = 'smw-creator-lock-card';
@@ -1394,6 +1438,7 @@ export class StudioChrome {
     iconBadge.innerHTML = UI_ICONS.lockLg;
 
     const heading = document.createElement('h2');
+    heading.id = 'smw-creator-lock-title';
     heading.className = 'smw-creator-lock-title';
     heading.textContent = 'Creator-Protected Phase (Play Only)';
 
@@ -1441,15 +1486,18 @@ export class StudioChrome {
 
     const unlockLabel = document.createElement('label');
     unlockLabel.className = 'smw-field-label';
+    unlockLabel.setAttribute('for', 'smw-creator-unlock-input');
     unlockLabel.textContent = 'Are you the creator? Unlock to Edit';
 
     const inputRow = document.createElement('div');
     inputRow.className = 'smw-copy-row';
 
     this._lockUnlockInput = document.createElement('input');
+    this._lockUnlockInput.id = 'smw-creator-unlock-input';
     this._lockUnlockInput.type = 'text';
     this._lockUnlockInput.className = 'smw-input smw-mono';
     this._lockUnlockInput.placeholder = 'Paste your Creator Key (smwk_...)';
+    this._lockUnlockInput.setAttribute('aria-label', 'Creator Key');
     this._lockUnlockInput.setAttribute('autocomplete', 'off');
     this._lockUnlockInput.setAttribute('spellcheck', 'false');
     this._lockUnlockInput.setAttribute('data-testid', 'input-creator-unlock-key');
@@ -1560,6 +1608,8 @@ export class StudioChrome {
 
   dispose(): void {
     this._disposed = true;
+    this._lastFocusBeforeModal = null;
+    this._activeModalCloseBtn = null;
     if (this._toastTimer !== null) {
       clearTimeout(this._toastTimer);
       this._toastTimer = null;
@@ -1620,6 +1670,7 @@ export class StudioChrome {
     this._phaseInput.className = 'smw-phase-input';
     this._phaseInput.placeholder = 'C-1';
     this._phaseInput.title = 'Phase Code';
+    this._phaseInput.setAttribute('aria-label', 'Phase Code');
     this._phaseInput.setAttribute('data-testid', 'input-phase-code');
     this._phaseInput.addEventListener('focus', () => this._store.beginTransaction());
     this._phaseInput.addEventListener('input', () => {
@@ -1633,6 +1684,7 @@ export class StudioChrome {
     this._nameInput.className = 'smw-name-input';
     this._nameInput.placeholder = 'Untitled Diorama';
     this._nameInput.title = 'Course Name';
+    this._nameInput.setAttribute('aria-label', 'Course Name');
     this._nameInput.setAttribute('data-testid', 'input-level-name');
     this._nameInput.addEventListener('focus', () => this._store.beginTransaction());
     this._nameInput.addEventListener('input', () => {
@@ -1662,15 +1714,19 @@ export class StudioChrome {
 
     const viewSwitch = document.createElement('div');
     viewSwitch.className = 'smw-segmented';
+    viewSwitch.setAttribute('role', 'group');
+    viewSwitch.setAttribute('aria-label', 'Studio View Mode');
     for (const m of [
-      { id: '2d' as const, label: '2D' },
-      { id: 'split' as const, label: 'Split' },
-      { id: '3d' as const, label: '3D' },
+      { id: '2d' as const, label: '2D', ariaLabel: '2D Blueprint View' },
+      { id: 'split' as const, label: 'Split', ariaLabel: 'Split 2D and 3D View' },
+      { id: '3d' as const, label: '3D', ariaLabel: '3D Diorama View' },
     ]) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'smw-seg-btn';
       btn.textContent = m.label;
+      btn.setAttribute('aria-label', m.ariaLabel);
+      btn.setAttribute('aria-pressed', String(m.id === this._viewMode));
       btn.setAttribute('data-testid', `view-mode-${m.id}`);
       btn.addEventListener('click', () => {
         this._actions.onUiClick?.();
@@ -1685,6 +1741,8 @@ export class StudioChrome {
     this._playBtn.type = 'button';
     this._playBtn.className = 'smw-btn smw-btn-play';
     this._playBtn.setAttribute('data-testid', 'btn-playtest');
+    this._playBtn.setAttribute('aria-label', 'Playtest Stage');
+    this._playBtn.setAttribute('aria-pressed', 'false');
     this._playBtn.title = 'Playtest Stage (P / F5)';
     this._playBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg><span>PLAY</span>`;
     this._playBtn.addEventListener('click', () => {
@@ -1698,6 +1756,8 @@ export class StudioChrome {
     this._playCursorBtn.className = 'smw-btn smw-btn-sm';
     this._playCursorBtn.textContent = 'Play Cursor';
     this._playCursorBtn.title = 'Click anywhere on 2D blueprint to playtest from that spot';
+    this._playCursorBtn.setAttribute('aria-label', 'Play from Cursor Tool');
+    this._playCursorBtn.setAttribute('aria-pressed', 'false');
     this._playCursorBtn.setAttribute('data-testid', 'btn-play-cursor');
     this._playCursorBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
@@ -1709,6 +1769,8 @@ export class StudioChrome {
     this._wonderBtn.className = 'smw-btn smw-btn-sm';
     this._wonderBtn.textContent = 'Whimsy Glow';
     this._wonderBtn.title = 'Toggle 3D Whimsy Aurora & Wonder Wave preview';
+    this._wonderBtn.setAttribute('aria-label', 'Toggle Whimsy Glow Preview');
+    this._wonderBtn.setAttribute('aria-pressed', 'false');
     this._wonderBtn.setAttribute('data-testid', 'btn-wonder-preview');
     this._wonderBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
@@ -1722,6 +1784,8 @@ export class StudioChrome {
     this._motionBtn.className = 'smw-btn smw-btn-sm';
     this._motionBtn.textContent = '2D Sim';
     this._motionBtn.title = 'Toggle 2D Blueprint live motion simulation (M)';
+    this._motionBtn.setAttribute('aria-label', 'Toggle 2D Live Motion Simulation');
+    this._motionBtn.setAttribute('aria-pressed', 'false');
     this._motionBtn.setAttribute('data-testid', 'btn-motion-sim');
     this._motionBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
@@ -1743,6 +1807,7 @@ export class StudioChrome {
     this._undoBtn.type = 'button';
     this._undoBtn.className = 'smw-btn smw-btn-icon';
     this._undoBtn.title = 'Undo (Ctrl+Z)';
+    this._undoBtn.setAttribute('aria-label', 'Undo');
     this._undoBtn.setAttribute('data-testid', 'btn-undo');
     this._undoBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`;
     this._undoBtn.addEventListener('click', () => {
@@ -1758,6 +1823,7 @@ export class StudioChrome {
     this._redoBtn.type = 'button';
     this._redoBtn.className = 'smw-btn smw-btn-icon';
     this._redoBtn.title = 'Redo (Ctrl+Shift+Z)';
+    this._redoBtn.setAttribute('aria-label', 'Redo');
     this._redoBtn.setAttribute('data-testid', 'btn-redo');
     this._redoBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>`;
     this._redoBtn.addEventListener('click', () => {
@@ -1774,6 +1840,7 @@ export class StudioChrome {
     this._historyBtn.className = 'smw-btn smw-btn-sm smw-history-btn';
     this._historyBtn.title = 'History Timeline';
     this._historyBtn.setAttribute('aria-label', 'History Timeline');
+    this._historyBtn.setAttribute('aria-controls', 'smw-history-popover');
     this._historyBtn.setAttribute('aria-haspopup', 'true');
     this._historyBtn.setAttribute('aria-expanded', 'false');
     this._historyBtn.setAttribute('data-testid', 'btn-history-timeline');
@@ -1795,6 +1862,7 @@ export class StudioChrome {
     this._gridSelect = document.createElement('select');
     this._gridSelect.className = 'smw-select smw-grid-select';
     this._gridSelect.title = 'Snap Grid Resolution';
+    this._gridSelect.setAttribute('aria-label', 'Snap Grid Resolution');
     this._gridSelect.setAttribute('data-testid', 'select-grid-snap');
     for (const g of [
       { value: '48', label: '48px Tile' },
@@ -1818,6 +1886,7 @@ export class StudioChrome {
     this._validatorBtn.type = 'button';
     this._validatorBtn.className = 'smw-validator-pill';
     this._validatorBtn.setAttribute('data-testid', 'btn-validator');
+    this._validatorBtn.setAttribute('aria-label', 'Open Physics & Volume Validator');
     this._validatorBtn.title = 'Open Physics & Volume Validator';
     this._validatorBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
@@ -1862,6 +1931,7 @@ export class StudioChrome {
     helpBtn.className = 'smw-btn smw-btn-icon';
     helpBtn.textContent = '?';
     helpBtn.title = 'Shortcuts & Command Palette (Ctrl+K)';
+    helpBtn.setAttribute('aria-label', 'Studio Quick-Start and Keyboard Shortcuts');
     helpBtn.setAttribute('data-testid', 'btn-shortcuts');
     helpBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
@@ -1925,6 +1995,7 @@ export class StudioChrome {
     zoomOut.title = 'Zoom Out';
     zoomOut.setAttribute('aria-label', 'Zoom Out');
     const fitBtn = this._makeTopBtn('Fit', 'btn-fit-course', () => this._actions.onFitCourse(), 'smw-btn smw-btn-xs');
+    fitBtn.setAttribute('aria-label', 'Fit Course in 2D View');
     const zoomIn = this._makeTopBtn('', 'btn-zoom-in', () => this._actions.onZoomDelta(1.2), 'smw-btn smw-btn-xs');
     zoomIn.innerHTML = UI_ICONS.plus;
     zoomIn.title = 'Zoom In';
@@ -1935,6 +2006,9 @@ export class StudioChrome {
     this._smartGuidesBtn.className = 'smw-btn smw-btn-xs';
     this._smartGuidesBtn.textContent = 'Guides';
     this._smartGuidesBtn.title = 'Toggle Smart Alignment Guides';
+    this._smartGuidesBtn.setAttribute('data-testid', 'btn-smart-guides');
+    this._smartGuidesBtn.setAttribute('aria-label', 'Toggle Smart Alignment Guides');
+    this._smartGuidesBtn.setAttribute('aria-pressed', String(this._store.smartGuides));
     this._smartGuidesBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       this._store.setSmartGuides(!this._store.smartGuides);
@@ -1946,6 +2020,7 @@ export class StudioChrome {
     this._rulersBtn.textContent = 'Rulers';
     this._rulersBtn.title = 'Toggle 2D Coordinate Rulers';
     this._rulersBtn.setAttribute('data-testid', 'btn-toggle-rulers');
+    this._rulersBtn.setAttribute('aria-label', 'Toggle 2D Coordinate Rulers');
     this._rulersBtn.setAttribute('aria-pressed', 'true');
     this._rulersBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
@@ -1957,6 +2032,7 @@ export class StudioChrome {
     const cmdBtn = this._makeTopBtn('', 'btn-open-palette', () => this.openModal('palette'), 'smw-btn smw-btn-xs');
     cmdBtn.innerHTML = `${UI_ICONS.keyboard}<span>Ctrl+K</span>`;
     cmdBtn.title = 'Open Quick Command Palette (Ctrl+K)';
+    cmdBtn.setAttribute('aria-label', 'Open Quick Command Palette');
 
     strip.append(zoomOut, fitBtn, zoomIn, this._smartGuidesBtn, this._rulersBtn, cmdBtn);
     return strip;
@@ -1972,32 +2048,10 @@ export class StudioChrome {
     this._status3dPill.dataset.status = this._3dStatus;
     this._status3dPill.textContent = 'Loading 3D...';
 
-    const camPresets = document.createElement('div');
-    camPresets.className = 'smw-segmented smw-cam-presets';
-    camPresets.setAttribute('role', 'group');
-    camPresets.setAttribute('aria-label', '3D Camera Presets');
-    camPresets.setAttribute('data-testid', 'cam-preset-group');
-    for (const preset of CAMERA_PRESET_BUTTONS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const active = preset.id === this._cameraPreset;
-      btn.className = `smw-seg-btn${active ? ' active' : ''}`;
-      btn.textContent = preset.label;
-      btn.title = preset.title;
-      btn.setAttribute('data-testid', `cam-preset-${preset.id}`);
-      btn.setAttribute('aria-pressed', String(active));
-      btn.addEventListener('click', () => {
-        this._actions.onUiClick?.();
-        this.setCameraPreset(preset.id);
-        this._actions.onCameraPresetChange?.(preset.id);
-      });
-      this._camPresetButtons.set(preset.id, btn);
-      camPresets.appendChild(btn);
-    }
-
     this._mood3dSelect = document.createElement('select');
     this._mood3dSelect.className = 'smw-select smw-select-xs';
     this._mood3dSelect.title = '3D Atmosphere Lighting Mood';
+    this._mood3dSelect.setAttribute('aria-label', '3D Atmosphere Lighting Mood');
     this._mood3dSelect.setAttribute('data-testid', 'select-3d-mood');
     for (const key of Object.keys(LIGHTING_MOOD_META) as LightingPreset[]) {
       const opt = document.createElement('option');
@@ -2014,6 +2068,9 @@ export class StudioChrome {
     this._wonder3dStripBtn.type = 'button';
     this._wonder3dStripBtn.className = 'smw-btn smw-btn-xs';
     this._wonder3dStripBtn.textContent = 'Whimsy';
+    this._wonder3dStripBtn.setAttribute('data-testid', 'btn-3d-wonder-preview');
+    this._wonder3dStripBtn.setAttribute('aria-label', 'Toggle 3D Whimsy Glow Preview');
+    this._wonder3dStripBtn.setAttribute('aria-pressed', String(this._wonderPreview));
     this._wonder3dStripBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       const next = !this._wonderPreview;
@@ -2021,8 +2078,41 @@ export class StudioChrome {
       this._actions.onToggleWonderPreview?.(next);
     });
 
-    strip.append(this._status3dPill, camPresets, this._mood3dSelect, this._wonder3dStripBtn);
+    strip.append(this._status3dPill, this._mood3dSelect, this._wonder3dStripBtn);
     return strip;
+  }
+
+  private _build3dPresetDock(): HTMLElement {
+    const dock = document.createElement('div');
+    dock.className = 'smw-3d-preset-dock';
+    dock.setAttribute('data-testid', '3d-preset-dock');
+
+    const camPresets = document.createElement('div');
+    camPresets.className = 'smw-segmented smw-cam-presets smw-cam-preset-group';
+    camPresets.setAttribute('role', 'group');
+    camPresets.setAttribute('aria-label', '3D Camera Presets');
+    camPresets.setAttribute('data-testid', 'cam-preset-group');
+    for (const preset of CAMERA_PRESET_BUTTONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = preset.id === this._cameraPreset;
+      btn.className = `smw-seg-btn${active ? ' active' : ''}`;
+      btn.textContent = preset.label;
+      btn.title = preset.title;
+      btn.setAttribute('aria-label', preset.title);
+      btn.setAttribute('data-testid', `cam-preset-${preset.id}`);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.addEventListener('click', () => {
+        this._actions.onUiClick?.();
+        this.setCameraPreset(preset.id);
+        this._actions.onCameraPresetChange?.(preset.id);
+      });
+      this._camPresetButtons.set(preset.id, btn);
+      camPresets.appendChild(btn);
+    }
+
+    dock.appendChild(camPresets);
+    return dock;
   }
 
   private _buildPlaytestHud(): HTMLElement {
@@ -2056,7 +2146,9 @@ export class StudioChrome {
 
   private _syncLeftTabs(): void {
     this._leftTabButtons.forEach((btn, id) => {
-      btn.classList.toggle('active', id === this._leftTab);
+      const active = id === this._leftTab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
     });
   }
 
@@ -2159,12 +2251,17 @@ export class StudioChrome {
 
   private _closeHistoryPopover(): void {
     if (!this._historyPopoverOpen && this._historyPopover?.classList.contains('hidden')) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusInsidePop = Boolean(active && this._historyPopover?.contains(active));
     this._historyPopoverOpen = false;
     this._historyBtn?.classList.remove('active');
     this._historyBtn?.setAttribute('aria-expanded', 'false');
     if (this._historyPopover) {
       this._historyPopover.classList.add('hidden');
       this._historyPopover.innerHTML = '';
+    }
+    if (focusInsidePop) {
+      this._historyBtn?.focus?.();
     }
   }
 
@@ -2301,10 +2398,13 @@ export class StudioChrome {
     const toolStrip = document.createElement('div');
     toolStrip.className = 'smw-tool-strip';
     for (const tool of TOOL_SPECS) {
+      const active = this._store.tool === tool.id;
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `smw-tool-btn${this._store.tool === tool.id ? ' active' : ''}`;
+      btn.className = `smw-tool-btn${active ? ' active' : ''}`;
       btn.title = `${tool.label} (${tool.hotkey})`;
+      btn.setAttribute('aria-label', `${tool.label} Tool (${tool.hotkey})`);
+      btn.setAttribute('aria-pressed', String(active));
       btn.setAttribute('data-testid', `tool-${tool.id}`);
       btn.innerHTML = `${tool.icon}<span>${tool.label}</span>`;
       if (locked && tool.id !== 'pan') {
@@ -2365,6 +2465,7 @@ export class StudioChrome {
       const header = document.createElement('button');
       header.type = 'button';
       header.className = 'smw-cat-header';
+      header.setAttribute('aria-expanded', String(!isCollapsed));
       header.innerHTML = `<span>${cat.label}</span><span class="smw-cat-count">${items.length}${isCollapsed ? UI_ICONS.chevronRightSm : UI_ICONS.chevronDownSm}</span>`;
       header.addEventListener('click', () => {
         this._actions.onUiClick?.();
@@ -2962,8 +3063,11 @@ export class StudioChrome {
       this._gridSelect.value = gStr;
     }
 
-    this._playCursorBtn.classList.toggle('active', this._store.tool === 'play_cursor');
+    const playCursorActive = this._store.tool === 'play_cursor';
+    this._playCursorBtn.classList.toggle('active', playCursorActive);
+    this._playCursorBtn.setAttribute('aria-pressed', String(playCursorActive));
     this._smartGuidesBtn.classList.toggle('active', this._store.smartGuides);
+    this._smartGuidesBtn.setAttribute('aria-pressed', String(this._store.smartGuides));
 
     const moodVal = lvl.defaultLighting ?? 'sunny';
     if (this._mood3dSelect.value !== moodVal) {
@@ -3069,6 +3173,22 @@ export class StudioChrome {
         if (!this._disposed) this._syncMuteButton();
       });
     }
+    if (e.key === 'Tab' && this._activeModal !== null && !this._modalBackdrop.classList.contains('hidden')) {
+      const focusables = this._getFocusableElements(this._modalBackdrop);
+      e.preventDefault();
+      e.stopPropagation();
+      if (focusables.length === 0) return;
+      const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      const currentIdx = active ? focusables.indexOf(active) : -1;
+      if (e.shiftKey) {
+        const prevIdx = currentIdx <= 0 ? focusables.length - 1 : currentIdx - 1;
+        focusables[prevIdx]?.focus?.();
+      } else {
+        const nextIdx = currentIdx < 0 || currentIdx >= focusables.length - 1 ? 0 : currentIdx + 1;
+        focusables[nextIdx]?.focus?.();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       if (!this._contextMenuEl.classList.contains('hidden')) {
         e.preventDefault();
@@ -3104,31 +3224,88 @@ export class StudioChrome {
   // Modals: Library, Share/QR, Validator, Palette, Shortcuts
   // -------------------------------------------------------------------------
 
+  private _getFocusableElements(container: HTMLElement): HTMLElement[] {
+    const result: HTMLElement[] = [];
+    const walk = (node: HTMLElement): void => {
+      const children = node.children;
+      if (!children) return;
+      for (let i = 0; i < children.length; i++) {
+        const el = children[i] as HTMLElement;
+        if (!el) continue;
+        if (
+          el.classList?.contains('hidden') ||
+          el.hidden === true ||
+          el.getAttribute?.('aria-hidden') === 'true'
+        ) {
+          continue;
+        }
+        const tag = el.tagName?.toUpperCase() ?? '';
+        const isDisabled =
+          Boolean((el as HTMLButtonElement).disabled) || el.getAttribute?.('disabled') !== null;
+        const tabIdxAttr = el.getAttribute?.('tabindex');
+        const hasExplicitFocusableTab = tabIdxAttr !== null && tabIdxAttr !== '-1';
+        const isNativeFocusable =
+          tag === 'BUTTON' ||
+          tag === 'SELECT' ||
+          tag === 'TEXTAREA' ||
+          (tag === 'INPUT' && (el as HTMLInputElement).type !== 'hidden' && el.getAttribute?.('type') !== 'hidden') ||
+          (tag === 'A' && Boolean(el.getAttribute?.('href') || (el as HTMLAnchorElement).href));
+        if (!isDisabled && tabIdxAttr !== '-1' && (isNativeFocusable || hasExplicitFocusableTab)) {
+          result.push(el);
+        }
+        walk(el);
+      }
+    };
+    walk(container);
+    return result;
+  }
+
+  private _focusInitialModalElement(preferPrimaryInput = false): void {
+    const focusables = this._getFocusableElements(this._modalBackdrop);
+    let target: HTMLElement | null = null;
+    if (preferPrimaryInput) {
+      target =
+        focusables.find((el) => {
+          const tag = el.tagName?.toUpperCase();
+          return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+        }) ?? null;
+    }
+    if (!target) {
+      target = this._activeModalCloseBtn ?? focusables[0] ?? null;
+    }
+    target?.focus?.();
+  }
+
   private _createModalShell(title: string, testId: string, extraClass = ''): {
     dialog: HTMLElement;
     body: HTMLElement;
   } {
+    const titleId = `smw-modal-title-${++this._modalTitleSeq}`;
     const dialog = document.createElement('div');
     dialog.className = `smw-modal ${extraClass}`.trim();
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', titleId);
+    dialog.setAttribute('tabindex', '-1');
     dialog.setAttribute('data-testid', testId);
 
     const header = document.createElement('div');
     header.className = 'smw-modal-header';
     const h2 = document.createElement('h2');
+    h2.id = titleId;
     h2.textContent = title;
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'smw-btn smw-btn-icon';
     closeBtn.innerHTML = UI_ICONS.closeX;
     closeBtn.title = 'Close (Esc)';
-    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.setAttribute('aria-label', 'Close dialog');
     closeBtn.setAttribute('data-testid', 'modal-close');
     closeBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       this.openModal(null);
     });
+    this._activeModalCloseBtn = closeBtn;
     header.append(h2, closeBtn);
 
     const body = document.createElement('div');
@@ -4501,7 +4678,11 @@ export class StudioChrome {
 
     this._paletteIdx = 0;
     renderMatches();
-    requestAnimationFrame(() => input.focus());
+    requestAnimationFrame(() => {
+      if (this._activeModal === 'palette') {
+        input.focus?.();
+      }
+    });
   }
 
   private _renderShortcutsModal(): void {
