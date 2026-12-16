@@ -4071,47 +4071,165 @@ export class BlueprintCanvas {
     const cx = Number(eff.x ?? 64) + 24;
     const feetY = Number(eff.y ?? FLOOR_Y);
 
-    // Mango feet
-    ctx.fillStyle = '#7A3408';
-    ctx.beginPath();
-    ctx.ellipse(cx - 5, feetY - 2, 4, 2.2, 0, 0, Math.PI * 2);
-    ctx.ellipse(cx + 5, feetY - 2, 4, 2.2, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.save();
 
-    // Plump Mango character head/body
+    // Stubby rounded dark-crimson feet & arms
+    ctx.fillStyle = '#C91F32';
+    ctx.strokeStyle = '#7A1020';
+    ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.ellipse(cx, feetY - 14, 11, 11.5, 0, 0, Math.PI * 2);
-    ctx.fillStyle = '#FF9D2E';
+    ctx.ellipse(cx - 4.8, feetY - 2.3, 3.6, 2.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx + 4.8, feetY - 2.3, 3.6, 2.2, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#7A3408';
-    ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // Leaf crest
     ctx.beginPath();
-    ctx.ellipse(cx + 4, feetY - 27, 6, 3, -0.4, 0, Math.PI * 2);
-    ctx.fillStyle = '#46C956';
+    ctx.ellipse(cx - 10.6, feetY - 10.2, 3.0, 1.8, -0.55, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#1E6B2B';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(cx + 10.6, feetY - 10.2, 3.0, 1.8, 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Canonical glossy cherry-crimson Mango body silhouette
+    const traceBodyPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(cx, feetY - 24.4);
+      ctx.quadraticCurveTo(cx - 11.8, feetY - 26.2, cx - 12.0, feetY - 14.4);
+      ctx.quadraticCurveTo(cx - 12.2, feetY - 2.8, cx, feetY - 2.8);
+      ctx.quadraticCurveTo(cx + 12.2, feetY - 2.8, cx + 12.0, feetY - 14.4);
+      ctx.quadraticCurveTo(cx + 11.8, feetY - 26.2, cx, feetY - 24.4);
+      ctx.closePath();
+    };
+
+    const bodyGrad = ctx.createRadialGradient(cx - 3.6, feetY - 18.8, 1.5, cx, feetY - 13.8, 14.5);
+    bodyGrad.addColorStop(0, '#FF998F');
+    bodyGrad.addColorStop(0.42, '#F44955');
+    bodyGrad.addColorStop(1, '#9E1427');
+    ctx.fillStyle = bodyGrad;
+    traceBodyPath();
+    ctx.fill();
+
+    // Clipped inner details: peach-pink belly patch, glossy sheen & rosy cheeks
+    ctx.save();
+    traceBodyPath();
+    ctx.clip();
+
+    const bellyGrad = ctx.createLinearGradient(cx, feetY - 11.8, cx, feetY - 2.6);
+    bellyGrad.addColorStop(0, '#FFBAA6');
+    bellyGrad.addColorStop(1, '#E36458');
+    ctx.fillStyle = bellyGrad;
+    ctx.beginPath();
+    ctx.ellipse(cx + 1.0, feetY - 6.6, 7.2, 4.9, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Upper-left specular gloss
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.beginPath();
+    ctx.ellipse(cx - 5.6, feetY - 19.6, 3.4, 1.8, -0.58, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Soft rosy pink cheeks
+    ctx.fillStyle = 'rgba(255, 158, 176, 0.72)';
+    ctx.beginPath();
+    ctx.ellipse(cx - 6.1, feetY - 11.4, 2.2, 1.25, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx + 7.4, feetY - 11.6, 2.0, 1.15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Crisp cherry-crimson outline
+    ctx.strokeStyle = '#851223';
+    ctx.lineWidth = 1.5;
+    traceBodyPath();
+    ctx.stroke();
+
+    // Large closely-set vertical white oval cartoon eyes (no eyebrows)
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#A81B2D';
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    ctx.ellipse(cx - 1.8, feetY - 15.8, 2.8, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(cx + 5.0, feetY - 15.9, 2.5, 3.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Dark pupils
+    ctx.fillStyle = '#1B1416';
+    ctx.beginPath();
+    ctx.ellipse(cx - 1.1, feetY - 15.5, 1.45, 2.25, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx + 5.5, feetY - 15.6, 1.3, 2.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bright white sparkle catchlights
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(cx - 1.7, feetY - 16.9, 0.85, 0, Math.PI * 2);
+    ctx.arc(cx + 4.9, feetY - 17.0, 0.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cute small curved closed smile (u-arc)
+    ctx.strokeStyle = '#7D1020';
     ctx.lineWidth = 1.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx + 0.4, feetY - 11.4);
+    ctx.quadraticCurveTo(cx + 1.9, feetY - 10.0, cx + 3.4, feetY - 11.4);
     ctx.stroke();
 
-    // Expressive eyes
-    ctx.fillStyle = '#2A1404';
+    // Single glossy bright-green leaf pointing right
+    const leafGrad = ctx.createLinearGradient(cx + 0.4, feetY - 29.2, cx + 10.2, feetY - 24.4);
+    leafGrad.addColorStop(0, '#8CF89C');
+    leafGrad.addColorStop(0.5, '#46C956');
+    leafGrad.addColorStop(1, '#188C42');
+    ctx.fillStyle = leafGrad;
+    ctx.strokeStyle = '#116631';
+    ctx.lineWidth = 1.05;
     ctx.beginPath();
-    ctx.arc(cx - 3.5, feetY - 15, 1.7, 0, Math.PI * 2);
-    ctx.arc(cx + 3.5, feetY - 15, 1.7, 0, Math.PI * 2);
+    ctx.moveTo(cx + 0.3, feetY - 25.8);
+    ctx.quadraticCurveTo(cx + 5.2, feetY - 30.2, cx + 10.2, feetY - 28.0);
+    ctx.quadraticCurveTo(cx + 6.4, feetY - 24.0, cx + 0.3, feetY - 25.8);
+    ctx.closePath();
     ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(200, 255, 209, 0.82)';
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(cx + 1.2, feetY - 26.0);
+    ctx.quadraticCurveTo(cx + 5.0, feetY - 27.3, cx + 8.5, feetY - 27.6);
+    ctx.stroke();
+
+    // Tiny brown curved stem tilting slightly left
+    ctx.fillStyle = '#7A3418';
+    ctx.strokeStyle = '#48210E';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(cx - 1.0, feetY - 24.1);
+    ctx.quadraticCurveTo(cx - 1.3, feetY - 27.8, cx - 3.2, feetY - 29.8);
+    ctx.quadraticCurveTo(cx - 2.9, feetY - 31.1, cx - 1.8, feetY - 30.7);
+    ctx.quadraticCurveTo(cx + 0.3, feetY - 28.4, cx + 0.9, feetY - 24.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
     // Start label
-    ctx.fillStyle = 'rgba(13, 19, 31, 0.85)';
-    drawRoundedRectPath(ctx, cx - 18, feetY - 40, 36, 11, 3);
+    ctx.fillStyle = 'rgba(13, 19, 31, 0.88)';
+    drawRoundedRectPath(ctx, cx - 18, feetY - 43, 36, 11, 3);
     ctx.fill();
-    ctx.fillStyle = '#FFB938';
+    ctx.strokeStyle = 'rgba(244, 73, 85, 0.72)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#FF998F';
     ctx.font = '800 7px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('START', cx, feetY - 34.5);
+    ctx.fillText('START', cx, feetY - 37.5);
+
+    ctx.restore();
   }
 
   private _drawGoalStar(ctx: CanvasRenderingContext2D, pt: Point2D, simT: number): void {

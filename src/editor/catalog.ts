@@ -727,10 +727,10 @@ export const ENTITY_CATALOG: Record<EntityKind, EntitySpec> = {
     shortLabel: 'Spawn',
     category: 'rules',
     hotkey: '1',
-    accentColor: '#FF9D2E',
+    accentColor: '#F44955',
     singleton: true,
     resizeMode: 'none',
-    iconSvg: svg('<circle cx="12" cy="11" r="6" fill="#FF9D2E" stroke="#7A3408" stroke-width="1.8"/><path d="M12 5 C14 2, 18 3, 17 6 C15 6, 13 6, 12 5 Z" fill="#46C956" stroke="#1E6B2B" stroke-width="1.3"/><circle cx="10" cy="10.5" r="1" fill="#2A1404"/><circle cx="14" cy="10.5" r="1" fill="#2A1404"/><path d="M9 17 L8 21 M15 17 L16 21" stroke="#7A3408" stroke-width="2"/>'),
+    iconSvg: svg('<g fill="#C91F32" stroke="#7A1020" stroke-width="0.9"><ellipse cx="8.8" cy="21.2" rx="2.3" ry="1.5"/><ellipse cx="15.2" cy="21.2" rx="2.3" ry="1.5"/><path d="M4.6 14.2C3 15 2.7 16.9 3.1 18 3.6 18.7 4.6 18.4 5.3 17.2Z M19.4 14.2C21 15 21.3 16.9 20.9 18 20.4 18.7 19.4 18.4 18.7 17.2Z"/></g><path d="M12 6.4C9.4 5.3 4.1 6.4 4.1 12.8 3.8 17.6 7.1 21 12 21 16.9 21 20.2 17.6 19.9 12.8 19.9 6.4 14.6 5.3 12 6.4Z" fill="#F44955" stroke="#851223" stroke-width="1.2"/><path d="M6.4 9C7.3 7.3 9.4 6.6 11.2 7 9.6 7.7 8.3 9 7.2 11 6.7 11.6 5.8 10.1 6.4 9Z" fill="#FF998F" opacity="0.72"/><ellipse cx="12.6" cy="18.3" rx="4.6" ry="2.7" fill="#FFBAA6"/><ellipse cx="7.9" cy="14.7" rx="1.4" ry="0.85" fill="#FF9EB0" opacity="0.82"/><ellipse cx="17.1" cy="14.5" rx="1.3" ry="0.8" fill="#FF9EB0" opacity="0.82"/><g fill="#FFFFFF" stroke="#A81B2D" stroke-width="0.5"><ellipse cx="10.8" cy="11.3" rx="1.95" ry="2.65"/><ellipse cx="15.5" cy="11.2" rx="1.75" ry="2.5"/></g><g fill="#1B1416"><ellipse cx="11.3" cy="11.5" rx="1.05" ry="1.6"/><ellipse cx="15.9" cy="11.4" rx="0.95" ry="1.45"/></g><g fill="#FFFFFF"><circle cx="10.9" cy="10.5" r="0.55"/><circle cx="15.5" cy="10.4" r="0.5"/></g><path d="M12.3 14.5Q13.3 15.5 14.3 14.5" fill="none" stroke="#7D1020" stroke-width="0.9"/><path d="M12.2 5.2C13.6 2.6 17.2 2.2 19 3.6 17.9 5.9 14.8 6.5 12.2 5.2Z" fill="#46C956" stroke="#116631" stroke-width="0.85"/><path d="M13 5Q15.5 4.2 17.8 3.9" fill="none" stroke="#8CF89C" stroke-width="0.6"/><path d="M11.3 6.7C11.2 4.7 10.6 3.5 9.7 2.7 9.4 2.4 9.8 1.7 10.5 1.9 11.7 2.2 12.5 4 12.6 6.7Z" fill="#7A3418" stroke="#48210E" stroke-width="0.7"/>'),
     createDefault: (x, y) => ({ x: Math.max(0, Math.round(x)), y: clampNum(Math.round(y), 32, FLOOR_Y) }),
     getBoundsPx: (item, level) => {
       const raw = item as Partial<Point2D> | null;
