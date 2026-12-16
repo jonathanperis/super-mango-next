@@ -35,7 +35,7 @@ import { InputController } from './core/input';
 import { CameraRig } from './core/cameraRig';
 import { PhysicsWorld } from './physics/physicsWorld';
 import { validateAndResolveWorldVolumes } from './physics/validator';
-import { AudioManager } from './audio/audioManager';
+import { AudioManager, isNonActivatingKeyEvent } from './audio/audioManager';
 import { createDioramaScene } from './render/dioramaScene';
 import { createDioramaComposer } from './render/postProcess';
 import { buildSandboxWorld, updateWorldClouds, updateWorldFoliage } from './render/worldBuilder';
@@ -1767,8 +1767,15 @@ async function boot(): Promise<void> {
 
   // 5. Shortcuts & Pause Controls
   const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.code === 'Escape' || e.key === 'Escape') {
+      setPaused();
+      return;
+    }
+    if (isNonActivatingKeyEvent(e)) {
+      return;
+    }
     ensureLiveMusicStarted();
-    if (e.code === 'Escape' || (e.code === 'KeyP' && !e.repeat)) {
+    if (e.code === 'KeyP' && !e.repeat) {
       setPaused();
       return;
     }

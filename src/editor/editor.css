@@ -2218,6 +2218,12 @@ body,
    Responsive Topbar Wrap (<= 1260px), Drawers (< 1120px) & Share Modal
    -------------------------------------------------------------------------- */
 
+@media (min-width: 1360px) {
+  .smw-name-input {
+    width: clamp(148px, 11.67vw, 168px);
+  }
+}
+
 @media (max-width: 1260px) {
   .smw-topbar {
     flex-wrap: wrap;

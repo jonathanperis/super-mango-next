@@ -62,6 +62,66 @@ const BGM_STEMS = ['bgm_rhythm_bass', 'bgm_melody_flute', 'bgm_sparkle_perc'] as
 const CRITICAL_SFX_STEMS = ['mango_jump', 'mango_step_grass', 'coin_pickup', 'mango_land_grass'] as const;
 const STAGGERED_LOOP_STEMS = [...BGM_STEMS, 'amb_meadow_breeze'] as const;
 const LOOP_KEYS = new Set<string>([...BGM_STEMS, 'amb_meadow_breeze', 'saw_whir']);
+const NON_ACTIVATING_KEYS = new Set<string>([
+  'Escape',
+  'Tab',
+  'Shift',
+  'Control',
+  'Alt',
+  'AltGraph',
+  'Meta',
+  'CapsLock',
+  'ContextMenu',
+  'NumLock',
+  'ScrollLock',
+  'Pause',
+  'PrintScreen',
+  'Unidentified',
+  'Dead',
+]);
+const NON_ACTIVATING_CODES = new Set<string>([
+  'Escape',
+  'Tab',
+  'ShiftLeft',
+  'ShiftRight',
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'MetaLeft',
+  'MetaRight',
+  'CapsLock',
+  'ContextMenu',
+  'NumLock',
+  'ScrollLock',
+  'Pause',
+  'PrintScreen',
+]);
+
+/**
+ * Returns true when a KeyboardEvent corresponds to a key (such as Escape, Tab,
+ * modifiers, or F-keys) that does not grant W3C User Activation for AudioContext.
+ */
+export function isNonActivatingKeyEvent(
+  ev: { key?: string; code?: string; isComposing?: boolean } | null | undefined,
+): boolean {
+  if (!ev) return true;
+  if (ev.isComposing) return true;
+  const key = typeof ev.key === 'string' ? ev.key : '';
+  const code = typeof ev.code === 'string' ? ev.code : '';
+  if (NON_ACTIVATING_KEYS.has(key) || NON_ACTIVATING_CODES.has(code)) return true;
+  if (/^F\d+$/.test(key) || /^F\d+$/.test(code)) return true;
+  return false;
+}
+
+function getUserActivation(): { isActive?: boolean; hasBeenActive?: boolean } | undefined {
+  if (typeof navigator === 'undefined') return undefined;
+  return (
+    navigator as Navigator & {
+      userActivation?: { isActive?: boolean; hasBeenActive?: boolean };
+    }
+  ).userActivation;
+}
 // Joyful rising major pentatonic scale (C-D-E-G-A-C'-D'-E'-G') for consecutive coin pickups
 const COIN_COMBO_SEMITONES = [0, 2, 4, 7, 9, 12, 14, 16, 19] as const;
 const COIN_COMBO_RESET_MS = 1400;
@@ -236,6 +296,10 @@ export class AudioManager {
 
   isMuted(): boolean {
     return this._muted;
+  }
+
+  get isUnlocked(): boolean {
+    return this._gestureUnlocked;
   }
 
   getVolumes(): AudioVolumes {
@@ -552,6 +616,10 @@ export class AudioManager {
 
   unlock(): AudioContext | null {
     if (this._disposed || typeof window === 'undefined') return null;
+    const userAct = getUserActivation();
+    if (!this._gestureUnlocked && userAct && !userAct.isActive && !userAct.hasBeenActive) {
+      return null;
+    }
     this._gestureUnlocked = true;
 
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -916,7 +984,9 @@ export class AudioManager {
   }
 
   private _handleKeyDown(ev: KeyboardEvent): void {
-    if (this._disposed) return;
+    if (this._disposed || isNonActivatingKeyEvent(ev)) return;
+    const userAct = getUserActivation();
+    if (userAct && !userAct.isActive) return;
     if (this._bindMuteKeyFlag && !ev.repeat && (ev.key === 'm' || ev.key === 'M')) {
       this._gestureUnlocked = true;
       this.toggleMute();
