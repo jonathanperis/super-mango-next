@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "test:e2e": "bun scripts/verify-e2e.mjs",
+    "test:editor": "node scripts/verify-editor-e2e.mjs",
     "test:perf": "bun scripts/verify-e2e.mjs --perf",
     "audio": "python3 scripts/audio/generate.py",
     "models:world": "blender --background --python-exit-code 1 --python scripts/blender/world.py",
