@@ -184,6 +184,9 @@ const HUD_ICON_SPRITE_MARKUP = `
   <symbol id="ico-studio" viewBox="0 0 24 24">
     <path d="M16.8 3.4a2.2 2.2 0 0 1 3.1 3.1l-9.9 9.9-4.3 1.1 1.1-4.3 10-9.8ZM4.5 19.5h15a1.2 1.2 0 1 1 0 2.4h-15a1.2 1.2 0 1 1 0-2.4Z"/>
   </symbol>
+  <symbol id="ico-info" viewBox="0 0 24 24">
+    <path d="M12 2.2A9.8 9.8 0 1 0 21.8 12 9.81 9.81 0 0 0 12 2.2Zm0 4.4a1.35 1.35 0 1 1-1.35 1.35A1.35 1.35 0 0 1 12 6.6Zm1.4 10.6h-2.8a1 1 0 0 1 0-2h.4v-3h-.3a1 1 0 0 1 0-2H12a1 1 0 0 1 1 1v4h.4a1 1 0 0 1 0 2Z"/>
+  </symbol>
 </defs>
 `;
 
@@ -723,7 +726,7 @@ export class HudUI {
 
     // 2. Hero Storybook Boot Title (sculpted logo in open sky + parchment phase ribbon, instant dismiss)
     const welcome = document.createElement('div');
-    welcome.className = 'title-badge';
+    welcome.className = 'title-badge welcome-card';
     const welcomeLogo = document.createElement('img');
     welcomeLogo.className = 'title-hero-logo';
     welcomeLogo.src = assetUrl('ui/super_mango_whimsy_logo.webp');
@@ -742,8 +745,26 @@ export class HudUI {
     welcomeText.appendChild(welcomeTitle);
     welcomeText.appendChild(welcomeSub);
     welcomePill.appendChild(welcomeText);
+    const welcomeAboutLink = document.createElement('a');
+    welcomeAboutLink.className = 'welcome-about-link';
+    welcomeAboutLink.href = './about/';
+    welcomeAboutLink.setAttribute('data-testid', 'welcome-about-link');
+    welcomeAboutLink.setAttribute('aria-label', 'About Super Mango Whimsy');
+    welcomeAboutLink.title = 'About Super Mango Whimsy: vision, art direction & support';
+    welcomeAboutLink.appendChild(createSvgIcon('ico-info', 'hud-svg-ico welcome-about-ico'));
+    const welcomeAboutTxt = document.createElement('span');
+    welcomeAboutTxt.textContent = 'About';
+    welcomeAboutLink.appendChild(welcomeAboutTxt);
+    welcomeAboutLink.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+    welcomeAboutLink.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._clickSfx();
+    });
     welcome.appendChild(welcomeLogo);
     welcome.appendChild(welcomePill);
+    welcome.appendChild(welcomeAboutLink);
     this._welcomeEl = welcome;
     this._welcomeTitleEl = welcomeTitle;
     this._welcomeSubEl = welcomeSub;

@@ -1156,24 +1156,44 @@ function formatTsValue(val: unknown, indentLevel: number): string {
   return 'null';
 }
 
+export interface ExportTypeScriptOptions {
+  exportName?: string;
+  typesImportPath?: string;
+  headerLines?: string[];
+}
+
 /**
  * Export a normalized `LevelData` as a valid runnable TypeScript module matching
  * `src/level/creatorsPlayground.ts` conventions.
  */
-export function exportLevelAsTypeScript(level: LevelData): string {
+export function exportLevelAsTypeScript(level: LevelData, opts?: ExportTypeScriptOptions): string {
   const norm = normalizeLevelData(level);
-  const ident = toTsConstIdentifier(norm.id, norm.name);
+  const rawExportName = typeof opts?.exportName === 'string' ? opts.exportName.trim() : '';
+  const ident =
+    rawExportName && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(rawExportName)
+      ? rawExportName
+      : toTsConstIdentifier(norm.id, norm.name);
+  const typesImportPath =
+    typeof opts?.typesImportPath === 'string' && opts.typesImportPath.trim()
+      ? opts.typesImportPath.trim()
+      : './types';
   const safeDocName = norm.name.replace(/\*\//g, '* /');
   const referenceNote =
     norm.id === CREATORS_PLAYGROUND.id
       ? 'Compatible with CREATORS_PLAYGROUND stage schema.'
       : 'Exported from Super Mango Whimsy Studio.';
+  const docLines =
+    Array.isArray(opts?.headerLines) && opts.headerLines.length > 0
+      ? opts.headerLines.map((line) => ` * ${String(line).replace(/\*\//g, '* /')}`)
+      : [
+          ` * Native TypeScript definition of "${safeDocName}" —`,
+          ` * ${referenceNote}`,
+        ];
   return [
     '/**',
-    ` * Native TypeScript definition of "${safeDocName}" —`,
-    ` * ${referenceNote}`,
+    ...docLines,
     ' */',
-    "import type { LevelData } from './types';",
+    `import type { LevelData } from ${formatTsString(typesImportPath)};`,
     '',
     `export const ${ident}: LevelData = ${formatTsValue(norm, 0)};`,
     '',

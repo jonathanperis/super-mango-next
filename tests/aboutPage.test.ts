@@ -281,24 +281,29 @@ describe('/about/ page: palettes and animation helpers', () => {
 });
 
 describe('cross-page navigation links', () => {
-  test('HUD pause drawer links to ./about/ without any src/editor imports', () => {
+  test('HUD welcome overlay and pause drawer link to ./about/ without any src/editor imports', () => {
     const hud = read('src/ui/hud.ts');
     expect(hud).toContain("aboutLink.href = './about/'");
     expect(hud).toContain("footerLinks.className = 'drawer-footer-links'");
     expect(hud).toContain("aboutLink.className = 'drawer-about-link'");
+    expect(hud).toContain("welcomeAboutLink.href = './about/'");
+    expect(hud).toContain("welcomeAboutLink.setAttribute('data-testid', 'welcome-about-link')");
     expect(hud).not.toMatch(/from\s+['"][^'"]*editor/i);
     expect(hud).not.toMatch(/src\/editor\//);
     const css = read('src/ui/style.css');
     expect(css).toContain('.drawer-footer-links');
     expect(css).toContain('.drawer-about-link');
+    expect(css).toContain('.welcome-about-link');
   });
 
-  test('Studio shortcuts modal footer links to ../about/ and the topbar is untouched', () => {
+  test('Studio topbar and shortcuts modal footer link to ../about/', () => {
     const chrome = read('src/editor/chrome.ts');
+    expect(chrome).toContain("topbarAboutLink.href = '../about/'");
+    expect(chrome).toContain("topbarAboutLink.setAttribute('data-testid', 'topbar-about-link')");
     expect(chrome).toContain("aboutLink.href = '../about/'");
     expect(chrome).toContain("aboutLink.textContent = 'About & Support'");
-    // exactly one About link in the whole Studio chrome (not in the topbar)
-    expect((chrome.match(/\.\.\/about\//g) ?? []).length).toBe(1);
+    expect(chrome).toContain("aboutLink.setAttribute('data-testid', 'shortcuts-about-link')");
+    expect((chrome.match(/\.\.\/about\//g) ?? []).length).toBe(2);
   });
 
   test('src/main.ts stays untouched by the About page (no about imports)', () => {

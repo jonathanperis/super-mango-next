@@ -1,0 +1,161 @@
+/**
+ * Phase 1-1: Sunpetal Outskirts (6 screens, 2400px, par 46s, sunny)
+ * Reconstructed and exported directly through Super Mango Whimsy Studio (/editor/).
+ */
+import type { LevelData } from '../types';
+
+export const WORLD1_PHASE_1: LevelData = {
+  id: 'w1_p1',
+  world: 1,
+  phaseCode: '1-1',
+  difficulty: 1,
+  defaultLighting: 'sunny',
+  name: 'Sunpetal Outskirts',
+  description: 'Phase 1-1: Welcoming sunlit meadow — terraced climbs, twin-pier suspension bridges, gentle river fish, crumble ledges, and your first Whimsy Bloom canyon.',
+  par_time: 46,
+  screen_count: 6,
+  player_start_x: 64,
+  player_start_y: 252,
+  initial_hearts: 3,
+  initial_lives: 3,
+  score_per_life: 1000,
+  coin_score: 100,
+  floor_gaps: [0, 384, 640, 1488],
+  physics: {
+    walk_max_speed: -1,
+    run_max_speed: -1,
+    walk_ground_accel: -1,
+    run_ground_accel: -1,
+    ground_friction: -1,
+    ground_counter_accel: -1,
+    air_accel_walk: -1,
+    air_accel_run: -1,
+    air_friction: -1,
+    cam_lookahead_vx_factor: -1,
+    cam_lookahead_max: -1,
+  },
+  rails: [],
+  platforms: [
+    { x: 144, tile_height: 1, tile_width: 3, surface: 'terrace' },
+    { x: 468, tile_height: 2, tile_width: 1, surface: 'pillar' },
+    { x: 592, tile_height: 2, tile_width: 1, surface: 'pillar' },
+    { x: 752, tile_height: 2, tile_width: 2, surface: 'terrace' },
+    { x: 848, tile_height: 1, tile_width: 3, surface: 'terrace' },
+    { x: 1640, tile_height: 1, tile_width: 1, surface: 'terrace' },
+    { x: 1688, tile_height: 2, tile_width: 2, surface: 'terrace' },
+    { x: 1840, tile_height: 2, tile_width: 1, surface: 'pillar' },
+    { x: 2016, tile_height: 2, tile_width: 1, surface: 'pillar' },
+    { x: 2192, tile_height: 1, tile_width: 1, surface: 'terrace' },
+    { x: 2240, tile_height: 2, tile_width: 2, surface: 'terrace' },
+  ],
+  coins: [
+    { x: 112, y: 214 },
+    { x: 140, y: 174 },
+    { x: 174, y: 158 },
+    { x: 212, y: 158 },
+    { x: 248, y: 174 },
+    { x: 538, y: 142 },
+    { x: 566, y: 142 },
+    { x: 660, y: 88 },
+    { x: 698, y: 118 },
+    { x: 558, y: 210 },
+    { x: 1272, y: 140 },
+    { x: 1336, y: 116 },
+    { x: 1404, y: 120 },
+    { x: 1476, y: 112 },
+    { x: 1546, y: 112 },
+    { x: 1656, y: 182 },
+    { x: 1924, y: 142 },
+    { x: 1972, y: 142 },
+    { x: 2152, y: 152 },
+    { x: 2208, y: 124 },
+  ],
+  star_yellows: [
+    { x: 792, y: 130 },
+    { x: 1564, y: 218 },
+  ],
+  star_greens: [],
+  star_reds: [],
+  wonder_coins: [
+    { id: 1, x: 432, y: 126 },
+    { id: 2, x: 1404, y: 62 },
+    { id: 3, x: 1948, y: 98 },
+  ],
+  wonder_buds: [
+    { x: 306, y: 232, reward: 'coins' },
+    { x: 616, y: 232, reward: 'bounce' },
+    { x: 1204, y: 232, reward: 'sparkle' },
+    { x: 1356, y: 232, reward: 'bounce' },
+  ],
+  wonder_flower: {
+    x: 1140,
+    y: 216,
+  },
+  wonder_seed: {
+    x: 1736,
+    y: 124,
+  },
+  secret_stashes: [],
+  last_star: {
+    x: 2300,
+    y: 92,
+  },
+  spiders: [
+    { x: 188, vx: 38, patrol_x0: 148, patrol_x1: 282, frame_index: 0 },
+    { x: 1896, vx: -40, patrol_x0: 1872, patrol_x1: 1996, frame_index: 1 },
+  ],
+  jumping_spiders: [
+    { x: 514, vx: 46, patrol_x0: 506, patrol_x1: 626 },
+  ],
+  birds: [
+    { x: 260, base_y: 66, vx: 40, patrol_x0: 80, patrol_x1: 860, frame_index: 0 },
+    { x: 1560, base_y: 58, vx: -44, patrol_x0: 1120, patrol_x1: 2220, frame_index: 1 },
+  ],
+  faster_birds: [],
+  fish: [
+    { x: 394, vx: 36, patrol_x0: 388, patrol_x1: 400 },
+    { x: 656, vx: -36, patrol_x0: 644, patrol_x1: 668 },
+    { x: 1504, vx: 38, patrol_x0: 1492, patrol_x1: 1516 },
+  ],
+  faster_fish: [],
+  axe_traps: [],
+  circular_saws: [],
+  spike_rows: [],
+  spike_platforms: [],
+  spike_blocks: [],
+  blue_flames: [],
+  fire_flames: [],
+  float_platforms: [
+    { mode: 'STATIC', x: 416, y: 168, tile_count: 3, rail_index: 0, t_offset: 0, speed: 0 },
+    { mode: 'CRUMBLE', x: 652, y: 168, tile_count: 3, rail_index: 0, t_offset: 0, speed: 0 },
+    { mode: 'WONDER_WAVE', x: 1256, y: 184, tile_count: 4, rail_index: 0, t_offset: 0, speed: 2 },
+    { mode: 'WONDER_WAVE', x: 1384, y: 166, tile_count: 4, rail_index: 0, t_offset: 1.3, speed: 2 },
+    { mode: 'WONDER_WAVE', x: 1520, y: 160, tile_count: 4, rail_index: 0, t_offset: 2.6, speed: 2 },
+  ],
+  bridges: [
+    { x: 516, y: 172, brick_count: 5 },
+    { x: 1888, y: 172, brick_count: 8 },
+  ],
+  bouncepads_small: [
+    { x: 334, launch_vy: -410, pad_type: 'GREEN' },
+  ],
+  bouncepads_medium: [
+    { x: 702, launch_vy: -510, pad_type: 'WOOD' },
+  ],
+  bouncepads_high: [
+    { x: 2116, launch_vy: -620, pad_type: 'RED' },
+  ],
+  vines: [
+    { x: 476, y: 172, tile_count: 3 },
+    { x: 1848, y: 172, tile_count: 3 },
+  ],
+  ladders: [],
+  ropes: [
+    { x: 2024, y: 172, tile_count: 3 },
+  ],
+  checkpoints: [
+    { x: 940, y: 220 },
+  ],
+};
+
+export default WORLD1_PHASE_1;

@@ -7,6 +7,7 @@ import { disposeSharedDracoLoader } from '../core/assetLoader';
 import {
   buildCreatorContinueUrl,
   buildPlayShareUrl,
+  createBlankLevel,
   decodeLevelShareCode,
   encodeLevelShareCode,
   encodeLevelShareCodeSync,
@@ -18,6 +19,7 @@ import {
   markStageVerified,
   saveAutosaveDraft,
   saveStageToLibrary,
+  type ExportTypeScriptOptions,
   type SavedStageEntry,
 } from '../level/codec';
 import {
@@ -34,7 +36,7 @@ import {
   type CoursePack,
 } from '../level/packCodec';
 import { FLOOR_Y, TILE_SIZE, worldWidthPx } from '../level/coordinates';
-import type { LevelData } from '../level/types';
+import type { LevelData, LightingPreset } from '../level/types';
 import { BlueprintCanvas } from './canvas2d';
 import { STARTER_TEMPLATES, cloneLevelData, cloneWorld1Phase, type EntityKind } from './catalog';
 import {
@@ -48,6 +50,7 @@ import { renderShareCardPngBlob } from './shareCard';
 import {
   EditorStore,
   searchEntities,
+  type BalanceReportItem,
   type CameraBookmark,
   type CameraBookmarkSlot,
   type EntityRef,
@@ -86,6 +89,12 @@ declare global {
       getStats: () => Record<string, unknown>;
       getLevel: () => LevelData;
       loadTemplate: (id: string) => boolean;
+      resetEmptyStage: (meta?: Partial<LevelData>) => void;
+      updateEntity: (ref: EntityRef, patch: Record<string, unknown>) => boolean;
+      updateLevelMeta: (patch: Partial<LevelData>) => void;
+      setLighting: (preset: LightingPreset) => void;
+      computeBalanceReport: () => BalanceReportItem[];
+      exportTypeScript: (opts?: ExportTypeScriptOptions) => string;
       setViewMode: (mode: StudioViewMode) => void;
       setTool: (tool: ToolMode) => void;
       setBrush: (kind: EntityKind) => void;
@@ -1414,6 +1423,39 @@ async function bootStudio(): Promise<void> {
       canvas2d.fitCourse();
       return true;
     },
+    resetEmptyStage: (meta?: Partial<LevelData>) => {
+      cancelPendingAutosave();
+      currentSavedEntryId = null;
+      verifiedLevelSnapshotJson = null;
+      activePackCreatorSeal = null;
+      activeLoadedPack = null;
+      store.setCreatorLocked(false);
+      const empty = createBlankLevel({
+        ...meta,
+        floor_gaps: meta?.floor_gaps ?? [],
+        last_star: meta?.last_star !== undefined ? meta.last_star : null,
+        wonder_flower: meta?.wonder_flower !== undefined ? meta.wonder_flower : null,
+        wonder_seed: meta?.wonder_seed !== undefined ? meta.wonder_seed : null,
+      });
+      withSilentAutoAudio(() => {
+        store.setLevel(empty, { resetHistory: true, markDirty: false, label: 'Empty Stage' });
+      });
+      canvas2d.fitCourse();
+    },
+    updateEntity: (ref: EntityRef, patch: Record<string, unknown>) =>
+      Boolean(withSilentAutoAudio(() => store.updateEntity(ref, patch))),
+    updateLevelMeta: (patch: Partial<LevelData>) => {
+      withSilentAutoAudio(() => {
+        store.updateLevelMeta(patch);
+      });
+    },
+    setLighting: (preset: LightingPreset) => {
+      withSilentAutoAudio(() => {
+        store.setLightingPreset(preset);
+      });
+    },
+    computeBalanceReport: () => store.computeBalanceReport(),
+    exportTypeScript: (opts?: ExportTypeScriptOptions) => exportLevelAsTypeScript(store.level, opts),
     setViewMode: (m: StudioViewMode) => {
       chrome.setViewMode(m);
       viewport3d.syncSize(true);
@@ -1518,7 +1560,7 @@ async function bootStudio(): Promise<void> {
 
 let registeredSwScope: string | null = null;
 
-/** Collect same-origin Studio entry, stylesheet, manifest, and script URLs to warm offline cache. */
+/** Collect same-origin Studio entry, stylesheet, manifest, script, and loaded chunk URLs to warm offline cache. */
 function collectStudioWarmUrls(): string[] {
   if (typeof document === 'undefined' || typeof window === 'undefined') return [];
   const rawUrls: string[] = [];
@@ -1530,6 +1572,20 @@ function collectStudioWarmUrls(): string[] {
       const val = el.getAttribute('src') || el.getAttribute('href');
       if (val) rawUrls.push(val);
     });
+  if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+    for (const entry of performance.getEntriesByType('resource')) {
+      const name = (entry as PerformanceResourceTiming)?.name;
+      if (!name) continue;
+      try {
+        const resolved = new URL(name, window.location.href);
+        if (resolved.origin === window.location.origin && resolved.pathname.includes('/assets/')) {
+          rawUrls.push(resolved.href);
+        }
+      } catch {
+        // Ignore malformed resource timing URLs
+      }
+    }
+  }
   if (window.location.pathname) {
     rawUrls.push(window.location.pathname);
   }
@@ -1570,18 +1626,25 @@ function registerStudioServiceWorker(): void {
       })
       .catch(() => {});
 
-    navigator.serviceWorker.ready
-      .then((reg) => {
-        if (reg?.scope) {
-          registeredSwScope = reg.scope;
-        }
-        const target = navigator.serviceWorker.controller || reg?.active;
-        const urls = collectStudioWarmUrls();
-        if (target && urls.length > 0) {
-          target.postMessage({ type: 'CACHE_URLS', urls });
-        }
-      })
-      .catch(() => {});
+    const warmNow = () => {
+      navigator.serviceWorker.ready
+        .then((reg) => {
+          if (reg?.scope) {
+            registeredSwScope = reg.scope;
+          }
+          const target = navigator.serviceWorker.controller || reg?.active;
+          const urls = collectStudioWarmUrls();
+          if (target && urls.length > 0) {
+            target.postMessage({ type: 'CACHE_URLS', urls });
+          }
+        })
+        .catch(() => {});
+    };
+
+    warmNow();
+    if (typeof document !== 'undefined' && document.readyState !== 'complete') {
+      window.addEventListener('load', warmNow, { once: true });
+    }
   } catch {
     // Ignore restricted/headless contexts where Service Worker registration is unavailable
   }

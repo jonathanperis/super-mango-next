@@ -1192,7 +1192,6 @@ export const ENTITY_CATALOG: Record<EntityKind, EntitySpec> = {
         vx: 52,
         patrol_x0: Math.max(0, sx - 48),
         patrol_x1: sx + 112,
-        frame_index: 0,
       };
     },
     getBoundsPx: (item, level) => {

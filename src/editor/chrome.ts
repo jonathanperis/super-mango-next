@@ -1959,6 +1959,17 @@ export class StudioChrome {
     });
     this._syncMuteButton();
 
+    const topbarAboutLink = document.createElement('a');
+    topbarAboutLink.className = 'smw-btn smw-btn-sm smw-topbar-about-link';
+    topbarAboutLink.href = '../about/';
+    topbarAboutLink.title = 'About Super Mango Whimsy: vision, art direction & support';
+    topbarAboutLink.setAttribute('aria-label', 'About Super Mango Whimsy');
+    topbarAboutLink.setAttribute('data-testid', 'topbar-about-link');
+    topbarAboutLink.innerHTML = `${UI_ICONS.infoCircle}<span class="smw-topbar-about-label">About</span>`;
+    topbarAboutLink.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+    });
+
     const helpBtn = document.createElement('button');
     helpBtn.type = 'button';
     helpBtn.className = 'smw-btn smw-btn-icon';
@@ -1993,6 +2004,7 @@ export class StudioChrome {
       libraryBtn,
       shareBtn,
       this._muteBtn,
+      topbarAboutLink,
       helpBtn,
       this._toggleRightBtn,
     );
