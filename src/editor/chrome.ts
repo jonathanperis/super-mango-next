@@ -4770,7 +4770,7 @@ export class StudioChrome {
       },
       'smw-btn smw-btn-xs',
     );
-    welcomeBtns.append(genBtn, remixBtn, playBtn, restoreBtn);
+    welcomeBtns.append(genBtn, remixBtn, playBtn);
     welcomeCard.appendChild(welcomeBtns);
     body.appendChild(welcomeCard);
 
@@ -4804,6 +4804,19 @@ export class StudioChrome {
       </div>
     `;
     body.appendChild(grid);
+
+    const footer = document.createElement('div');
+    footer.className = 'smw-sc-footer';
+    footer.style.cssText =
+      'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;padding:12px 0 2px;';
+    const aboutLink = document.createElement('a');
+    aboutLink.href = '../about/';
+    aboutLink.textContent = 'About & Support';
+    aboutLink.setAttribute('data-testid', 'shortcuts-about-link');
+    aboutLink.style.cssText =
+      'font-size:12px;font-weight:600;opacity:0.7;color:inherit;text-decoration:underline;text-underline-offset:3px;';
+    footer.append(aboutLink, restoreBtn);
+    body.appendChild(footer);
   }
 }
 

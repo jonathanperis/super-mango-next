@@ -1810,6 +1810,35 @@ kbd.kbd-ico {
   flex-shrink: 0;
 }
 
+.drawer-footer-links {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  margin-top: auto;
+  padding: 2px 16px 12px;
+  flex-shrink: 0;
+}
+
+.drawer-about-link {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--parchment-ink);
+  opacity: 0.62;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: rgba(120, 80, 30, 0.35);
+  padding: 4px 10px;
+  border-radius: 999px;
+  transition: opacity 0.15s ease;
+}
+
+.drawer-about-link:hover,
+.drawer-about-link:focus-visible {
+  opacity: 1;
+}
+
 .setting-select--sr {
   position: absolute;
   width: 1px;

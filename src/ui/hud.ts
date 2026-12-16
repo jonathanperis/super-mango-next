@@ -1290,6 +1290,17 @@ export class HudUI {
     drawer.appendChild(pausePanel);
     drawer.appendChild(phasesPanel);
     drawer.appendChild(settingsPanel);
+
+    const footerLinks = document.createElement('div');
+    footerLinks.className = 'drawer-footer-links';
+    const aboutLink = document.createElement('a');
+    aboutLink.className = 'drawer-about-link';
+    aboutLink.id = 'drawer-about-link';
+    aboutLink.href = './about/';
+    aboutLink.textContent = 'About';
+    aboutLink.title = 'About Super Mango Whimsy: vision, art direction & support';
+    footerLinks.appendChild(aboutLink);
+    drawer.appendChild(footerLinks);
     backdrop.appendChild(drawer);
     return backdrop;
   }

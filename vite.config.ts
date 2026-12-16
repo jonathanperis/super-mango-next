@@ -90,9 +90,9 @@ function editorTrailingSlashPlugin(): Plugin {
       const qIdx = url.indexOf('?');
       const pathname = qIdx >= 0 ? url.slice(0, qIdx) : url;
       const search = qIdx >= 0 ? url.slice(qIdx) : '';
-      if (pathname === '/editor') {
+      if (pathname === '/editor' || pathname === '/about') {
         res.statusCode = 302;
-        res.setHeader('Location', `/editor/${search}`);
+        res.setHeader('Location', `${pathname}/${search}`);
         res.end();
         return;
       }
@@ -146,6 +146,7 @@ export default defineConfig(async ({ mode }) => {
       input: {
         main: resolve(__dirname, 'index.html'),
         editor: resolve(__dirname, 'editor/index.html'),
+        about: resolve(__dirname, 'about/index.html'),
       },
       output: {
         manualChunks(id: string) {

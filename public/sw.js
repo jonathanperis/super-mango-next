@@ -6,6 +6,8 @@ const CORE_ASSETS = [
   './index.html',
   './editor/',
   './editor/index.html',
+  './about/',
+  './about/index.html',
   './manifest.webmanifest',
   './fonts/fredoka-latin.woff2',
   './ui/icon_heart.svg',
@@ -87,9 +89,11 @@ self.addEventListener('fetch', (event) => {
   // keeping /editor/ cached separately from ./index.html with offline fallback.
   if (req.mode === 'navigate') {
     const isEditorNav = /\/editor(?:\/(?:index\.html)?)?$/i.test(url.pathname);
+    const isAboutNav = /\/about(?:\/(?:index\.html)?)?$/i.test(url.pathname);
     const navCacheKey = isEditorNav ? './editor/index.html' : './index.html';
+    const navKey = isAboutNav ? './about/index.html' : navCacheKey;
     const scopeBase = self.registration?.scope || self.location.href;
-    const navCacheUrl = new URL(navCacheKey, scopeBase).href;
+    const navCacheUrl = new URL(navKey, scopeBase).href;
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
         fetch(req)
