@@ -86,7 +86,7 @@ describe('Super Mango Studio Catalog & Templates', () => {
 
     expect(LEVEL_META_FIELDS.length).toBeGreaterThanOrEqual(14);
     expect(ARCHITECTURAL_PREFABS.length).toBe(6);
-    expect(STARTER_TEMPLATES.length).toBe(4);
+    expect(STARTER_TEMPLATES.length).toBe(5);
   });
 
   test('PhysicsWorld.createSync constructs synchronously matching PhysicsWorld.create', async () => {

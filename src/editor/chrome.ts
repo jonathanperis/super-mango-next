@@ -96,6 +96,61 @@ export interface StudioHostActions {
 
 export type StudioModalKind = 'library' | 'share' | 'validator' | 'shortcuts' | 'palette' | null;
 
+export const DRAWER_BREAKPOINT_PX = 1120;
+export const COMPACT_DRAWER_BREAKPOINT_PX = 1024;
+export const STACKED_SPLIT_BREAKPOINT_PX = 768;
+
+export interface DrawerState {
+  leftCollapsed: boolean;
+  rightCollapsed: boolean;
+}
+
+/**
+ * Determine initial rail collapse state: auto-collapse both rails below 1024px,
+ * while preserving open split defaults on desktop/landscape tablets (>= 1024px).
+ */
+export function computeInitialDrawerState(viewportWidth: number): DrawerState {
+  const collapse = Number.isFinite(viewportWidth) && viewportWidth < COMPACT_DRAWER_BREAKPOINT_PX;
+  return { leftCollapsed: collapse, rightCollapsed: collapse };
+}
+
+/**
+ * Resolve next drawer state & backdrop scrim visibility on toggle or dismiss.
+ * Below 1024px, opening one drawer automatically closes the opposite drawer
+ * so left & right slide-overs never collide on compact viewports.
+ */
+export function resolveNextDrawerState(
+  current: DrawerState,
+  target: 'left' | 'right' | 'close',
+  viewportWidth: number,
+): DrawerState & { showScrim: boolean } {
+  let leftCollapsed = current.leftCollapsed;
+  let rightCollapsed = current.rightCollapsed;
+  const isSlideOver = Number.isFinite(viewportWidth) && viewportWidth < DRAWER_BREAKPOINT_PX;
+  const singleDrawerOnly = Number.isFinite(viewportWidth) && viewportWidth < COMPACT_DRAWER_BREAKPOINT_PX;
+
+  if (target === 'close') {
+    leftCollapsed = true;
+    rightCollapsed = true;
+  } else if (target === 'left') {
+    leftCollapsed = !leftCollapsed;
+    if (!leftCollapsed && singleDrawerOnly) {
+      rightCollapsed = true;
+    }
+  } else if (target === 'right') {
+    rightCollapsed = !rightCollapsed;
+    if (!rightCollapsed && singleDrawerOnly) {
+      leftCollapsed = true;
+    }
+  }
+
+  return {
+    leftCollapsed,
+    rightCollapsed,
+    showScrim: isSlideOver && (!leftCollapsed || !rightCollapsed),
+  };
+}
+
 const CATEGORY_ORDER: readonly { id: EntityCategory; label: string }[] = [
   { id: 'rules', label: 'World & Markers' },
   { id: 'terrain', label: 'Terrain & Climbables' },
@@ -330,6 +385,7 @@ export class StudioChrome {
   private readonly _leftBody: HTMLElement;
   private readonly _rightRail: HTMLElement;
   private readonly _inspectorHost: HTMLElement;
+  private readonly _drawerScrim: HTMLElement;
   private readonly _modalBackdrop: HTMLElement;
   private readonly _contextMenuEl: HTMLElement;
   private readonly _toastEl: HTMLElement;
@@ -353,6 +409,7 @@ export class StudioChrome {
   private _collapsedCategories = new Set<EntityCategory>();
   private _leftCollapsed = false;
   private _rightCollapsed = false;
+  private _wasCompactViewport = false;
   private _splitRatio = 0.5;
   private _splitting = false;
   private _motionSim = false;
@@ -384,6 +441,10 @@ export class StudioChrome {
   private _status3dPill!: HTMLElement;
   private _mood3dSelect!: HTMLSelectElement;
   private _smartGuidesBtn!: HTMLButtonElement;
+  private _toggleLeftBtn!: HTMLButtonElement;
+  private _toggleRightBtn!: HTMLButtonElement;
+  private _leftCloseBtn!: HTMLButtonElement;
+  private _rightCloseBtn!: HTMLButtonElement;
   private _viewButtons = new Map<StudioViewMode, HTMLButtonElement>();
   private _leftTabButtons = new Map<string, HTMLButtonElement>();
   private _paletteIdx = 0;
@@ -395,10 +456,11 @@ export class StudioChrome {
     this._store = store;
     this._actions = actions;
 
-    if (typeof window !== 'undefined' && window.innerWidth < 1120) {
-      this._leftCollapsed = true;
-      this._rightCollapsed = true;
-    }
+    const initViewportW = this._getViewportWidth();
+    const initialDrawers = computeInitialDrawerState(initViewportW);
+    this._leftCollapsed = initialDrawers.leftCollapsed;
+    this._rightCollapsed = initialDrawers.rightCollapsed;
+    this._wasCompactViewport = initViewportW < COMPACT_DRAWER_BREAKPOINT_PX;
 
     this._shell = document.createElement('div');
     this._shell.className = 'smw-studio-shell';
@@ -409,11 +471,12 @@ export class StudioChrome {
     this._onboardStrip = this._buildOnboardingStrip();
     this._shell.append(topBar, this._onboardStrip);
 
-    // 2. Main Body (Left Rail + Center Stage + Right Rail)
+    // 2. Main Body (Left Rail + Center Stage + Right Rail + Slide-over Backdrop Scrim)
     const mainArea = document.createElement('div');
     mainArea.className = 'smw-studio-main';
 
     this._leftRail = document.createElement('aside');
+    this._leftRail.id = 'smw-left-rail';
     this._leftRail.className = 'smw-rail smw-left-rail';
     this._leftRail.setAttribute('data-testid', 'left-rail');
 
@@ -441,18 +504,18 @@ export class StudioChrome {
       leftHeader.appendChild(btn);
     }
 
-    const leftClose = document.createElement('button');
-    leftClose.type = 'button';
-    leftClose.className = 'smw-rail-collapse-btn';
-    leftClose.title = 'Collapse Left Rail';
-    leftClose.setAttribute('aria-label', 'Collapse Left Rail');
-    leftClose.innerHTML = UI_ICONS.chevronLeft;
-    leftClose.addEventListener('click', () => {
+    this._leftCloseBtn = document.createElement('button');
+    this._leftCloseBtn.type = 'button';
+    this._leftCloseBtn.className = 'smw-rail-collapse-btn';
+    this._leftCloseBtn.title = 'Collapse Left Rail';
+    this._leftCloseBtn.setAttribute('aria-label', 'Collapse Left Rail');
+    this._leftCloseBtn.setAttribute('aria-controls', 'smw-left-rail');
+    this._leftCloseBtn.innerHTML = UI_ICONS.chevronLeft;
+    this._leftCloseBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
-      this._leftCollapsed = !this._leftCollapsed;
-      this._syncRailVisibility();
+      this.toggleLeftDrawer();
     });
-    leftHeader.appendChild(leftClose);
+    leftHeader.appendChild(this._leftCloseBtn);
 
     this._leftBody = document.createElement('div');
     this._leftBody.className = 'smw-rail-body';
@@ -515,31 +578,41 @@ export class StudioChrome {
 
     // Right Inspector Rail
     this._rightRail = document.createElement('aside');
+    this._rightRail.id = 'smw-right-rail';
     this._rightRail.className = 'smw-rail smw-right-rail';
     this._rightRail.setAttribute('data-testid', 'right-rail');
 
     const rightHeader = document.createElement('div');
     rightHeader.className = 'smw-right-rail-header';
     rightHeader.innerHTML = `<span class="smw-rail-heading">Inspector</span>`;
-    const rightClose = document.createElement('button');
-    rightClose.type = 'button';
-    rightClose.className = 'smw-rail-collapse-btn';
-    rightClose.title = 'Collapse Inspector';
-    rightClose.setAttribute('aria-label', 'Collapse Inspector');
-    rightClose.innerHTML = UI_ICONS.chevronRight;
-    rightClose.addEventListener('click', () => {
+    this._rightCloseBtn = document.createElement('button');
+    this._rightCloseBtn.type = 'button';
+    this._rightCloseBtn.className = 'smw-rail-collapse-btn';
+    this._rightCloseBtn.title = 'Collapse Inspector';
+    this._rightCloseBtn.setAttribute('aria-label', 'Collapse Inspector');
+    this._rightCloseBtn.setAttribute('aria-controls', 'smw-right-rail');
+    this._rightCloseBtn.innerHTML = UI_ICONS.chevronRight;
+    this._rightCloseBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
-      this._rightCollapsed = !this._rightCollapsed;
-      this._syncRailVisibility();
+      this.toggleRightDrawer();
     });
-    rightHeader.appendChild(rightClose);
+    rightHeader.appendChild(this._rightCloseBtn);
 
     this._inspectorHost = document.createElement('div');
     this._inspectorHost.className = 'smw-inspector-host';
     this._inspectorHost.setAttribute('data-testid', 'inspector-host');
     this._rightRail.append(rightHeader, this._inspectorHost);
 
-    mainArea.append(this._leftRail, stageColumn, this._rightRail);
+    this._drawerScrim = document.createElement('div');
+    this._drawerScrim.className = 'smw-drawer-scrim hidden';
+    this._drawerScrim.setAttribute('data-testid', 'drawer-scrim');
+    this._drawerScrim.setAttribute('aria-hidden', 'true');
+    this._drawerScrim.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      this.closeDrawers();
+    });
+
+    mainArea.append(this._leftRail, stageColumn, this._rightRail, this._drawerScrim);
     this._shell.appendChild(mainArea);
 
     // 3. Modals, Context Menu & Toast
@@ -581,6 +654,7 @@ export class StudioChrome {
     window.addEventListener('pointerup', this._onSplitPointerUp);
     window.addEventListener('pointerdown', this._onGlobalPointerDown);
     window.addEventListener('keydown', this._onGlobalKeyDown, true);
+    window.addEventListener('resize', this._onWindowResize);
 
     this._unsub = this._store.subscribe(() => {
       if (!this._disposed) this._syncFromStore();
@@ -588,6 +662,7 @@ export class StudioChrome {
 
     this._syncLeftTabs();
     this._renderLeftRailBody();
+    this._syncSplitOrientation();
     this._syncRailVisibility();
     this.setViewMode(this._viewMode);
     this._syncFromStore();
@@ -1190,6 +1265,7 @@ export class StudioChrome {
     window.removeEventListener('pointerup', this._onSplitPointerUp);
     window.removeEventListener('pointerdown', this._onGlobalPointerDown);
     window.removeEventListener('keydown', this._onGlobalKeyDown, true);
+    window.removeEventListener('resize', this._onWindowResize);
     this._unsub?.();
     this._unsub = null;
     this._minimap.dispose();
@@ -1210,16 +1286,17 @@ export class StudioChrome {
     const left = document.createElement('div');
     left.className = 'smw-topbar-group smw-topbar-left';
 
-    const toggleLeftBtn = document.createElement('button');
-    toggleLeftBtn.type = 'button';
-    toggleLeftBtn.className = 'smw-btn smw-btn-icon smw-mobile-rail-btn';
-    toggleLeftBtn.title = 'Toggle Assets & Layers Rail';
-    toggleLeftBtn.setAttribute('data-testid', 'btn-toggle-left-rail');
-    toggleLeftBtn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`;
-    toggleLeftBtn.addEventListener('click', () => {
+    this._toggleLeftBtn = document.createElement('button');
+    this._toggleLeftBtn.type = 'button';
+    this._toggleLeftBtn.className = 'smw-btn smw-btn-icon smw-mobile-rail-btn';
+    this._toggleLeftBtn.title = 'Toggle Assets & Layers Rail';
+    this._toggleLeftBtn.setAttribute('aria-label', 'Toggle Assets & Layers Rail');
+    this._toggleLeftBtn.setAttribute('aria-controls', 'smw-left-rail');
+    this._toggleLeftBtn.setAttribute('data-testid', 'btn-toggle-left-rail');
+    this._toggleLeftBtn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`;
+    this._toggleLeftBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
-      this._leftCollapsed = !this._leftCollapsed;
-      this._syncRailVisibility();
+      this.toggleLeftDrawer();
     });
 
     const backLink = document.createElement('a');
@@ -1274,7 +1351,7 @@ export class StudioChrome {
     });
 
     titleEdit.append(this._phaseInput, this._nameInput);
-    left.append(toggleLeftBtn, backLink, brand, titleEdit);
+    left.append(this._toggleLeftBtn, backLink, brand, titleEdit);
 
     // Center cluster
     const center = document.createElement('div');
@@ -1462,16 +1539,17 @@ export class StudioChrome {
       this.openModal('shortcuts');
     });
 
-    const toggleRightBtn = document.createElement('button');
-    toggleRightBtn.type = 'button';
-    toggleRightBtn.className = 'smw-btn smw-btn-icon smw-mobile-rail-btn';
-    toggleRightBtn.title = 'Toggle Inspector Rail';
-    toggleRightBtn.setAttribute('data-testid', 'btn-toggle-right-rail');
-    toggleRightBtn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>`;
-    toggleRightBtn.addEventListener('click', () => {
+    this._toggleRightBtn = document.createElement('button');
+    this._toggleRightBtn.type = 'button';
+    this._toggleRightBtn.className = 'smw-btn smw-btn-icon smw-mobile-rail-btn';
+    this._toggleRightBtn.title = 'Toggle Inspector Rail';
+    this._toggleRightBtn.setAttribute('aria-label', 'Toggle Inspector Rail');
+    this._toggleRightBtn.setAttribute('aria-controls', 'smw-right-rail');
+    this._toggleRightBtn.setAttribute('data-testid', 'btn-toggle-right-rail');
+    this._toggleRightBtn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>`;
+    this._toggleRightBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
-      this._rightCollapsed = !this._rightCollapsed;
-      this._syncRailVisibility();
+      this.toggleRightDrawer();
     });
 
     right.append(
@@ -1485,7 +1563,7 @@ export class StudioChrome {
       shareBtn,
       this._muteBtn,
       helpBtn,
-      toggleRightBtn,
+      this._toggleRightBtn,
     );
 
     bar.append(left, center, right);
@@ -1616,9 +1694,84 @@ export class StudioChrome {
     });
   }
 
-  private _syncRailVisibility(): void {
+  toggleLeftDrawer(): void {
+    const next = resolveNextDrawerState(
+      { leftCollapsed: this._leftCollapsed, rightCollapsed: this._rightCollapsed },
+      'left',
+      this._getViewportWidth(),
+    );
+    this._leftCollapsed = next.leftCollapsed;
+    this._rightCollapsed = next.rightCollapsed;
+    this._syncRailVisibility();
+  }
+
+  toggleRightDrawer(): void {
+    const next = resolveNextDrawerState(
+      { leftCollapsed: this._leftCollapsed, rightCollapsed: this._rightCollapsed },
+      'right',
+      this._getViewportWidth(),
+    );
+    this._leftCollapsed = next.leftCollapsed;
+    this._rightCollapsed = next.rightCollapsed;
+    this._syncRailVisibility();
+  }
+
+  closeDrawers(): void {
+    if (this._leftCollapsed && this._rightCollapsed) return;
+    const next = resolveNextDrawerState(
+      { leftCollapsed: this._leftCollapsed, rightCollapsed: this._rightCollapsed },
+      'close',
+      this._getViewportWidth(),
+    );
+    this._leftCollapsed = next.leftCollapsed;
+    this._rightCollapsed = next.rightCollapsed;
+    this._syncRailVisibility();
+  }
+
+  private _getViewportWidth(): number {
+    return typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280;
+  }
+
+  private _syncSplitOrientation(): void {
+    this._splitHandle?.setAttribute(
+      'aria-orientation',
+      this._getViewportWidth() < STACKED_SPLIT_BREAKPOINT_PX ? 'horizontal' : 'vertical',
+    );
+  }
+
+  private _syncDrawerAriaAndScrim(): void {
+    const vw = this._getViewportWidth();
+    const leftOpen = !this._leftCollapsed;
+    const rightOpen = !this._rightCollapsed;
+    const showScrim = vw < DRAWER_BREAKPOINT_PX && (leftOpen || rightOpen);
+
     this._leftRail.classList.toggle('collapsed', this._leftCollapsed);
     this._rightRail.classList.toggle('collapsed', this._rightCollapsed);
+    this._drawerScrim.classList.toggle('hidden', !showScrim);
+    this._drawerScrim.setAttribute('aria-hidden', String(!showScrim));
+
+    this._toggleLeftBtn?.setAttribute('aria-expanded', String(leftOpen));
+    this._toggleLeftBtn?.classList.toggle('active', leftOpen && vw < DRAWER_BREAKPOINT_PX);
+    this._toggleRightBtn?.setAttribute('aria-expanded', String(rightOpen));
+    this._toggleRightBtn?.classList.toggle('active', rightOpen && vw < DRAWER_BREAKPOINT_PX);
+    this._leftCloseBtn?.setAttribute('aria-expanded', String(leftOpen));
+    this._rightCloseBtn?.setAttribute('aria-expanded', String(rightOpen));
+  }
+
+  private _onWindowResize = (): void => {
+    const vw = this._getViewportWidth();
+    const isCompact = vw < COMPACT_DRAWER_BREAKPOINT_PX;
+    if (!this._wasCompactViewport && isCompact && !this._leftCollapsed && !this._rightCollapsed) {
+      this._leftCollapsed = true;
+      this._rightCollapsed = true;
+    }
+    this._wasCompactViewport = isCompact;
+    this._syncDrawerAriaAndScrim();
+    this._syncSplitOrientation();
+  };
+
+  private _syncRailVisibility(): void {
+    this._syncDrawerAriaAndScrim();
     if (typeof window !== 'undefined') {
       requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     }
@@ -2276,10 +2429,18 @@ export class StudioChrome {
   private _onSplitPointerMove = (e: PointerEvent): void => {
     if (!this._splitting) return;
     const rect = this._splitContainer.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0.22, Math.min(0.78, (e.clientX - rect.left) / rect.width));
-    this._splitRatio = ratio;
-    this._splitContainer.style.setProperty('--smw-split-pct', `${(ratio * 100).toFixed(2)}%`);
+    const isStacked = this._getViewportWidth() < STACKED_SPLIT_BREAKPOINT_PX;
+    if (isStacked) {
+      if (rect.height <= 0) return;
+      const ratio = Math.max(0.22, Math.min(0.78, (e.clientY - rect.top) / rect.height));
+      this._splitRatio = ratio;
+      this._splitContainer.style.setProperty('--smw-split-pct', `${(ratio * 100).toFixed(2)}%`);
+    } else {
+      if (rect.width <= 0) return;
+      const ratio = Math.max(0.22, Math.min(0.78, (e.clientX - rect.left) / rect.width));
+      this._splitRatio = ratio;
+      this._splitContainer.style.setProperty('--smw-split-pct', `${(ratio * 100).toFixed(2)}%`);
+    }
     window.dispatchEvent(new Event('resize'));
   };
 
@@ -2316,6 +2477,16 @@ export class StudioChrome {
         e.preventDefault();
         e.stopPropagation();
         this.openModal(null);
+        return;
+      }
+      if (
+        !this._playtestActive &&
+        this._getViewportWidth() < DRAWER_BREAKPOINT_PX &&
+        (!this._leftCollapsed || !this._rightCollapsed)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeDrawers();
       }
     }
   };

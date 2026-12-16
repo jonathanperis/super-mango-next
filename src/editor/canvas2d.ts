@@ -84,8 +84,8 @@ export interface BlueprintCanvasOptions {
   onUiClick?: () => void;
 }
 
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 3.2;
+export const MIN_ZOOM = 0.25;
+export const MAX_ZOOM = 3.2;
 
 // Exact engine jump physics constants matching src/gameplay/player.ts
 const GRAVITY = 800;
@@ -729,6 +729,7 @@ export class BlueprintCanvas {
     this.canvas.style.width = '100%';
     this.canvas.style.height = '100%';
     this.canvas.style.touchAction = 'none';
+    this.canvas.style.overscrollBehavior = 'none';
     this.canvas.style.outline = 'none';
     this.canvas.tabIndex = 0;
 
@@ -792,6 +793,22 @@ export class BlueprintCanvas {
 
   getZoom(): number {
     return this._zoom;
+  }
+
+  getTouchGestureState(): {
+    activeTouchCount: number;
+    isPinching: boolean;
+    zoom: number;
+    camX: number;
+    camY: number;
+  } {
+    return {
+      activeTouchCount: this._activeTouchPointers.size,
+      isPinching: this._activeTouchPointers.size >= 2 && this._pinchPrevMid !== null,
+      zoom: this._zoom,
+      camX: this._camX,
+      camY: this._camY,
+    };
   }
 
   getViewportRange(): { centerX: number; visibleW: number } {
@@ -865,6 +882,8 @@ export class BlueprintCanvas {
       this._resizeObserver = null;
     }
     this._teardownListeners();
+    this._resetTouchGestures();
+    this._drag = null;
     if (this.canvas.parentElement === this.container) {
       this.container.removeChild(this.canvas);
     }
@@ -923,16 +942,39 @@ export class BlueprintCanvas {
   private _onPointerDownBound = (e: PointerEvent) => this._handlePointerDown(e);
   private _onPointerMoveBound = (e: PointerEvent) => this._handlePointerMove(e);
   private _onPointerUpBound = (e: PointerEvent) => this._handlePointerUp(e);
-  private _onPointerCancelBound = (e: PointerEvent) => this._handlePointerUp(e);
+  private _onPointerCancelBound = (e: PointerEvent) => this._handlePointerCancel(e);
+  private _onLostPointerCaptureBound = (e: PointerEvent) => this._handleLostPointerCapture(e);
   private _onPointerLeaveBound = () => this._handlePointerLeave();
+  private _onTouchStartBound = (e: TouchEvent) => {
+    if (e.cancelable && e.touches.length >= 2) {
+      e.preventDefault();
+    }
+  };
+  private _onTouchMoveBound = (e: TouchEvent) => {
+    if (e.cancelable) {
+      e.preventDefault();
+    }
+  };
   private _onWheelBound = (e: WheelEvent) => this._handleWheel(e);
   private _onContextMenuBound = (e: MouseEvent) => this._handleContextMenu(e);
   private _onKeyDownBound = (e: KeyboardEvent) => this._handleKeyDown(e);
   private _onKeyUpBound = (e: KeyboardEvent) => this._handleKeyUp(e);
+  private _onWindowBlurBound = () => {
+    this._spaceDown = false;
+    this._resetTouchGestures();
+    this._cancelActiveDrag();
+    this._updateCursor();
+  };
   private _onVisibilityBound = () => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      this._lastFrameTs = 0;
-      this._requestRender();
+    if (typeof document !== 'undefined') {
+      if (document.visibilityState === 'visible') {
+        this._lastFrameTs = 0;
+        this._requestRender();
+      } else {
+        this._spaceDown = false;
+        this._resetTouchGestures();
+        this._cancelActiveDrag();
+      }
     }
   };
 
@@ -940,11 +982,15 @@ export class BlueprintCanvas {
     this.canvas.addEventListener('pointerdown', this._onPointerDownBound);
     this.canvas.addEventListener('pointermove', this._onPointerMoveBound);
     this.canvas.addEventListener('pointerleave', this._onPointerLeaveBound);
+    this.canvas.addEventListener('lostpointercapture', this._onLostPointerCaptureBound);
+    this.canvas.addEventListener('touchstart', this._onTouchStartBound, { passive: false });
+    this.canvas.addEventListener('touchmove', this._onTouchMoveBound, { passive: false });
     this.canvas.addEventListener('wheel', this._onWheelBound, { passive: false });
     this.canvas.addEventListener('contextmenu', this._onContextMenuBound);
     if (typeof window !== 'undefined') {
       window.addEventListener('pointerup', this._onPointerUpBound);
       window.addEventListener('pointercancel', this._onPointerCancelBound);
+      window.addEventListener('blur', this._onWindowBlurBound);
       window.addEventListener('keydown', this._onKeyDownBound);
       window.addEventListener('keyup', this._onKeyUpBound);
     }
@@ -962,11 +1008,15 @@ export class BlueprintCanvas {
     this.canvas.removeEventListener('pointerdown', this._onPointerDownBound);
     this.canvas.removeEventListener('pointermove', this._onPointerMoveBound);
     this.canvas.removeEventListener('pointerleave', this._onPointerLeaveBound);
+    this.canvas.removeEventListener('lostpointercapture', this._onLostPointerCaptureBound);
+    this.canvas.removeEventListener('touchstart', this._onTouchStartBound);
+    this.canvas.removeEventListener('touchmove', this._onTouchMoveBound);
     this.canvas.removeEventListener('wheel', this._onWheelBound);
     this.canvas.removeEventListener('contextmenu', this._onContextMenuBound);
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointerup', this._onPointerUpBound);
       window.removeEventListener('pointercancel', this._onPointerCancelBound);
+      window.removeEventListener('blur', this._onWindowBlurBound);
       window.removeEventListener('keydown', this._onKeyDownBound);
       window.removeEventListener('keyup', this._onKeyUpBound);
     }
@@ -1011,10 +1061,15 @@ export class BlueprintCanvas {
   // Hit Testing & Cursor Feedback
   // -------------------------------------------------------------------------
 
-  private _hitTestEntities(worldX: number, worldY: number, includeLocked = false): EntityRef | null {
+  private _hitTestEntities(
+    worldX: number,
+    worldY: number,
+    includeLocked = false,
+    isTouch = false,
+  ): EntityRef | null {
     const level = this.store.level;
     const refs = listEntityRefs(level);
-    const pad = clamp(5 / this._zoom, 2, 12);
+    const pad = isTouch ? clamp(10 / this._zoom, 4, 18) : clamp(5 / this._zoom, 2, 12);
 
     // Highest priority first (reverse Z order)
     refs.sort((a, b) => (RENDER_Z_ORDER[b.kind] ?? 10) - (RENDER_Z_ORDER[a.kind] ?? 10));
@@ -1026,7 +1081,7 @@ export class BlueprintCanvas {
 
       const b = getEntityBoundsPx(level, ref);
       if (!b) continue;
-      const smallBonus = b.w <= 28 || b.h <= 28 ? pad : Math.min(pad, 4);
+      const smallBonus = b.w <= 28 || b.h <= 28 ? pad : Math.min(pad, isTouch ? 8 : 4);
       if (
         worldX >= b.x - smallBonus &&
         worldX <= b.x + b.w + smallBonus &&
@@ -1039,13 +1094,13 @@ export class BlueprintCanvas {
     return null;
   }
 
-  private _hitTestActiveHandles(worldX: number, worldY: number): HandleDescriptor | null {
+  private _hitTestActiveHandles(worldX: number, worldY: number, isTouch = false): HandleDescriptor | null {
     if (this.store.tool !== 'select' || this.store.selection.length !== 1) return null;
     const ref = this.store.selection[0];
     if (this.store.layerLocked[getEntityLayer(ref.kind)]) return null;
     if (this.store.layerVisible[getEntityLayer(ref.kind)] === false) return null;
 
-    const r = Math.max(6, 9 / this._zoom);
+    const r = isTouch ? Math.max(10, 14 / this._zoom) : Math.max(6, 9 / this._zoom);
     const handles = [
       ...getResizeHandlesForEntity(this.store.level, ref),
       ...getPatrolHandlesForEntity(this.store.level, ref),
@@ -1095,7 +1150,47 @@ export class BlueprintCanvas {
   // Pointer, Touch & Wheel Interactions
   // -------------------------------------------------------------------------
 
+  private _resetTouchGestures(): void {
+    this._activeTouchPointers.clear();
+    this._pinchPrevDist = 0;
+    this._pinchPrevMid = null;
+  }
+
+  private _seedPinchBaseline(): void {
+    if (this._activeTouchPointers.size < 2) {
+      this._pinchPrevDist = 0;
+      this._pinchPrevMid = null;
+      return;
+    }
+    const pts = Array.from(this._activeTouchPointers.values());
+    this._pinchPrevDist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY);
+    this._pinchPrevMid = {
+      x: (pts[0].clientX + pts[1].clientX) * 0.5,
+      y: (pts[0].clientY + pts[1].clientY) * 0.5,
+    };
+  }
+
+  private _releaseTouchPointer(pointerId: number): void {
+    this._activeTouchPointers.delete(pointerId);
+    if (typeof this.canvas.hasPointerCapture === 'function' && typeof this.canvas.releasePointerCapture === 'function') {
+      try {
+        if (this.canvas.hasPointerCapture(pointerId)) {
+          this.canvas.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore synthetic releasePointerCapture errors
+      }
+    }
+    if (this._activeTouchPointers.size >= 2) {
+      this._seedPinchBaseline();
+    } else {
+      this._pinchPrevDist = 0;
+      this._pinchPrevMid = null;
+    }
+  }
+
   private _handlePointerDown(e: PointerEvent): void {
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     this.opts.onUiClick?.();
     if (typeof this.canvas.setPointerCapture === 'function') {
       try {
@@ -1105,16 +1200,13 @@ export class BlueprintCanvas {
       }
     }
 
-    if (e.pointerType === 'touch') {
+    const isTouch = e.pointerType === 'touch';
+    if (isTouch) {
       this._activeTouchPointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
-      if (this._activeTouchPointers.size === 2) {
+      if (this._activeTouchPointers.size >= 2) {
+        e.preventDefault?.();
         this._cancelActiveDrag();
-        const pts = Array.from(this._activeTouchPointers.values());
-        this._pinchPrevDist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY);
-        this._pinchPrevMid = {
-          x: (pts[0].clientX + pts[1].clientX) * 0.5,
-          y: (pts[0].clientY + pts[1].clientY) * 0.5,
-        };
+        this._seedPinchBaseline();
         return;
       }
     }
@@ -1202,7 +1294,7 @@ export class BlueprintCanvas {
 
     if (tool === 'erase') {
       this.store.beginTransaction();
-      const hit = this._hitTestEntities(world.x, world.y, false);
+      const hit = this._hitTestEntities(world.x, world.y, false, isTouch);
       let erasedAny = false;
       if (hit && hit.kind !== 'player_start') {
         this.store.setSelection([hit]);
@@ -1215,7 +1307,7 @@ export class BlueprintCanvas {
     }
 
     // tool === 'select'
-    const handleHit = this._hitTestActiveHandles(world.x, world.y);
+    const handleHit = this._hitTestActiveHandles(world.x, world.y, isTouch);
     if (handleHit && this.store.selection.length === 1) {
       const ref = this.store.selection[0];
       const b = getEntityBoundsPx(this.store.level, ref);
@@ -1238,7 +1330,7 @@ export class BlueprintCanvas {
       }
     }
 
-    const hit = this._hitTestEntities(world.x, world.y, false);
+    const hit = this._hitTestEntities(world.x, world.y, false, isTouch);
     if (hit) {
       if (e.shiftKey) {
         this.store.toggleSelection(hit);
@@ -1285,25 +1377,34 @@ export class BlueprintCanvas {
   }
 
   private _handlePointerMove(e: PointerEvent): void {
-    if (e.pointerType === 'touch' && this._activeTouchPointers.has(e.pointerId)) {
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+    if ((e.pointerType === 'touch' || this._activeTouchPointers.has(e.pointerId)) && this._activeTouchPointers.has(e.pointerId)) {
       this._activeTouchPointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
-      if (this._activeTouchPointers.size === 2 && this._pinchPrevMid) {
+      if (this._activeTouchPointers.size >= 2) {
+        e.preventDefault?.();
         const pts = Array.from(this._activeTouchPointers.values());
         const mid = {
           x: (pts[0].clientX + pts[1].clientX) * 0.5,
           y: (pts[0].clientY + pts[1].clientY) * 0.5,
         };
         const dist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY);
+        if (!this._pinchPrevMid) {
+          this._pinchPrevDist = dist;
+          this._pinchPrevMid = mid;
+          return;
+        }
 
         const panDx = (mid.x - this._pinchPrevMid.x) / this._zoom;
         const panDy = (mid.y - this._pinchPrevMid.y) / this._zoom;
         this._camX -= panDx;
         this._camY -= panDy;
 
+        let zoomed = false;
         if (this._pinchPrevDist > 10 && dist > 10) {
-          const factor = dist / this._pinchPrevDist;
-          this._zoomAtClientPoint(this._zoom * factor, mid.x, mid.y);
-        } else {
+          const factor = clamp(dist / this._pinchPrevDist, 0.5, 2.0);
+          zoomed = this._zoomAtClientPoint(this._zoom * factor, mid.x, mid.y);
+        }
+        if (!zoomed) {
           this._clampCamera();
           this._emitCameraChange();
           this._requestRender();
@@ -1502,12 +1603,8 @@ export class BlueprintCanvas {
   }
 
   private _handlePointerUp(e: PointerEvent): void {
-    if (e.pointerType === 'touch') {
-      this._activeTouchPointers.delete(e.pointerId);
-      if (this._activeTouchPointers.size < 2) {
-        this._pinchPrevDist = 0;
-        this._pinchPrevMid = null;
-      }
+    if (e.pointerType === 'touch' || this._activeTouchPointers.has(e.pointerId)) {
+      this._releaseTouchPointer(e.pointerId);
     }
 
     if (!this._drag) return;
@@ -1535,6 +1632,22 @@ export class BlueprintCanvas {
 
     this._updateCursor();
     this._requestRender();
+  }
+
+  private _handlePointerCancel(e: PointerEvent): void {
+    if (e.pointerType === 'touch' || this._activeTouchPointers.has(e.pointerId)) {
+      this._releaseTouchPointer(e.pointerId);
+    }
+    this._cancelActiveDrag();
+  }
+
+  private _handleLostPointerCapture(e: PointerEvent): void {
+    if (e.pointerType === 'touch' || this._activeTouchPointers.has(e.pointerId)) {
+      this._releaseTouchPointer(e.pointerId);
+    }
+    if (this._drag) {
+      this._cancelActiveDrag();
+    }
   }
 
   private _cancelActiveDrag(): void {
@@ -1577,9 +1690,9 @@ export class BlueprintCanvas {
     this._zoomAtClientPoint(this._zoom * factor, e.clientX, e.clientY);
   }
 
-  private _zoomAtClientPoint(nextZoomRaw: number, clientX: number, clientY: number): void {
-    const nextZoom = clamp(nextZoomRaw, MIN_ZOOM, MAX_ZOOM);
-    if (Math.abs(nextZoom - this._zoom) < 1e-4) return;
+  private _zoomAtClientPoint(nextZoomRaw: number, clientX: number, clientY: number): boolean {
+    const nextZoom = clamp(Number.isFinite(nextZoomRaw) ? nextZoomRaw : this._zoom, MIN_ZOOM, MAX_ZOOM);
+    if (Math.abs(nextZoom - this._zoom) < 1e-4) return false;
     const before = this.screenToWorld(clientX, clientY);
     this._zoom = nextZoom;
     const rect = this.canvas.getBoundingClientRect();
@@ -1592,6 +1705,7 @@ export class BlueprintCanvas {
     this._clampCamera();
     this._emitCameraChange();
     this._requestRender();
+    return true;
   }
 
   private _handleContextMenu(e: MouseEvent): void {
