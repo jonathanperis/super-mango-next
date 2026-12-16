@@ -54,6 +54,7 @@ import {
   type LayerId,
   type ToolMode,
 } from './state';
+import type { CameraPresetId } from './viewport3d';
 
 export type StudioViewMode = '2d' | 'split' | '3d';
 
@@ -65,6 +66,7 @@ export interface PlaytestStats {
   yPx: number;
   wonder: boolean;
   cleared?: boolean;
+  bestClearTimeSec?: number | null;
 }
 
 export interface ShareLinksBundle {
@@ -98,7 +100,9 @@ export interface StudioHostActions {
   onBuildShareLinks: () => Promise<ShareLinksBundle>;
   onCaptureThumbnail: () => string | undefined;
   onToggleWonderPreview?: (enabled: boolean) => void;
-  onExportShareCardPng?: () => Promise<void> | void;
+  onToggleRulers?: (visible: boolean) => void;
+  onCameraPresetChange?: (presetId: CameraPresetId) => void;
+  onExportShareCardPng?: (opts?: { use3dShot?: boolean }) => Promise<void> | void;
   onUnlockWithCreatorKey?: (rawKey: string) => boolean;
   onPlayLockedPhase?: () => Promise<void> | void;
   onBuildOwnPhase?: () => void;
@@ -233,6 +237,13 @@ const TOOL_SPECS: readonly { id: ToolMode; label: string; hotkey: string; icon: 
   },
 ];
 
+const CAMERA_PRESET_BUTTONS: readonly { id: CameraPresetId; label: string; title: string }[] = [
+  { id: 'gameplay', label: 'Gameplay', title: 'Gameplay Camera Preset' },
+  { id: 'hero_angle', label: 'Hero', title: 'Hero Angle Camera Preset' },
+  { id: 'closeup', label: 'Close', title: 'Close-Up Camera Preset' },
+  { id: 'wide', label: 'Wide', title: 'Wide Panoramic Camera Preset' },
+];
+
 function uiSvg(
   inner: string,
   size = 14,
@@ -291,6 +302,7 @@ const UI_ICONS = {
   external: uiSvg('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>', 13, { strokeWidth: 2 }),
   download: uiSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>', 13, { strokeWidth: 2 }),
   upload: uiSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>', 13, { strokeWidth: 2 }),
+  historyClock: uiSvg('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>', 14, { strokeWidth: 2 }),
 } as const;
 
 const ONBOARD_DISMISSED_KEY = 'smw_editor_onboard_dismissed_v1';
@@ -431,6 +443,10 @@ export class StudioChrome {
   private _splitting = false;
   private _motionSim = false;
   private _wonderPreview = false;
+  private _rulersVisible = true;
+  private _cameraPreset: CameraPresetId = 'gameplay';
+  private _shareUse3dShot: boolean | null = null;
+  private _historyPopoverOpen = false;
   private _playtestActive = false;
   private _3dStatus: 'loading' | 'ready' | 'error' = 'loading';
   private _3dDetail = '';
@@ -452,6 +468,9 @@ export class StudioChrome {
   private _motionBtn!: HTMLButtonElement;
   private _undoBtn!: HTMLButtonElement;
   private _redoBtn!: HTMLButtonElement;
+  private _historyBtn!: HTMLButtonElement;
+  private _historyCountEl!: HTMLElement;
+  private _historyPopover!: HTMLElement;
   private _gridSelect!: HTMLSelectElement;
   private _validatorBtn!: HTMLButtonElement;
   private _muteBtn!: HTMLButtonElement;
@@ -459,6 +478,7 @@ export class StudioChrome {
   private _status3dPill!: HTMLElement;
   private _mood3dSelect!: HTMLSelectElement;
   private _smartGuidesBtn!: HTMLButtonElement;
+  private _rulersBtn!: HTMLButtonElement;
   private _templatesBtn!: HTMLButtonElement;
   private _saveBtn!: HTMLButtonElement;
   private _lockBanner!: HTMLElement;
@@ -473,6 +493,7 @@ export class StudioChrome {
   private _leftCloseBtn!: HTMLButtonElement;
   private _rightCloseBtn!: HTMLButtonElement;
   private _viewButtons = new Map<StudioViewMode, HTMLButtonElement>();
+  private _camPresetButtons = new Map<CameraPresetId, HTMLButtonElement>();
   private _leftTabButtons = new Map<string, HTMLButtonElement>();
   private _paletteIdx = 0;
   private _paletteExecs: Array<() => void> = [];
@@ -655,11 +676,17 @@ export class StudioChrome {
     this._contextMenuEl.className = 'smw-context-menu hidden';
     this._contextMenuEl.setAttribute('role', 'menu');
 
+    this._historyPopover = document.createElement('div');
+    this._historyPopover.className = 'smw-history-popover hidden';
+    this._historyPopover.setAttribute('data-testid', 'history-timeline-popover');
+    this._historyPopover.setAttribute('role', 'dialog');
+    this._historyPopover.setAttribute('aria-label', 'History Timeline');
+
     this._toastEl = document.createElement('div');
     this._toastEl.className = 'smw-toast hidden';
     this._toastEl.setAttribute('data-testid', 'studio-toast');
 
-    this._shell.append(this._modalBackdrop, this._contextMenuEl, this._toastEl);
+    this._shell.append(this._modalBackdrop, this._contextMenuEl, this._historyPopover, this._toastEl);
     this._root.appendChild(this._shell);
 
     // Mount Minimap & Inspector
@@ -743,13 +770,26 @@ export class StudioChrome {
       const heartsEl = this._playtestHudEl.querySelector('[data-hud="hearts"]');
       const coinsEl = this._playtestHudEl.querySelector('[data-hud="coins"]');
       const timeEl = this._playtestHudEl.querySelector('[data-hud="time"]');
+      const bestEl = this._playtestHudEl.querySelector('[data-hud="best-time"]');
       const wonderEl = this._playtestHudEl.querySelector('[data-hud="wonder"]');
       const clearEl = this._playtestHudEl.querySelector('[data-hud="cleared"]');
       if (heartsEl) heartsEl.textContent = String(stats.hearts);
       if (coinsEl) coinsEl.textContent = String(stats.coins);
       if (timeEl) timeEl.textContent = `${stats.timeSec.toFixed(1)}s`;
+      if (bestEl) {
+        const best = stats.bestClearTimeSec;
+        const hasBest = typeof best === 'number' && Number.isFinite(best) && best >= 0;
+        bestEl.textContent = hasBest ? `Best: ${best.toFixed(1)}s` : 'Best: --';
+        bestEl.classList.toggle('has-best', hasBest);
+      }
       if (wonderEl) wonderEl.classList.toggle('hidden', !stats.wonder);
       if (clearEl) clearEl.classList.toggle('hidden', !stats.cleared);
+    } else if (!active) {
+      const bestEl = this._playtestHudEl.querySelector('[data-hud="best-time"]');
+      if (bestEl) {
+        bestEl.textContent = 'Best: --';
+        bestEl.classList.remove('has-best');
+      }
     }
     this._syncLockUi();
   }
@@ -765,6 +805,31 @@ export class StudioChrome {
     this._wonderBtn.classList.toggle('active', active);
     this._wonderBtn.setAttribute('aria-pressed', String(active));
     this._wonder3dStripBtn.classList.toggle('active', active);
+  }
+
+  setRulersVisible(visible: boolean): void {
+    this._rulersVisible = Boolean(visible);
+    if (this._rulersBtn) {
+      this._rulersBtn.classList.toggle('active', this._rulersVisible);
+      this._rulersBtn.setAttribute('aria-pressed', String(this._rulersVisible));
+    }
+  }
+
+  isRulersVisible(): boolean {
+    return this._rulersVisible;
+  }
+
+  setCameraPreset(presetId: CameraPresetId): void {
+    this._cameraPreset = presetId;
+    this._camPresetButtons.forEach((btn, id) => {
+      const active = id === presetId;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  getCameraPreset(): CameraPresetId {
+    return this._cameraPreset;
   }
 
   syncMuteState(muted?: boolean): void {
@@ -815,6 +880,7 @@ export class StudioChrome {
   openModal(which: StudioModalKind): void {
     this._activeModal = which;
     this.closeContextMenu();
+    this._closeHistoryPopover();
     if (!which) {
       this._modalBackdrop.classList.add('hidden');
       this._modalBackdrop.innerHTML = '';
@@ -843,6 +909,7 @@ export class StudioChrome {
     worldY: number,
     ref: EntityRef | null,
   ): void {
+    this._closeHistoryPopover();
     this._contextMenuEl.innerHTML = '';
 
     const addItem = (
@@ -1669,6 +1736,9 @@ export class StudioChrome {
     const right = document.createElement('div');
     right.className = 'smw-topbar-group smw-topbar-right';
 
+    const historyCluster = document.createElement('div');
+    historyCluster.className = 'smw-history-cluster';
+
     this._undoBtn = document.createElement('button');
     this._undoBtn.type = 'button';
     this._undoBtn.className = 'smw-btn smw-btn-icon';
@@ -1698,6 +1768,29 @@ export class StudioChrome {
         this._actions.onUiClick?.();
       }
     });
+
+    this._historyBtn = document.createElement('button');
+    this._historyBtn.type = 'button';
+    this._historyBtn.className = 'smw-btn smw-btn-sm smw-history-btn';
+    this._historyBtn.title = 'History Timeline';
+    this._historyBtn.setAttribute('aria-label', 'History Timeline');
+    this._historyBtn.setAttribute('aria-haspopup', 'true');
+    this._historyBtn.setAttribute('aria-expanded', 'false');
+    this._historyBtn.setAttribute('data-testid', 'btn-history-timeline');
+    const historyIconSpan = document.createElement('span');
+    historyIconSpan.className = 'smw-history-icon';
+    historyIconSpan.innerHTML = UI_ICONS.historyClock;
+    this._historyCountEl = document.createElement('span');
+    this._historyCountEl.className = 'smw-history-count';
+    this._historyCountEl.setAttribute('data-testid', 'history-timeline-count');
+    this._historyCountEl.textContent = '1';
+    this._historyBtn.append(historyIconSpan, this._historyCountEl);
+    this._historyBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      this._toggleHistoryPopover();
+    });
+
+    historyCluster.append(this._undoBtn, this._redoBtn, this._historyBtn);
 
     this._gridSelect = document.createElement('select');
     this._gridSelect.className = 'smw-select smw-grid-select';
@@ -1789,8 +1882,7 @@ export class StudioChrome {
     });
 
     right.append(
-      this._undoBtn,
-      this._redoBtn,
+      historyCluster,
       this._gridSelect,
       this._validatorBtn,
       this._templatesBtn,
@@ -1826,7 +1918,7 @@ export class StudioChrome {
 
   private _build2dOverlayStrip(): HTMLElement {
     const strip = document.createElement('div');
-    strip.className = 'smw-pane-overlay smw-pane-overlay-2d';
+    strip.className = 'smw-pane-overlay smw-pane-overlay-2d smw-2d-overlay';
 
     const zoomOut = this._makeTopBtn('', 'btn-zoom-out', () => this._actions.onZoomDelta(0.84), 'smw-btn smw-btn-xs');
     zoomOut.innerHTML = UI_ICONS.minus;
@@ -1848,23 +1940,60 @@ export class StudioChrome {
       this._store.setSmartGuides(!this._store.smartGuides);
     });
 
+    this._rulersBtn = document.createElement('button');
+    this._rulersBtn.type = 'button';
+    this._rulersBtn.className = 'smw-btn smw-btn-xs active';
+    this._rulersBtn.textContent = 'Rulers';
+    this._rulersBtn.title = 'Toggle 2D Coordinate Rulers';
+    this._rulersBtn.setAttribute('data-testid', 'btn-toggle-rulers');
+    this._rulersBtn.setAttribute('aria-pressed', 'true');
+    this._rulersBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      const next = !this._rulersVisible;
+      this.setRulersVisible(next);
+      this._actions.onToggleRulers?.(next);
+    });
+
     const cmdBtn = this._makeTopBtn('', 'btn-open-palette', () => this.openModal('palette'), 'smw-btn smw-btn-xs');
     cmdBtn.innerHTML = `${UI_ICONS.keyboard}<span>Ctrl+K</span>`;
     cmdBtn.title = 'Open Quick Command Palette (Ctrl+K)';
 
-    strip.append(zoomOut, fitBtn, zoomIn, this._smartGuidesBtn, cmdBtn);
+    strip.append(zoomOut, fitBtn, zoomIn, this._smartGuidesBtn, this._rulersBtn, cmdBtn);
     return strip;
   }
 
   private _build3dOverlayStrip(): HTMLElement {
     const strip = document.createElement('div');
-    strip.className = 'smw-pane-overlay smw-pane-overlay-3d';
+    strip.className = 'smw-pane-overlay smw-pane-overlay-3d smw-3d-overlay';
 
     this._status3dPill = document.createElement('span');
     this._status3dPill.className = 'smw-3d-status-pill';
     this._status3dPill.setAttribute('data-testid', 'status-3d-pill');
     this._status3dPill.dataset.status = this._3dStatus;
     this._status3dPill.textContent = 'Loading 3D...';
+
+    const camPresets = document.createElement('div');
+    camPresets.className = 'smw-segmented smw-cam-presets';
+    camPresets.setAttribute('role', 'group');
+    camPresets.setAttribute('aria-label', '3D Camera Presets');
+    camPresets.setAttribute('data-testid', 'cam-preset-group');
+    for (const preset of CAMERA_PRESET_BUTTONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = preset.id === this._cameraPreset;
+      btn.className = `smw-seg-btn${active ? ' active' : ''}`;
+      btn.textContent = preset.label;
+      btn.title = preset.title;
+      btn.setAttribute('data-testid', `cam-preset-${preset.id}`);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.addEventListener('click', () => {
+        this._actions.onUiClick?.();
+        this.setCameraPreset(preset.id);
+        this._actions.onCameraPresetChange?.(preset.id);
+      });
+      this._camPresetButtons.set(preset.id, btn);
+      camPresets.appendChild(btn);
+    }
 
     this._mood3dSelect = document.createElement('select');
     this._mood3dSelect.className = 'smw-select smw-select-xs';
@@ -1892,7 +2021,7 @@ export class StudioChrome {
       this._actions.onToggleWonderPreview?.(next);
     });
 
-    strip.append(this._status3dPill, this._mood3dSelect, this._wonder3dStripBtn);
+    strip.append(this._status3dPill, camPresets, this._mood3dSelect, this._wonder3dStripBtn);
     return strip;
   }
 
@@ -1904,6 +2033,7 @@ export class StudioChrome {
       <span class="smw-pt-stat"><img src="${assetUrl('ui/icon_heart.svg')}" alt="HP"/><strong data-hud="hearts">3</strong></span>
       <span class="smw-pt-stat"><img src="${assetUrl('ui/icon_coin.svg')}" alt="Coins"/><strong data-hud="coins">0</strong></span>
       <span class="smw-pt-stat smw-pt-time">TIME <strong data-hud="time">0.0s</strong></span>
+      <span class="smw-pt-best" data-testid="playtest-best-time" data-hud="best-time">Best: --</span>
       <span class="smw-pt-badge hidden" data-hud="wonder">WHIMSY</span>
       <span class="smw-pt-badge smw-pt-clear hidden" data-hud="cleared">STAGE CLEAR!</span>
       <button type="button" class="smw-btn smw-btn-xs" data-pt="restart">Restart (R)</button>
@@ -2004,7 +2134,123 @@ export class StudioChrome {
     this._wasCompactViewport = isCompact;
     this._syncDrawerAriaAndScrim();
     this._syncSplitOrientation();
+    if (this._historyPopoverOpen) {
+      this._positionHistoryPopover();
+    }
   };
+
+  private _toggleHistoryPopover(): void {
+    if (this._historyPopoverOpen) {
+      this._closeHistoryPopover();
+    } else {
+      this._openHistoryPopover();
+    }
+  }
+
+  private _openHistoryPopover(): void {
+    this.closeContextMenu();
+    this._historyPopoverOpen = true;
+    this._historyBtn?.classList.add('active');
+    this._historyBtn?.setAttribute('aria-expanded', 'true');
+    this._renderHistoryPopover();
+    this._historyPopover.classList.remove('hidden');
+    this._positionHistoryPopover();
+  }
+
+  private _closeHistoryPopover(): void {
+    if (!this._historyPopoverOpen && this._historyPopover?.classList.contains('hidden')) return;
+    this._historyPopoverOpen = false;
+    this._historyBtn?.classList.remove('active');
+    this._historyBtn?.setAttribute('aria-expanded', 'false');
+    if (this._historyPopover) {
+      this._historyPopover.classList.add('hidden');
+      this._historyPopover.innerHTML = '';
+    }
+  }
+
+  private _positionHistoryPopover(): void {
+    if (!this._historyPopover || !this._historyBtn) return;
+    const vw = this._getViewportWidth();
+    const vh =
+      typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 720;
+    const popW = Math.min(304, Math.max(200, vw - 16));
+    const rect = this._historyBtn.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const btnRight = rect.left + rect.width;
+      const btnBottom = rect.top + rect.height;
+      const left = Math.max(8, Math.min(vw - popW - 8, btnRight - popW));
+      const top = Math.max(8, Math.min(vh - 180, btnBottom + 6));
+      this._historyPopover.style.left = `${Math.round(left)}px`;
+      this._historyPopover.style.top = `${Math.round(top)}px`;
+    } else {
+      this._historyPopover.style.left = '8px';
+      this._historyPopover.style.top = '54px';
+    }
+  }
+
+  private _renderHistoryPopover(): void {
+    if (!this._historyPopover) return;
+    this._historyPopover.innerHTML = '';
+    const timeline = this._store.getHistoryTimeline();
+    const locked = this._store.isCreatorLocked;
+    const currentIdx = timeline.find((e) => e.isCurrent)?.index ?? timeline.length - 1;
+
+    const head = document.createElement('div');
+    head.className = 'smw-history-popover-head';
+    head.innerHTML = `
+      <span class="smw-history-popover-title">History Timeline</span>
+      <span class="smw-history-popover-meta">
+        ${locked ? '<span class="smw-badge smw-history-readonly">Read-Only</span>' : ''}
+        <span class="smw-badge">${timeline.length} ${timeline.length === 1 ? 'state' : 'states'}</span>
+      </span>
+    `;
+    this._historyPopover.appendChild(head);
+
+    const list = document.createElement('div');
+    list.className = 'smw-history-list';
+    for (const entry of timeline) {
+      const isFuture = entry.index > currentIdx;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = `smw-history-item${entry.isCurrent ? ' is-current' : ''}${isFuture ? ' is-future' : ''}`;
+      item.setAttribute('data-testid', `history-entry-${entry.index}`);
+      if (entry.isCurrent) {
+        item.setAttribute('aria-current', 'step');
+      }
+      if (locked) {
+        item.disabled = true;
+        item.setAttribute('aria-disabled', 'true');
+      }
+      item.innerHTML = `
+        <span class="smw-history-idx">#${entry.index}</span>
+        <span class="smw-history-lbl">${escapeHtml(entry.label)}</span>
+        <span class="smw-history-meta">${entry.entityCount} ent</span>
+        ${entry.isCurrent ? '<span class="smw-history-badge">NOW</span>' : ''}
+      `;
+      item.addEventListener('click', () => {
+        if (this._store.isCreatorLocked) {
+          this.setSavedToast('Creator-protected phase is read-only.', 'warn');
+          return;
+        }
+        if (entry.isCurrent) {
+          this._actions.onUiClick?.();
+          this._closeHistoryPopover();
+          return;
+        }
+        const ok = this._store.jumpToHistory(entry.index);
+        if (ok) {
+          if (this._actions.onEntityAudioCue) this._actions.onEntityAudioCue('undo');
+          else this._actions.onUiClick?.();
+          this._closeHistoryPopover();
+          this.setSavedToast(`Jumped to #${entry.index}: ${entry.label}`, 'ok');
+        } else {
+          this._actions.onUiClick?.();
+        }
+      });
+      list.appendChild(item);
+    }
+    this._historyPopover.appendChild(list);
+  }
 
   private _syncRailVisibility(): void {
     this._syncDrawerAriaAndScrim();
@@ -2702,6 +2948,13 @@ export class StudioChrome {
     this._redoBtn.disabled = redoBlocked;
     this._redoBtn.setAttribute('aria-disabled', String(redoBlocked));
 
+    if (this._historyCountEl) {
+      this._historyCountEl.textContent = String(this._store.getHistoryTimeline().length);
+    }
+    if (this._historyPopoverOpen) {
+      this._renderHistoryPopover();
+    }
+
     this._syncLockUi();
 
     const gStr = String(this._store.snapToGrid ? this._store.gridSizePx : 0);
@@ -2795,10 +3048,17 @@ export class StudioChrome {
   };
 
   private _onGlobalPointerDown = (e: PointerEvent): void => {
+    const target = e.target as Node | null;
     if (!this._contextMenuEl.classList.contains('hidden')) {
-      const target = e.target as Node | null;
       if (target && !this._contextMenuEl.contains(target)) {
         this.closeContextMenu();
+      }
+    }
+    if (this._historyPopoverOpen) {
+      const inPop = target ? this._historyPopover.contains(target) : false;
+      const inBtn = target ? this._historyBtn.contains(target) : false;
+      if (!inPop && !inBtn) {
+        this._closeHistoryPopover();
       }
     }
   };
@@ -2814,6 +3074,12 @@ export class StudioChrome {
         e.preventDefault();
         e.stopPropagation();
         this.closeContextMenu();
+        return;
+      }
+      if (this._historyPopoverOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        this._closeHistoryPopover();
         return;
       }
       if (this._activeModal !== null) {
@@ -3608,7 +3874,13 @@ export class StudioChrome {
             <button type="button" class="smw-btn smw-btn-sm" data-testid="btn-copy-typescript">Copy TypeScript</button>
             ${
               this._actions.onExportShareCardPng
-                ? `<button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-export-share-card">Share Card PNG</button>`
+                ? `<div class="smw-share-card-group">
+                     <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-export-share-card">Share Card PNG</button>
+                     <label class="smw-share-3d-toggle">
+                       <input type="checkbox" data-testid="toggle-share-3d-shot" />
+                       <span>Use 3D Diorama Shot</span>
+                     </label>
+                   </div>`
                 : ''
             }
           </div>
@@ -3698,9 +3970,19 @@ export class StudioChrome {
       await this._actions.onCopyTypeScript();
     });
 
+    const toggle3dShot = body.querySelector<HTMLInputElement>('[data-testid="toggle-share-3d-shot"]');
+    if (toggle3dShot) {
+      toggle3dShot.checked = this._shareUse3dShot ?? this._3dStatus === 'ready';
+      toggle3dShot.addEventListener('change', () => {
+        this._actions.onUiClick?.();
+        this._shareUse3dShot = Boolean(toggle3dShot.checked);
+      });
+    }
+
     body.querySelector('[data-testid="btn-export-share-card"]')?.addEventListener('click', async () => {
       this._actions.onUiClick?.();
-      await this._actions.onExportShareCardPng?.();
+      const use3dShot = toggle3dShot ? Boolean(toggle3dShot.checked) : this._3dStatus === 'ready';
+      await this._actions.onExportShareCardPng?.({ use3dShot });
     });
 
     fileInput?.addEventListener('change', async () => {
@@ -4039,6 +4321,25 @@ export class StudioChrome {
           this._actions.onToggleWonderPreview?.(next);
         },
       },
+      {
+        group: 'View',
+        label: 'Toggle 2D Coordinate Rulers',
+        hint: 'Rulers',
+        run: () => {
+          const next = !this._rulersVisible;
+          this.setRulersVisible(next);
+          this._actions.onToggleRulers?.(next);
+        },
+      },
+      ...CAMERA_PRESET_BUTTONS.map((preset) => ({
+        group: '3D Cam',
+        label: `3D Camera Preset: ${preset.title.replace(' Camera Preset', '')}`,
+        hint: preset.label,
+        run: () => {
+          this.setCameraPreset(preset.id);
+          this._actions.onCameraPresetChange?.(preset.id);
+        },
+      })),
     ];
 
     for (const r of COURSE_RECIPES) {
@@ -4278,6 +4579,8 @@ export class StudioChrome {
       <div class="smw-sc-group">
         <h3>Tools & Navigation</h3>
         <div class="smw-sc-row"><kbd>1 .. 7</kbd><span>Switch Studio Tool</span></div>
+        <div class="smw-sc-row"><kbd>Shift + 1..5</kbd><span>Save Camera Bookmark #1..5</span></div>
+        <div class="smw-sc-row"><kbd>Alt + 1..5</kbd><span>Jump to Camera Bookmark #1..5</span></div>
         <div class="smw-sc-row"><kbd>Space + Drag / Middle</kbd><span>Pan 2D Blueprint</span></div>
         <div class="smw-sc-row"><kbd>Mouse Wheel</kbd><span>Zoom 2D Blueprint at Cursor</span></div>
         <div class="smw-sc-row"><kbd>G</kbd><span>Cycle Snap Grid (48 / 16 / 8 / Free)</span></div>
@@ -4285,7 +4588,7 @@ export class StudioChrome {
         <div class="smw-sc-row"><kbd>P / F5</kbd><span>Start / Stop Playtest</span></div>
         <div class="smw-sc-row"><kbd>Ctrl / Cmd + K</kbd><span>Open Command & Entity Palette</span></div>
         <div class="smw-sc-row"><kbd>Ctrl / Cmd + S</kbd><span>Save Stage to Library</span></div>
-        <div class="smw-sc-row"><kbd>Esc</kbd><span>Stop Playtest / Close Modal</span></div>
+        <div class="smw-sc-row"><kbd>Esc</kbd><span>Stop Playtest / Close Modal or Popover</span></div>
       </div>
     `;
     body.appendChild(grid);

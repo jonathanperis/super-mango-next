@@ -48,12 +48,15 @@ import { renderShareCardPngBlob } from './shareCard';
 import {
   EditorStore,
   searchEntities,
+  type CameraBookmark,
+  type CameraBookmarkSlot,
   type EntityRef,
   type EntitySearchItem,
   type GhostPoint,
+  type HistoryEntryMeta,
   type ToolMode,
 } from './state';
-import { StudioViewport3D, type Viewport3DStats } from './viewport3d';
+import { StudioViewport3D, type CameraPresetId, type Viewport3DStats } from './viewport3d';
 
 type StudioAudioCue = 'place' | 'erase' | 'undo' | 'redo' | 'assist' | 'prefab';
 
@@ -99,7 +102,11 @@ declare global {
       applyAutoResolve: () => number;
       saveToLibrary: () => SavedStageEntry | null;
       exportShareLinks: () => Promise<ShareLinksBundle>;
-      exportShareCardBlob: () => Promise<{ width: number; height: number; sizeBytes: number }>;
+      exportShareCardBlob: (opts?: { use3dShot?: boolean }) => Promise<{
+        width: number;
+        height: number;
+        sizeBytes: number;
+      }>;
       toggleMute: () => boolean;
       startPlaytest: (pos?: { x: number; y: number }) => Promise<void>;
       stopPlaytest: () => GhostPoint[];
@@ -111,6 +118,15 @@ declare global {
       buildPackShareUrl: (name: string, stages?: LevelData[]) => Promise<string>;
       getCreatorAccess: () => CreatorAccessInfo;
       unlockWithCreatorKey: (key: string) => boolean;
+      setCameraPreset: (id: CameraPresetId, snap?: boolean) => void;
+      getCameraPreset: () => CameraPresetId;
+      capture3dSnapshot: (w?: number, h?: number) => string | null;
+      getHistoryTimeline: () => HistoryEntryMeta[];
+      jumpToHistory: (index: number) => boolean;
+      setRulersVisible: (visible: boolean) => void;
+      isRulersVisible: () => boolean;
+      setCameraBookmark: (slot: CameraBookmarkSlot, label?: string) => CameraBookmark | null;
+      jumpToCameraBookmark: (slot: CameraBookmarkSlot) => boolean;
     };
   }
 }
@@ -544,8 +560,11 @@ async function bootStudio(): Promise<void> {
     return nextMuted;
   };
 
-  const createShareCardPngBlob = async (): Promise<Blob> => {
+  const createShareCardPngBlob = async (opts?: { use3dShot?: boolean }): Promise<Blob> => {
     const thumb = canvas2d.renderThumbnailDataUrl(788, 240);
+    const use3dShot = Boolean(opts?.use3dShot);
+    const dioramaUrl =
+      use3dShot && viewport3d.isReady() ? viewport3d.captureSnapshotDataUrl(788, 440) : null;
     const qrSvg = root.querySelector('.qr-box svg');
     let qrUrlFallback = '';
     try {
@@ -557,6 +576,8 @@ async function bootStudio(): Promise<void> {
       level: store.level,
       analytics: store.analytics,
       thumbUrl: thumb,
+      dioramaUrl,
+      shotMode: dioramaUrl ? '3d' : '2d',
       qrSvgElement: qrSvg instanceof SVGElement ? qrSvg : null,
       qrUrlFallback,
       creatorVerified: isCurrentLevelVerified(),
@@ -734,6 +755,7 @@ async function bootStudio(): Promise<void> {
       yPx: fromCursor?.y ?? store.level.player_start_y,
       wonder: false,
       cleared: false,
+      bestClearTimeSec: viewport3d.getBestClearTimeSec(store.level),
     });
 
     try {
@@ -918,13 +940,21 @@ async function bootStudio(): Promise<void> {
       viewport3d.setWonderPreview(enabled);
       chrome.setWonderPreview(enabled);
     },
-    onExportShareCardPng: async () => {
+    onToggleRulers: (visible) => {
+      canvas2d.setRulersVisible(visible);
+      chrome.setRulersVisible(canvas2d.isRulersVisible());
+    },
+    onCameraPresetChange: (presetId) => {
+      viewport3d.setCameraPreset(presetId);
+      chrome.setCameraPreset(viewport3d.getCameraPreset());
+    },
+    onExportShareCardPng: async (opts) => {
       if (store.isCreatorLocked) {
         chrome.setSavedToast(CREATOR_LOCKED_TOAST, 'warn');
         return;
       }
       ensureCreatorSealInPlace();
-      const blob = await createShareCardPngBlob();
+      const blob = await createShareCardPngBlob(opts);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1037,6 +1067,8 @@ async function bootStudio(): Promise<void> {
   chrome.setViewMode(initialViewMode);
   chrome.setMotionSim(false);
   chrome.setWonderPreview(false);
+  chrome.setRulersVisible(canvas2d.isRulersVisible());
+  chrome.setCameraPreset(viewport3d.getCameraPreset());
   viewport3d.syncLevel(store.level);
   viewport3d.syncSize(true);
 
@@ -1172,6 +1204,34 @@ async function bootStudio(): Promise<void> {
       return;
     }
 
+    if (!e.repeat && /^Digit[1-5]$/.test(e.code)) {
+      const slot = Number(e.code.slice(5)) as CameraBookmarkSlot;
+      if (e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        const saved = canvas2d.setCameraBookmarkFromCurrent(slot);
+        if (saved) {
+          chrome.setSavedToast(`Saved Camera Bookmark #${slot}`, 'ok');
+        }
+        return;
+      }
+      if (e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        const jumped = canvas2d.jumpToCameraBookmark(slot);
+        if (jumped) {
+          const range = canvas2d.getViewportRange();
+          if (!viewport3d.isPlaying()) {
+            suppress3dCameraSync = true;
+            viewport3d.setCameraX(range.centerX);
+            suppress3dCameraSync = false;
+          }
+          chrome.setSavedToast(`Jumped to Bookmark #${slot}`, 'ok');
+        } else {
+          chrome.setSavedToast(`No Camera Bookmark in slot #${slot}`, 'default');
+        }
+        return;
+      }
+    }
+
     if (e.altKey) return;
 
     if (e.code === 'Delete' || e.code === 'Backspace') {
@@ -1208,14 +1268,14 @@ async function bootStudio(): Promise<void> {
     } else if (e.key === '?') {
       e.preventDefault();
       chrome.openModal('shortcuts');
-    } else if (/^Digit[1-7]$/.test(e.code) && !e.repeat) {
+    } else if (/^Digit[1-7]$/.test(e.code) && !e.shiftKey && !e.repeat) {
       const toolIdx = Number(e.code.slice(5)) - 1;
       const tool = TOOL_HOTKEYS[toolIdx];
       if (tool) {
         e.preventDefault();
         store.setTool(tool);
       }
-    } else if (e.code === 'Digit8' && !e.repeat) {
+    } else if (e.code === 'Digit8' && !e.shiftKey && !e.repeat) {
       e.preventDefault();
       store.setTool('play_cursor');
     } else if (
@@ -1325,6 +1385,9 @@ async function bootStudio(): Promise<void> {
       creatorVerified: isCurrentLevelVerified(),
       isCreatorLocked: store.isCreatorLocked,
       worldWidthPx: worldWidthPx(store.level),
+      cameraPreset: viewport3d.getCameraPreset(),
+      bestClearTimeSec: viewport3d.getBestClearTimeSec(),
+      rulersVisible: canvas2d.isRulersVisible(),
     }),
     getLevel: () => structuredClone(store.level),
     loadTemplate: (id: string) => {
@@ -1370,8 +1433,8 @@ async function bootStudio(): Promise<void> {
     applyAutoResolve: () => withSilentAutoAudio(() => store.applyAutoResolve()),
     saveToLibrary: () => saveCurrentToLibrary(),
     exportShareLinks: () => buildShareLinks(),
-    exportShareCardBlob: async () => {
-      const blob = await createShareCardPngBlob();
+    exportShareCardBlob: async (opts?: { use3dShot?: boolean }) => {
+      const blob = await createShareCardPngBlob(opts);
       const dims = await decodePngBlobDimensions(blob);
       return {
         width: dims.width,
@@ -1410,6 +1473,30 @@ async function bootStudio(): Promise<void> {
     },
     getCreatorAccess,
     unlockWithCreatorKey: (key: string) => onUnlockWithCreatorKey(key),
+    setCameraPreset: (id: CameraPresetId, snap = false) => {
+      viewport3d.setCameraPreset(id, snap);
+      chrome.setCameraPreset(viewport3d.getCameraPreset());
+    },
+    getCameraPreset: () => viewport3d.getCameraPreset(),
+    capture3dSnapshot: (w?: number, h?: number) => viewport3d.captureSnapshotDataUrl(w, h),
+    getHistoryTimeline: () => store.getHistoryTimeline(),
+    jumpToHistory: (index: number) => withSilentAutoAudio(() => store.jumpToHistory(index)),
+    setRulersVisible: (visible: boolean) => {
+      canvas2d.setRulersVisible(visible);
+      chrome.setRulersVisible(canvas2d.isRulersVisible());
+    },
+    isRulersVisible: () => canvas2d.isRulersVisible(),
+    setCameraBookmark: (slot: CameraBookmarkSlot, label?: string) =>
+      canvas2d.setCameraBookmarkFromCurrent(slot, label),
+    jumpToCameraBookmark: (slot: CameraBookmarkSlot) => {
+      const ok = canvas2d.jumpToCameraBookmark(slot);
+      if (ok && !viewport3d.isPlaying()) {
+        suppress3dCameraSync = true;
+        viewport3d.setCameraX(canvas2d.getViewportRange().centerX);
+        suppress3dCameraSync = false;
+      }
+      return ok;
+    },
   };
 
   // Mark Studio immediately ready after 2D Canvas + Chrome mount (non-blocking of 3D preload)
