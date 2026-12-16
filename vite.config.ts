@@ -81,11 +81,54 @@ function serviceWorkerVersionPlugin(): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => {
+function editorTrailingSlashPlugin(): Plugin {
+  const attach = (middlewares: {
+    use: (fn: (req: any, res: any, next: (err?: unknown) => void) => void) => void;
+  }) => {
+    middlewares.use((req, res, next) => {
+      const url = typeof req?.url === 'string' ? req.url : '';
+      const qIdx = url.indexOf('?');
+      const pathname = qIdx >= 0 ? url.slice(0, qIdx) : url;
+      const search = qIdx >= 0 ? url.slice(qIdx) : '';
+      if (pathname === '/editor') {
+        res.statusCode = 302;
+        res.setHeader('Location', `/editor/${search}`);
+        res.end();
+        return;
+      }
+      next();
+    });
+  };
+  return {
+    name: 'super-mango-editor-trailing-slash',
+    configureServer(server) {
+      attach(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attach(server.middlewares);
+    },
+  };
+}
+
+export default defineConfig(async ({ mode }) => {
   const env = loadEnv(mode, '.', ['PUBLIC_', 'VITE_']);
+  const pathMod = 'node:' + 'path';
+  const urlMod = 'node:' + 'url';
+  const { resolve, dirname } = (await import(/* @vite-ignore */ pathMod)) as {
+    resolve(...segs: string[]): string;
+    dirname(p: string): string;
+  };
+  const { fileURLToPath } = (await import(/* @vite-ignore */ urlMod)) as {
+    fileURLToPath(u: string): string;
+  };
+  const __dirname = dirname(fileURLToPath(import.meta.url));
   return {
     base: './',
-    plugins: [googleAnalyticsPlugin(env.PUBLIC_GA_ID ?? ''), serviceWorkerVersionPlugin()],
+    plugins: [
+      editorTrailingSlashPlugin(),
+      googleAnalyticsPlugin(env.PUBLIC_GA_ID ?? ''),
+      serviceWorkerVersionPlugin(),
+    ],
   assetsInclude: ['**/*.glb', '**/*.wasm'],
   server: {
     port: 5173,
@@ -100,6 +143,10 @@ export default defineConfig(({ mode }) => {
     sourcemap: false,
     chunkSizeWarningLimit: 760,
     rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'index.html'),
+        editor: resolve(__dirname, 'editor/index.html'),
+      },
       output: {
         manualChunks(id: string) {
           if (id.includes('node_modules/three/examples/jsm') || id.includes('node_modules/three/addons')) {

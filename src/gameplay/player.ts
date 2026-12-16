@@ -34,6 +34,7 @@ import {
   worldWidthPx,
 } from '../level/coordinates';
 import type { LevelData, PlayerInput } from '../level/types';
+import { assetUrl } from '../core/assetBase';
 import { applyStylizedClayShading } from '../render/dioramaScene';
 
 export interface Rect2D {
@@ -729,7 +730,7 @@ export class MangoPlayer {
     this._disposed = false;
   }
 
-  async loadModel(gltfLoader, url = './models/characters/mango.glb') {
+  async loadModel(gltfLoader, url = assetUrl('models/characters/mango.glb')) {
     try {
       const gltf = await gltfLoader.loadAsync(url);
       const model = gltf.scene;

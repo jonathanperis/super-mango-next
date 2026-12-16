@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { assetUrl } from '../../core/assetBase';
 import { FLOOR_GAP_W, worldWidthPx } from '../../level/coordinates';
 import { CREATORS_PLAYGROUND } from '../../level/creatorsPlayground';
 import { createContactShadowTexture } from '../player';
@@ -444,29 +445,29 @@ export class SandboxEntities {
     const targetLevel = level || this._levelCache || CREATORS_PLAYGROUND;
     const hasItems = (arr: unknown) => Array.isArray(arr) && arr.length > 0;
     const fullManifest: Record<string, string> = {
-      spider: './models/characters/spider.glb',
-      jumping_spider: './models/characters/jumping_spider.glb',
-      bird: './models/characters/bird.glb',
-      faster_bird: './models/characters/faster_bird.glb',
-      fish: './models/characters/fish.glb',
-      faster_fish: './models/characters/faster_fish.glb',
-      coin: './models/characters/coin.glb',
-      star: './models/characters/star.glb',
-      last_star: './models/characters/last_star.glb',
-      wonder_flower: './models/characters/wonder_flower.glb',
-      wonder_seed: './models/characters/wonder_seed.glb',
-      wonder_coin: './models/characters/wonder_coin.glb',
-      wonder_bud: './models/characters/wonder_bud.glb',
-      bridge_plank: './models/world/bridge_plank.glb',
-      bridge_post: './models/world/bridge_post.glb',
-      float_platform: './models/world/float_platform.glb',
-      bouncepad: './models/world/bouncepad.glb',
-      checkpoint_flag: './models/world/checkpoint_flag.glb',
-      spike: './models/world/spike.glb',
-      spike_block: './models/world/spike_block.glb',
-      circular_saw: './models/world/circular_saw.glb',
-      axe_trap: './models/world/axe_trap.glb',
-      flame: './models/world/flame.glb',
+      spider: assetUrl('models/characters/spider.glb'),
+      jumping_spider: assetUrl('models/characters/jumping_spider.glb'),
+      bird: assetUrl('models/characters/bird.glb'),
+      faster_bird: assetUrl('models/characters/faster_bird.glb'),
+      fish: assetUrl('models/characters/fish.glb'),
+      faster_fish: assetUrl('models/characters/faster_fish.glb'),
+      coin: assetUrl('models/characters/coin.glb'),
+      star: assetUrl('models/characters/star.glb'),
+      last_star: assetUrl('models/characters/last_star.glb'),
+      wonder_flower: assetUrl('models/characters/wonder_flower.glb'),
+      wonder_seed: assetUrl('models/characters/wonder_seed.glb'),
+      wonder_coin: assetUrl('models/characters/wonder_coin.glb'),
+      wonder_bud: assetUrl('models/characters/wonder_bud.glb'),
+      bridge_plank: assetUrl('models/world/bridge_plank.glb'),
+      bridge_post: assetUrl('models/world/bridge_post.glb'),
+      float_platform: assetUrl('models/world/float_platform.glb'),
+      bouncepad: assetUrl('models/world/bouncepad.glb'),
+      checkpoint_flag: assetUrl('models/world/checkpoint_flag.glb'),
+      spike: assetUrl('models/world/spike.glb'),
+      spike_block: assetUrl('models/world/spike_block.glb'),
+      circular_saw: assetUrl('models/world/circular_saw.glb'),
+      axe_trap: assetUrl('models/world/axe_trap.glb'),
+      flame: assetUrl('models/world/flame.glb'),
     };
     const needed: Record<string, boolean> = {
       spider: hasItems(targetLevel?.spiders),

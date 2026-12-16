@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { assetUrl } from '../core/assetBase';
 
 /**
  * Animated 3D Alpine diorama crystal water block & canyon river:
@@ -11,8 +12,6 @@ import * as THREE from 'three';
  * - Unified cascade water DNA blended subtly across the canyon valley river
  * - `depthWrite: true` so the bokeh/aerial-haze pass treats water as foreground!
  */
-
-const WATERFALL_CASCADE_URL = './textures/waterfall_cascade.webp';
 
 let _cascadeFallbackTex: THREE.DataTexture | null = null;
 let _cascadeLoadedTex: THREE.Texture | null = null;
@@ -73,7 +72,7 @@ function acquireCascadeTexture(mat: THREE.ShaderMaterial): {
     try {
       const loader = new THREE.TextureLoader();
       loader.load(
-        WATERFALL_CASCADE_URL,
+        assetUrl('textures/waterfall_cascade.webp'),
         (tex) => {
           if (_cascadeMaterials.size === 0) {
             tex.dispose();

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { assetUrl } from '../core/assetBase';
 import { createSharedGltfLoader } from '../core/assetLoader';
 import {
   TILE_SIZE,
@@ -338,9 +339,9 @@ export function loadSharedHeroPropsAtlas(texLoader: THREE.TextureLoader): Promis
   const existing = _sharedHeroAtlasCache.get(texLoader);
   if (existing) return existing;
   const promise = Promise.all([
-    loadAtlasTextureSafe(texLoader, './textures/hero_props_atlas.webp', true),
-    loadAtlasTextureSafe(texLoader, './textures/hero_props_atlas_normal.webp', false),
-    loadAtlasTextureSafe(texLoader, './textures/hero_props_atlas_mask.webp', false).catch(() => null),
+    loadAtlasTextureSafe(texLoader, assetUrl('textures/hero_props_atlas.webp'), true),
+    loadAtlasTextureSafe(texLoader, assetUrl('textures/hero_props_atlas_normal.webp'), false),
+    loadAtlasTextureSafe(texLoader, assetUrl('textures/hero_props_atlas_mask.webp'), false).catch(() => null),
   ]).then(([albedo, normal, mask]) => ({ albedo, normal, mask }));
   _sharedHeroAtlasCache.set(texLoader, promise);
   return promise;
@@ -376,28 +377,28 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
     chiseledMountainNormal,
     heroPropsAtlasPair,
   ] = await Promise.all([
-    loadTextureSafe(texLoader, ['./textures/grass_turf_albedo.webp'], { repeatX: 1.5, repeatY: 1.5, srgb: true }),
-    loadTextureSafe(texLoader, ['./textures/grass_turf_normal.webp'], { repeatX: 1.5, repeatY: 1.5 }),
-    loadTextureSafe(texLoader, ['./textures/grass_turf_rough.webp'], { repeatX: 1.5, repeatY: 1.5 }),
-    loadTextureSafe(texLoader, ['./textures/terracotta_clay_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
-    loadTextureSafe(texLoader, ['./textures/terracotta_clay_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadTextureSafe(texLoader, ['./textures/terracotta_clay_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadTextureSafe(texLoader, ['./textures/organic_earth_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }).catch(() => null),
-    loadTextureSafe(texLoader, ['./textures/organic_earth_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }).catch(() => null),
-    loadTextureSafe(texLoader, ['./textures/organic_earth_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }).catch(() => null),
-    loadTextureSafe(texLoader, ['./textures/carved_wood_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
-    loadTextureSafe(texLoader, ['./textures/carved_wood_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadTextureSafe(texLoader, ['./textures/carved_wood_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadTextureSafe(texLoader, ['./textures/mossy_stone_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
-    loadTextureSafe(texLoader, ['./textures/mossy_stone_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadTextureSafe(texLoader, ['./textures/mossy_stone_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadTextureSafe(texLoader, ['./textures/river_boulders_albedo.webp'], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
-    loadTextureSafe(texLoader, ['./textures/river_boulders_normal.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadTextureSafe(texLoader, ['./textures/river_boulders_rough.webp'], { repeatX: 1.0, repeatY: 1.0 }),
-    loadAtlasTextureSafe(texLoader, './textures/meadow_flora_atlas.webp', true),
-    loadTextureSafe(texLoader, ['./textures/felt_wool_albedo.webp'], { repeatX: 1.7, repeatY: 1.7, srgb: true }),
-    loadTextureSafe(texLoader, ['./textures/felt_wool_normal.webp'], { repeatX: 1.7, repeatY: 1.7 }),
-    loadTextureSafe(texLoader, ['./textures/chiseled_mountain_normal.webp'], { repeatX: 1.5, repeatY: 1.5 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/grass_turf_albedo.webp')], { repeatX: 1.5, repeatY: 1.5, srgb: true }),
+    loadTextureSafe(texLoader, [assetUrl('textures/grass_turf_normal.webp')], { repeatX: 1.5, repeatY: 1.5 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/grass_turf_rough.webp')], { repeatX: 1.5, repeatY: 1.5 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/terracotta_clay_albedo.webp')], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
+    loadTextureSafe(texLoader, [assetUrl('textures/terracotta_clay_normal.webp')], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/terracotta_clay_rough.webp')], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/organic_earth_albedo.webp')], { repeatX: 1.0, repeatY: 1.0, srgb: true }).catch(() => null),
+    loadTextureSafe(texLoader, [assetUrl('textures/organic_earth_normal.webp')], { repeatX: 1.0, repeatY: 1.0 }).catch(() => null),
+    loadTextureSafe(texLoader, [assetUrl('textures/organic_earth_rough.webp')], { repeatX: 1.0, repeatY: 1.0 }).catch(() => null),
+    loadTextureSafe(texLoader, [assetUrl('textures/carved_wood_albedo.webp')], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
+    loadTextureSafe(texLoader, [assetUrl('textures/carved_wood_normal.webp')], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/carved_wood_rough.webp')], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/mossy_stone_albedo.webp')], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
+    loadTextureSafe(texLoader, [assetUrl('textures/mossy_stone_normal.webp')], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/mossy_stone_rough.webp')], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/river_boulders_albedo.webp')], { repeatX: 1.0, repeatY: 1.0, srgb: true }),
+    loadTextureSafe(texLoader, [assetUrl('textures/river_boulders_normal.webp')], { repeatX: 1.0, repeatY: 1.0 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/river_boulders_rough.webp')], { repeatX: 1.0, repeatY: 1.0 }),
+    loadAtlasTextureSafe(texLoader, assetUrl('textures/meadow_flora_atlas.webp'), true),
+    loadTextureSafe(texLoader, [assetUrl('textures/felt_wool_albedo.webp')], { repeatX: 1.7, repeatY: 1.7, srgb: true }),
+    loadTextureSafe(texLoader, [assetUrl('textures/felt_wool_normal.webp')], { repeatX: 1.7, repeatY: 1.7 }),
+    loadTextureSafe(texLoader, [assetUrl('textures/chiseled_mountain_normal.webp')], { repeatX: 1.5, repeatY: 1.5 }),
     loadSharedHeroPropsAtlas(texLoader),
   ]);
   const heroPropsAtlas = heroPropsAtlasPair.albedo;
@@ -407,11 +408,11 @@ async function loadClayTextures(texLoader: THREE.TextureLoader): Promise<ClayTex
   const needClayFallback = !terracottaRough;
   const needGrassFallback = !grassTurfRough;
   const clayNormal = !terracottaNormal
-    ? await loadTextureSafe(texLoader, ['./textures/clay_normal.webp'])
+    ? await loadTextureSafe(texLoader, [assetUrl('textures/clay_normal.webp')])
     : null;
   const clayBump =
     needClayFallback || needGrassFallback
-      ? await loadTextureSafe(texLoader, ['./textures/clay_bump.webp'])
+      ? await loadTextureSafe(texLoader, [assetUrl('textures/clay_bump.webp')])
       : null;
   const clayRoughMap = needClayFallback ? remapGrayscaleToRange(clayBump, 0.44, 0.64, 2, 2) : null;
   const grassRoughMap = needGrassFallback ? remapGrayscaleToRange(clayBump, 0.54, 0.72, 2, 2) : null;
@@ -467,7 +468,7 @@ async function loadWorldModels(
   }
 
   const loadOne = async (name: string) => {
-    const url = `./models/world/${name}.glb`;
+    const url = assetUrl(`models/world/${name}.glb`);
     try {
       const gltf = await gltfLoader.loadAsync(url);
       models[name] = gltf.scene;

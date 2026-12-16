@@ -4,13 +4,14 @@
 import type * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { assetUrl } from './assetBase';
 
 let _sharedDracoLoader: DRACOLoader | null = null;
 
 function getSharedDracoLoader(): DRACOLoader {
   if (!_sharedDracoLoader) {
     _sharedDracoLoader = new DRACOLoader();
-    _sharedDracoLoader.setDecoderPath('./draco/');
+    _sharedDracoLoader.setDecoderPath(assetUrl('draco/'));
     _sharedDracoLoader.preload();
   }
   return _sharedDracoLoader;

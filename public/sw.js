@@ -4,6 +4,8 @@ const CACHE_NAME = 'super-mango-whimsy-__BUILD_HASH__';
 const CORE_ASSETS = [
   './',
   './index.html',
+  './editor/',
+  './editor/index.html',
   './manifest.webmanifest',
   './fonts/fredoka-latin.woff2',
   './ui/icon_heart.svg',
@@ -39,21 +41,23 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.searchParams.has('shot')) return;
 
-  // Navigations: network-first so new deploys never serve stale index.html pointing at deleted chunks,
-  // with offline fallback to cached ./index.html (ignoring query strings).
+  // Navigations: network-first so new deploys never serve stale HTML pointing at deleted chunks,
+  // keeping /editor/ cached separately from ./index.html with offline fallback.
   if (req.mode === 'navigate') {
+    const isEditorNav = /\/editor(?:\/(?:index\.html)?)?$/i.test(url.pathname);
+    const navCacheKey = isEditorNav ? './editor/index.html' : './index.html';
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
         fetch(req)
           .then((res) => {
             if (res && res.ok && res.type === 'basic') {
-              cache.put('./index.html', res.clone()).catch(() => {});
+              cache.put(navCacheKey, res.clone()).catch(() => {});
             }
             return res;
           })
           .catch(() =>
             cache
-              .match('./index.html', { ignoreSearch: true })
+              .match(navCacheKey, { ignoreSearch: true })
               .then((fallback) => fallback || cache.match(req, { ignoreSearch: true })),
           ),
       ),

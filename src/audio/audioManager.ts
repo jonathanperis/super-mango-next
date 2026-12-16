@@ -13,6 +13,7 @@
  *   `localStorage` + instant Web Audio synth fallback while buffers decode.
  */
 import { loadJsonStorage, saveJsonStorage } from '../core/storage';
+import { assetUrl } from '../core/assetBase';
 
 const STORAGE_KEY = 'super_mango_audio_v1';
 
@@ -186,7 +187,7 @@ export class AudioManager {
   private _lastCoinPickupMs = -Infinity;
 
   constructor(options: AudioManagerOptions = {}) {
-    this._baseUrl = String(options.baseUrl ?? './audio/').replace(/\/?$/, '/');
+    this._baseUrl = String(options.baseUrl ?? assetUrl('audio/')).replace(/\/?$/, '/');
     this._preferredExt = detectPreferredExt();
     this._fallbackExt = this._preferredExt === 'ogg' ? 'mp3' : 'ogg';
     this._explicitMuted = typeof options.muted === 'boolean';
