@@ -397,7 +397,7 @@ function assertTrackersClean(failures, label, trackers) {
 
 async function evalJson(cdp, expr) {
   const res = await cdp.send('Runtime.evaluate', {
-    expression: `JSON.stringify(${expr})`,
+    expression: `Promise.resolve(${expr}).then((v) => (v === undefined ? 'null' : JSON.stringify(v)))`,
     returnByValue: true,
     awaitPromise: true,
   });
@@ -764,6 +764,57 @@ try {
   );
   assertTrackersClean(failures, 'Boot', mainTrackers);
 
+  // 1c. Studio Mute Toggle UI + __EDITOR_API__.toggleMute() + Autoplay Hygiene
+  logStep('[Step 1c] Verifying #btn-studio-mute UI + toggleMute() API...');
+  const muteBtnCheck = await evalJson(
+    mainCdp,
+    `(() => {
+      const btn = document.querySelector('#btn-studio-mute');
+      return {
+        exists: Boolean(btn),
+        dataTestId: btn?.getAttribute('data-testid') ?? null,
+        initialMuted: window.__EDITOR_API__.getStats().muted,
+      };
+    })()`,
+  );
+  assertCheck(failures, muteBtnCheck?.exists === true, '#btn-studio-mute missing from Studio topbar');
+  assertCheck(failures, muteBtnCheck?.initialMuted === false, `Expected initial muted=false, got ${muteBtnCheck?.initialMuted}`);
+
+  await clickSelector(mainCdp, '#btn-studio-mute');
+  const uiMuteOn = await evalJson(
+    mainCdp,
+    `({ muted: window.__EDITOR_API__.getStats().muted, hasClass: document.querySelector('#btn-studio-mute')?.classList.contains('is-muted') === true, pressed: document.querySelector('#btn-studio-mute')?.getAttribute('aria-pressed') })`,
+  );
+  await clickSelector(mainCdp, '#btn-studio-mute');
+  const uiMuteOff = await evalJson(
+    mainCdp,
+    `({ muted: window.__EDITOR_API__.getStats().muted, hasClass: document.querySelector('#btn-studio-mute')?.classList.contains('is-muted') === true, pressed: document.querySelector('#btn-studio-mute')?.getAttribute('aria-pressed') })`,
+  );
+  const apiToggleSeq = await evalJson(
+    mainCdp,
+    `[window.__EDITOR_API__.toggleMute(), window.__EDITOR_API__.toggleMute()]`,
+  );
+  report.wave4Audio = {
+    uiToggle: [uiMuteOn, uiMuteOff],
+    apiToggle: apiToggleSeq,
+    autoplayWarnings: mainTrackers.autoplayWarnings.length,
+  };
+  assertCheck(
+    failures,
+    uiMuteOn?.muted === true && uiMuteOn?.hasClass && uiMuteOn?.pressed === 'true' && uiMuteOff?.muted === false && !uiMuteOff?.hasClass && uiMuteOff?.pressed === 'false',
+    `#btn-studio-mute UI toggle failed: ${JSON.stringify({ uiMuteOn, uiMuteOff })}`,
+  );
+  assertCheck(
+    failures,
+    apiToggleSeq?.[0] === true && apiToggleSeq?.[1] === false,
+    `window.__EDITOR_API__.toggleMute() expected [true, false], got ${JSON.stringify(apiToggleSeq)}`,
+  );
+  assertCheck(
+    failures,
+    mainTrackers.autoplayWarnings.length === 0,
+    `Unexpected AudioContext autoplay warnings after mute toggles: ${JSON.stringify(mainTrackers.autoplayWarnings)}`,
+  );
+
   // 2. Templates & World 1 Loading (1-5 Sunpetal Grand Gauntlet)
   logStep('[Step 2] Loading World 1 Phase 1-5 (Sunpetal Grand Gauntlet)...');
   const rebuildBefore15 = await evalJson(mainCdp, 'window.__EDITOR_API__.get3dStats().rebuildCount');
@@ -887,12 +938,26 @@ try {
   await evalJson(mainCdp, `window.__EDITOR_API__.addEntity('wonder_flower', 1328, 216)`);
   await evalJson(mainCdp, `window.__EDITOR_API__.addEntity('last_star', 2224, 128)`);
 
-  logStep('  [Step 3c] Stamping prefab + coin arc + enabling 2D sim...');
+  logStep('  [Step 3c] Stamping prefab + coin arc + floor gaps + tall terrace + 2D sim...');
   // Stamp Prefab + Parabolic Coin Arc (elevated cleanly above bridge deck)
   const prefabRefs = await evalJson(mainCdp, `window.__EDITOR_API__.stampPrefab('twin_pier_bridge', 1488, 252)`);
   const arcRefs = await evalJson(mainCdp, `window.__EDITOR_API__.stampCoinArc(648, 140, 744, 140, 7, 48)`);
 
-  // Enable 2D Live Sim & focus bridge/arc area for crisp screenshot
+  // Add a 3-tile waterfall chasm under Bridge [640..736] (96px = 2.0t) and a tall terrace (h=80px > 66px)
+  // so 2D canvas draws Walk/Sprint/Roll/Wall jump envelopes, Gap Clearance Caliper & Telemetry HUD
+  await evalJson(
+    mainCdp,
+    `(() => {
+      window.__EDITOR_API__.addEntity('floor_gap', 640, 252);
+      window.__EDITOR_API__.addEntity('floor_gap', 672, 252);
+      window.__EDITOR_API__.addEntity('floor_gap', 704, 252);
+      window.__EDITOR_API__.addEntity('vine', 944, 172, { tile_count: 3 });
+      window.__EDITOR_API__.addEntity('platform_terrace', 960, 172, { tile_width: 2, tile_height: 2 });
+      return true;
+    })()`,
+  );
+
+  // Enable 2D Live Sim & frame tall terrace + gap chasm + envelopes cleanly
   await clickSelector(mainCdp, '[data-testid="btn-motion-sim"]');
   const motionActive = await evalJson(
     mainCdp,
@@ -900,10 +965,23 @@ try {
   );
   assertCheck(failures, motionActive, '2D Live Sim toggle did not activate');
 
-  // Pan to the edited zone (bridge + coin arc + rail + terrace + spider) and zoom out slightly for framing
+  // Focus selected tall terrace (_zoom=1.25, cam=(1008, 212)), zoom out 1 step (_zoom=1.05), hover gap (688, 266)
   await clickSelector(mainCdp, '[data-testid="btn-fit-course"]');
-  await clickSelector(mainCdp, '[data-testid="btn-zoom-in"]');
-  await clickSelector(mainCdp, '[data-testid="btn-zoom-in"]');
+  await clickSelector(mainCdp, '[data-testid="insp-focus"]');
+  await clickSelector(mainCdp, '[data-testid="btn-zoom-out"]');
+  await sleep(100);
+  const hoverGapPt = await evalJson(
+    mainCdp,
+    `(() => {
+      const c = document.querySelector('[data-testid="canvas2d-host"] canvas');
+      const r = c.getBoundingClientRect();
+      return {
+        x: r.left + r.width * 0.5 + (688 - 1008) * 1.05,
+        y: r.top + r.height * 0.5 + (266 - 212) * 1.05,
+      };
+    })()`,
+  );
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hoverGapPt.x, y: hoverGapPt.y, button: 'none' });
   await sleep(350);
   logStep('  [Step 3d] Capturing 02_blueprint_2d_arcs.png...');
   await captureShot(mainCdp, SCREENSHOT_DIR, '02_blueprint_2d_arcs.png', report.shots);
@@ -999,16 +1077,44 @@ try {
   }
   await captureShot(mainCdp, SCREENSHOT_DIR, '03_physics_studio.png', report.shots);
 
-  // 5. Live Validator Drawer + Auto-Resolve
-  logStep('[Step 5] Triggering Live Validator overlap bugs and running Auto-Resolve...');
-  await evalJson(
+  // 5. Live Validator Drawer + Auto-Resolve + Wave 4 Balance Report & Smart Co-Designer Assists
+  logStep('[Step 5] Triggering Live Validator overlap bugs, Balance Report & Wave 4 Smart Co-Designer assists...');
+  const preSmartCounts = await evalJson(
     mainCdp,
     `(() => {
       window.__EDITOR_API__.addEntity('bouncepad_small', 420, 252);
       window.__EDITOR_API__.addEntity('coin', 204, 120);
-      return true;
+      window.__EDITOR_API__.addEntity('rail', 1800, 176, { w: 4, h: 1 });
+      const lvl = window.__EDITOR_API__.getLevel();
+      return { rails: lvl.rails.length, coins: lvl.coins.length };
     })()`,
   );
+  // Select terrace [400..592] at (560, 236) via real canvas click so Coin Arc on Selection can run against it
+  await clickSelector(mainCdp, '[data-testid="btn-fit-course"]');
+  const selectTerracePt = await evalJson(
+    mainCdp,
+    `(() => {
+      const c = document.querySelector('[data-testid="canvas2d-host"] canvas');
+      const r = c.getBoundingClientRect();
+      const worldW = 2400;
+      const z = Math.min((r.width - 48) / worldW, (r.height - 48) / 364);
+      return {
+        x: r.left + r.width * 0.5 + (580 - worldW * 0.5) * z,
+        y: r.top + r.height * 0.5 + (238 - 150) * z,
+      };
+    })()`,
+  );
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: selectTerracePt.x, y: selectTerracePt.y, button: 'none' });
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: selectTerracePt.x, y: selectTerracePt.y, button: 'left', clickCount: 1 });
+  await mainCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: selectTerracePt.x, y: selectTerracePt.y, button: 'left', clickCount: 1 });
+  const inspCoinArcFound = await waitForCondition(
+    mainCdp,
+    `Boolean(document.querySelector('[data-testid="insp-coin-arc"]'))`,
+    5000,
+    50,
+  );
+  assertCheck(failures, Boolean(inspCoinArcFound), 'Failed to select Meadow Terrace [400..592] via 2D canvas click');
+
   const valBefore = await evalJson(mainCdp, 'window.__EDITOR_API__.runValidation()');
   assertCheck(
     failures,
@@ -1018,16 +1124,57 @@ try {
 
   await clickSelector(mainCdp, '[data-testid="btn-validator"]');
   await waitForCondition(mainCdp, `Boolean(document.querySelector('[data-testid="modal-validator"]'))`, 5000, 50);
+  const balanceUiCheck = await evalJson(
+    mainCdp,
+    `(() => {
+      const sec = document.querySelector('[data-testid="balance-report-section"]');
+      const items = [...document.querySelectorAll('[data-testid^="balance-item-"]')].map((el) => el.textContent?.trim() || '');
+      const pruneBtn = document.querySelector('[data-testid="btn-prune-unused-rails"]');
+      const coinArcBtn = document.querySelector('[data-testid="btn-coin-arc-selection"]');
+      return {
+        hasSection: Boolean(sec),
+        heading: sec?.querySelector('h3')?.textContent?.trim() ?? null,
+        itemCount: items.length,
+        hasPruneBtn: Boolean(pruneBtn) && pruneBtn.textContent?.includes('Clean Unused Rails'),
+        hasCoinArcBtn: Boolean(coinArcBtn) && coinArcBtn.textContent?.includes('Coin Arc on Selection'),
+      };
+    })()`,
+  );
+  assertCheck(
+    failures,
+    balanceUiCheck?.hasSection && balanceUiCheck.itemCount >= 4 && balanceUiCheck.hasPruneBtn && balanceUiCheck.hasCoinArcBtn,
+    `Wave 4 Balance Report / Smart Assist buttons missing in Validator modal: ${JSON.stringify(balanceUiCheck)}`,
+  );
   await captureShot(mainCdp, SCREENSHOT_DIR, '08_validator_drawer.png', report.shots);
 
   await clickSelector(mainCdp, '[data-testid="btn-auto-resolve"]');
   await sleep(100);
   const valAfter = await evalJson(mainCdp, 'window.__EDITOR_API__.runValidation()');
+
+  await clickSelector(mainCdp, '[data-testid="btn-prune-unused-rails"]');
+  await sleep(100);
+  const railsAfterPrune = await evalJson(mainCdp, 'window.__EDITOR_API__.getLevel().rails.length');
+
+  await clickSelector(mainCdp, '[data-testid="btn-coin-arc-selection"]');
+  await sleep(100);
+  const postSmartCounts = await evalJson(
+    mainCdp,
+    `(() => {
+      const lvl = window.__EDITOR_API__.getLevel();
+      return { coins: lvl.coins.length, validation: window.__EDITOR_API__.runValidation() };
+    })()`,
+  );
+
   report.validator = {
     beforeCount: valBefore?.issues?.length ?? 0,
     beforeMessages: (valBefore?.issues || []).map((i) => i.message),
-    afterCount: valAfter?.issues?.length ?? 0,
-    afterMessages: (valAfter?.issues || []).map((i) => i.message),
+    afterCount: postSmartCounts?.validation?.issues?.length ?? 0,
+    afterMessages: (postSmartCounts?.validation?.issues || []).map((i) => i.message),
+    balanceReport: balanceUiCheck,
+    railsBeforePrune: preSmartCounts?.rails ?? 0,
+    railsAfterPrune,
+    coinsBeforeArcAssist: preSmartCounts?.coins ?? 0,
+    coinsAfterArcAssist: postSmartCounts?.coins ?? 0,
   };
   assertCheck(
     failures,
@@ -1038,6 +1185,21 @@ try {
     failures,
     (valAfter?.issues?.length ?? 999) === 0,
     `Expected 0 remaining issues after Auto-Resolve, got ${JSON.stringify(valAfter?.issues)}`,
+  );
+  assertCheck(
+    failures,
+    preSmartCounts.rails === 2 && railsAfterPrune === 1,
+    `pruneUnusedRails() failed to remove orphan rail (${preSmartCounts.rails} -> ${railsAfterPrune})`,
+  );
+  assertCheck(
+    failures,
+    (postSmartCounts?.coins ?? 0) >= (preSmartCounts?.coins ?? 0) + 5,
+    `Coin Arc on Selection did not add expected coins (${preSmartCounts?.coins} -> ${postSmartCounts?.coins})`,
+  );
+  assertCheck(
+    failures,
+    (postSmartCounts?.validation?.issues?.length ?? 999) === 0,
+    `Validator issues introduced by Smart Assists: ${JSON.stringify(postSmartCounts?.validation?.issues)}`,
   );
   await clickSelector(mainCdp, '[data-testid="modal-close"]');
 
@@ -1219,6 +1381,12 @@ try {
     `QR SVG invalid or empty: ${JSON.stringify(shareModalData)}`,
   );
   await captureShot(mainCdp, SCREENSHOT_DIR, '06_share_qr_modal.png', report.shots);
+  const shareCardStats = await evalJson(mainCdp, 'window.__EDITOR_API__.exportShareCardBlob()');
+  assertCheck(
+    failures,
+    shareCardStats?.width === 1200 && shareCardStats?.height === 630 && Number(shareCardStats?.sizeBytes) > 5000,
+    `Expected 1200x630 Share Card PNG (>5000 bytes), got ${JSON.stringify(shareCardStats)}`,
+  );
   await clickSelector(mainCdp, '[data-testid="modal-close"]');
 
   const expectedLevel = await evalJson(mainCdp, 'window.__EDITOR_API__.getLevel()');
@@ -1337,6 +1505,7 @@ try {
     shareCodeLength: shareModalData?.shareCode?.length ?? 0,
     qrWidth: shareModalData?.qrWidth ?? 0,
     qrShapes: shareModalData?.qrShapes ?? 0,
+    shareCard: shareCardStats,
     studioRoundTripOk,
     playCheck,
   };
