@@ -6,6 +6,11 @@
 import { getAssetRoot } from '../core/assetBase';
 import { loadJsonStorage, saveJsonStorage } from '../core/storage';
 import {
+  ensureLevelCreatorSeal,
+  getCreatorKeyForSeal,
+  isValidCreatorSeal,
+} from './creatorAuth';
+import {
   DEFAULT_SCREEN_COUNT,
   FLOOR_Y,
   GAME_H,
@@ -144,6 +149,7 @@ export interface SaveStageOptions {
   creatorVerified?: boolean;
   thumbnailDataUrl?: string;
   notes?: string;
+  sealCreator?: boolean;
 }
 
 /**
@@ -644,6 +650,9 @@ export function normalizeLevelData(raw: unknown): LevelData {
   const description = typeof raw.description === 'string' ? raw.description.slice(0, 2000) : '';
   const difficulty = clampInt(raw.difficulty, 1, 5, 1) as 1 | 2 | 3 | 4 | 5;
   const world = clampInt(raw.world, 1, 99, 1);
+  const rawCreatorSeal = typeof raw.creatorSeal === 'string' ? raw.creatorSeal.trim().toLowerCase() : '';
+  const creatorSeal = isValidCreatorSeal(rawCreatorSeal) ? rawCreatorSeal : '';
+  const creatorName = sanitizeString(raw.creatorName, '', 80);
 
   const normalized: LevelData = {
     id: sanitizeString(raw.id, 'custom_stage', 80),
@@ -653,6 +662,8 @@ export function normalizeLevelData(raw: unknown): LevelData {
       : {}),
     difficulty,
     defaultLighting: normalizeLighting(raw.defaultLighting),
+    ...(creatorSeal ? { creatorSeal } : {}),
+    ...(creatorName ? { creatorName } : {}),
     name: sanitizeString(raw.name, 'Untitled Diorama', 120),
     description,
     par_time: clampNum(raw.par_time, 5, 3600, 40),
@@ -720,6 +731,8 @@ export function encodeLevelCompactPayload(level: LevelData): string {
     ...(norm.phaseCode ? { phaseCode: norm.phaseCode } : {}),
     difficulty: norm.difficulty,
     defaultLighting: norm.defaultLighting,
+    ...(norm.creatorSeal ? { creatorSeal: norm.creatorSeal } : {}),
+    ...(norm.creatorName ? { creatorName: norm.creatorName } : {}),
     name: norm.name,
     description: norm.description,
     par_time: norm.par_time,
@@ -987,32 +1000,57 @@ function resolveAppRootUrl(originBaseUrl?: string): string | null {
   return null;
 }
 
-/**
- * Build a shareable Play URL (`?level=<code...>`) pointing at the main game root.
- */
-export async function buildPlayShareUrl(level: LevelData, originBaseUrl?: string): Promise<string> {
-  const code = await encodeLevelShareCode(level);
+function formatLevelShareUrl(
+  target: 'play' | 'editor',
+  code: string,
+  originBaseUrl?: string,
+  editKey?: string,
+): string {
+  const hash = editKey ? `#editKey=${encodeURIComponent(editKey)}` : '';
   const appRoot = resolveAppRootUrl(originBaseUrl);
   if (appRoot) {
-    const url = new URL(appRoot);
+    const url = target === 'editor' ? new URL('editor/', appRoot) : new URL(appRoot);
     url.searchParams.set('level', code);
-    return url.toString();
+    return `${url.toString()}${hash}`;
   }
-  return `./?level=${encodeURIComponent(code)}`;
+  const prefix = target === 'editor' ? './editor/' : './';
+  return `${prefix}?level=${encodeURIComponent(code)}${hash}`;
 }
 
 /**
- * Build a shareable Studio Editor URL (`/editor/?level=<code...>`).
+ * Build a shareable Play URL (`?level=<code...>`) pointing at the main game root.
+ * Always produces a public Play-Only link (never embeds `editKey` or `smwk_`).
+ */
+export async function buildPlayShareUrl(level: LevelData, originBaseUrl?: string): Promise<string> {
+  const code = await encodeLevelShareCode(level);
+  return formatLevelShareUrl('play', code, originBaseUrl);
+}
+
+/**
+ * Build a private Creator Continue URL (`/editor/?level=<code...>#editKey=<editKey>`)
+ * allowing the creator to resume editing on another device or browser without leaking `editKey` in query params.
+ */
+export async function buildCreatorContinueUrl(
+  level: LevelData,
+  editKey: string,
+  originBaseUrl?: string,
+): Promise<string> {
+  const cleanKey = typeof editKey === 'string' ? editKey.trim() : '';
+  if (!cleanKey) {
+    throw new Error('Creator editKey is required to build a creator continue URL.');
+  }
+  const code = await encodeLevelShareCode(level);
+  return formatLevelShareUrl('editor', code, originBaseUrl, cleanKey);
+}
+
+/**
+ * Build a Studio Editor URL (`/editor/?level=<code...>`).
+ * Includes `#editKey=...` only when `level.creatorSeal` matches a key stored in the local creator vault.
  */
 export async function buildEditorShareUrl(level: LevelData, originBaseUrl?: string): Promise<string> {
+  const vaultKey = level.creatorSeal ? getCreatorKeyForSeal(level.creatorSeal) : null;
   const code = await encodeLevelShareCode(level);
-  const appRoot = resolveAppRootUrl(originBaseUrl);
-  if (appRoot) {
-    const url = new URL('editor/', appRoot);
-    url.searchParams.set('level', code);
-    return url.toString();
-  }
-  return `./editor/?level=${encodeURIComponent(code)}`;
+  return formatLevelShareUrl('editor', code, originBaseUrl, vaultKey ?? undefined);
 }
 
 /**
@@ -1213,12 +1251,31 @@ export function listSavedStages(): SavedStageEntry[] {
  */
 export function saveStageToLibrary(level: LevelData, opts: SaveStageOptions = {}): SavedStageEntry {
   const entries = readLibraryRaw();
-  const normLevel = normalizeLevelData(level);
+  let normLevel = normalizeLevelData(level);
   const now = Date.now();
   const requestedId = typeof opts.id === 'string' ? opts.id.trim().slice(0, 100) : '';
   const targetId = requestedId || generateStageEntryId();
   const existingIdx = entries.findIndex((e) => e.id === targetId);
   const existing = existingIdx >= 0 ? entries[existingIdx] : null;
+
+  if (opts.sealCreator === true) {
+    if (
+      !normLevel.creatorSeal &&
+      existing?.level.creatorSeal &&
+      getCreatorKeyForSeal(existing.level.creatorSeal)
+    ) {
+      normLevel = normalizeLevelData({
+        ...normLevel,
+        creatorSeal: existing.level.creatorSeal,
+        ...(normLevel.creatorName
+          ? {}
+          : existing.level.creatorName
+            ? { creatorName: existing.level.creatorName }
+            : {}),
+      });
+    }
+    normLevel = normalizeLevelData(ensureLevelCreatorSeal(normLevel).level);
+  }
 
   const entry: SavedStageEntry = {
     id: targetId,

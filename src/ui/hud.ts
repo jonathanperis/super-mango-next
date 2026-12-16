@@ -46,11 +46,20 @@ export interface WorldPhaseCardInfo {
   active?: boolean;
 }
 
+export interface CustomStageCreatorInfo {
+  canEditInStudio?: boolean;
+  isSealed?: boolean;
+  creatorName?: string;
+}
+
 export interface CustomPackHudInfo {
   name: string;
   author?: string;
   stageCount: number;
   stageIndex: number;
+  canEditInStudio?: boolean;
+  isSealed?: boolean;
+  creatorName?: string;
 }
 
 export interface HudCallbacks {
@@ -102,6 +111,7 @@ export interface StageClearPayload {
   isCustomStage?: boolean;
   isCustomPack?: boolean;
   packName?: string;
+  canEditInStudio?: boolean;
   mastery?: {
     allCoins: boolean;
     noDamage: boolean;
@@ -287,9 +297,13 @@ export class HudUI {
   private _exitPackBtn!: HTMLButtonElement;
   private _isCustomStage = false;
   private _isCustomPack = false;
+  private _canEditCustomInStudio = true;
+  private _isCustomSealed = false;
+  private _customCreatorName = '';
   private _customPackInfo: CustomPackHudInfo | null = null;
   private _studioHref = './editor/';
   private _studioLinkEls: HTMLAnchorElement[] = [];
+  private _studioLinkTextEls: HTMLSpanElement[] = [];
   private _studioBadgeEls: HTMLSpanElement[] = [];
   private _studioPauseCaptionEl: HTMLSpanElement | null = null;
   private _lastPhaseMeta: {
@@ -1604,11 +1618,19 @@ export class HudUI {
     }
   }
 
+  private _isPlayOnlyCustomMode(): boolean {
+    return (this._isCustomStage || this._isCustomPack) && !this._canEditCustomInStudio;
+  }
+
+  private _getEffectiveStudioHref(): string {
+    return this._isPlayOnlyCustomMode() ? './editor/' : this._studioHref;
+  }
+
   private _createStudioLink(label: string, id?: string, compact = false): HTMLAnchorElement {
     const link = document.createElement('a');
     if (id) link.id = id;
     link.className = compact ? 'win-btn secondary drawer-studio-btn' : 'win-btn secondary';
-    link.href = this._studioHref;
+    link.href = this._getEffectiveStudioHref();
     link.appendChild(createSvgIcon('ico-studio', 'hud-svg-ico'));
     const txt = document.createElement('span');
     txt.textContent = label;
@@ -1645,6 +1667,10 @@ export class HudUI {
 
     const link = this._createStudioLink('Open Level Studio', options.id, true);
     this._studioLinkEls.push(link);
+    const labelSpan = link.children[link.children.length - 1] as HTMLSpanElement | undefined;
+    if (labelSpan) {
+      this._studioLinkTextEls.push(labelSpan);
+    }
 
     row.appendChild(meta);
     row.appendChild(link);
@@ -1652,21 +1678,46 @@ export class HudUI {
   }
 
   private _syncCustomModeChrome(): void {
+    const playOnly = this._isPlayOnlyCustomMode();
+    const effectiveHref = this._getEffectiveStudioHref();
+    const linkLabel = playOnly ? 'Create Your Own' : 'Open Level Studio';
+
     for (const linkEl of this._studioLinkEls) {
-      linkEl.href = this._studioHref;
+      linkEl.href = effectiveHref;
+    }
+    for (const textEl of this._studioLinkTextEls) {
+      textEl.textContent = linkLabel;
     }
     for (const badgeEl of this._studioBadgeEls) {
       badgeEl.classList.toggle('hidden', !this._isCustomStage && !this._isCustomPack);
-      badgeEl.textContent = this._isCustomPack ? 'PACK' : 'CUSTOM';
+      badgeEl.classList.toggle('is-play-only', playOnly);
+      badgeEl.classList.toggle('is-sealed', this._isCustomSealed);
+      if (this._isCustomPack) {
+        badgeEl.textContent = playOnly ? 'PACK · PLAY ONLY' : 'PACK';
+      } else {
+        badgeEl.textContent = playOnly ? 'PLAY ONLY' : 'CUSTOM';
+      }
     }
     if (this._studioPauseCaptionEl) {
-      this._studioPauseCaptionEl.textContent = this._customPackInfo
-        ? `${this._customPackInfo.name} · Stage ${this._customPackInfo.stageIndex + 1}/${this._customPackInfo.stageCount}`
-        : this._isCustomPack
-          ? 'Custom Course Pack'
-          : this._isCustomStage
-            ? 'Custom Studio Stage'
-            : 'Level Studio · Sculpt & Share';
+      if (playOnly) {
+        const attribution = (
+          this._customCreatorName ||
+          this._customPackInfo?.creatorName ||
+          this._customPackInfo?.author ||
+          ''
+        ).trim();
+        this._studioPauseCaptionEl.textContent = attribution
+          ? `Shared by ${attribution} · Play Only`
+          : 'Creator-Protected · Play Only';
+      } else {
+        this._studioPauseCaptionEl.textContent = this._customPackInfo
+          ? `${this._customPackInfo.name} · Stage ${this._customPackInfo.stageIndex + 1}/${this._customPackInfo.stageCount}`
+          : this._isCustomPack
+            ? 'Custom Course Pack'
+            : this._isCustomStage
+              ? 'Custom Studio Stage'
+              : 'Level Studio · Sculpt & Share';
+      }
     }
     if (this._phasePillBtn) {
       this._phasePillBtn.classList.toggle('is-custom-stage', this._isCustomStage);
@@ -1687,12 +1738,28 @@ export class HudUI {
     }
   }
 
-  setCustomStageMode(enabled: boolean, studioHref?: string): void {
+  setCustomStageMode(
+    enabled: boolean,
+    studioHref?: string,
+    creatorInfo?: CustomStageCreatorInfo,
+  ): void {
     this._isCustomStage = Boolean(enabled);
-    if (typeof studioHref === 'string' && studioHref.trim()) {
-      this._studioHref = studioHref.trim();
-    } else if (!this._isCustomStage) {
+    if (!this._isCustomStage) {
+      this._canEditCustomInStudio = true;
+      this._isCustomSealed = false;
+      this._customCreatorName = '';
       this._studioHref = './editor/';
+    } else {
+      this._canEditCustomInStudio = creatorInfo?.canEditInStudio ?? true;
+      this._isCustomSealed = Boolean(creatorInfo?.isSealed);
+      this._customCreatorName = (creatorInfo?.creatorName || '').trim();
+      if (!this._canEditCustomInStudio) {
+        this._studioHref = './editor/';
+      } else if (typeof studioHref === 'string' && studioHref.trim()) {
+        this._studioHref = studioHref.trim();
+      } else {
+        this._studioHref = './editor/';
+      }
     }
     this._syncCustomModeChrome();
     if (this._lastPhaseMeta) {
@@ -1703,6 +1770,26 @@ export class HudUI {
   setCustomPackMode(info: CustomPackHudInfo | null): void {
     this._customPackInfo = info;
     this._isCustomPack = Boolean(info);
+    if (info) {
+      if (typeof info.canEditInStudio === 'boolean') {
+        this._canEditCustomInStudio = info.canEditInStudio;
+        if (!info.canEditInStudio) {
+          this._studioHref = './editor/';
+        }
+      }
+      if (typeof info.isSealed === 'boolean') {
+        this._isCustomSealed = info.isSealed;
+      }
+      const cName = (info.creatorName || info.author || '').trim();
+      if (cName || typeof info.creatorName === 'string') {
+        this._customCreatorName = cName;
+      }
+    } else if (!this._isCustomStage) {
+      this._canEditCustomInStudio = true;
+      this._isCustomSealed = false;
+      this._customCreatorName = '';
+      this._studioHref = './editor/';
+    }
     const phasesTabBtn = this._tabBtns.phases;
     if (phasesTabBtn) {
       phasesTabBtn.textContent = info ? 'Pack' : 'World 1';
@@ -1716,9 +1803,14 @@ export class HudUI {
         : 'WORLD 1 · SUNPETAL MEADOW';
     }
     if (this._phaseWorldSubEl) {
-      this._phaseWorldSubEl.textContent = info
-        ? `Stage ${info.stageIndex + 1} of ${info.stageCount}${info.author ? ` · by ${info.author}` : ''}`
-        : '5 Escalating Phases (Same Biome)';
+      if (info) {
+        const authorStr = (info.creatorName || info.author || '').trim();
+        const playOnlySuffix = info.canEditInStudio === false ? ' · Play Only' : '';
+        this._phaseWorldSubEl.textContent =
+          `Stage ${info.stageIndex + 1} of ${info.stageCount}${authorStr ? ` · by ${authorStr}` : ''}${playOnlySuffix}`;
+      } else {
+        this._phaseWorldSubEl.textContent = '5 Escalating Phases (Same Biome)';
+      }
     }
     if (this._exitPackBtn) {
       this._exitPackBtn.classList.toggle('hidden', !info);
@@ -2484,6 +2576,7 @@ export class HudUI {
     isWorldComplete = false,
     isCustomStage,
     isCustomPack,
+    canEditInStudio,
     mastery,
     isNewPb = false,
   }: StageClearPayload): void {
@@ -2618,7 +2711,9 @@ export class HudUI {
       this._replayBtn.className = 'win-btn';
       this._replayBtn.textContent = 'Play Again (R)';
       this._modalActionsEl.appendChild(this._replayBtn);
-      if (customMode) {
+      const allowStudioEdit =
+        typeof canEditInStudio === 'boolean' ? canEditInStudio : this._canEditCustomInStudio;
+      if (customMode && allowStudioEdit) {
         this._modalActionsEl.appendChild(this._createStudioLink('Edit in Studio'));
       }
       const phasesBtn = document.createElement('button');

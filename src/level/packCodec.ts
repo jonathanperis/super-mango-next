@@ -10,6 +10,11 @@ import {
   encodeLevelCompactPayload,
   normalizeLevelData,
 } from './codec';
+import {
+  ensurePackCreatorSeal,
+  getCreatorKeyForSeal,
+  isValidCreatorSeal,
+} from './creatorAuth';
 import type { LevelData } from './types';
 
 export const PACK_LIBRARY_STORAGE_KEY = 'smw_editor_packs_v1';
@@ -26,9 +31,14 @@ export interface CoursePack {
   name: string;
   description: string;
   author?: string;
+  creatorSeal?: string;
   createdAt: number;
   updatedAt: number;
   stages: LevelData[];
+}
+
+export interface SavePackOptions {
+  sealCreator?: boolean;
 }
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
@@ -89,6 +99,8 @@ export function normalizeCoursePack(raw: unknown): CoursePack {
   }
 
   const author = sanitizeString(src.author, '', 80);
+  const rawCreatorSeal = typeof src.creatorSeal === 'string' ? src.creatorSeal.trim().toLowerCase() : '';
+  const creatorSeal = isValidCreatorSeal(rawCreatorSeal) ? rawCreatorSeal : '';
   const description = typeof src.description === 'string' ? src.description.trim().slice(0, 2000) : '';
 
   return {
@@ -96,6 +108,7 @@ export function normalizeCoursePack(raw: unknown): CoursePack {
     name: sanitizeString(src.name, 'Untitled Course Pack', 120),
     description,
     ...(author ? { author } : {}),
+    ...(creatorSeal ? { creatorSeal } : {}),
     createdAt,
     updatedAt,
     stages,
@@ -113,6 +126,7 @@ export function encodePackCompactPayload(pack: CoursePack): string {
     name: norm.name,
     description: norm.description,
     ...(norm.author ? { author: norm.author } : {}),
+    ...(norm.creatorSeal ? { creatorSeal: norm.creatorSeal } : {}),
     createdAt: norm.createdAt,
     updatedAt: norm.updatedAt,
   };
@@ -352,32 +366,57 @@ function resolveAppRootUrl(originBaseUrl?: string): string | null {
   return null;
 }
 
-/**
- * Build a shareable Play URL (`?pack=<code...>`) pointing at the main game root.
- */
-export async function buildPackPlayUrl(pack: CoursePack, originBaseUrl?: string): Promise<string> {
-  const code = await encodePackShareCode(pack);
+function formatPackShareUrl(
+  target: 'play' | 'editor',
+  code: string,
+  originBaseUrl?: string,
+  editKey?: string,
+): string {
+  const hash = editKey ? `#editKey=${encodeURIComponent(editKey)}` : '';
   const appRoot = resolveAppRootUrl(originBaseUrl);
   if (appRoot) {
-    const url = new URL(appRoot);
+    const url = target === 'editor' ? new URL('editor/', appRoot) : new URL(appRoot);
     url.searchParams.set('pack', code);
-    return url.toString();
+    return `${url.toString()}${hash}`;
   }
-  return `./?pack=${encodeURIComponent(code)}`;
+  const prefix = target === 'editor' ? './editor/' : './';
+  return `${prefix}?pack=${encodeURIComponent(code)}${hash}`;
 }
 
 /**
- * Build a shareable Studio Editor URL (`/editor/?pack=<code...>`).
+ * Build a shareable Play URL (`?pack=<code...>`) pointing at the main game root.
+ * Always produces a public Play-Only link (never embeds `editKey` or `smwk_`).
+ */
+export async function buildPackPlayUrl(pack: CoursePack, originBaseUrl?: string): Promise<string> {
+  const code = await encodePackShareCode(pack);
+  return formatPackShareUrl('play', code, originBaseUrl);
+}
+
+/**
+ * Build a private Creator Continue URL (`/editor/?pack=<code...>#editKey=<editKey>`)
+ * so the pack creator can resume editing in Studio on another device without exposing `editKey` in query params.
+ */
+export async function buildPackCreatorContinueUrl(
+  pack: CoursePack,
+  editKey: string,
+  originBaseUrl?: string,
+): Promise<string> {
+  const cleanKey = typeof editKey === 'string' ? editKey.trim() : '';
+  if (!cleanKey) {
+    throw new Error('Creator editKey is required to build a pack creator continue URL.');
+  }
+  const code = await encodePackShareCode(pack);
+  return formatPackShareUrl('editor', code, originBaseUrl, cleanKey);
+}
+
+/**
+ * Build a Studio Editor URL (`/editor/?pack=<code...>`).
+ * Includes `#editKey=...` only when `pack.creatorSeal` matches a key stored in the local creator vault.
  */
 export async function buildPackEditorUrl(pack: CoursePack, originBaseUrl?: string): Promise<string> {
+  const vaultKey = pack.creatorSeal ? getCreatorKeyForSeal(pack.creatorSeal) : null;
   const code = await encodePackShareCode(pack);
-  const appRoot = resolveAppRootUrl(originBaseUrl);
-  if (appRoot) {
-    const url = new URL('editor/', appRoot);
-    url.searchParams.set('pack', code);
-    return url.toString();
-  }
-  return `./editor/?pack=${encodeURIComponent(code)}`;
+  return formatPackShareUrl('editor', code, originBaseUrl, vaultKey ?? undefined);
 }
 
 /**
@@ -459,7 +498,10 @@ export function listSavedPacks(): CoursePack[] {
 /**
  * Save a new Course Pack or update an existing pack (when `pack.id` matches) in `smw_editor_packs_v1`.
  */
-export function savePackToLibrary(pack: Partial<CoursePack> & { stages: LevelData[] }): CoursePack {
+export function savePackToLibrary(
+  pack: Partial<CoursePack> & { stages: LevelData[] },
+  opts: SavePackOptions = {},
+): CoursePack {
   const entries = readPackLibraryRaw();
   const now = Date.now();
   const requestedId = typeof pack.id === 'string' ? pack.id.trim().slice(0, 80) : '';
@@ -472,12 +514,27 @@ export function savePackToLibrary(pack: Partial<CoursePack> & { stages: LevelDat
     : Math.max(0, Math.round(finiteNumber(pack.createdAt, now)));
   const updatedAt = Math.max(createdAt, now);
 
-  const normalized = normalizeCoursePack({
+  let normalized = normalizeCoursePack({
     ...pack,
     id: targetId,
     createdAt,
     updatedAt,
   });
+
+  if (opts.sealCreator === true) {
+    if (
+      !normalized.creatorSeal &&
+      existing?.creatorSeal &&
+      getCreatorKeyForSeal(existing.creatorSeal)
+    ) {
+      normalized = normalizeCoursePack({
+        ...normalized,
+        creatorSeal: existing.creatorSeal,
+        ...(normalized.author ? {} : existing.author ? { author: existing.author } : {}),
+      });
+    }
+    normalized = normalizeCoursePack(ensurePackCreatorSeal(normalized).pack);
+  }
 
   if (existingIdx >= 0) {
     entries.splice(existingIdx, 1);

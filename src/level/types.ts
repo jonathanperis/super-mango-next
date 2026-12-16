@@ -145,6 +145,8 @@ export interface LevelData {
   phaseCode?: string;
   difficulty?: 1 | 2 | 3 | 4 | 5;
   defaultLighting?: LightingPreset;
+  creatorSeal?: string;
+  creatorName?: string;
   name: string;
   description: string;
   par_time: number;

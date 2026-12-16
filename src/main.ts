@@ -19,13 +19,21 @@ import { createSharedGltfLoader, disposeSharedDracoLoader } from './core/assetLo
 import { assetUrl } from './core/assetBase';
 import { loadJsonStorage, saveJsonStorage } from './core/storage';
 import {
+  buildCreatorContinueUrl,
   buildEditorShareUrl,
   decodeLevelShareCode,
   encodeLevelShareCodeSync,
   normalizeLevelData,
 } from './level/codec';
 import {
+  extractEditKeyFromUrl,
+  getCreatorKeyForSeal,
+  stripEditKeyFromWindowUrl,
+  verifyCreatorOwnership,
+} from './level/creatorAuth';
+import {
   type CoursePack,
+  buildPackCreatorContinueUrl,
   buildPackEditorUrl,
   decodePackShareCode,
   encodePackShareCodeSync,
@@ -295,8 +303,11 @@ async function boot(): Promise<void> {
   let packStages: LevelData[] = [];
   let packIndex = 0;
   let customBootStatus: 'ok' | 'invalid' | 'pack_ok' | 'pack_invalid' | null = null;
+  let sessionUnlockedSeal: string | null = null;
+  let sessionUnlockedKey: string | null = null;
   let level: LevelData;
 
+  const bootEditKey = extractEditKeyFromUrl(window.location.href);
   const rawPackParam = extractRawQueryParam(params, window.location.hash, 'pack');
   const rawLevelParam =
     rawPackParam === null ? extractRawQueryParam(params, window.location.hash, 'level') : null;
@@ -312,6 +323,13 @@ async function boot(): Promise<void> {
       isCustomStage = true;
       level = packStages[0];
       customBootStatus = 'pack_ok';
+      const packSeal = normalizedPack.creatorSeal || packStages[0]?.creatorSeal;
+      const auth = verifyCreatorOwnership(packSeal, bootEditKey);
+      if (auth.unlockedVia === 'key' && auth.editKey && packSeal) {
+        sessionUnlockedSeal = packSeal.toLowerCase();
+        sessionUnlockedKey = auth.editKey;
+        stripEditKeyFromWindowUrl();
+      }
     } catch (err) {
       console.warn('[Super Mango Whimsy] Invalid course pack link:', err);
       customPack = null;
@@ -329,6 +347,12 @@ async function boot(): Promise<void> {
       level = normalizeLevelData(decoded);
       isCustomStage = true;
       customBootStatus = 'ok';
+      const auth = verifyCreatorOwnership(level.creatorSeal, bootEditKey);
+      if (auth.unlockedVia === 'key' && auth.editKey && level.creatorSeal) {
+        sessionUnlockedSeal = level.creatorSeal.toLowerCase();
+        sessionUnlockedKey = auth.editKey;
+        stripEditKeyFromWindowUrl();
+      }
     } catch (err) {
       console.warn('[Super Mango Whimsy] Invalid custom level link:', err);
       level = getWorld1Phase('1-1');
@@ -797,11 +821,54 @@ async function boot(): Promise<void> {
     return level.phaseCode || (isCustomStage ? 'custom' : '1-5');
   }
 
+  function getKnownEditKeyForSeal(seal?: string): string | null {
+    if (!seal) return null;
+    const vaultKey = getCreatorKeyForSeal(seal);
+    if (vaultKey) return vaultKey;
+    if (sessionUnlockedSeal && seal.toLowerCase() === sessionUnlockedSeal) {
+      return sessionUnlockedKey;
+    }
+    return null;
+  }
+
+  function getCustomCreatorInfo(): {
+    canEditInStudio: boolean;
+    isSealed: boolean;
+    creatorName?: string;
+  } {
+    if (!isCustomStage && !customPack) {
+      return { canEditInStudio: true, isSealed: false };
+    }
+    const seal = customPack
+      ? customPack.creatorSeal || packStages[0]?.creatorSeal
+      : level.creatorSeal;
+    const candidate =
+      seal && sessionUnlockedSeal && seal.toLowerCase() === sessionUnlockedSeal
+        ? sessionUnlockedKey
+        : null;
+    const auth = verifyCreatorOwnership(seal, candidate);
+    const creatorName = customPack
+      ? (customPack.author || level.creatorName || '').trim() || undefined
+      : (level.creatorName || '').trim() || undefined;
+    return {
+      canEditInStudio: auth.isCreator,
+      isSealed: auth.sealed,
+      ...(creatorName ? { creatorName } : {}),
+    };
+  }
+
   function buildCurrentStudioHref(): string {
+    const creatorInfo = getCustomCreatorInfo();
+    if ((customPack || isCustomStage) && !creatorInfo.canEditInStudio) {
+      return './editor/';
+    }
     if (customPack) {
       try {
         const code = encodePackShareCodeSync(customPack);
-        return `./editor/?pack=${encodeURIComponent(code)}`;
+        const seal = customPack.creatorSeal || packStages[0]?.creatorSeal;
+        const editKey = getKnownEditKeyForSeal(seal);
+        const hash = editKey ? `#editKey=${encodeURIComponent(editKey)}` : '';
+        return `./editor/?pack=${encodeURIComponent(code)}${hash}`;
       } catch {
         return './editor/';
       }
@@ -811,7 +878,9 @@ async function boot(): Promise<void> {
     }
     try {
       const code = encodeLevelShareCodeSync(level);
-      return `./editor/?level=${encodeURIComponent(code)}`;
+      const editKey = getKnownEditKeyForSeal(level.creatorSeal);
+      const hash = editKey ? `#editKey=${encodeURIComponent(editKey)}` : '';
+      return `./editor/?level=${encodeURIComponent(code)}${hash}`;
     } catch {
       return './editor/';
     }
@@ -822,16 +891,38 @@ async function boot(): Promise<void> {
     if (isOpeningStudio || disposed) return;
     isOpeningStudio = true;
     try {
+      const creatorInfo = getCustomCreatorInfo();
+      if ((customPack || isCustomStage) && !creatorInfo.canEditInStudio) {
+        window.location.assign('./editor/');
+        return;
+      }
       let targetUrl = buildCurrentStudioHref();
       if (customPack) {
         try {
-          targetUrl = await buildPackEditorUrl(customPack);
+          const seal = customPack.creatorSeal || packStages[0]?.creatorSeal;
+          const sessionKey =
+            seal && sessionUnlockedSeal && seal.toLowerCase() === sessionUnlockedSeal
+              ? sessionUnlockedKey
+              : null;
+          targetUrl =
+            sessionKey && !getCreatorKeyForSeal(seal)
+              ? await buildPackCreatorContinueUrl(customPack, sessionKey)
+              : await buildPackEditorUrl(customPack);
         } catch {
           // fall back to synchronous pack share URL
         }
       } else if (isCustomStage) {
         try {
-          targetUrl = await buildEditorShareUrl(level);
+          const sessionKey =
+            level.creatorSeal &&
+            sessionUnlockedSeal &&
+            level.creatorSeal.toLowerCase() === sessionUnlockedSeal
+              ? sessionUnlockedKey
+              : null;
+          targetUrl =
+            sessionKey && !getCreatorKeyForSeal(level.creatorSeal)
+              ? await buildCreatorContinueUrl(level, sessionKey)
+              : await buildEditorShareUrl(level);
         } catch {
           // fall back to synchronous share URL
         }
@@ -843,7 +934,8 @@ async function boot(): Promise<void> {
   }
 
   function refreshHudPhaseUi(): void {
-    hud.setCustomStageMode(isCustomStage, buildCurrentStudioHref());
+    const creatorInfo = getCustomCreatorInfo();
+    hud.setCustomStageMode(isCustomStage, buildCurrentStudioHref(), creatorInfo);
     hud.setCustomPackMode?.(
       customPack
         ? {
@@ -851,6 +943,9 @@ async function boot(): Promise<void> {
             author: customPack.author,
             stageCount: packStages.length,
             stageIndex: packIndex,
+            canEditInStudio: creatorInfo.canEditInStudio,
+            isSealed: creatorInfo.isSealed,
+            creatorName: creatorInfo.creatorName,
           }
         : null,
     );
@@ -1238,6 +1333,7 @@ async function boot(): Promise<void> {
           ? getPackStagePhaseCode(nextPackStage, nextPackIdx)
           : nextPhase?.phaseCode ?? null;
         const isFinalPackStage = Boolean(customPack && packIndex === packStages.length - 1);
+        const creatorInfo = getCustomCreatorInfo();
         syncHud();
         const clearPayload: StageClearPayload = {
           score: state.score,
@@ -1257,6 +1353,7 @@ async function boot(): Promise<void> {
           isCustomStage,
           isCustomPack: Boolean(customPack),
           packName: customPack?.name,
+          canEditInStudio: creatorInfo.canEditInStudio,
           mastery,
           isNewPb,
         };
