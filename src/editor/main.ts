@@ -5,7 +5,7 @@ import { AudioManager } from '../audio/audioManager';
 import { assetUrl } from '../core/assetBase';
 import { disposeSharedDracoLoader } from '../core/assetLoader';
 import {
-  buildEditorShareUrl,
+  buildCreatorContinueUrl,
   buildPlayShareUrl,
   decodeLevelShareCode,
   encodeLevelShareCode,
@@ -21,6 +21,13 @@ import {
   type SavedStageEntry,
 } from '../level/codec';
 import {
+  computeCreatorSeal,
+  ensureLevelCreatorSeal,
+  extractEditKeyFromUrl,
+  stripEditKeyFromWindowUrl,
+  verifyCreatorOwnership,
+} from '../level/creatorAuth';
+import {
   buildPackPlayUrl,
   decodePackShareCode,
   normalizeCoursePack,
@@ -30,7 +37,12 @@ import { FLOOR_Y, TILE_SIZE, worldWidthPx } from '../level/coordinates';
 import type { LevelData } from '../level/types';
 import { BlueprintCanvas } from './canvas2d';
 import { STARTER_TEMPLATES, cloneLevelData, cloneWorld1Phase, type EntityKind } from './catalog';
-import { StudioChrome, type StudioHostActions, type StudioViewMode } from './chrome';
+import {
+  StudioChrome,
+  type ShareLinksBundle,
+  type StudioHostActions,
+  type StudioViewMode,
+} from './chrome';
 import type { AppendSegmentResult, ComposerSegmentId, CourseRecipeId } from './composer';
 import { renderShareCardPngBlob } from './shareCard';
 import {
@@ -44,6 +56,16 @@ import {
 import { StudioViewport3D, type Viewport3DStats } from './viewport3d';
 
 type StudioAudioCue = 'place' | 'erase' | 'undo' | 'redo' | 'assist' | 'prefab';
+
+const CREATOR_LOCKED_TOAST = 'Only the creator can edit or export this shared phase.';
+
+export interface CreatorAccessInfo {
+  sealed: boolean;
+  isCreator: boolean;
+  isLocked: boolean;
+  creatorSeal: string | null;
+  creatorName: string | null;
+}
 
 declare global {
   interface Window {
@@ -61,7 +83,7 @@ declare global {
         x: number,
         y: number,
         overrides?: Record<string, unknown>,
-      ) => EntityRef;
+      ) => EntityRef | null;
       stampCoinArc: (
         x0: number,
         y0: number,
@@ -75,8 +97,8 @@ declare global {
       redo: () => boolean;
       runValidation: () => ReturnType<EditorStore['runValidationNow']>;
       applyAutoResolve: () => number;
-      saveToLibrary: () => SavedStageEntry;
-      exportShareLinks: () => Promise<{ playUrl: string; editorUrl: string; code: string }>;
+      saveToLibrary: () => SavedStageEntry | null;
+      exportShareLinks: () => Promise<ShareLinksBundle>;
       exportShareCardBlob: () => Promise<{ width: number; height: number; sizeBytes: number }>;
       toggleMute: () => boolean;
       startPlaytest: (pos?: { x: number; y: number }) => Promise<void>;
@@ -87,6 +109,8 @@ declare global {
       generateCourse: (recipeId: CourseRecipeId) => LevelData;
       searchEntities: (query: string) => EntitySearchItem[];
       buildPackShareUrl: (name: string, stages?: LevelData[]) => Promise<string>;
+      getCreatorAccess: () => CreatorAccessInfo;
+      unlockWithCreatorKey: (key: string) => boolean;
     };
   }
 }
@@ -181,11 +205,53 @@ async function copyTextToClipboard(text: string): Promise<void> {
   }
 }
 
+function stripShareParamsFromWindowUrl(): void {
+  if (typeof window === 'undefined' || !window.location) return;
+  if (typeof window.history?.replaceState !== 'function') return;
+  try {
+    const parsed = new URL(window.location.href);
+    let changed = false;
+    for (const key of ['level', 'pack', 'editKey']) {
+      if (parsed.searchParams.has(key)) {
+        parsed.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (parsed.hash) {
+      const rawHash = parsed.hash.replace(/^#\??/, '');
+      if (/(?:^|&)(?:level|pack|editKey)=/i.test(rawHash)) {
+        const hp = new URLSearchParams(rawHash);
+        hp.delete('level');
+        hp.delete('pack');
+        hp.delete('editKey');
+        const nextHashStr = hp.toString();
+        parsed.hash = nextHashStr ? `#${nextHashStr}` : '';
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    window.history.replaceState(
+      window.history.state ?? null,
+      '',
+      `${parsed.pathname}${parsed.search}${parsed.hash}`,
+    );
+  } catch {
+    // Ignore URL rewrite errors in restricted contexts
+  }
+}
+
 async function resolveInitialLevel(): Promise<{
   level: LevelData;
   loadedPack?: CoursePack;
+  candidateEditKey: string | null;
   notice?: { msg: string; variant: 'default' | 'ok' | 'warn' };
 }> {
+  const rawHref = window.location.href;
+  const candidateEditKey = extractEditKeyFromUrl(rawHref);
+  if (candidateEditKey !== null || /[?&#]editKey=/i.test(rawHref)) {
+    stripEditKeyFromWindowUrl();
+  }
+
   const params = new URLSearchParams(window.location.search);
   const hashRaw = window.location.hash || '';
   const hasLevelParam = params.has('level') || /^#\??(?:.*&)?level=/i.test(hashRaw);
@@ -193,9 +259,10 @@ async function resolveInitialLevel(): Promise<{
 
   if (hasLevelParam) {
     try {
-      const decoded = await decodeLevelShareCode(window.location.href);
+      const decoded = await decodeLevelShareCode(rawHref);
       return {
         level: decoded,
+        candidateEditKey,
         notice: { msg: `Loaded shared stage "${decoded.name}"`, variant: 'ok' },
       };
     } catch (err) {
@@ -203,6 +270,7 @@ async function resolveInitialLevel(): Promise<{
       const fallback = createRemixCopy(cloneWorld1Phase('1-1'));
       return {
         level: fallback,
+        candidateEditKey,
         notice: { msg: `Invalid share link (${detail}) — loaded 1-1 Remix`, variant: 'warn' },
       };
     }
@@ -210,11 +278,12 @@ async function resolveInitialLevel(): Promise<{
 
   if (hasPackParam) {
     try {
-      const pack = await decodePackShareCode(window.location.href);
+      const pack = await decodePackShareCode(rawHref);
       const stage0 = cloneLevelData(pack.stages[0]);
       return {
         level: stage0,
         loadedPack: pack,
+        candidateEditKey,
         notice: {
           msg: `Loaded Pack "${pack.name}" (Stage 1/${pack.stages.length}: "${stage0.name}")`,
           variant: 'ok',
@@ -225,6 +294,7 @@ async function resolveInitialLevel(): Promise<{
       const fallback = createRemixCopy(cloneWorld1Phase('1-1'));
       return {
         level: fallback,
+        candidateEditKey,
         notice: { msg: `Invalid pack share link (${detail}) — loaded 1-1 Remix`, variant: 'warn' },
       };
     }
@@ -236,6 +306,7 @@ async function resolveInitialLevel(): Promise<{
     if (templated) {
       return {
         level: templated,
+        candidateEditKey,
         notice: { msg: `Loaded template "${templated.name}"`, variant: 'ok' },
       };
     }
@@ -245,12 +316,14 @@ async function resolveInitialLevel(): Promise<{
   if (draft) {
     return {
       level: draft,
+      candidateEditKey,
       notice: { msg: `Restored autosave draft "${draft.name}"`, variant: 'default' },
     };
   }
 
   return {
     level: createRemixCopy(cloneWorld1Phase('1-1')),
+    candidateEditKey,
   };
 }
 
@@ -328,7 +401,34 @@ async function bootStudio(): Promise<void> {
         ? 'split'
         : '2d';
 
-  const { level: initialLevel, loadedPack, notice: bootNotice } = await resolveInitialLevel();
+  const {
+    level: initialLevel,
+    loadedPack,
+    candidateEditKey,
+    notice: rawBootNotice,
+  } = await resolveInitialLevel();
+
+  let activePackCreatorSeal: string | null = loadedPack?.creatorSeal ?? null;
+  let activeLoadedPack: CoursePack | null = loadedPack ?? null;
+
+  const ownershipSeal = loadedPack
+    ? loadedPack.creatorSeal || initialLevel.creatorSeal
+    : initialLevel.creatorSeal;
+  const initialAuth = verifyCreatorOwnership(ownershipSeal, candidateEditKey);
+  const initiallyLocked = initialAuth.sealed && !initialAuth.isCreator;
+
+  let bootNotice = rawBootNotice;
+  if (initiallyLocked) {
+    bootNotice = {
+      msg: `Creator-Protected Phase "${initialLevel.name}" (Play Only)`,
+      variant: 'warn',
+    };
+  } else if (initialAuth.unlockedVia === 'key') {
+    bootNotice = {
+      msg: `Loaded "${initialLevel.name}" · Creator access unlocked!`,
+      variant: 'ok',
+    };
+  }
 
   const audio = new AudioManager({ deferPreload: true, autoMusic: false });
   let audioPreloaded = false;
@@ -345,10 +445,14 @@ async function bootStudio(): Promise<void> {
   };
 
   const store = new EditorStore(initialLevel);
+  if (initiallyLocked) {
+    store.setCreatorLocked(true);
+  }
 
   let currentSavedEntryId: string | null = null;
   let verifiedLevelSnapshotJson: string | null = null;
   let suppress3dCameraSync = false;
+  let suppressSealViewportSync = false;
   let prePlaytestViewMode: StudioViewMode | null = null;
   let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -356,6 +460,29 @@ async function bootStudio(): Promise<void> {
   let chrome!: StudioChrome;
   let canvas2d!: BlueprintCanvas;
   let viewport3d!: StudioViewport3D;
+
+  const cancelPendingAutosave = (): void => {
+    if (autosaveTimer !== null) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+    }
+  };
+
+  const getActiveCreatorSeal = (): string | undefined => {
+    return store.level.creatorSeal || activePackCreatorSeal || undefined;
+  };
+
+  const getCreatorAccess = (): CreatorAccessInfo => {
+    const seal = getActiveCreatorSeal();
+    const auth = verifyCreatorOwnership(seal, null);
+    return {
+      sealed: auth.sealed,
+      isCreator: auth.isCreator,
+      isLocked: store.isCreatorLocked,
+      creatorSeal: seal ?? null,
+      creatorName: (store.level.creatorName ?? '').trim() || null,
+    };
+  };
 
   const isCurrentLevelVerified = (): boolean => {
     if (verifiedLevelSnapshotJson !== null && verifiedLevelSnapshotJson === JSON.stringify(store.level)) {
@@ -438,21 +565,153 @@ async function bootStudio(): Promise<void> {
   };
 
   const syncDocumentTitle = (): void => {
-    document.title = `${store.level.name}${store.dirty ? ' •' : ''} — Super Mango Whimsy Studio`;
+    const lockTag = store.isCreatorLocked ? ' [Play Only]' : store.dirty ? ' •' : '';
+    document.title = `${store.level.name}${lockTag} — Super Mango Whimsy Studio`;
   };
 
-  const saveCurrentToLibrary = (): SavedStageEntry => {
+  let lastSyncedLevelJson = JSON.stringify(store.level);
+  let prevUndoLen = store.undoStack.length;
+  let prevRedoLen = store.redoStack.length;
+  let prevEntityCount = countLevelEntities(store.level);
+
+  const ensureCreatorSealInPlace = (): { seal: string; editKey: string } => {
+    const wasVerified = isCurrentLevelVerified();
+    const sealed = ensureLevelCreatorSeal(store.level);
+    suppressSealViewportSync = true;
+    try {
+      store.applyCreatorSealMetadata(sealed.seal, sealed.level.creatorName);
+    } finally {
+      suppressSealViewportSync = false;
+    }
+    lastSyncedLevelJson = JSON.stringify(store.level);
+    if (wasVerified) {
+      verifiedLevelSnapshotJson = lastSyncedLevelJson;
+    }
+    if (!store.isCreatorLocked && !disposed) {
+      saveAutosaveDraft(store.level);
+    }
+    return { seal: sealed.seal, editKey: sealed.editKey };
+  };
+
+  const saveCurrentToLibrary = (): SavedStageEntry | null => {
+    if (store.isCreatorLocked) {
+      chrome.setSavedToast(CREATOR_LOCKED_TOAST, 'warn');
+      return null;
+    }
+    const wasVerified = isCurrentLevelVerified();
+    ensureCreatorSealInPlace();
     const thumb = canvas2d.renderThumbnailDataUrl(320, 160);
     const entry = saveStageToLibrary(store.level, {
       id: currentSavedEntryId ?? undefined,
-      creatorVerified: isCurrentLevelVerified(),
+      creatorVerified: wasVerified,
       thumbnailDataUrl: thumb,
+      sealCreator: true,
     });
     currentSavedEntryId = entry.id;
     store.dirty = false;
     syncDocumentTitle();
     chrome.setSavedToast(`Saved "${entry.level.name}" to Library`, 'ok');
     return entry;
+  };
+
+  const onUnlockWithCreatorKey = (rawKey: string): boolean => {
+    const trimmed = typeof rawKey === 'string' ? rawKey.trim() : '';
+    if (!trimmed) return false;
+    const seal = getActiveCreatorSeal();
+    if (seal) {
+      const normSeal = seal.toLowerCase();
+      if (computeCreatorSeal(trimmed) !== normSeal) {
+        return false;
+      }
+      const auth = verifyCreatorOwnership(normSeal, trimmed);
+      if (!auth.isCreator) {
+        return false;
+      }
+    }
+    store.setCreatorLocked(false);
+    saveAutosaveDraft(store.level);
+    chrome.setSavedToast('Creator access unlocked!', 'ok');
+    return true;
+  };
+
+  const onPlayLockedPhase = async (): Promise<void> => {
+    await startPlaytest();
+  };
+
+  const onBuildOwnPhase = (): void => {
+    cancelPendingAutosave();
+    if (viewport3d.isPlaying()) {
+      stopPlaytest();
+    }
+    currentSavedEntryId = null;
+    verifiedLevelSnapshotJson = null;
+    activePackCreatorSeal = null;
+    activeLoadedPack = null;
+    const fresh = resolveTemplateById('blank_meadow') ?? createRemixCopy(cloneWorld1Phase('1-1'));
+    store.setCreatorLocked(false);
+    withSilentAutoAudio(() => {
+      store.setLevel(fresh, { resetHistory: true, markDirty: false });
+    });
+    stripShareParamsFromWindowUrl();
+    canvas2d.fitCourse();
+    saveAutosaveDraft(store.level);
+    chrome.setSavedToast(`Started new editable stage "${fresh.name}"`, 'ok');
+  };
+
+  const buildShareLinks = async (): Promise<ShareLinksBundle> => {
+    if (store.isCreatorLocked) {
+      const playUrl = await buildPlayShareUrl(store.level);
+      return {
+        playUrl,
+        editorUrl: '',
+        code: '',
+        creatorKey: '',
+        creatorSeal: store.level.creatorSeal ?? '',
+        creatorName: store.level.creatorName ?? '',
+        isCreatorOwned: false,
+      };
+    }
+    const { seal, editKey } = ensureCreatorSealInPlace();
+    const [playUrl, editorUrl, code] = await Promise.all([
+      buildPlayShareUrl(store.level),
+      buildCreatorContinueUrl(store.level, editKey),
+      encodeLevelShareCode(store.level),
+    ]);
+    return {
+      playUrl,
+      editorUrl,
+      code,
+      creatorKey: editKey,
+      creatorSeal: seal,
+      creatorName: store.level.creatorName ?? '',
+      isCreatorOwned: true,
+    };
+  };
+
+  const importDecodedLevel = (
+    decoded: LevelData,
+    candidateKey: string | null,
+    verb = 'Imported',
+  ): void => {
+    cancelPendingAutosave();
+    const auth = verifyCreatorOwnership(decoded.creatorSeal, candidateKey);
+    const shouldLock = auth.sealed && !auth.isCreator;
+    currentSavedEntryId = null;
+    verifiedLevelSnapshotJson = null;
+    activePackCreatorSeal = null;
+    activeLoadedPack = null;
+    store.setCreatorLocked(shouldLock);
+    withSilentAutoAudio(() => {
+      store.setLevel(decoded, { resetHistory: true, markDirty: !shouldLock });
+    });
+    canvas2d.fitCourse();
+    if (shouldLock) {
+      chrome.setSavedToast(`${verb} "${decoded.name}" (Play Only · Creator Locked)`, 'warn');
+    } else if (auth.unlockedVia === 'key') {
+      chrome.setSavedToast(`${verb} "${decoded.name}" · Creator Key Unlocked`, 'ok');
+    } else {
+      chrome.setSavedToast(`${verb} "${decoded.name}"`, 'ok');
+    }
   };
 
   const startPlaytest = async (fromCursor?: { x: number; y: number }): Promise<void> => {
@@ -549,8 +808,12 @@ async function bootStudio(): Promise<void> {
     onLoadFromLibrary: (entryId) => {
       const starterOrWorld = resolveTemplateById(entryId);
       if (starterOrWorld) {
+        cancelPendingAutosave();
         currentSavedEntryId = null;
         verifiedLevelSnapshotJson = null;
+        activePackCreatorSeal = null;
+        activeLoadedPack = null;
+        store.setCreatorLocked(false);
         withSilentAutoAudio(() => {
           store.setLevel(starterOrWorld, { resetHistory: true, markDirty: false });
         });
@@ -563,36 +826,39 @@ async function bootStudio(): Promise<void> {
         chrome.setSavedToast('Saved stage not found in Library.', 'warn');
         return;
       }
+      cancelPendingAutosave();
+      const auth = verifyCreatorOwnership(entry.level.creatorSeal, null);
+      const shouldLock = auth.sealed && !auth.isCreator;
       currentSavedEntryId = entry.id;
+      activePackCreatorSeal = null;
+      activeLoadedPack = null;
+      store.setCreatorLocked(shouldLock);
       withSilentAutoAudio(() => {
         store.setLevel(entry.level, { resetHistory: true, markDirty: false });
       });
       verifiedLevelSnapshotJson = entry.creatorVerified ? JSON.stringify(store.level) : null;
       canvas2d.fitCourse();
-      chrome.setSavedToast(`Loaded "${entry.level.name}"`, 'ok');
+      chrome.setSavedToast(
+        shouldLock ? `Loaded "${entry.level.name}" (Play Only)` : `Loaded "${entry.level.name}"`,
+        shouldLock ? 'warn' : 'ok',
+      );
     },
     onImportCodeOrUrl: async (input) => {
+      const key = extractEditKeyFromUrl(input);
       const decoded = await decodeLevelShareCode(input);
-      currentSavedEntryId = null;
-      verifiedLevelSnapshotJson = null;
-      withSilentAutoAudio(() => {
-        store.setLevel(decoded, { resetHistory: true, markDirty: true });
-      });
-      canvas2d.fitCourse();
-      chrome.setSavedToast(`Imported "${decoded.name}"`, 'ok');
+      importDecodedLevel(decoded, key, 'Imported');
     },
     onImportJsonFile: async (file) => {
       const raw = await file.text();
       const imported = importLevelFromJson(raw);
-      currentSavedEntryId = null;
-      verifiedLevelSnapshotJson = null;
-      withSilentAutoAudio(() => {
-        store.setLevel(imported, { resetHistory: true, markDirty: true });
-      });
-      canvas2d.fitCourse();
-      chrome.setSavedToast(`Imported "${imported.name}"`, 'ok');
+      importDecodedLevel(imported, null, 'Imported');
     },
     onDownloadJson: () => {
+      if (store.isCreatorLocked) {
+        chrome.setSavedToast(CREATOR_LOCKED_TOAST, 'warn');
+        return;
+      }
+      ensureCreatorSealInPlace();
       const json = exportLevelAsJson(store.level);
       const blob = new Blob([json], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -606,42 +872,58 @@ async function bootStudio(): Promise<void> {
       chrome.setSavedToast('Exported JSON file', 'ok');
     },
     onCopyTypeScript: async () => {
+      if (store.isCreatorLocked) {
+        chrome.setSavedToast(CREATOR_LOCKED_TOAST, 'warn');
+        return;
+      }
+      ensureCreatorSealInPlace();
       const tsSource = exportLevelAsTypeScript(store.level);
       await copyTextToClipboard(tsSource);
       chrome.setSavedToast('Copied TypeScript LevelData module!', 'ok');
     },
     onCopyPlayLink: async () => {
+      if (!store.isCreatorLocked) {
+        ensureCreatorSealInPlace();
+      }
       const url = await buildPlayShareUrl(store.level);
       await copyTextToClipboard(url);
-      chrome.setSavedToast('Copied Play URL!', 'ok');
+      chrome.setSavedToast('Copied Public Play URL!', 'ok');
       return url;
     },
     onCopyEditorLink: async () => {
-      const url = await buildEditorShareUrl(store.level);
+      if (store.isCreatorLocked) {
+        chrome.setSavedToast(CREATOR_LOCKED_TOAST, 'warn');
+        return '';
+      }
+      const { editKey } = ensureCreatorSealInPlace();
+      const url = await buildCreatorContinueUrl(store.level, editKey);
       await copyTextToClipboard(url);
-      chrome.setSavedToast('Copied Studio Remix URL!', 'ok');
+      chrome.setSavedToast('Copied Private Creator Link!', 'ok');
       return url;
     },
     onCopyShareCode: async () => {
+      if (store.isCreatorLocked) {
+        chrome.setSavedToast(CREATOR_LOCKED_TOAST, 'warn');
+        return '';
+      }
+      ensureCreatorSealInPlace();
       const code = await encodeLevelShareCode(store.level);
       await copyTextToClipboard(code);
       chrome.setSavedToast('Copied Share Code!', 'ok');
       return code;
     },
-    onBuildShareLinks: async () => {
-      const [playUrl, editorUrl, code] = await Promise.all([
-        buildPlayShareUrl(store.level),
-        buildEditorShareUrl(store.level),
-        encodeLevelShareCode(store.level),
-      ]);
-      return { playUrl, editorUrl, code };
-    },
+    onBuildShareLinks: () => buildShareLinks(),
     onCaptureThumbnail: () => canvas2d.renderThumbnailDataUrl(320, 160),
     onToggleWonderPreview: (enabled) => {
       viewport3d.setWonderPreview(enabled);
       chrome.setWonderPreview(enabled);
     },
     onExportShareCardPng: async () => {
+      if (store.isCreatorLocked) {
+        chrome.setSavedToast(CREATOR_LOCKED_TOAST, 'warn');
+        return;
+      }
+      ensureCreatorSealInPlace();
       const blob = await createShareCardPngBlob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -652,6 +934,18 @@ async function bootStudio(): Promise<void> {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       chrome.setSavedToast('Downloaded Studio Share Card PNG!', 'ok');
+    },
+    onUnlockWithCreatorKey,
+    onPlayLockedPhase,
+    onBuildOwnPhase,
+    onOpenInMainGame: async () => {
+      const url = activeLoadedPack
+        ? await buildPackPlayUrl(activeLoadedPack)
+        : await buildPlayShareUrl(store.level);
+      const opened = typeof window !== 'undefined' ? window.open(url, '_blank', 'noopener') : null;
+      if (!opened && typeof window !== 'undefined') {
+        window.location.assign(url);
+      }
     },
     onToggleMute: () => toggleStudioMute(true),
     isMuted: () => audio.isMuted(),
@@ -759,15 +1053,19 @@ async function bootStudio(): Promise<void> {
   }
 
   // Subscribe to store updates -> sync 3D viewport, document title, tactile SFX & debounced autosave
-  let lastSyncedLevelJson = JSON.stringify(store.level);
-  let prevUndoLen = store.undoStack.length;
-  let prevRedoLen = store.redoStack.length;
-  let prevEntityCount = countLevelEntities(store.level);
   const unsubscribeStore = store.subscribe((s) => {
     syncDocumentTitle();
     viewport3d.setLightingPreset(s.level.defaultLighting ?? 'sunny');
 
     const nextJson = JSON.stringify(s.level);
+    if (suppressSealViewportSync) {
+      lastSyncedLevelJson = nextJson;
+      prevUndoLen = s.undoStack.length;
+      prevRedoLen = s.redoStack.length;
+      prevEntityCount = countLevelEntities(s.level);
+      return;
+    }
+
     if (nextJson !== lastSyncedLevelJson) {
       lastSyncedLevelJson = nextJson;
       const nextUndoLen = s.undoStack.length;
@@ -797,13 +1095,15 @@ async function bootStudio(): Promise<void> {
 
       viewport3d.syncLevel(s.level);
 
-      if (autosaveTimer !== null) clearTimeout(autosaveTimer);
-      autosaveTimer = setTimeout(() => {
-        autosaveTimer = null;
-        if (!disposed) {
-          saveAutosaveDraft(store.level);
-        }
-      }, 450);
+      cancelPendingAutosave();
+      if (!s.isCreatorLocked) {
+        autosaveTimer = setTimeout(() => {
+          autosaveTimer = null;
+          if (!disposed && !store.isCreatorLocked) {
+            saveAutosaveDraft(store.level);
+          }
+        }, 450);
+      }
     }
   });
 
@@ -842,13 +1142,13 @@ async function bootStudio(): Promise<void> {
         e.preventDefault();
         if (store.redo()) playEntityCue('redo');
       } else if (keyLower === 'c') {
-        if (store.selection.length > 0) {
+        if (!store.isCreatorLocked && store.selection.length > 0) {
           e.preventDefault();
           const count = store.copySelection();
           chrome.setSavedToast(`Copied ${count} item${count === 1 ? '' : 's'}`);
         }
       } else if (keyLower === 'v') {
-        if (store.clipboard.length > 0) {
+        if (!store.isCreatorLocked && store.clipboard.length > 0) {
           e.preventDefault();
           const range = canvas2d.getViewportRange();
           const pasted = store.pasteAt(range.centerX, FLOOR_Y - 48);
@@ -858,7 +1158,7 @@ async function bootStudio(): Promise<void> {
           }
         }
       } else if (keyLower === 'd') {
-        if (store.selection.length > 0) {
+        if (!store.isCreatorLocked && store.selection.length > 0) {
           e.preventDefault();
           if (store.duplicateSelection().length > 0) playEntityCue('place');
         }
@@ -951,13 +1251,7 @@ async function bootStudio(): Promise<void> {
       .text()
       .then((raw) => {
         const imported = importLevelFromJson(raw);
-        currentSavedEntryId = null;
-        verifiedLevelSnapshotJson = null;
-        withSilentAutoAudio(() => {
-          store.setLevel(imported, { resetHistory: true, markDirty: true });
-        });
-        canvas2d.fitCourse();
-        chrome.setSavedToast(`Imported "${imported.name}"`, 'ok');
+        importDecodedLevel(imported, null, 'Imported');
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : 'Invalid JSON course file';
@@ -1029,14 +1323,19 @@ async function bootStudio(): Promise<void> {
       validationScore: store.validation.scoreLabel,
       validationIssueCount: store.validation.issues.length,
       creatorVerified: isCurrentLevelVerified(),
+      isCreatorLocked: store.isCreatorLocked,
       worldWidthPx: worldWidthPx(store.level),
     }),
     getLevel: () => structuredClone(store.level),
     loadTemplate: (id: string) => {
       const resolved = resolveTemplateById(id);
       if (!resolved) return false;
+      cancelPendingAutosave();
       currentSavedEntryId = null;
       verifiedLevelSnapshotJson = null;
+      activePackCreatorSeal = null;
+      activeLoadedPack = null;
+      store.setCreatorLocked(false);
       withSilentAutoAudio(() => {
         store.setLevel(resolved, { resetHistory: true, markDirty: false });
       });
@@ -1070,14 +1369,7 @@ async function bootStudio(): Promise<void> {
     runValidation: () => store.runValidationNow(),
     applyAutoResolve: () => withSilentAutoAudio(() => store.applyAutoResolve()),
     saveToLibrary: () => saveCurrentToLibrary(),
-    exportShareLinks: async () => {
-      const [playUrl, editorUrl, code] = await Promise.all([
-        buildPlayShareUrl(store.level),
-        buildEditorShareUrl(store.level),
-        encodeLevelShareCode(store.level),
-      ]);
-      return { playUrl, editorUrl, code };
-    },
+    exportShareLinks: () => buildShareLinks(),
     exportShareCardBlob: async () => {
       const blob = await createShareCardPngBlob();
       const dims = await decodePngBlobDimensions(blob);
@@ -1095,6 +1387,9 @@ async function bootStudio(): Promise<void> {
     appendSegment: (segmentId: ComposerSegmentId, insertAtX?: number) =>
       withSilentAutoAudio(() => store.appendComposerSegment(segmentId, insertAtX)),
     generateCourse: (recipeId: CourseRecipeId) => {
+      if (store.isCreatorLocked) {
+        return structuredClone(store.level);
+      }
       currentSavedEntryId = null;
       verifiedLevelSnapshotJson = null;
       const generated = withSilentAutoAudio(() => store.generateCourseFromRecipe(recipeId));
@@ -1113,6 +1408,8 @@ async function bootStudio(): Promise<void> {
       });
       return await buildPackPlayUrl(pack);
     },
+    getCreatorAccess,
+    unlockWithCreatorKey: (key: string) => onUnlockWithCreatorKey(key),
   };
 
   // Mark Studio immediately ready after 2D Canvas + Chrome mount (non-blocking of 3D preload)

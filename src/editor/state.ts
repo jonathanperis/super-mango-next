@@ -1042,6 +1042,7 @@ export class EditorStore {
   ghostTrail: GhostPoint[] = [];
   dirty = false;
 
+  private _creatorLocked = false;
   private _txSnapshot: string | null = null;
   private _listeners = new Set<(store: EditorStore) => void>();
 
@@ -1052,16 +1053,55 @@ export class EditorStore {
     this.validation = this._evaluateValidation();
   }
 
+  get isCreatorLocked(): boolean {
+    return this._creatorLocked;
+  }
+
+  isEditingBlocked(): boolean {
+    return this._creatorLocked;
+  }
+
+  setCreatorLocked(locked: boolean): void {
+    const next = Boolean(locked);
+    if (this._creatorLocked === next) return;
+    this._creatorLocked = next;
+    if (next) {
+      this._txSnapshot = null;
+      this.selection = [];
+    }
+    this._notify();
+  }
+
+  /**
+   * Apply `creatorSeal` and optional `creatorName` in place without creating a noisy undo entry
+   * or clearing existing undo/redo history.
+   */
+  applyCreatorSealMetadata(seal: string, creatorName?: string): void {
+    const normSeal = seal.trim().toLowerCase();
+    const cleanedName = typeof creatorName === 'string' ? creatorName.trim().slice(0, 80) : '';
+    const changed =
+      this.level.creatorSeal !== normSeal ||
+      (cleanedName ? this.level.creatorName !== cleanedName : this.level.creatorName !== undefined);
+    if (!changed) return;
+    this.level.creatorSeal = normSeal;
+    if (cleanedName) {
+      this.level.creatorName = cleanedName;
+    } else {
+      delete this.level.creatorName;
+    }
+    this._notify();
+  }
+
   get inTransaction(): boolean {
     return this._txSnapshot !== null;
   }
 
   get canUndo(): boolean {
-    return this.undoStack.length > 0;
+    return !this._creatorLocked && this.undoStack.length > 0;
   }
 
   get canRedo(): boolean {
-    return this.redoStack.length > 0;
+    return !this._creatorLocked && this.redoStack.length > 0;
   }
 
   subscribe(listener: (store: EditorStore) => void): () => void {
@@ -1093,6 +1133,7 @@ export class EditorStore {
   }
 
   private _mutate(fn: () => void): void {
+    if (this._creatorLocked) return;
     const before = this._txSnapshot === null ? JSON.stringify(this.level) : null;
     fn();
     this._sanitizeSelection();
@@ -1126,12 +1167,17 @@ export class EditorStore {
   }
 
   beginTransaction(): void {
+    if (this._creatorLocked) return;
     if (this._txSnapshot === null) {
       this._txSnapshot = JSON.stringify(this.level);
     }
   }
 
   commitTransaction(_label?: string): void {
+    if (this._creatorLocked) {
+      this._txSnapshot = null;
+      return;
+    }
     if (this._txSnapshot === null) return;
     const after = JSON.stringify(this.level);
     if (after !== this._txSnapshot) {
@@ -1142,6 +1188,10 @@ export class EditorStore {
   }
 
   cancelTransaction(): void {
+    if (this._creatorLocked) {
+      this._txSnapshot = null;
+      return;
+    }
     if (this._txSnapshot === null) return;
     this.level = normalizeLevelShape(JSON.parse(this._txSnapshot) as LevelData);
     this._txSnapshot = null;
@@ -1180,8 +1230,18 @@ export class EditorStore {
   }
 
   updateLevelMeta(patch: Partial<LevelData>): void {
+    if (this._creatorLocked) return;
     this._mutate(() => {
       for (const [k, v] of Object.entries(patch)) {
+        if (k === 'creatorName') {
+          const cleaned = typeof v === 'string' ? v.slice(0, 80) : '';
+          if (cleaned.trim()) {
+            this.level.creatorName = cleaned;
+          } else {
+            delete this.level.creatorName;
+          }
+          continue;
+        }
         if (v === undefined) continue;
         if (k === 'screen_count') {
           this.level.screen_count = Math.max(1, Math.min(32, Math.floor(Number(v) || 4)));
@@ -1207,12 +1267,14 @@ export class EditorStore {
   }
 
   setLightingPreset(preset: LightingPreset): void {
+    if (this._creatorLocked) return;
     this._mutate(() => {
       this.level.defaultLighting = preset;
     });
   }
 
   setPhysicsOverride(key: keyof LevelPhysicsOverrides, value: number): void {
+    if (this._creatorLocked) return;
     this._mutate(() => {
       if (!this.level.physics) this.level.physics = {};
       this.level.physics[key] = Number(value);
@@ -1220,6 +1282,7 @@ export class EditorStore {
   }
 
   applyPhysicsPreset(presetId: string): boolean {
+    if (this._creatorLocked) return false;
     const norm = presetId.trim().toLowerCase();
     const preset = PHYSICS_PRESETS.find(
       (p) => p.id.toLowerCase() === norm || p.name.toLowerCase() === norm,
@@ -1232,6 +1295,7 @@ export class EditorStore {
   }
 
   resetAllPhysics(): void {
+    if (this._creatorLocked) return;
     this._mutate(() => {
       const next: LevelPhysicsOverrides = {};
       for (const field of PHYSICS_FIELD_SPECS) {
@@ -1281,7 +1345,8 @@ export class EditorStore {
     yPx: number,
     overrides?: Record<string, unknown>,
     opts: { snapOverride?: boolean; selectNew?: boolean } = {},
-  ): EntityRef {
+  ): EntityRef | null {
+    if (this._creatorLocked) return null;
     const sx = this._snapCoord(xPx, opts.snapOverride);
     const sy = this._snapCoord(yPx, opts.snapOverride);
     let created: EntityRef = { kind, index: 0 };
@@ -1309,6 +1374,7 @@ export class EditorStore {
     items: Array<{ kind: EntityKind; data: unknown }>,
     opts: { selectNew?: boolean } = {},
   ): EntityRef[] {
+    if (this._creatorLocked) return [];
     let createdRefs: EntityRef[] = [];
     this._mutate(() => {
       const refs: EntityRef[] = [];
@@ -1343,6 +1409,7 @@ export class EditorStore {
     count: number,
     arcHeightPx: number,
   ): EntityRef[] {
+    if (this._creatorLocked) return [];
     const n = Math.max(2, Math.floor(count));
     const batch: Array<{ kind: EntityKind; data: Point2D }> = [];
     for (let i = 0; i < n; i++) {
@@ -1355,6 +1422,7 @@ export class EditorStore {
   }
 
   stampPrefab(prefabId: string, xPx: number, yPx = FLOOR_Y): EntityRef[] {
+    if (this._creatorLocked) return [];
     const prefab = ARCHITECTURAL_PREFABS.find((p) => p.id === prefabId);
     if (!prefab) return [];
     const dx = this._snapCoord(xPx);
@@ -1533,6 +1601,7 @@ export class EditorStore {
   }
 
   updateEntity(ref: EntityRef, patch: Record<string, unknown>): EntityRef | null {
+    if (this._creatorLocked) return null;
     if (this.layerLocked[getEntityLayer(ref.kind)]) return ref;
     let nextRef: EntityRef | null = ref;
     this._mutate(() => {
@@ -1577,6 +1646,7 @@ export class EditorStore {
   }
 
   moveSelection(dx: number, dy: number, snapOverride?: boolean): void {
+    if (this._creatorLocked) return;
     const unlocked = this.selection.filter((r) => !this.layerLocked[getEntityLayer(r.kind)]);
     if (unlocked.length === 0) return;
 
@@ -1616,6 +1686,7 @@ export class EditorStore {
   }
 
   resizeEntity(ref: EntityRef, patch: Record<string, unknown>): EntityRef | null {
+    if (this._creatorLocked) return null;
     const sanitized: Record<string, unknown> = { ...patch };
     if ('tile_width' in sanitized) {
       sanitized.tile_width = Math.max(1, Math.min(20, Math.floor(Number(sanitized.tile_width) || 1)));
@@ -1640,6 +1711,7 @@ export class EditorStore {
   }
 
   deleteSelection(): number {
+    if (this._creatorLocked) return 0;
     const deletable = this.selection.filter(
       (r) => !this.layerLocked[getEntityLayer(r.kind)] && r.kind !== 'player_start',
     );
@@ -1682,6 +1754,7 @@ export class EditorStore {
   }
 
   duplicateSelection(offsetPx = 24): EntityRef[] {
+    if (this._creatorLocked) return [];
     const items: Array<{ kind: EntityKind; data: unknown }> = [];
     for (const ref of this.selection) {
       if (ENTITY_CATALOG[ref.kind].singleton) continue;
@@ -1701,6 +1774,7 @@ export class EditorStore {
   }
 
   copySelection(): number {
+    if (this._creatorLocked) return 0;
     const copied: Array<{ kind: EntityKind; data: unknown }> = [];
     for (const ref of this.selection) {
       const raw = getEntityData(this.level, ref);
@@ -1712,6 +1786,7 @@ export class EditorStore {
   }
 
   pasteAt(xPx: number, yPx: number): EntityRef[] {
+    if (this._creatorLocked) return [];
     if (this.clipboard.length === 0) return [];
     let minX = Infinity;
     let minY = Infinity;
@@ -1744,6 +1819,7 @@ export class EditorStore {
   }
 
   alignSelection(mode: 'left' | 'center' | 'right' | 'top' | 'bottom'): void {
+    if (this._creatorLocked) return;
     const entries = this.selection
       .filter((r) => !this.layerLocked[getEntityLayer(r.kind)])
       .map((ref) => ({ ref, bounds: getEntityBoundsPx(this.level, ref) }))
@@ -1790,6 +1866,7 @@ export class EditorStore {
   }
 
   distributeSelectionHoriz(): void {
+    if (this._creatorLocked) return;
     const entries = this.selection
       .filter((r) => !this.layerLocked[getEntityLayer(r.kind)])
       .map((ref) => ({ ref, bounds: getEntityBoundsPx(this.level, ref) }))
@@ -1826,6 +1903,7 @@ export class EditorStore {
   }
 
   mirrorSelectionHoriz(): void {
+    if (this._creatorLocked) return;
     const entries = this.selection
       .filter((r) => !this.layerLocked[getEntityLayer(r.kind)])
       .map((ref) => ({ ref, bounds: getEntityBoundsPx(this.level, ref) }))
@@ -1885,10 +1963,12 @@ export class EditorStore {
   }
 
   nudgeSelection(dx: number, dy: number): void {
+    if (this._creatorLocked) return;
     this.moveSelection(dx, dy, false);
   }
 
   selectAllInLayer(layerId: LayerId): EntityRef[] {
+    if (this._creatorLocked) return [];
     if (this.layerLocked[layerId]) {
       this.selection = [];
       this._notify();
@@ -1900,12 +1980,14 @@ export class EditorStore {
   }
 
   setSelection(refs: EntityRef[]): void {
+    if (this._creatorLocked) return;
     this.selection = refs;
     this._sanitizeSelection();
     this._notify();
   }
 
   toggleSelection(ref: EntityRef): void {
+    if (this._creatorLocked) return;
     const idx = this.selection.findIndex((r) => sameRef(r, ref));
     if (idx >= 0) {
       this.selection.splice(idx, 1);
@@ -1917,12 +1999,14 @@ export class EditorStore {
   }
 
   clearSelection(): void {
+    if (this._creatorLocked) return;
     if (this.selection.length === 0) return;
     this.selection = [];
     this._notify();
   }
 
   undo(): boolean {
+    if (this._creatorLocked) return false;
     if (this.undoStack.length === 0) return false;
     this._txSnapshot = null;
     this.redoStack.push(JSON.stringify(this.level));
@@ -1937,6 +2021,7 @@ export class EditorStore {
   }
 
   redo(): boolean {
+    if (this._creatorLocked) return false;
     if (this.redoStack.length === 0) return false;
     this._txSnapshot = null;
     this.undoStack.push(JSON.stringify(this.level));
@@ -2217,6 +2302,7 @@ export class EditorStore {
   }
 
   snapFishAndFlamesToGaps(): number {
+    if (this._creatorLocked) return 0;
     let changes = 0;
     this._mutate(() => {
       changes = this._snapFishAndFlamesInternal();
@@ -2225,6 +2311,7 @@ export class EditorStore {
   }
 
   autoBraceBridgesWithPiers(): number {
+    if (this._creatorLocked) return 0;
     let added = 0;
     this._mutate(() => {
       const platforms = ensureArrayProp<PlatformData>(this.level, 'platforms');
@@ -2286,6 +2373,7 @@ export class EditorStore {
   }
 
   applyAutoResolve(): number {
+    if (this._creatorLocked) return 0;
     let fixes = 0;
     this._mutate(() => {
       // 1. Ensure Goal Star exists
@@ -2498,10 +2586,12 @@ export class EditorStore {
   }
 
   applyEstimatedParTime(): void {
+    if (this._creatorLocked) return;
     this.updateLevelMeta({ par_time: this.analytics.estimatedParSec });
   }
 
   generateCoinArcForSelection(count = 5, arcHeightPx = 56): number {
+    if (this._creatorLocked) return 0;
     if (this.layerLocked.collectibles) return 0;
     const targets = this.selection.filter((ref) => supportsCoinArc(ref.kind));
     if (targets.length === 0) return 0;
@@ -2560,6 +2650,7 @@ export class EditorStore {
   }
 
   pruneUnusedRails(): number {
+    if (this._creatorLocked) return 0;
     const rails = this.level.rails || [];
     if (rails.length === 0) return 0;
 
@@ -2822,6 +2913,7 @@ export class EditorStore {
   }
 
   snapEntityToGround(ref: EntityRef): boolean {
+    if (this._creatorLocked) return false;
     if (!canSnapEntityToGround(ref.kind) || this.layerLocked[getEntityLayer(ref.kind)]) return false;
     const b = getEntityBoundsPx(this.level, ref);
     if (!b) return false;
@@ -2860,6 +2952,7 @@ export class EditorStore {
   }
 
   snapEntityToNearestGap(ref: EntityRef): boolean {
+    if (this._creatorLocked) return false;
     if (
       ref.kind !== 'fish' &&
       ref.kind !== 'faster_fish' &&
@@ -2898,6 +2991,7 @@ export class EditorStore {
   }
 
   addTwinPiersForBridge(ref: EntityRef): number {
+    if (this._creatorLocked) return 0;
     if (ref.kind !== 'bridge') return 0;
     const data = getEntityData(this.level, ref) as { x?: number; y?: number; brick_count?: number } | null;
     if (!data) return 0;
@@ -2941,6 +3035,7 @@ export class EditorStore {
   }
 
   centerPatrolRange(ref: EntityRef): boolean {
+    if (this._creatorLocked) return false;
     const spec = ENTITY_CATALOG[ref.kind];
     if (!spec?.hasPatrol || this.layerLocked[getEntityLayer(ref.kind)]) return false;
     const data = getEntityData(this.level, ref) as {
@@ -3011,6 +3106,7 @@ export class EditorStore {
   }
 
   setLayerLocked(layer: LayerId, locked: boolean): void {
+    if (this._creatorLocked) return;
     this.layerLocked[layer] = locked;
     if (locked) {
       this.selection = this.selection.filter((r) => getEntityLayer(r.kind) !== layer);
@@ -3019,6 +3115,15 @@ export class EditorStore {
   }
 
   appendComposerSegment(segmentId: ComposerSegmentId, insertAtX?: number): AppendSegmentResult {
+    if (this._creatorLocked) {
+      return {
+        level: cloneLevelData(this.level),
+        addedCount: 0,
+        skippedGaps: 0,
+        startX: 0,
+        endX: 0,
+      };
+    }
     let result: AppendSegmentResult | null = null;
     this._mutate(() => {
       result = appendSegmentToLevel(this.level, segmentId, insertAtX);
@@ -3032,6 +3137,9 @@ export class EditorStore {
     recipeId: CourseRecipeId,
     opts?: { name?: string; lighting?: LightingPreset },
   ): LevelData {
+    if (this._creatorLocked) {
+      return cloneLevelData(this.level);
+    }
     let generated: LevelData | null = null;
     this._mutate(() => {
       generated = composeFullCourseFromRecipe(recipeId, opts);

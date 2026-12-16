@@ -13,6 +13,7 @@ import {
   toggleStarStage,
   type SavedStageEntry,
 } from '../level/codec';
+import { getCreatorKeyForSeal } from '../level/creatorAuth';
 import {
   buildPackPlayUrl,
   deletePackFromLibrary,
@@ -66,6 +67,16 @@ export interface PlaytestStats {
   cleared?: boolean;
 }
 
+export interface ShareLinksBundle {
+  playUrl: string;
+  editorUrl: string;
+  code: string;
+  creatorKey?: string;
+  creatorSeal?: string;
+  creatorName?: string;
+  isCreatorOwned?: boolean;
+}
+
 export interface StudioHostActions {
   onViewModeChange: (mode: StudioViewMode) => void;
   onStartPlaytest: (fromCursor?: { x: number; y: number }) => void;
@@ -84,10 +95,14 @@ export interface StudioHostActions {
   onCopyPlayLink: () => Promise<string>;
   onCopyEditorLink: () => Promise<string>;
   onCopyShareCode: () => Promise<string>;
-  onBuildShareLinks: () => Promise<{ playUrl: string; editorUrl: string; code: string }>;
+  onBuildShareLinks: () => Promise<ShareLinksBundle>;
   onCaptureThumbnail: () => string | undefined;
   onToggleWonderPreview?: (enabled: boolean) => void;
   onExportShareCardPng?: () => Promise<void> | void;
+  onUnlockWithCreatorKey?: (rawKey: string) => boolean;
+  onPlayLockedPhase?: () => Promise<void> | void;
+  onBuildOwnPhase?: () => void;
+  onOpenInMainGame?: () => Promise<void> | void;
   onUiClick?: () => void;
   onToggleMute?: () => boolean;
   isMuted?: () => boolean;
@@ -260,6 +275,8 @@ const UI_ICONS = {
   ctxPruneRails: uiSvg('<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><line x1="8" y1="7.5" x2="20" y2="18"/><line x1="8" y1="16.5" x2="20" y2="6"/>', 14, { strokeWidth: 2 }),
   ctxMirror: uiSvg('<line x1="12" y1="3" x2="12" y2="21" stroke-dasharray="3 2"/><polygon points="9,7 4,12 9,17"/><polygon points="15,7 20,12 15,17"/>', 14, { strokeWidth: 2 }),
   ctxLock: uiSvg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 14, { strokeWidth: 2 }),
+  lockLg: uiSvg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 24, { strokeWidth: 2.1 }),
+  keySm: uiSvg('<circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/>', 14, { strokeWidth: 2 }),
   ctxUnlock: uiSvg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.5"/>', 14, { strokeWidth: 2 }),
   ctxPlay: uiSvg('<polygon points="6,4 20,12 6,20"/>', 14, { fill: 'currentColor', stroke: 'none' }),
   ctxDelete: uiSvg('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>', 14, { strokeWidth: 2 }),
@@ -421,6 +438,7 @@ export class StudioChrome {
   private _toastTimer: ReturnType<typeof setTimeout> | null = null;
   private _lastCamXPx = 240;
   private _lastLeftSig = '';
+  private _lastKnownLocked = false;
   private _unsub: (() => void) | null = null;
   private _disposed = false;
 
@@ -441,6 +459,15 @@ export class StudioChrome {
   private _status3dPill!: HTMLElement;
   private _mood3dSelect!: HTMLSelectElement;
   private _smartGuidesBtn!: HTMLButtonElement;
+  private _templatesBtn!: HTMLButtonElement;
+  private _saveBtn!: HTMLButtonElement;
+  private _lockBanner!: HTMLElement;
+  private _lockBannerTitle!: HTMLElement;
+  private _lockBannerPlayBtn!: HTMLButtonElement;
+  private _lockOverlay!: HTMLElement;
+  private _lockAttributionEl!: HTMLElement;
+  private _lockUnlockInput!: HTMLInputElement;
+  private _lockUnlockErrEl!: HTMLElement;
   private _toggleLeftBtn!: HTMLButtonElement;
   private _toggleRightBtn!: HTMLButtonElement;
   private _leftCloseBtn!: HTMLButtonElement;
@@ -466,10 +493,11 @@ export class StudioChrome {
     this._shell.className = 'smw-studio-shell';
     this._shell.setAttribute('data-testid', 'studio-shell');
 
-    // 1. Top Bar + Dismissible Quick-Start Onboarding Strip
+    // 1. Top Bar + Dismissible Quick-Start Onboarding Strip + Creator-Protected Play-Only Banner
     const topBar = this._buildTopBar();
     this._onboardStrip = this._buildOnboardingStrip();
-    this._shell.append(topBar, this._onboardStrip);
+    this._lockBanner = this._buildCreatorLockBanner();
+    this._shell.append(topBar, this._onboardStrip, this._lockBanner);
 
     // 2. Main Body (Left Rail + Center Stage + Right Rail + Slide-over Backdrop Scrim)
     const mainArea = document.createElement('div');
@@ -537,7 +565,8 @@ export class StudioChrome {
     this._canvas2dHost.className = 'smw-canvas2d-host';
     this._canvas2dHost.setAttribute('data-testid', 'canvas2d-host');
     const strip2d = this._build2dOverlayStrip();
-    this._canvas2dPane.append(this._canvas2dHost, strip2d);
+    this._lockOverlay = this._buildCreatorLockOverlay();
+    this._canvas2dPane.append(this._canvas2dHost, strip2d, this._lockOverlay);
 
     // Split Resize Handle
     this._splitHandle = document.createElement('div');
@@ -722,6 +751,7 @@ export class StudioChrome {
       if (wonderEl) wonderEl.classList.toggle('hidden', !stats.wonder);
       if (clearEl) clearEl.classList.toggle('hidden', !stats.cleared);
     }
+    this._syncLockUi();
   }
 
   setMotionSim(active: boolean): void {
@@ -852,7 +882,8 @@ export class StudioChrome {
         this._store.selection.some((s) => s.kind === ref.kind && s.index === ref.index);
       const activeRefs = inMulti ? this._store.selection : [ref];
       const layer = getEntityLayer(ref.kind);
-      const isLocked = this._store.layerLocked[layer];
+      const creatorLocked = this._store.isCreatorLocked;
+      const isLocked = creatorLocked || this._store.layerLocked[layer];
 
       const hdr = document.createElement('div');
       hdr.className = 'smw-ctx-header';
@@ -880,7 +911,7 @@ export class StudioChrome {
           if (this._store.duplicateSelection(24).length > 0) cueOrClick('place');
           else this._actions.onUiClick?.();
         },
-        { disabled: !inMulti && Boolean(spec.singleton), testId: 'ctx-duplicate' },
+        { disabled: creatorLocked || (!inMulti && Boolean(spec.singleton)), testId: 'ctx-duplicate' },
       );
 
       addItem(
@@ -892,7 +923,7 @@ export class StudioChrome {
           const n = this._store.copySelection();
           this.setSavedToast(n > 1 ? `Copied ${n} items` : `Copied ${spec.label}`, 'ok');
         },
-        { testId: 'ctx-copy' },
+        { disabled: creatorLocked, testId: 'ctx-copy' },
       );
 
       const hasAssist =
@@ -924,7 +955,7 @@ export class StudioChrome {
               this.setSavedToast('Coins already present along selection arc', 'default');
             }
           },
-          { testId: 'ctx-coin-arc' },
+          { disabled: creatorLocked, testId: 'ctx-coin-arc' },
         );
       }
 
@@ -978,7 +1009,7 @@ export class StudioChrome {
               'ok',
             );
           },
-          { testId: 'ctx-add-twin-piers' },
+          { disabled: creatorLocked, testId: 'ctx-add-twin-piers' },
         );
       }
 
@@ -996,7 +1027,7 @@ export class StudioChrome {
               this.setSavedToast('All rails are currently in use', 'default');
             }
           },
-          { testId: 'ctx-prune-rails' },
+          { disabled: creatorLocked, testId: 'ctx-prune-rails' },
         );
       }
 
@@ -1014,14 +1045,17 @@ export class StudioChrome {
       );
 
       addItem(
-        `${isLocked ? 'Unlock' : 'Lock'} ${LAYER_LABELS[layer]}`,
-        isLocked ? UI_ICONS.ctxUnlock : UI_ICONS.ctxLock,
+        `${this._store.layerLocked[layer] ? 'Unlock' : 'Lock'} ${LAYER_LABELS[layer]}`,
+        this._store.layerLocked[layer] ? UI_ICONS.ctxUnlock : UI_ICONS.ctxLock,
         () => {
           this._actions.onUiClick?.();
-          this._store.setLayerLocked(layer, !isLocked);
-          this.setSavedToast(`${!isLocked ? 'Locked' : 'Unlocked'} ${LAYER_LABELS[layer]}`, 'default');
+          this._store.setLayerLocked(layer, !this._store.layerLocked[layer]);
+          this.setSavedToast(
+            `${!this._store.layerLocked[layer] ? 'Unlocked' : 'Locked'} ${LAYER_LABELS[layer]}`,
+            'default',
+          );
         },
-        { testId: 'ctx-toggle-layer-lock' },
+        { disabled: creatorLocked, testId: 'ctx-toggle-layer-lock' },
       );
 
       addItem(
@@ -1047,9 +1081,14 @@ export class StudioChrome {
           if (this._store.deleteSelection() > 0) cueOrClick('erase');
           else this._actions.onUiClick?.();
         },
-        { danger: true, disabled: !inMulti && ref.kind === 'player_start', testId: 'ctx-delete' },
+        {
+          danger: true,
+          disabled: creatorLocked || (!inMulti && ref.kind === 'player_start'),
+          testId: 'ctx-delete',
+        },
       );
     } else {
+      const creatorLocked = this._store.isCreatorLocked;
       const brushSpec = ENTITY_CATALOG[this._store.activeBrushKind];
       addItem(
         `Place ${brushSpec.label} Here`,
@@ -1058,7 +1097,7 @@ export class StudioChrome {
           this._store.addEntity(this._store.activeBrushKind, worldX, worldY);
           cueOrClick('place');
         },
-        { testId: 'ctx-place-here' },
+        { disabled: creatorLocked, testId: 'ctx-place-here' },
       );
       if (this._store.clipboard.length > 0) {
         addItem(
@@ -1068,7 +1107,7 @@ export class StudioChrome {
             if (this._store.pasteAt(worldX, worldY).length > 0) cueOrClick('place');
             else this._actions.onUiClick?.();
           },
-          { testId: 'ctx-paste-here' },
+          { disabled: creatorLocked, testId: 'ctx-paste-here' },
         );
       }
       addItem(
@@ -1093,7 +1132,7 @@ export class StudioChrome {
           this._store.stampPrefab(prefab.id, worldX, FLOOR_Y);
           cueOrClick('prefab');
         },
-        { testId: 'ctx-stamp-prefab' },
+        { disabled: creatorLocked, testId: 'ctx-stamp-prefab' },
       );
       if (this._store.selection.some((s) => supportsCoinArc(s.kind))) {
         addItem(
@@ -1108,7 +1147,7 @@ export class StudioChrome {
               this._actions.onUiClick?.();
             }
           },
-          { testId: 'ctx-coin-arc' },
+          { disabled: creatorLocked, testId: 'ctx-coin-arc' },
         );
       }
       if (this._store.selection.length > 0) {
@@ -1119,7 +1158,7 @@ export class StudioChrome {
             this._store.mirrorSelectionHoriz();
             cueOrClick('assist');
           },
-          { testId: 'ctx-mirror' },
+          { disabled: creatorLocked, testId: 'ctx-mirror' },
         );
       }
       if ((this._store.level.rails?.length ?? 0) > 0) {
@@ -1136,7 +1175,7 @@ export class StudioChrome {
               this.setSavedToast('All rails are currently in use', 'default');
             }
           },
-          { testId: 'ctx-prune-rails' },
+          { disabled: creatorLocked, testId: 'ctx-prune-rails' },
         );
       }
       addItem(
@@ -1199,6 +1238,203 @@ export class StudioChrome {
     this._store.loadTemplate('1-5');
     this._actions.onFitCourse();
     this.setSavedToast('Loaded 1-5 Sunpetal Grand Gauntlet for Remix', 'ok');
+  }
+
+  private _triggerLockedPlay(): void {
+    this._actions.onUiClick?.();
+    if (this._playtestActive) {
+      this._actions.onStopPlaytest();
+      return;
+    }
+    if (this._actions.onPlayLockedPhase) {
+      void this._actions.onPlayLockedPhase();
+    } else {
+      this._actions.onStartPlaytest();
+    }
+  }
+
+  private _triggerBuildOwn(): void {
+    this._actions.onUiClick?.();
+    if (this._actions.onBuildOwnPhase) {
+      this._actions.onBuildOwnPhase();
+    } else {
+      this._store.setCreatorLocked(false);
+      this._store.loadTemplate('blank_meadow');
+      this._actions.onFitCourse();
+    }
+  }
+
+  private _buildCreatorLockBanner(): HTMLElement {
+    const banner = document.createElement('div');
+    banner.className = 'smw-creator-lock-banner hidden';
+    banner.setAttribute('data-testid', 'creator-lock-banner');
+
+    const info = document.createElement('div');
+    info.className = 'smw-lock-banner-info';
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'smw-lock-banner-icon';
+    iconSpan.innerHTML = UI_ICONS.ctxLock;
+    const pill = document.createElement('span');
+    pill.className = 'smw-lock-banner-pill';
+    pill.textContent = 'PLAY ONLY';
+    this._lockBannerTitle = document.createElement('span');
+    this._lockBannerTitle.className = 'smw-lock-banner-title';
+    this._lockBannerTitle.textContent = 'Creator-Protected Phase';
+    info.append(iconSpan, pill, this._lockBannerTitle);
+
+    const actions = document.createElement('div');
+    actions.className = 'smw-lock-banner-actions';
+
+    this._lockBannerPlayBtn = document.createElement('button');
+    this._lockBannerPlayBtn.type = 'button';
+    this._lockBannerPlayBtn.className = 'smw-btn smw-btn-xs smw-btn-emerald';
+    this._lockBannerPlayBtn.textContent = 'Play This Phase';
+    this._lockBannerPlayBtn.setAttribute('data-testid', 'btn-lock-banner-play');
+    this._lockBannerPlayBtn.addEventListener('click', () => this._triggerLockedPlay());
+
+    const openGameBtn = document.createElement('button');
+    openGameBtn.type = 'button';
+    openGameBtn.className = 'smw-btn smw-btn-xs';
+    openGameBtn.innerHTML = `${UI_ICONS.external}<span>Open in Main Game</span>`;
+    openGameBtn.setAttribute('data-testid', 'btn-lock-banner-open-game');
+    openGameBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      void this._actions.onOpenInMainGame?.();
+    });
+
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.className = 'smw-btn smw-btn-xs smw-btn-cyan';
+    newBtn.textContent = 'Build Your Own';
+    newBtn.setAttribute('data-testid', 'btn-lock-banner-new');
+    newBtn.addEventListener('click', () => this._triggerBuildOwn());
+
+    actions.append(this._lockBannerPlayBtn, openGameBtn, newBtn);
+    banner.append(info, actions);
+    return banner;
+  }
+
+  private _buildCreatorLockOverlay(): HTMLElement {
+    const overlay = document.createElement('div');
+    overlay.className = 'smw-creator-lock-overlay hidden';
+    overlay.setAttribute('data-testid', 'creator-lock-overlay');
+
+    const card = document.createElement('div');
+    card.className = 'smw-creator-lock-card';
+
+    const iconBadge = document.createElement('div');
+    iconBadge.className = 'smw-creator-lock-icon';
+    iconBadge.innerHTML = UI_ICONS.lockLg;
+
+    const heading = document.createElement('h2');
+    heading.className = 'smw-creator-lock-title';
+    heading.textContent = 'Creator-Protected Phase (Play Only)';
+
+    this._lockAttributionEl = document.createElement('p');
+    this._lockAttributionEl.className = 'smw-creator-lock-attr hidden';
+    this._lockAttributionEl.setAttribute('data-testid', 'creator-lock-attribution');
+
+    const desc = document.createElement('p');
+    desc.className = 'smw-creator-lock-desc';
+    desc.textContent =
+      'Play this shared phase right here in Studio or open it in the main game. Blueprint editing and source exports are locked to the creator.';
+
+    const primaryActions = document.createElement('div');
+    primaryActions.className = 'smw-creator-lock-actions';
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'smw-btn smw-btn-play';
+    playBtn.setAttribute('data-testid', 'btn-locked-play');
+    playBtn.innerHTML = `${UI_ICONS.ctxPlay}<span>Play This Phase</span>`;
+    playBtn.addEventListener('click', () => this._triggerLockedPlay());
+
+    const buildBtn = document.createElement('button');
+    buildBtn.type = 'button';
+    buildBtn.className = 'smw-btn smw-btn-cyan';
+    buildBtn.textContent = 'Build Your Own';
+    buildBtn.setAttribute('data-testid', 'btn-locked-new');
+    buildBtn.addEventListener('click', () => this._triggerBuildOwn());
+
+    const openGameBtn = document.createElement('button');
+    openGameBtn.type = 'button';
+    openGameBtn.className = 'smw-btn';
+    openGameBtn.setAttribute('data-testid', 'btn-locked-open-game');
+    openGameBtn.innerHTML = `${UI_ICONS.external}<span>Open in Main Game</span>`;
+    openGameBtn.addEventListener('click', () => {
+      this._actions.onUiClick?.();
+      void this._actions.onOpenInMainGame?.();
+    });
+
+    primaryActions.append(playBtn, buildBtn, openGameBtn);
+
+    // Inline Creator Key Unlock section
+    const unlockBox = document.createElement('div');
+    unlockBox.className = 'smw-creator-unlock-box';
+
+    const unlockLabel = document.createElement('label');
+    unlockLabel.className = 'smw-field-label';
+    unlockLabel.textContent = 'Are you the creator? Unlock to Edit';
+
+    const inputRow = document.createElement('div');
+    inputRow.className = 'smw-copy-row';
+
+    this._lockUnlockInput = document.createElement('input');
+    this._lockUnlockInput.type = 'text';
+    this._lockUnlockInput.className = 'smw-input smw-mono';
+    this._lockUnlockInput.placeholder = 'Paste your Creator Key (smwk_...)';
+    this._lockUnlockInput.setAttribute('autocomplete', 'off');
+    this._lockUnlockInput.setAttribute('spellcheck', 'false');
+    this._lockUnlockInput.setAttribute('data-testid', 'input-creator-unlock-key');
+
+    const unlockBtn = document.createElement('button');
+    unlockBtn.type = 'button';
+    unlockBtn.className = 'smw-btn smw-btn-sm smw-btn-amber';
+    unlockBtn.textContent = 'Unlock';
+    unlockBtn.setAttribute('data-testid', 'btn-creator-unlock');
+
+    this._lockUnlockErrEl = document.createElement('div');
+    this._lockUnlockErrEl.className = 'smw-import-error hidden';
+    this._lockUnlockErrEl.setAttribute('data-testid', 'creator-unlock-error');
+
+    const attemptUnlock = () => {
+      this._actions.onUiClick?.();
+      const rawKey = this._lockUnlockInput.value.trim();
+      if (!rawKey) {
+        this._lockUnlockErrEl.textContent = 'Please paste your Creator Key (smwk_...).';
+        this._lockUnlockErrEl.classList.remove('hidden');
+        return;
+      }
+      const ok = this._actions.onUnlockWithCreatorKey ? this._actions.onUnlockWithCreatorKey(rawKey) : false;
+      if (ok) {
+        this._lockUnlockInput.value = '';
+        this._lockUnlockErrEl.textContent = '';
+        this._lockUnlockErrEl.classList.add('hidden');
+      } else {
+        this._lockUnlockErrEl.textContent =
+          'Invalid Creator Key for this phase. Please check your smwk_... key and try again.';
+        this._lockUnlockErrEl.classList.remove('hidden');
+      }
+    };
+
+    unlockBtn.addEventListener('click', attemptUnlock);
+    this._lockUnlockInput.addEventListener('input', () => {
+      this._lockUnlockErrEl.classList.add('hidden');
+      this._lockUnlockErrEl.textContent = '';
+    });
+    this._lockUnlockInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        attemptUnlock();
+      }
+    });
+
+    inputRow.append(this._lockUnlockInput, unlockBtn);
+    unlockBox.append(unlockLabel, inputRow, this._lockUnlockErrEl);
+
+    card.append(iconBadge, heading, this._lockAttributionEl, desc, primaryActions, unlockBox);
+    overlay.appendChild(card);
+    return overlay;
   }
 
   private _buildOnboardingStrip(): HTMLElement {
@@ -1495,12 +1731,12 @@ export class StudioChrome {
       this.openModal('validator');
     });
 
-    const templatesBtn = this._makeTopBtn('Templates', 'btn-templates', () => {
+    this._templatesBtn = this._makeTopBtn('Templates', 'btn-templates', () => {
       this._libraryTab = 'starters';
       this.openModal('library');
     });
 
-    const saveBtn = this._makeTopBtn('Save', 'btn-save-stage', () => {
+    this._saveBtn = this._makeTopBtn('Save', 'btn-save-stage', () => {
       void this._actions.onSaveToLibrary();
     }, 'smw-btn smw-btn-sm smw-btn-amber');
 
@@ -1557,8 +1793,8 @@ export class StudioChrome {
       this._redoBtn,
       this._gridSelect,
       this._validatorBtn,
-      templatesBtn,
-      saveBtn,
+      this._templatesBtn,
+      this._saveBtn,
       libraryBtn,
       shareBtn,
       this._muteBtn,
@@ -1778,22 +2014,23 @@ export class StudioChrome {
   }
 
   private _computeLeftSig(): string {
+    const lockKey = this._store.isCreatorLocked ? ':locked' : '';
     if (this._leftTab === 'assets') {
-      return `assets:${this._store.tool}:${this._store.activeBrushKind}:${this._assetSearch}`;
+      return `assets:${this._store.tool}:${this._store.activeBrushKind}:${this._assetSearch}${lockKey}`;
     }
     if (this._leftTab === 'prefabs') {
-      return `prefabs:${this._store.tool}:${this._store.activePrefabId}`;
+      return `prefabs:${this._store.tool}:${this._store.activePrefabId}${lockKey}`;
     }
     if (this._leftTab === 'outline') {
       const selSig = this._store.selection.map((s) => `${s.kind}:${s.index}`).join(',');
-      return `outline:${this._outlineSearch}:${selSig}:${this._store.undoStack.length}:${this._store.redoStack.length}:${this._store.level.id}:${this._store.level.screen_count}`;
+      return `outline:${this._outlineSearch}:${selSig}:${this._store.undoStack.length}:${this._store.redoStack.length}:${this._store.level.id}:${this._store.level.screen_count}${lockKey}`;
     }
     if (this._leftTab === 'layers') {
-      return `layers:${JSON.stringify(this._store.layerVisible)}:${JSON.stringify(this._store.layerLocked)}`;
+      return `layers:${JSON.stringify(this._store.layerVisible)}:${JSON.stringify(this._store.layerLocked)}${lockKey}`;
     }
     const a = this._store.analytics;
     const lvl = this._store.level;
-    return `stats:${a.widthPx}:${a.totalCollectibles}:${a.totalEnemies}:${a.totalHazards}:${a.waterGapCount}:${a.difficultyScore}:${lvl.par_time}:${lvl.checkpoints?.length ?? 0}:${lvl.rails?.length ?? 0}:${Boolean(lvl.wonder_flower)}:${Boolean(lvl.wonder_seed)}:${Boolean(lvl.last_star)}`;
+    return `stats:${a.widthPx}:${a.totalCollectibles}:${a.totalEnemies}:${a.totalHazards}:${a.waterGapCount}:${a.difficultyScore}:${lvl.par_time}:${lvl.checkpoints?.length ?? 0}:${lvl.rails?.length ?? 0}:${Boolean(lvl.wonder_flower)}:${Boolean(lvl.wonder_seed)}:${Boolean(lvl.last_star)}${lockKey}`;
   }
 
   private _renderLeftRailBody(): void {
@@ -1813,6 +2050,7 @@ export class StudioChrome {
   }
 
   private _renderAssetsTab(): void {
+    const locked = this._store.isCreatorLocked;
     // Tool Strip
     const toolStrip = document.createElement('div');
     toolStrip.className = 'smw-tool-strip';
@@ -1823,6 +2061,10 @@ export class StudioChrome {
       btn.title = `${tool.label} (${tool.hotkey})`;
       btn.setAttribute('data-testid', `tool-${tool.id}`);
       btn.innerHTML = `${tool.icon}<span>${tool.label}</span>`;
+      if (locked && tool.id !== 'pan') {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+      }
       btn.addEventListener('click', () => {
         this._actions.onUiClick?.();
         this._store.setTool(tool.id);
@@ -1887,6 +2129,7 @@ export class StudioChrome {
       group.appendChild(header);
 
       if (!isCollapsed) {
+        const locked = this._store.isCreatorLocked;
         const grid = document.createElement('div');
         grid.className = 'smw-asset-grid';
         for (const spec of items) {
@@ -1899,6 +2142,10 @@ export class StudioChrome {
           tile.setAttribute('data-testid', `asset-${spec.kind}`);
           tile.title = `${spec.label}${spec.hotkey ? ` (Key ${spec.hotkey})` : ''}`;
           tile.style.setProperty('--asset-accent', spec.accentColor);
+          if (locked) {
+            tile.disabled = true;
+            tile.setAttribute('aria-disabled', 'true');
+          }
           tile.innerHTML = `
             <span class="smw-asset-svg">${spec.iconSvg}</span>
             <span class="smw-asset-name">${escapeHtml(spec.shortLabel)}</span>
@@ -1921,6 +2168,7 @@ export class StudioChrome {
   }
 
   private _renderPrefabsTab(): void {
+    const locked = this._store.isCreatorLocked;
     // 1. One-Click Full Courses
     const recipesHeader = document.createElement('div');
     recipesHeader.className = 'smw-rail-section-head';
@@ -1949,6 +2197,10 @@ export class StudioChrome {
       btn.className = 'smw-btn smw-btn-xs smw-btn-amber smw-full-btn';
       btn.textContent = `Generate ${totalScreens}-Screen Course`;
       btn.setAttribute('data-testid', `btn-recipe-${recipe.id}`);
+      if (locked) {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+      }
       btn.addEventListener('click', () => {
         const generated = this._store.generateCourseFromRecipe(recipe.id);
         this._actions.onFitCourse();
@@ -1990,6 +2242,10 @@ export class StudioChrome {
       appendBtn.className = 'smw-btn smw-btn-xs smw-btn-cyan smw-full-btn';
       appendBtn.textContent = '+ Append Act';
       appendBtn.setAttribute('data-testid', `btn-append-seg-${seg.id}`);
+      if (locked) {
+        appendBtn.disabled = true;
+        appendBtn.setAttribute('aria-disabled', 'true');
+      }
       appendBtn.addEventListener('click', () => {
         const res = this._store.appendComposerSegment(seg.id);
         const focusX = Math.round(res.startX + Math.min(360, (res.endX - res.startX) * 0.4));
@@ -2055,6 +2311,10 @@ export class StudioChrome {
       armBtn.type = 'button';
       armBtn.className = `smw-btn smw-btn-xs${armed ? ' smw-btn-cyan' : ''}`;
       armBtn.textContent = armed ? 'Armed (Click Canvas)' : 'Arm Stamp Tool';
+      if (locked) {
+        armBtn.disabled = true;
+        armBtn.setAttribute('aria-disabled', 'true');
+      }
       armBtn.addEventListener('click', () => {
         this._actions.onUiClick?.();
         this._store.setActivePrefabId(p.id);
@@ -2065,6 +2325,10 @@ export class StudioChrome {
       stampNowBtn.type = 'button';
       stampNowBtn.className = 'smw-btn smw-btn-xs smw-btn-amber';
       stampNowBtn.textContent = 'Stamp at View';
+      if (locked) {
+        stampNowBtn.disabled = true;
+        stampNowBtn.setAttribute('aria-disabled', 'true');
+      }
       stampNowBtn.addEventListener('click', () => {
         const targetX = Math.max(48, Math.round(this._lastCamXPx - p.widthPx * 0.5));
         this._store.stampPrefab(p.id, targetX, FLOOR_Y);
@@ -2189,12 +2453,15 @@ export class StudioChrome {
         this._store.setLayerVisible(layerId, !this._store.layerVisible[layerId]);
       });
 
+      const creatorLocked = this._store.isCreatorLocked;
       const lockBtn = document.createElement('button');
       lockBtn.type = 'button';
       lockBtn.className = `smw-btn smw-btn-xs${locked ? ' smw-btn-amber' : ''}`;
       lockBtn.textContent = locked ? 'Locked' : 'Lock';
       lockBtn.title = 'Toggle Layer Lock';
       lockBtn.setAttribute('data-testid', `layer-lock-${layerId}`);
+      lockBtn.disabled = creatorLocked;
+      lockBtn.setAttribute('aria-disabled', String(creatorLocked));
       lockBtn.addEventListener('click', () => {
         this._actions.onUiClick?.();
         this._store.setLayerLocked(layerId, !this._store.layerLocked[layerId]);
@@ -2207,7 +2474,12 @@ export class StudioChrome {
       selAllBtn.title = 'Select all entities in this layer';
       selAllBtn.setAttribute('data-testid', `layer-select-${layerId}`);
       selAllBtn.disabled =
-        locked || layerId === 'physics_arcs' || layerId === 'validation' || layerId === 'ghost_trail';
+        creatorLocked ||
+        locked ||
+        layerId === 'physics_arcs' ||
+        layerId === 'validation' ||
+        layerId === 'ghost_trail';
+      selAllBtn.setAttribute('aria-disabled', String(selAllBtn.disabled));
       selAllBtn.addEventListener('click', () => {
         this._actions.onUiClick?.();
         this._store.selectAllInLayer(layerId);
@@ -2261,6 +2533,10 @@ export class StudioChrome {
     applyParBtn.type = 'button';
     applyParBtn.className = 'smw-btn smw-btn-sm smw-btn-amber';
     applyParBtn.textContent = `Set Par Time = ${a.estimatedParSec}s`;
+    if (this._store.isCreatorLocked) {
+      applyParBtn.disabled = true;
+      applyParBtn.setAttribute('aria-disabled', 'true');
+    }
     applyParBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       this._store.applyEstimatedParTime();
@@ -2352,8 +2628,65 @@ export class StudioChrome {
   // Store Sync
   // -------------------------------------------------------------------------
 
+  private _syncLockUi(): void {
+    const locked = this._store.isCreatorLocked;
+    this._shell.classList.toggle('is-creator-locked', locked);
+
+    const author = (this._store.level.creatorName ?? '').trim();
+    if (this._lockBanner) {
+      this._lockBanner.classList.toggle('hidden', !locked);
+      this._lockBannerTitle.textContent = author
+        ? `Creator-Protected Phase · Created by ${author}`
+        : 'Creator-Protected Phase';
+      this._lockBannerPlayBtn.textContent = this._playtestActive ? 'Stop Play' : 'Play This Phase';
+      this._lockBannerPlayBtn.className = this._playtestActive
+        ? 'smw-btn smw-btn-xs smw-btn-danger'
+        : 'smw-btn smw-btn-xs smw-btn-emerald';
+    }
+
+    if (this._onboardStrip) {
+      this._onboardStrip.classList.toggle('hidden', locked || readOnboardDismissed());
+    }
+
+    if (this._lockOverlay) {
+      const showOverlay = locked && !this._playtestActive;
+      this._lockOverlay.classList.toggle('hidden', !showOverlay);
+      if (author) {
+        this._lockAttributionEl.textContent = `Created by ${author}`;
+        this._lockAttributionEl.classList.remove('hidden');
+      } else {
+        this._lockAttributionEl.textContent = '';
+        this._lockAttributionEl.classList.add('hidden');
+      }
+      if (!locked && this._lockUnlockErrEl) {
+        this._lockUnlockErrEl.textContent = '';
+        this._lockUnlockErrEl.classList.add('hidden');
+      }
+    }
+
+    if (this._phaseInput) this._phaseInput.disabled = locked;
+    if (this._nameInput) this._nameInput.disabled = locked;
+    if (this._templatesBtn) {
+      this._templatesBtn.disabled = locked;
+      this._templatesBtn.setAttribute('aria-disabled', String(locked));
+    }
+    if (this._saveBtn) {
+      this._saveBtn.disabled = locked;
+      this._saveBtn.setAttribute('aria-disabled', String(locked));
+    }
+    if (this._playCursorBtn) {
+      this._playCursorBtn.disabled = locked;
+      this._playCursorBtn.setAttribute('aria-disabled', String(locked));
+    }
+    if (this._mood3dSelect) {
+      this._mood3dSelect.disabled = locked;
+      this._mood3dSelect.setAttribute('aria-disabled', String(locked));
+    }
+  }
+
   private _syncFromStore(): void {
     const lvl = this._store.level;
+    const locked = this._store.isCreatorLocked;
 
     if (document.activeElement !== this._nameInput) {
       this._nameInput.value = lvl.name;
@@ -2362,8 +2695,14 @@ export class StudioChrome {
       this._phaseInput.value = lvl.phaseCode ?? '';
     }
 
-    this._undoBtn.disabled = !this._store.canUndo;
-    this._redoBtn.disabled = !this._store.canRedo;
+    const undoBlocked = locked || !this._store.canUndo;
+    const redoBlocked = locked || !this._store.canRedo;
+    this._undoBtn.disabled = undoBlocked;
+    this._undoBtn.setAttribute('aria-disabled', String(undoBlocked));
+    this._redoBtn.disabled = redoBlocked;
+    this._redoBtn.setAttribute('aria-disabled', String(redoBlocked));
+
+    this._syncLockUi();
 
     const gStr = String(this._store.snapToGrid ? this._store.gridSizePx : 0);
     if (this._gridSelect.value !== gStr) {
@@ -2412,7 +2751,11 @@ export class StudioChrome {
 
     if (this._activeModal === 'validator') {
       this._renderValidatorModal();
+    } else if (this._lastKnownLocked !== locked) {
+      if (this._activeModal === 'library') this._renderLibraryModal();
+      else if (this._activeModal === 'share') void this._renderShareModal();
     }
+    this._lastKnownLocked = locked;
   }
 
   // -------------------------------------------------------------------------
@@ -2561,6 +2904,10 @@ export class StudioChrome {
     saveNowBtn.type = 'button';
     saveNowBtn.className = 'smw-btn smw-btn-sm smw-btn-amber';
     saveNowBtn.textContent = '+ Save Current Stage';
+    if (this._store.isCreatorLocked) {
+      saveNowBtn.disabled = true;
+      saveNowBtn.setAttribute('aria-disabled', 'true');
+    }
     saveNowBtn.addEventListener('click', async () => {
       this._actions.onUiClick?.();
       await this._actions.onSaveToLibrary();
@@ -2636,6 +2983,7 @@ export class StudioChrome {
   }
 
   private _renderCoursePacksTab(container: HTMLElement): void {
+    const locked = this._store.isCreatorLocked;
     const view = document.createElement('div');
     view.className = 'smw-packs-view';
     view.setAttribute('data-testid', 'course-packs-panel');
@@ -2664,6 +3012,7 @@ export class StudioChrome {
     nameInput.className = 'smw-input';
     nameInput.placeholder = 'Pack Name (e.g. Sunpetal Trio Pack)';
     nameInput.value = this._draftPackName;
+    nameInput.disabled = locked;
     nameInput.setAttribute('data-testid', 'pack-name-input');
     nameInput.addEventListener('input', () => {
       this._draftPackName = nameInput.value;
@@ -2674,7 +3023,7 @@ export class StudioChrome {
     addCurBtn.className = 'smw-btn smw-btn-sm smw-btn-amber';
     addCurBtn.textContent = '+ Add Current Stage';
     addCurBtn.setAttribute('data-testid', 'btn-pack-add-current');
-    addCurBtn.disabled = this._draftPackStages.length >= 5;
+    addCurBtn.disabled = locked || this._draftPackStages.length >= 5;
     addCurBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       if (this._draftPackStages.length >= 5) {
@@ -2702,6 +3051,7 @@ export class StudioChrome {
     fillSavedBtn.className = 'smw-btn smw-btn-xs';
     fillSavedBtn.textContent = 'Fill from Saved Stages';
     fillSavedBtn.setAttribute('data-testid', 'btn-pack-fill-saved');
+    fillSavedBtn.disabled = locked;
     fillSavedBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       const saved = listSavedStages();
@@ -2724,6 +3074,7 @@ export class StudioChrome {
     quick3Btn.className = 'smw-btn smw-btn-xs smw-btn-cyan';
     quick3Btn.textContent = 'Quick 3-Phase Pack (Current + 1-2 + 1-5)';
     quick3Btn.setAttribute('data-testid', 'btn-pack-quick-3');
+    quick3Btn.disabled = locked;
     quick3Btn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       this._draftPackId = null;
@@ -2781,7 +3132,7 @@ export class StudioChrome {
         upBtn.setAttribute('aria-label', 'Move Up');
         upBtn.setAttribute('data-testid', `btn-pack-stage-up-${idx}`);
         upBtn.innerHTML = UI_ICONS.arrowUp;
-        upBtn.disabled = idx === 0;
+        upBtn.disabled = locked || idx === 0;
         upBtn.addEventListener('click', () => {
           if (idx <= 0) return;
           this._actions.onUiClick?.();
@@ -2798,7 +3149,7 @@ export class StudioChrome {
         downBtn.setAttribute('aria-label', 'Move Down');
         downBtn.setAttribute('data-testid', `btn-pack-stage-down-${idx}`);
         downBtn.innerHTML = UI_ICONS.arrowDown;
-        downBtn.disabled = idx >= this._draftPackStages.length - 1;
+        downBtn.disabled = locked || idx >= this._draftPackStages.length - 1;
         downBtn.addEventListener('click', () => {
           if (idx >= this._draftPackStages.length - 1) return;
           this._actions.onUiClick?.();
@@ -2815,6 +3166,7 @@ export class StudioChrome {
         loadBtn.setAttribute('aria-label', 'Load into Editor');
         loadBtn.setAttribute('data-testid', `btn-pack-stage-load-${idx}`);
         loadBtn.innerHTML = UI_ICONS.editBox;
+        loadBtn.disabled = locked;
         loadBtn.addEventListener('click', () => {
           this._actions.onUiClick?.();
           this._store.setLevel(cloneLevelData(stage), { resetHistory: true, markDirty: true });
@@ -2830,6 +3182,7 @@ export class StudioChrome {
         remBtn.setAttribute('aria-label', 'Remove Stage');
         remBtn.setAttribute('data-testid', `btn-pack-stage-remove-${idx}`);
         remBtn.innerHTML = UI_ICONS.ctxDelete;
+        remBtn.disabled = locked;
         remBtn.addEventListener('click', () => {
           this._actions.onUiClick?.();
           this._draftPackStages.splice(idx, 1);
@@ -2860,16 +3213,21 @@ export class StudioChrome {
     savePackBtn.className = 'smw-btn smw-btn-sm smw-btn-emerald';
     savePackBtn.textContent = 'Save Pack';
     savePackBtn.setAttribute('data-testid', 'btn-pack-save');
+    savePackBtn.disabled = locked;
     savePackBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
+      if (this._store.isCreatorLocked) return;
       if (!ensureNonEmpty()) return;
       const draft = this._buildDraftPack(true);
-      const saved = savePackToLibrary({
-        id: this._draftPackId ?? undefined,
-        name: draft.name,
-        description: draft.description,
-        stages: draft.stages,
-      });
+      const saved = savePackToLibrary(
+        {
+          id: this._draftPackId ?? undefined,
+          name: draft.name,
+          description: draft.description,
+          stages: draft.stages,
+        },
+        { sealCreator: true },
+      );
       this._draftPackId = saved.id;
       this._draftPackName = saved.name;
       this._draftPackStages = saved.stages.map((s) => cloneLevelData(s));
@@ -2914,6 +3272,7 @@ export class StudioChrome {
     dlJsonBtn.className = 'smw-btn smw-btn-sm';
     dlJsonBtn.innerHTML = `${UI_ICONS.download}<span>Download .pack.json</span>`;
     dlJsonBtn.setAttribute('data-testid', 'btn-pack-download-json');
+    dlJsonBtn.disabled = locked;
     dlJsonBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       if (!ensureNonEmpty()) return;
@@ -3079,6 +3438,22 @@ export class StudioChrome {
       thumb.appendChild(badge);
     }
 
+    const hasCreatorKey = Boolean(entry.level.creatorSeal && getCreatorKeyForSeal(entry.level.creatorSeal));
+    const isForeignSealed = Boolean(entry.level.creatorSeal && !hasCreatorKey);
+    if (hasCreatorKey) {
+      const creatorBadge = document.createElement('span');
+      creatorBadge.className = 'smw-creator-pill';
+      creatorBadge.setAttribute('data-testid', `badge-creator-${entry.id}`);
+      creatorBadge.innerHTML = `${UI_ICONS.ctxUnlock}<span>Creator</span>`;
+      thumb.appendChild(creatorBadge);
+    } else if (isForeignSealed) {
+      const lockBadge = document.createElement('span');
+      lockBadge.className = 'smw-creator-pill is-locked';
+      lockBadge.setAttribute('data-testid', `badge-locked-${entry.id}`);
+      lockBadge.innerHTML = `${UI_ICONS.ctxLock}<span>Play Only</span>`;
+      thumb.appendChild(lockBadge);
+    }
+
     const starBtn = document.createElement('button');
     starBtn.type = 'button';
     starBtn.className = `smw-card-star-btn${entry.starred ? ' active' : ''}`;
@@ -3092,11 +3467,14 @@ export class StudioChrome {
     });
     thumb.appendChild(starBtn);
 
+    const creatorMeta = entry.level.creatorName?.trim()
+      ? ` · by ${escapeHtml(entry.level.creatorName.trim())}`
+      : '';
     const info = document.createElement('div');
     info.className = 'smw-stage-info';
     info.innerHTML = `
       <div class="smw-stage-title">${escapeHtml(entry.level.name)}</div>
-      <div class="smw-stage-meta">${escapeHtml(entry.level.phaseCode || 'Custom')} · ${entry.level.screen_count} screens · ${mood.shortLabel}</div>
+      <div class="smw-stage-meta">${escapeHtml(entry.level.phaseCode || 'Custom')} · ${entry.level.screen_count} screens · ${mood.shortLabel}${creatorMeta}</div>
     `;
 
     const actions = document.createElement('div');
@@ -3151,10 +3529,13 @@ export class StudioChrome {
     const actions = document.createElement('div');
     actions.className = 'smw-stage-actions';
     const loadBtn = this._makeTopBtn('Load & Remix', `tpl-load-${key}`, () => {
-      this._store.loadTemplate(key);
+      this._actions.onLoadFromLibrary(key);
       this.openModal(null);
-      this.setSavedToast(`Loaded "${name}"`, 'ok');
     }, 'smw-btn smw-btn-xs smw-btn-cyan');
+    if (this._store.isCreatorLocked) {
+      loadBtn.disabled = true;
+      loadBtn.setAttribute('aria-disabled', 'true');
+    }
 
     actions.appendChild(loadBtn);
     card.append(thumb, info, actions);
@@ -3165,27 +3546,51 @@ export class StudioChrome {
     this._modalBackdrop.innerHTML = '';
     const { body } = this._createModalShell('Share, QR Code & Export / Import', 'modal-share', 'smw-modal-wide');
 
+    const isLocked = this._store.isCreatorLocked;
     const syncFallbackCode = encodeLevelShareCodeSync(this._store.level);
 
-    body.innerHTML = `
-      <div class="smw-share-grid">
-        <div class="smw-share-left">
-          <div class="smw-field-row">
-            <label class="smw-field-label">Direct Play Link (Main Game ?level=)</label>
-            <div class="smw-copy-row">
-              <input type="text" readonly class="smw-input" data-testid="share-play-url" value="Generating compressed link..." />
-              <button type="button" class="smw-btn smw-btn-sm smw-btn-emerald" data-testid="btn-copy-play-link">Copy</button>
+    const privateSectionHtml = isLocked
+      ? ''
+      : `
+          <div class="smw-private-creator-card" data-testid="private-creator-access">
+            <div class="smw-private-creator-head">
+              ${UI_ICONS.keySm}
+              <span>Private Creator Access (Keep Secret — Only for You)</span>
+            </div>
+            <div class="smw-field-row">
+              <label class="smw-field-label">Continue Editing Link (/editor/?level=...#editKey=...)</label>
+              <div class="smw-copy-row">
+                <input type="text" readonly class="smw-input smw-mono" data-testid="share-editor-url" value="Generating creator link..." />
+                <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-copy-editor-link">Copy</button>
+              </div>
+            </div>
+            <div class="smw-field-row">
+              <label class="smw-field-label">Creator Edit Key (smwk_...)</label>
+              <div class="smw-copy-row">
+                <input type="text" readonly class="smw-input smw-mono" data-testid="share-creator-key" value="Generating key..." />
+                <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-copy-creator-key">Copy</button>
+              </div>
+            </div>
+            <div class="smw-private-hint">
+              Anyone with the Play Link can play. Keep this Private Link/Key secret to continue editing across devices.
             </div>
           </div>
+        `;
 
-          <div class="smw-field-row">
-            <label class="smw-field-label">Studio Remix Link (/editor/?level=)</label>
-            <div class="smw-copy-row">
-              <input type="text" readonly class="smw-input" data-testid="share-editor-url" value="Generating compressed link..." />
-              <button type="button" class="smw-btn smw-btn-sm smw-btn-cyan" data-testid="btn-copy-editor-link">Copy</button>
-            </div>
+    const ownerExportHtml = isLocked
+      ? `
+          <div class="smw-share-locked-note" data-testid="share-locked-notice">
+            ${UI_ICONS.ctxLock}
+            <span>Source code, JSON/TypeScript exports, and private edit keys are hidden because this phase is Creator-Protected.</span>
           </div>
-
+          <div class="smw-share-export-row">
+            <label class="smw-btn smw-btn-sm smw-upload-label" data-testid="btn-upload-json">
+              Upload .json
+              <input type="file" accept=".json,application/json" hidden data-testid="input-upload-json" />
+            </label>
+          </div>
+        `
+      : `
           <div class="smw-field-row">
             <label class="smw-field-label">Compact Share Code (smw1z / smw1)</label>
             <div class="smw-copy-row">
@@ -3207,6 +3612,23 @@ export class StudioChrome {
                 : ''
             }
           </div>
+        `;
+
+    body.innerHTML = `
+      <div class="smw-share-grid">
+        <div class="smw-share-left">
+          <div class="smw-share-public-card">
+            <div class="smw-field-row">
+              <label class="smw-field-label">Public Play Link (Everyone Can Play · Read-Only)</label>
+              <div class="smw-copy-row">
+                <input type="text" readonly class="smw-input" data-testid="share-play-url" value="Generating compressed link..." />
+                <button type="button" class="smw-btn smw-btn-sm smw-btn-emerald" data-testid="btn-copy-play-link">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          ${privateSectionHtml}
+          ${ownerExportHtml}
 
           <div class="smw-field-row smw-import-box">
             <label class="smw-field-label">Import Share Code, URL, or JSON</label>
@@ -3220,7 +3642,7 @@ export class StudioChrome {
 
         <div class="smw-share-qr-col">
           <div class="qr-box" data-testid="qr-box">${renderQrSvg(syncFallbackCode, { size: 196, darkColor: '#0d131f', lightColor: '#fffdf4' })}</div>
-          <div class="smw-qr-caption">Scan to Play on Mobile</div>
+          <div class="smw-qr-caption">Scan to Play — Editing Locked to Creator</div>
           <div class="smw-qr-sub" data-qr-bytes>${syncFallbackCode.length} code chars</div>
         </div>
       </div>
@@ -3228,6 +3650,8 @@ export class StudioChrome {
 
     const playInput = body.querySelector<HTMLInputElement>('[data-testid="share-play-url"]');
     const editorInput = body.querySelector<HTMLInputElement>('[data-testid="share-editor-url"]');
+    const creatorKeyInput = body.querySelector<HTMLInputElement>('[data-testid="share-creator-key"]');
+    const privateBox = body.querySelector<HTMLElement>('[data-testid="private-creator-access"]');
     const codeArea = body.querySelector<HTMLTextAreaElement>('[data-testid="share-code-output"]');
     const qrBox = body.querySelector<HTMLElement>('.qr-box');
     const qrBytes = body.querySelector<HTMLElement>('[data-qr-bytes]');
@@ -3239,21 +3663,29 @@ export class StudioChrome {
       this._actions.onUiClick?.();
       const url = await this._actions.onCopyPlayLink();
       if (playInput) playInput.value = url;
-      this.setSavedToast('Play link copied!', 'ok');
+      this.setSavedToast('Public Play link copied!', 'ok');
     });
 
     body.querySelector('[data-testid="btn-copy-editor-link"]')?.addEventListener('click', async () => {
       this._actions.onUiClick?.();
       const url = await this._actions.onCopyEditorLink();
       if (editorInput) editorInput.value = url;
-      this.setSavedToast('Studio remix link copied!', 'ok');
+      if (url) this.setSavedToast('Private Creator Continue link copied!', 'ok');
+    });
+
+    body.querySelector('[data-testid="btn-copy-creator-key"]')?.addEventListener('click', async () => {
+      this._actions.onUiClick?.();
+      const keyVal = creatorKeyInput?.value?.trim() || '';
+      if (!keyVal) return;
+      await copyTextSafe(keyVal);
+      this.setSavedToast('Creator Edit Key copied! Keep it secret.', 'ok');
     });
 
     body.querySelector('[data-testid="btn-copy-share-code"]')?.addEventListener('click', async () => {
       this._actions.onUiClick?.();
       const code = await this._actions.onCopyShareCode();
       if (codeArea) codeArea.value = code;
-      this.setSavedToast('Share code copied!', 'ok');
+      if (code) this.setSavedToast('Share code copied!', 'ok');
     });
 
     body.querySelector('[data-testid="btn-download-json"]')?.addEventListener('click', () => {
@@ -3304,10 +3736,14 @@ export class StudioChrome {
     try {
       const links = await this._actions.onBuildShareLinks();
       if (this._disposed || this._activeModal !== 'share') return;
+      if (links.isCreatorOwned === false && privateBox) {
+        privateBox.remove();
+      }
       if (playInput) playInput.value = links.playUrl;
       if (editorInput) editorInput.value = links.editorUrl;
+      if (creatorKeyInput) creatorKeyInput.value = links.creatorKey ?? '';
       if (codeArea) codeArea.value = links.code;
-      if (qrBox) {
+      if (qrBox && links.playUrl) {
         qrBox.innerHTML = renderQrSvg(links.playUrl, {
           size: 196,
           darkColor: '#0d131f',
@@ -3315,7 +3751,9 @@ export class StudioChrome {
         });
       }
       if (qrBytes) {
-        qrBytes.textContent = `${links.code.length} code chars · ${links.playUrl.length} URL chars`;
+        qrBytes.textContent = links.playUrl
+          ? `${links.code ? `${links.code.length} code chars · ` : ''}${links.playUrl.length} URL chars`
+          : `${syncFallbackCode.length} code chars`;
       }
     } catch {
       // Keep sync fallback if link builder fails
@@ -3326,17 +3764,19 @@ export class StudioChrome {
     this._modalBackdrop.innerHTML = '';
     const { body } = this._createModalShell('Physics Validator & Course Balance', 'modal-validator', 'smw-modal-wide');
 
+    const creatorLocked = this._store.isCreatorLocked;
     const issues = this._store.validation.issues;
     const summaryBar = document.createElement('div');
     summaryBar.className = 'smw-val-summary';
+    const disAttr = creatorLocked ? ' disabled aria-disabled="true"' : '';
     summaryBar.innerHTML = `
       <span class="smw-val-score">${escapeHtml(this._store.validation.scoreLabel)}</span>
       <div class="smw-val-actions">
-        <button type="button" class="smw-btn smw-btn-sm smw-btn-emerald" data-testid="btn-auto-resolve">Auto-Resolve Volumes</button>
-        <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-auto-brace-bridges">Auto-Brace All Bridges</button>
-        <button type="button" class="smw-btn smw-btn-sm smw-btn-cyan" data-testid="btn-snap-fish-flames">Snap Fish &amp; Flames to Gaps</button>
-        <button type="button" class="smw-btn smw-btn-sm" data-testid="btn-prune-unused-rails">Clean Unused Rails</button>
-        <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-coin-arc-selection">Coin Arc on Selection</button>
+        <button type="button" class="smw-btn smw-btn-sm smw-btn-emerald" data-testid="btn-auto-resolve"${disAttr}>Auto-Resolve Volumes</button>
+        <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-auto-brace-bridges"${disAttr}>Auto-Brace All Bridges</button>
+        <button type="button" class="smw-btn smw-btn-sm smw-btn-cyan" data-testid="btn-snap-fish-flames"${disAttr}>Snap Fish &amp; Flames to Gaps</button>
+        <button type="button" class="smw-btn smw-btn-sm" data-testid="btn-prune-unused-rails"${disAttr}>Clean Unused Rails</button>
+        <button type="button" class="smw-btn smw-btn-sm smw-btn-amber" data-testid="btn-coin-arc-selection"${disAttr}>Coin Arc on Selection</button>
       </div>
     `;
 
@@ -3493,13 +3933,16 @@ export class StudioChrome {
       group: string;
       label: string;
       hint: string;
+      disabled?: boolean;
       run: () => void;
     }
+
+    const locked = this._store.isCreatorLocked;
 
     const allCmds: CmdEntry[] = [
       { group: 'Action', label: 'Playtest Stage', hint: 'P / F5', run: () => this._actions.onStartPlaytest() },
       { group: 'Action', label: 'Stop Playtest', hint: 'Esc', run: () => this._actions.onStopPlaytest() },
-      { group: 'Action', label: 'Save Stage to Library', hint: 'Ctrl+S', run: () => void this._actions.onSaveToLibrary() },
+      { group: 'Action', label: 'Save Stage to Library', hint: 'Ctrl+S', disabled: locked, run: () => void this._actions.onSaveToLibrary() },
       { group: 'Action', label: 'Open Share & QR Modal', hint: 'Share', run: () => this.openModal('share') },
       { group: 'Action', label: 'Open Course Library', hint: 'Library', run: () => this.openModal('library') },
       {
@@ -3512,11 +3955,12 @@ export class StudioChrome {
         },
       },
       { group: 'Action', label: 'Open Validator & Balance Report', hint: 'Check', run: () => this.openModal('validator') },
-      { group: 'Action', label: 'Auto-Resolve All Volumes', hint: 'Fix', run: () => this._store.applyAutoResolve() },
+      { group: 'Action', label: 'Auto-Resolve All Volumes', hint: 'Fix', disabled: locked, run: () => this._store.applyAutoResolve() },
       {
         group: 'Action',
         label: 'Clean Unused Rails',
         hint: 'Assist',
+        disabled: locked,
         run: () => {
           const n = this._store.pruneUnusedRails();
           if (n > 0) this._actions.onEntityAudioCue?.('assist');
@@ -3527,6 +3971,7 @@ export class StudioChrome {
         group: 'Action',
         label: 'Coin Arc on Selection',
         hint: 'Assist',
+        disabled: locked,
         run: () => {
           const n = this._store.generateCoinArcForSelection();
           if (n > 0) this._actions.onEntityAudioCue?.('assist');
@@ -3601,6 +4046,7 @@ export class StudioChrome {
         group: 'Recipe',
         label: `Generate Course: ${r.name}`,
         hint: `${r.parTime}s`,
+        disabled: locked,
         run: () => {
           const gen = this._store.generateCourseFromRecipe(r.id);
           this._actions.onFitCourse();
@@ -3614,6 +4060,7 @@ export class StudioChrome {
         group: 'Act',
         label: `Append Act: ${seg.name}`,
         hint: `${seg.screens} sc`,
+        disabled: locked,
         run: () => {
           const res = this._store.appendComposerSegment(seg.id);
           this._actions.onPanToX(Math.round(res.startX + Math.min(360, (res.endX - res.startX) * 0.4)));
@@ -3627,6 +4074,7 @@ export class StudioChrome {
         group: 'Template',
         label: `Load Starter: ${tpl.name}`,
         hint: tpl.lighting,
+        disabled: locked,
         run: () => this._store.loadTemplate(tpl.id),
       });
     }
@@ -3635,6 +4083,7 @@ export class StudioChrome {
         group: 'World 1',
         label: `Remix ${w.phaseCode}: ${w.name}`,
         hint: w.defaultLighting ?? 'sunny',
+        disabled: locked,
         run: () => this._store.loadTemplate(w.phaseCode ?? w.id),
       });
     }
@@ -3643,6 +4092,7 @@ export class StudioChrome {
         group: 'Physics',
         label: `Apply Physics Preset: ${p.name}`,
         hint: 'Feel',
+        disabled: locked,
         run: () => this._store.applyPhysicsPreset(p.id),
       });
     }
@@ -3651,6 +4101,7 @@ export class StudioChrome {
         group: 'Prefab',
         label: `Arm Prefab: ${pr.name}`,
         hint: `${pr.widthPx}px`,
+        disabled: locked,
         run: () => {
           this._store.setActivePrefabId(pr.id);
           this._store.setTool('prefab');
@@ -3663,6 +4114,7 @@ export class StudioChrome {
         group: 'Brush',
         label: `Brush: ${spec.label}`,
         hint: spec.category,
+        disabled: locked,
         run: () => {
           this._store.setActiveBrushKind(kind);
           this._store.setTool('place');
@@ -3676,6 +4128,7 @@ export class StudioChrome {
       const qTokens = q ? q.split(/\s+/).filter(Boolean) : [];
 
       const matchedCmdsAll = allCmds.filter((c) => {
+        if (c.disabled) return false;
         if (qTokens.length === 0) return true;
         const hay = `${c.group} ${c.label} ${c.hint}`.toLowerCase();
         return qTokens.every((tok) => hay.includes(tok));

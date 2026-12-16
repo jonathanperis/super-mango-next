@@ -3,6 +3,7 @@
  * for Super Mango Whimsy Studio.
  */
 import { FLOOR_Y } from '../level/coordinates';
+import { getCreatorDisplayName, setCreatorDisplayName } from '../level/creatorAuth';
 import type { LevelData, LevelPhysicsOverrides, LightingPreset } from '../level/types';
 import {
   ENTITY_CATALOG,
@@ -35,6 +36,16 @@ const LIGHTING_ORDER: readonly LightingPreset[] = [
   'twilight_dusk',
   'alpenglow_sunset',
 ];
+
+const LOCK_ICON_SVG =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+
+const ALLOWED_LOCKED_TESTIDS = new Set([
+  'insp-tab-rules',
+  'insp-tab-physics',
+  'insp-focus',
+  'insp-play-here',
+]);
 
 function getFieldValue(obj: unknown, path: string): unknown {
   if (!obj || typeof obj !== 'object') return undefined;
@@ -87,6 +98,7 @@ export class PropertyInspector {
   }
 
   private _beginTx(): void {
+    if (this._store.isCreatorLocked) return;
     if (!this._txActive) {
       this._txActive = true;
       this._store.beginTransaction();
@@ -94,6 +106,10 @@ export class PropertyInspector {
   }
 
   private _commitTx(label?: string): void {
+    if (this._store.isCreatorLocked) {
+      this._txActive = false;
+      return;
+    }
     if (this._txActive) {
       this._txActive = false;
       this._store.commitTransaction(label);
@@ -108,19 +124,20 @@ export class PropertyInspector {
   };
 
   private _computeStructureKey(): string {
+    const lockSuffix = this._store.isCreatorLocked ? ':locked' : '';
     const sel = this._store.selection;
     if (sel.length === 0) {
-      return `none:${this._courseTab}`;
+      return `none:${this._courseTab}${lockSuffix}`;
     }
     if (sel.length > 1) {
-      return `multi:${sel.length}:${sel.some((r) => supportsCoinArc(r.kind)) ? 1 : 0}`;
+      return `multi:${sel.length}:${sel.some((r) => supportsCoinArc(r.kind)) ? 1 : 0}${lockSuffix}`;
     }
     const ref = sel[0];
     if (ref.kind === 'float_platform') {
       const data = getEntityData(this._store.level, ref) as { mode?: string } | null;
-      return `single:${ref.kind}:${ref.index}:${String(data?.mode ?? '')}`;
+      return `single:${ref.kind}:${ref.index}:${String(data?.mode ?? '')}${lockSuffix}`;
     }
-    return `single:${ref.kind}:${ref.index}`;
+    return `single:${ref.kind}:${ref.index}${lockSuffix}`;
   }
 
   private _syncOrRender(): void {
@@ -146,11 +163,45 @@ export class PropertyInspector {
     this._renderFull(nextKey);
   }
 
+  private _applyLockToSubtree(rootEl: HTMLElement): void {
+    const kids = (rootEl as unknown as { children?: Iterable<HTMLElement> }).children;
+    if (!kids) return;
+    for (const child of Array.from(kids)) {
+      const tag = (child.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        (child as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).disabled = true;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') {
+          (child as HTMLInputElement | HTMLTextAreaElement).readOnly = true;
+        }
+        child.setAttribute('aria-disabled', 'true');
+      } else if (tag === 'BUTTON') {
+        const tid = child.getAttribute('data-testid') ?? '';
+        if (!ALLOWED_LOCKED_TESTIDS.has(tid)) {
+          (child as HTMLButtonElement).disabled = true;
+          child.setAttribute('aria-disabled', 'true');
+        }
+      }
+      this._applyLockToSubtree(child);
+    }
+  }
+
   private _renderFull(structureKey: string): void {
     const prevScroll = this._scrollEl.scrollTop;
     this._structureKey = structureKey;
     this._liveSyncFns = [];
     this._scrollEl.innerHTML = '';
+
+    const locked = this._store.isCreatorLocked;
+    this._scrollEl.classList.toggle('smw-inspector-locked', locked);
+    this._container.classList.toggle('smw-inspector-locked', locked);
+
+    if (locked) {
+      const lockBanner = document.createElement('div');
+      lockBanner.className = 'smw-insp-lock-banner';
+      lockBanner.setAttribute('data-testid', 'inspector-lock-banner');
+      lockBanner.innerHTML = `${LOCK_ICON_SVG}<span>Read-Only · Locked to Creator</span>`;
+      this._scrollEl.appendChild(lockBanner);
+    }
 
     const sel = this._store.selection;
     if (sel.length === 0) {
@@ -162,6 +213,10 @@ export class PropertyInspector {
     } else {
       this._activeRef = null;
       this._renderMultiSelection(sel);
+    }
+
+    if (locked) {
+      this._applyLockToSubtree(this._scrollEl);
     }
 
     this._scrollEl.scrollTop = prevScroll;
@@ -722,6 +777,16 @@ export class PropertyInspector {
 
     // Name
     identitySec.appendChild(this._createMetaTextInput('name', 'Course Name', 'text', 'Display title in HUD and Share packages.'));
+    // Creator Name (optional)
+    const vaultAuthor = getCreatorDisplayName();
+    identitySec.appendChild(
+      this._createMetaTextInput(
+        'creatorName',
+        'Creator Name',
+        'text',
+        vaultAuthor ? `Creator credit (default: ${vaultAuthor})` : 'Optional creator credit (e.g. Chef Mango)',
+      ),
+    );
     // Phase Code + World row
     const pairRow = document.createElement('div');
     pairRow.className = 'smw-btn-grid-2';
@@ -882,7 +947,7 @@ export class PropertyInspector {
   }
 
   private _createMetaTextInput(
-    key: 'name' | 'phaseCode' | 'description',
+    key: 'name' | 'phaseCode' | 'description' | 'creatorName',
     label: string,
     kind: 'text' | 'textarea',
     help: string,
@@ -895,6 +960,7 @@ export class PropertyInspector {
     const el = kind === 'textarea' ? document.createElement('textarea') : document.createElement('input');
     if (el instanceof HTMLInputElement) el.type = 'text';
     if (el instanceof HTMLTextAreaElement) el.rows = 3;
+    if (key === 'creatorName') el.maxLength = 80;
     el.className = kind === 'textarea' ? 'smw-textarea' : 'smw-input';
     el.placeholder = help;
     el.setAttribute('data-testid', `meta-${key}`);
@@ -907,13 +973,36 @@ export class PropertyInspector {
     sync();
     this._liveSyncFns.push(sync);
 
+    const applyCreatorName = (commit: boolean) => {
+      const raw = el.value.slice(0, 80);
+      const nextVal = commit ? raw.trim() : raw;
+      if (commit && el.value !== nextVal) {
+        el.value = nextVal;
+      }
+      this._store.updateLevelMeta({ creatorName: nextVal });
+      setCreatorDisplayName(nextVal);
+    };
+
     el.addEventListener('focus', () => this._beginTx());
     el.addEventListener('input', () => {
+      if (this._store.isCreatorLocked) return;
       this._beginTx();
-      this._store.updateLevelMeta({ [key]: el.value } as Partial<LevelData>);
+      if (key === 'creatorName') {
+        applyCreatorName(false);
+      } else {
+        this._store.updateLevelMeta({ [key]: el.value } as Partial<LevelData>);
+      }
     });
-    el.addEventListener('change', () => this._commitTx(label));
-    el.addEventListener('blur', () => this._commitTx(label));
+    el.addEventListener('change', () => {
+      if (this._store.isCreatorLocked) return;
+      if (key === 'creatorName') applyCreatorName(true);
+      this._commitTx(label);
+    });
+    el.addEventListener('blur', () => {
+      if (this._store.isCreatorLocked) return;
+      if (key === 'creatorName') applyCreatorName(true);
+      this._commitTx(label);
+    });
 
     row.append(lbl, el);
     return row;
