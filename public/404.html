@@ -64,12 +64,12 @@
         --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace;
         color-scheme: dark;
         transition:
-          --sky-top 0.8s ease,
-          --sky-mid 0.8s ease,
-          --sky-bot 0.8s ease,
-          --accent 0.8s ease,
-          --glow 0.8s ease,
-          --bg-deep 0.8s ease;
+          --sky-top 0.45s ease,
+          --sky-mid 0.45s ease,
+          --sky-bot 0.45s ease,
+          --accent 0.45s ease,
+          --glow 0.45s ease,
+          --bg-deep 0.45s ease;
       }
 
       html[data-mood='twilight'] {
@@ -170,12 +170,10 @@
         text-align: center;
         background: linear-gradient(
           180deg,
-          color-mix(in srgb, var(--bg-deep) 64%, rgba(255, 255, 255, 0.1)),
-          color-mix(in srgb, var(--bg-deep) 78%, rgba(0, 0, 0, 0.2))
+          color-mix(in srgb, var(--bg-deep) 78%, rgba(255, 255, 255, 0.12)),
+          color-mix(in srgb, var(--bg-deep) 90%, rgba(0, 0, 0, 0.2))
         );
-        border: 2px solid rgba(255, 255, 255, 0.24);
-        backdrop-filter: blur(16px) saturate(1.35);
-        -webkit-backdrop-filter: blur(16px) saturate(1.35);
+        border: 2px solid rgba(255, 255, 255, 0.26);
         box-shadow:
           0 24px 56px rgba(0, 0, 0, 0.42),
           0 0 46px color-mix(in srgb, var(--glow) 22%, transparent),
@@ -991,20 +989,26 @@
 
         const mangoImg = new Image();
         const coinImg = new Image();
+        let mangoBmp = null;
+        let coinBmp = null;
         let mangoReady = false;
         let coinReady = false;
 
-        // 4. Canvas2D Diorama State
+        // 4. Canvas2D Diorama State (offscreen-cached static layers)
         const canvas = document.getElementById('lost-diorama');
-        const ctx = canvas ? canvas.getContext('2d') : null;
+        const ctx = canvas ? canvas.getContext('2d', { alpha: false }) : null;
         const reducedMotion = Boolean(
           window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
         );
 
         let moodIndex = 0;
         let targetMood = MOODS[0];
+        const targetColors = {};
         const curColors = {};
-        for (const k of COLOR_KEYS) curColors[k] = hexToRgb(targetMood[k]);
+        for (const k of COLOR_KEYS) {
+          targetColors[k] = hexToRgb(targetMood[k]);
+          curColors[k] = [targetColors[k][0], targetColors[k][1], targetColors[k][2]];
+        }
         const curNum = {
           night: targetMood.night,
           moon: targetMood.moon,
@@ -1012,6 +1016,63 @@
           celestialY: targetMood.celestialY,
           aurora: targetMood.aurora,
         };
+        let transitioning = false;
+        let transitionElapsed = 0;
+        let cacheDirty = true;
+        let cacheRebuildAccum = 0;
+        let cachedW = 0;
+        let cachedH = 0;
+        let cachedDpr = 0;
+
+        const HILL_PAD_X = 40;
+        const TERRAIN_SIDE_PAD = 36;
+        const TERRAIN_TOP_PAD = 36;
+        const TERRAIN_BOTTOM_PAD = 24;
+        const CLOUD_PAD_X = 82;
+        const CLOUD_TOP_PAD = 54;
+        const CLOUD_W = 172;
+        const CLOUD_H = 84;
+        const AURORA_STEP = 12;
+
+        let skyStrip = null;
+        let hillFarCache = null;
+        let hillMidCache = null;
+        let hillNearCache = null;
+        let soilBaseCache = null;
+        let terrainCache = null;
+        let terrainCssW = 0;
+        let terrainCssH = 0;
+        let terrainWorldX0 = 0;
+        let cloudSprite = null;
+        let celestialSprite = null;
+        let glowSprite = null;
+        let blockGlowSprite = null;
+        let auroraCanvas = null;
+        let auroraCtx = null;
+        let auroraTops = new Float32Array(0);
+        let auroraHs = new Float32Array(0);
+
+        let auroraLastTime = -1;
+        let auroraLastPx = 999;
+        let auroraLastAmt = -1;
+
+        function makeCanvas(cw, ch) {
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(cw));
+          c.height = Math.max(1, Math.round(ch));
+          return c;
+        }
+        function bakeRadialSprite(size, stops) {
+          const c = makeCanvas(size, size);
+          const gctx = c.getContext('2d');
+          if (!gctx) return c;
+          const half = size * 0.5;
+          const g = gctx.createRadialGradient(half, half, 0, half, half, half);
+          for (const [off, col] of stops) g.addColorStop(off, col);
+          gctx.fillStyle = g;
+          gctx.fillRect(0, 0, size, size);
+          return c;
+        }
 
         const rnd = mulberry32(4042026);
         const clouds = Array.from({ length: 7 }, (_, i) => ({
@@ -1070,12 +1131,17 @@
         }
 
         function snapMood() {
-          for (const k of COLOR_KEYS) curColors[k] = hexToRgb(targetMood[k]);
+          for (const k of COLOR_KEYS) {
+            const t = targetColors[k];
+            curColors[k] = [t[0], t[1], t[2]];
+          }
           curNum.night = targetMood.night;
           curNum.moon = targetMood.moon;
           curNum.celestialX = targetMood.celestialX;
           curNum.celestialY = targetMood.celestialY;
           curNum.aurora = targetMood.aurora;
+          transitioning = false;
+          transitionElapsed = 0;
         }
 
         function applyMoodUI() {
@@ -1101,10 +1167,16 @@
         function cycleMood() {
           moodIndex = (moodIndex + 1) % MOODS.length;
           targetMood = MOODS[moodIndex];
+          for (const k of COLOR_KEYS) targetColors[k] = hexToRgb(targetMood[k]);
           applyMoodUI();
           if (reducedMotion) {
             snapMood();
+            cacheDirty = true;
             draw();
+          } else {
+            transitioning = true;
+            transitionElapsed = 0;
+            cacheRebuildAccum = 0.1;
           }
         }
 
@@ -1180,285 +1252,509 @@
           );
         }
 
-        function drawHill(key, base, amp, freq, phase, offX, fog) {
-          const g = ctx.createLinearGradient(0, base - amp, 0, base + 70);
-          g.addColorStop(0, c(key));
-          g.addColorStop(1, rgbToCss(lerpRgb(curColors[key], curColors.skyBot, fog), 1));
-          ctx.fillStyle = g;
-          ctx.beginPath();
-          ctx.moveTo(0, h);
-          for (let x = 0; x <= w + 10; x += 10) {
-            ctx.lineTo(x, hillY(x - offX, base, amp, freq, phase));
+        function allocHillCache(existing, base, amp, hasPines) {
+          const topPad = Math.ceil(1.6 * amp + (hasPines ? 66 : 8));
+          const botPad = 72;
+          const topY = Math.floor(base - topPad);
+          const cssW = Math.ceil(w + HILL_PAD_X * 2);
+          const cssH = Math.ceil(base + botPad - topY);
+          const pw = Math.ceil(cssW * dpr);
+          const ph = Math.ceil(cssH * dpr);
+          if (existing && existing.canvas.width === pw && existing.canvas.height === ph) {
+            existing.cssW = cssW;
+            existing.cssH = cssH;
+            existing.topY = topY;
+            return existing;
           }
-          ctx.lineTo(w, h);
-          ctx.closePath();
-          ctx.fill();
+          const hc = makeCanvas(pw, ph);
+          return { canvas: hc, ctx: hc.getContext('2d'), cssW, cssH, topY, endCss: '' };
         }
 
-        function drawPines(base, amp, freq, phase, offX, small) {
-          const step = small ? 34 : 42;
-          ctx.fillStyle = c('pine');
-          let i = 0;
-          for (let x = 10; x < w; x += step, i++) {
-            const r = pineSeed[i % pineSeed.length];
-            if (r < 0.34) continue;
-            const tx = x + (r - 0.5) * 16;
-            const y = hillY(tx - offX, base, amp, freq, phase) + 6;
-            const ph = (small ? 24 : 34) + r * 26;
-            const sway = Math.sin(time * 1.1 + i) * 1.5;
-            for (let k = 0; k < 3; k++) {
-              const ty = y - ph * (0.32 * k + 0.08);
-              const tw = ph * (0.42 - k * 0.09);
-              const th = ph * (0.46 - k * 0.04);
-              ctx.beginPath();
-              ctx.moveTo(tx + sway * (k + 1) * 0.5, ty - th);
-              ctx.lineTo(tx + tw, ty);
-              ctx.lineTo(tx - tw, ty);
-              ctx.closePath();
-              ctx.fill();
+        function bakeHillLayer(cache, key, base, amp, freq, phase, fog, withPines, small) {
+          const hctx = cache && cache.ctx;
+          if (!cache || !hctx) return;
+          const { cssW, cssH, topY } = cache;
+          hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          hctx.clearRect(0, 0, cssW, cssH);
+
+          const endCss = rgbToCss(lerpRgb(curColors[key], curColors.skyBot, fog), 1);
+          cache.endCss = endCss;
+
+          const g = hctx.createLinearGradient(0, base - amp - topY, 0, base + 70 - topY);
+          g.addColorStop(0, c(key));
+          g.addColorStop(1, endCss);
+          hctx.fillStyle = g;
+          hctx.beginPath();
+          hctx.moveTo(0, cssH);
+          for (let cx = 0; cx <= cssW + 10; cx += 10) {
+            hctx.lineTo(cx, hillY(cx - HILL_PAD_X, base, amp, freq, phase) - topY);
+          }
+          hctx.lineTo(cssW, cssH);
+          hctx.closePath();
+          hctx.fill();
+
+          if (withPines) {
+            const step = small ? 34 : 42;
+            hctx.fillStyle = c('pine');
+            let i = 0;
+            for (let wx = 10; wx < w; wx += step, i++) {
+              const r = pineSeed[i % pineSeed.length];
+              if (r < 0.34) continue;
+              const tx = wx + (r - 0.5) * 16;
+              const cx = tx + HILL_PAD_X;
+              const y = hillY(tx, base, amp, freq, phase) - topY + 6;
+              const ph = (small ? 24 : 34) + r * 26;
+              hctx.beginPath();
+              for (let k = 0; k < 3; k++) {
+                const ty = y - ph * (0.32 * k + 0.08);
+                const tw = ph * (0.42 - k * 0.09);
+                const th = ph * (0.46 - k * 0.04);
+                hctx.moveTo(cx, ty - th);
+                hctx.lineTo(cx + tw, ty);
+                hctx.lineTo(cx - tw, ty);
+                hctx.closePath();
+              }
+              hctx.fill();
             }
+          }
+        }
+
+        function bakeSoilBase(ledgeH, edgeX) {
+          const sctx = soilBaseCache && soilBaseCache.getContext('2d');
+          if (!soilBaseCache || !sctx) return;
+          const x0 = -24;
+          const x1 = edgeX;
+          const rad = 22;
+          const lx0 = TERRAIN_SIDE_PAD;
+          const lx1 = lx0 + (x1 - x0);
+          const gy = TERRAIN_TOP_PAD;
+          const bottomY = gy + ledgeH + TERRAIN_BOTTOM_PAD;
+
+          sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          sctx.clearRect(0, 0, terrainCssW, terrainCssH);
+
+          const profile = new Path2D();
+          profile.moveTo(lx0, bottomY);
+          profile.lineTo(lx0, gy + rad);
+          profile.quadraticCurveTo(lx0, gy, lx0 + rad, gy);
+          profile.lineTo(lx1 - rad, gy);
+          profile.quadraticCurveTo(lx1, gy, lx1, gy + rad);
+          profile.lineTo(lx1 - 12, bottomY);
+          profile.closePath();
+
+          sctx.save();
+          sctx.shadowColor = 'rgba(0,0,0,0.42)';
+          sctx.shadowBlur = 24;
+          sctx.shadowOffsetY = -4;
+          sctx.fillStyle = '#7a3d22';
+          sctx.fill(profile);
+          sctx.restore();
+
+          sctx.save();
+          sctx.clip(profile);
+          const bands = ['#7a4326', '#c8693a', '#a8502a', '#dc9a5b', '#8a4526', '#bf5f33', '#6a3720'];
+          let y = gy - 6;
+          for (let i = 0; i < bands.length; i++) {
+            const bh = 22 + (i % 3) * 8;
+            sctx.fillStyle = bands[i];
+            sctx.beginPath();
+            sctx.moveTo(lx0 - 4, y);
+            for (let x = lx0 - 4; x <= lx1 + 8; x += 16) {
+              const wx = x0 + (x - lx0);
+              sctx.lineTo(x, y + Math.sin(wx * 0.03 + i * 1.7) * 2.6);
+            }
+            sctx.lineTo(lx1 + 8, y + bh + 6);
+            sctx.lineTo(lx0 - 4, y + bh + 6);
+            sctx.closePath();
+            sctx.fill();
+            sctx.strokeStyle = 'rgba(255,230,190,0.18)';
+            sctx.lineWidth = 1.5;
+            sctx.stroke();
+            y += bh;
+          }
+          sctx.fillStyle = 'rgba(65,30,16,0.42)';
+          sctx.beginPath();
+          const pebW = Math.max(20, lx1 - lx0 - 30);
+          const pebH = Math.max(16, ledgeH - 12);
+          for (let i = 0; i < 32; i++) {
+            const pxb = lx0 + 18 + ((i * 97) % pebW);
+            const pyb = gy + 24 + ((i * 47) % pebH);
+            const rx = 4.5 + (i % 3) * 2;
+            sctx.moveTo(pxb + rx, pyb);
+            sctx.ellipse(pxb, pyb, rx, 2.5 + (i % 2), 0, 0, Math.PI * 2);
+          }
+          sctx.fill();
+          sctx.restore();
+        }
+
+        function bakeTerrainLayer(small, ledgeH, groundY, edgeX) {
+          const x0 = -24;
+          const x1 = edgeX;
+          const rad = 22;
+          terrainWorldX0 = x0;
+          const tCssW = Math.ceil(x1 - x0 + TERRAIN_SIDE_PAD * 2);
+          const tCssH = Math.ceil(ledgeH + TERRAIN_TOP_PAD + TERRAIN_BOTTOM_PAD);
+          const tw = Math.ceil(tCssW * dpr);
+          const th = Math.ceil(tCssH * dpr);
+          terrainCssW = tCssW;
+          terrainCssH = tCssH;
+          if (!soilBaseCache || soilBaseCache.width !== tw || soilBaseCache.height !== th) {
+            soilBaseCache = makeCanvas(tw, th);
+            bakeSoilBase(ledgeH, edgeX);
+          }
+          if (!terrainCache || terrainCache.width !== tw || terrainCache.height !== th) {
+            terrainCache = makeCanvas(tw, th);
+          }
+          const tctx = terrainCache.getContext('2d');
+          if (!tctx) return;
+          tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          tctx.clearRect(0, 0, tCssW, tCssH);
+
+          if (soilBaseCache) {
+            tctx.drawImage(soilBaseCache, 0, 0, tCssW, tCssH);
+          }
+
+          const lx0 = TERRAIN_SIDE_PAD;
+          const lx1 = lx0 + (x1 - x0);
+          const gy = TERRAIN_TOP_PAD;
+          const bottomY = gy + ledgeH + TERRAIN_BOTTOM_PAD;
+
+          if (curNum.night > 0.02) {
+            const profile = new Path2D();
+            profile.moveTo(lx0, bottomY);
+            profile.lineTo(lx0, gy + rad);
+            profile.quadraticCurveTo(lx0, gy, lx0 + rad, gy);
+            profile.lineTo(lx1 - rad, gy);
+            profile.quadraticCurveTo(lx1, gy, lx1, gy + rad);
+            profile.lineTo(lx1 - 12, bottomY);
+            profile.closePath();
+            tctx.save();
+            tctx.clip(profile);
+            tctx.fillStyle = `rgba(16,20,60,${curNum.night * 0.3})`;
+            tctx.fillRect(lx0 - 4, gy - 10, lx1 - lx0 + 20, ledgeH + TERRAIN_BOTTOM_PAD + 10);
+            tctx.restore();
+          }
+
+          const cap = new Path2D();
+          cap.moveTo(lx0, gy);
+          cap.lineTo(lx1 - rad, gy);
+          cap.quadraticCurveTo(lx1, gy, lx1 + 2, gy + rad * 0.85);
+          tctx.save();
+          tctx.lineJoin = 'round';
+          tctx.lineCap = 'round';
+          tctx.strokeStyle = rgbToCss(lerpRgb(curColors.grass, [10, 20, 40], 0.3 + curNum.night * 0.25));
+          tctx.lineWidth = 22;
+          tctx.stroke(cap);
+          tctx.strokeStyle = rgbToCss(lerpRgb(curColors.grass, [10, 20, 60], curNum.night * 0.28));
+          tctx.lineWidth = 16;
+          tctx.stroke(cap);
+          tctx.translate(0, -3);
+          tctx.strokeStyle = 'rgba(255,255,255,0.34)';
+          tctx.lineWidth = 3;
+          tctx.stroke(cap);
+          tctx.restore();
+          void small;
+        }
+
+        function ensureAndRebuildCaches() {
+          if (w === 0 || h === 0) return;
+          const mInfo = getSceneMetrics();
+          const { small, ledgeH, groundY, edgeX } = mInfo;
+
+          const sh = Math.max(1, Math.ceil(h * dpr));
+          if (!skyStrip || skyStrip.height !== sh) skyStrip = makeCanvas(1, sh);
+          const sctx = skyStrip.getContext('2d');
+          if (sctx) {
+            const sky = sctx.createLinearGradient(0, 0, 0, (groundY + 40) * dpr);
+            sky.addColorStop(0, c('skyTop'));
+            sky.addColorStop(0.52, c('skyMid'));
+            sky.addColorStop(1, c('skyBot'));
+            sctx.fillStyle = sky;
+            sctx.fillRect(0, 0, 1, sh);
+          }
+
+          hillFarCache = allocHillCache(hillFarCache, groundY - 104, 82, false);
+          hillMidCache = allocHillCache(hillMidCache, groundY - 46, 66, true);
+          hillNearCache = allocHillCache(hillNearCache, groundY + 4, 40, false);
+          bakeHillLayer(hillFarCache, 'hillFar', groundY - 104, 82, 0.0042, 1.3, 0.45, false, small);
+          bakeHillLayer(hillMidCache, 'hillMid', groundY - 46, 66, 0.0058, 4.1, 0.3, true, small);
+          bakeHillLayer(hillNearCache, 'hillNear', groundY + 4, 40, 0.0085, 2.2, 0.2, false, small);
+
+          bakeTerrainLayer(small, ledgeH, groundY, edgeX);
+
+          const cw = Math.ceil(CLOUD_W * dpr);
+          const ch = Math.ceil(CLOUD_H * dpr);
+          if (!cloudSprite || cloudSprite.width !== cw || cloudSprite.height !== ch) cloudSprite = makeCanvas(cw, ch);
+          const cctx = cloudSprite.getContext('2d');
+          if (cctx) {
+            cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            cctx.clearRect(0, 0, CLOUD_W, CLOUD_H);
+            const wc = 148;
+            const hc = 50;
+            const cg = cctx.createLinearGradient(0, CLOUD_TOP_PAD - hc, 0, CLOUD_TOP_PAD + hc * 0.4);
+            cg.addColorStop(0, c('cloud', 0.94));
+            cg.addColorStop(1, rgbToCss(lerpRgb(curColors.cloud, curColors.skyBot, 0.38), 0.9));
+            cctx.fillStyle = cg;
+            cctx.beginPath();
+            cctx.arc(CLOUD_PAD_X - wc * 0.28, CLOUD_TOP_PAD, hc * 0.45, 0, Math.PI * 2);
+            cctx.arc(CLOUD_PAD_X - wc * 0.04, CLOUD_TOP_PAD - hc * 0.3, hc * 0.6, 0, Math.PI * 2);
+            cctx.arc(CLOUD_PAD_X + wc * 0.24, CLOUD_TOP_PAD - hc * 0.06, hc * 0.5, 0, Math.PI * 2);
+            cctx.arc(CLOUD_PAD_X + wc * 0.42, CLOUD_TOP_PAD + hc * 0.08, hc * 0.35, 0, Math.PI * 2);
+            cctx.fill();
+            cctx.beginPath();
+            cctx.roundRect(CLOUD_PAD_X - wc * 0.5, CLOUD_TOP_PAD, wc, hc * 0.4, hc * 0.2);
+            cctx.fill();
+          }
+
+          const r = small ? 28 : 44;
+          const celSize = Math.min(512, Math.ceil(r * 10 * dpr));
+          if (!celestialSprite || celestialSprite.width !== celSize) celestialSprite = makeCanvas(celSize, celSize);
+          const clctx = celestialSprite.getContext('2d');
+          if (clctx) {
+            const scale = celSize / (r * 10);
+            const half = r * 5;
+            clctx.setTransform(scale, 0, 0, scale, 0, 0);
+            clctx.clearRect(0, 0, r * 10, r * 10);
+            const glow = clctx.createRadialGradient(half, half, r * 0.4, half, half, r * 4.8);
+            glow.addColorStop(0, c('glow', 0.52));
+            glow.addColorStop(0.35, c('glow', 0.16));
+            glow.addColorStop(1, c('glow', 0));
+            clctx.fillStyle = glow;
+            clctx.fillRect(0, 0, r * 10, r * 10);
+
+            const disk = clctx.createRadialGradient(half - r * 0.3, half - r * 0.3, r * 0.1, half, half, r);
+            disk.addColorStop(0, '#ffffff');
+            disk.addColorStop(0.45, c('celestial'));
+            disk.addColorStop(1, rgbToCss(lerpRgb(curColors.celestial, curColors.glow, 0.55)));
+            clctx.fillStyle = disk;
+            clctx.beginPath();
+            clctx.arc(half, half, r, 0, Math.PI * 2);
+            clctx.fill();
+
+            if (curNum.moon > 0.08) {
+              clctx.fillStyle = `rgba(120,130,175,${0.24 * curNum.moon})`;
+              clctx.beginPath();
+              for (const [dx, dy, dr] of [
+                [-0.3, -0.1, 0.22],
+                [0.25, 0.24, 0.16],
+                [0.1, -0.38, 0.12],
+                [-0.14, 0.38, 0.1],
+              ]) {
+                const cr = dr * r;
+                const cx = half + dx * r;
+                const cy = half + dy * r;
+                clctx.moveTo(cx + cr, cy);
+                clctx.arc(cx, cy, cr, 0, Math.PI * 2);
+              }
+              clctx.fill();
+            }
+          }
+
+          const flyCol = lerpRgb(curColors.accent, [255, 246, 160], 0.55);
+          glowSprite = bakeRadialSprite(48, [
+            [0, rgbToCss(flyCol, 0.9)],
+            [1, rgbToCss(flyCol, 0)],
+          ]);
+          if (!blockGlowSprite) {
+            blockGlowSprite = bakeRadialSprite(96, [
+              [0, 'rgba(255, 224, 96, 0.55)'],
+              [1, 'rgba(255, 224, 96, 0)'],
+            ]);
+          }
+
+          const aw = Math.max(320, Math.round(w * 0.5));
+          const ah = Math.max(140, Math.round(groundY * 0.72 * 0.5));
+          if (!auroraCanvas || auroraCanvas.width !== aw || auroraCanvas.height !== ah) {
+            auroraCanvas = makeCanvas(aw, ah);
+            auroraCtx = auroraCanvas.getContext('2d');
+            const nPts = Math.ceil((w + AURORA_STEP * 2) / AURORA_STEP) + 2;
+            auroraTops = new Float32Array(nPts);
+            auroraHs = new Float32Array(nPts);
+            auroraLastTime = -1;
+          }
+
+          cachedW = w;
+          cachedH = h;
+          cachedDpr = dpr;
+          auroraLastTime = -1;
+          cacheDirty = false;
+        }
+
+        function blitHillLayer(cache, offX) {
+          if (!cache) return;
+          ctx.drawImage(cache.canvas, offX - HILL_PAD_X, cache.topY, cache.cssW, cache.cssH);
+          const botY = cache.topY + cache.cssH - 1;
+          if (botY < h) {
+            ctx.fillStyle = cache.endCss;
+            ctx.fillRect(0, botY, w, h - botY);
           }
         }
 
         function drawCelestial(groundY, small) {
           const r = small ? 28 : 44;
           const cx = w * curNum.celestialX - px * 12;
-          const cy = groundY * curNum.celestialY + py * 6;
-          const bob = Math.sin(time * 0.6) * 2;
-          const glow = ctx.createRadialGradient(cx, cy + bob, r * 0.4, cx, cy + bob, r * 4.8);
-          glow.addColorStop(0, c('glow', 0.52));
-          glow.addColorStop(0.35, c('glow', 0.16));
-          glow.addColorStop(1, c('glow', 0));
-          ctx.fillStyle = glow;
-          ctx.fillRect(cx - r * 5, cy + bob - r * 5, r * 10, r * 10);
-
-          const disk = ctx.createRadialGradient(cx - r * 0.3, cy + bob - r * 0.3, r * 0.1, cx, cy + bob, r);
-          disk.addColorStop(0, '#ffffff');
-          disk.addColorStop(0.45, c('celestial'));
-          disk.addColorStop(1, rgbToCss(lerpRgb(curColors.celestial, curColors.glow, 0.55)));
-          ctx.fillStyle = disk;
-          ctx.beginPath();
-          ctx.arc(cx, cy + bob, r, 0, Math.PI * 2);
-          ctx.fill();
-
-          if (curNum.moon > 0.08) {
-            ctx.fillStyle = `rgba(120,130,175,${0.24 * curNum.moon})`;
-            const craters = [
-              [-0.3, -0.1, 0.22],
-              [0.25, 0.24, 0.16],
-              [0.1, -0.38, 0.12],
-              [-0.14, 0.38, 0.1],
-            ];
-            for (const [dx, dy, dr] of craters) {
-              ctx.beginPath();
-              ctx.arc(cx + dx * r, cy + bob + dy * r, dr * r, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          } else {
+          const cy = groundY * curNum.celestialY + py * 6 + Math.sin(time * 0.6) * 2;
+          if (celestialSprite) {
+            ctx.drawImage(celestialSprite, cx - r * 5, cy - r * 5, r * 10, r * 10);
+          }
+          if (curNum.moon <= 0.08) {
             ctx.save();
-            ctx.translate(cx, cy + bob);
+            ctx.translate(cx, cy);
             ctx.rotate(time * 0.08);
             ctx.strokeStyle = c('celestial', 0.32 * (1 - curNum.moon));
             ctx.lineWidth = 3;
             ctx.lineCap = 'round';
+            ctx.beginPath();
             for (let i = 0; i < 12; i++) {
-              ctx.rotate(Math.PI / 6);
-              ctx.beginPath();
-              ctx.moveTo(r * 1.24, 0);
-              ctx.lineTo(r * (1.52 + 0.16 * Math.sin(time * 1.5 + i)), 0);
-              ctx.stroke();
+              const ang = (i * Math.PI) / 6;
+              const cos = Math.cos(ang);
+              const sin = Math.sin(ang);
+              const r0 = r * 1.24;
+              const r1 = r * (1.52 + 0.16 * Math.sin(time * 1.5 + i));
+              ctx.moveTo(cos * r0, sin * r0);
+              ctx.lineTo(cos * r1, sin * r1);
             }
+            ctx.stroke();
             ctx.restore();
           }
         }
 
         function drawAurora(groundY) {
           const amt = curNum.aurora;
-          if (amt <= 0.01) return;
-          const cols = [
-            lerpRgb(curColors.accent, [109, 255, 208], 0.55),
-            lerpRgb(curColors.glow, [255, 156, 224], 0.35),
-            lerpRgb(curColors.accent, [180, 140, 255], 0.6),
-          ];
+          if (amt <= 0.01 || !auroraCanvas || !auroraCtx) return;
+          const vh = Math.max(120, groundY * 0.72);
+          const needsRedraw =
+            auroraLastTime < 0 ||
+            time - auroraLastTime >= 0.095 ||
+            Math.abs(px - auroraLastPx) > 0.008 ||
+            Math.abs(amt - auroraLastAmt) > 0.03;
+
+          if (needsRedraw) {
+            const cols = [
+              lerpRgb(curColors.accent, [109, 255, 208], 0.55),
+              lerpRgb(curColors.glow, [255, 156, 224], 0.35),
+              lerpRgb(curColors.accent, [180, 140, 255], 0.6),
+            ];
+            auroraCtx.setTransform(1, 0, 0, 1, 0, 0);
+            auroraCtx.clearRect(0, 0, auroraCanvas.width, auroraCanvas.height);
+            auroraCtx.setTransform(auroraCanvas.width / w, 0, 0, auroraCanvas.height / vh, 0, 0);
+            auroraCtx.save();
+            auroraCtx.globalCompositeOperation = 'lighter';
+
+            let count = 0;
+            for (let x = -AURORA_STEP; x <= w + AURORA_STEP; x += AURORA_STEP) count++;
+
+            for (let i = 0; i < 3; i++) {
+              const base = groundY * (0.14 + i * 0.1);
+              const col = cols[i];
+              let xi = 0;
+              for (let x = -AURORA_STEP; x <= w + AURORA_STEP; x += AURORA_STEP, xi++) {
+                const xo = x + px * -14 * (i + 1);
+                auroraTops[xi] =
+                  base +
+                  Math.sin(xo * 0.004 + time * 0.32 + i * 1.7) * 30 +
+                  Math.sin(xo * 0.011 - time * 0.5 + i) * 12;
+                auroraHs[xi] = 86 + 42 * Math.sin(xo * 0.006 + time * 0.4 + i * 2.1);
+              }
+              const g = auroraCtx.createLinearGradient(0, base - 60, 0, base + 170);
+              g.addColorStop(0, rgbToCss(col, 0));
+              g.addColorStop(0.32, rgbToCss(col, 0.32 * amt));
+              g.addColorStop(1, rgbToCss(col, 0));
+              auroraCtx.fillStyle = g;
+              auroraCtx.beginPath();
+              for (let k = 0; k < count; k++) {
+                const x = -AURORA_STEP + k * AURORA_STEP;
+                if (k === 0) auroraCtx.moveTo(x, auroraTops[k]);
+                else auroraCtx.lineTo(x, auroraTops[k]);
+              }
+              for (let k = count - 1; k >= 0; k--) {
+                const x = -AURORA_STEP + k * AURORA_STEP;
+                auroraCtx.lineTo(x, auroraTops[k] + auroraHs[k]);
+              }
+              auroraCtx.closePath();
+              auroraCtx.fill();
+            }
+            auroraCtx.restore();
+            auroraLastTime = time;
+            auroraLastPx = px;
+            auroraLastAmt = amt;
+          }
+
           ctx.save();
           ctx.globalCompositeOperation = 'lighter';
-          for (let i = 0; i < 3; i++) {
-            const base = groundY * (0.14 + i * 0.1) + py * 8;
-            const col = cols[i];
-            const step = 14;
-            const tops = [];
-            const hs = [];
-            for (let x = -step; x <= w + step; x += step) {
-              const xo = x + px * -14 * (i + 1);
-              tops.push(
-                base +
-                  Math.sin(xo * 0.004 + time * 0.32 + i * 1.7) * 30 +
-                  Math.sin(xo * 0.011 - time * 0.5 + i) * 12,
-              );
-              hs.push(86 + 42 * Math.sin(xo * 0.006 + time * 0.4 + i * 2.1));
-            }
-            const g = ctx.createLinearGradient(0, base - 60, 0, base + 170);
-            g.addColorStop(0, rgbToCss(col, 0));
-            g.addColorStop(0.32, rgbToCss(col, 0.32 * amt));
-            g.addColorStop(1, rgbToCss(col, 0));
-            ctx.fillStyle = g;
-            ctx.beginPath();
-            let xi = 0;
-            for (let x = -step; x <= w + step; x += step, xi++) {
-              if (xi === 0) ctx.moveTo(x, tops[xi]);
-              else ctx.lineTo(x, tops[xi]);
-            }
-            for (let x = w + step, k = tops.length - 1; k >= 0; x -= step, k--) {
-              ctx.lineTo(x, tops[k] + hs[k]);
-            }
-            ctx.closePath();
-            ctx.fill();
-          }
+          ctx.drawImage(auroraCanvas, 0, py * 8, w, vh);
           ctx.restore();
         }
 
-        function drawCloud(cl, groundY) {
+        function drawClouds(groundY) {
+          if (!cloudSprite) return;
           const span = w + 420;
-          const x = ((((cl.x0 * span + time * cl.speed + px * cl.depth * 30) % span) + span) % span) - 210;
-          const y = groundY * cl.y + py * cl.depth * 8;
-          const s = cl.s * (w < 640 ? 0.68 : 0.96);
-          const wc = 148 * s;
-          const hc = 50 * s;
-          const g = ctx.createLinearGradient(0, y - hc, 0, y + hc * 0.4);
-          g.addColorStop(0, c('cloud', 0.94));
-          g.addColorStop(1, rgbToCss(lerpRgb(curColors.cloud, curColors.skyBot, 0.38), 0.9));
-          ctx.fillStyle = g;
-          ctx.beginPath();
-          ctx.arc(x - wc * 0.28, y, hc * 0.45, 0, Math.PI * 2);
-          ctx.arc(x - wc * 0.04, y - hc * 0.3, hc * 0.6, 0, Math.PI * 2);
-          ctx.arc(x + wc * 0.24, y - hc * 0.06, hc * 0.5, 0, Math.PI * 2);
-          ctx.arc(x + wc * 0.42, y + hc * 0.08, hc * 0.35, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.beginPath();
-          ctx.roundRect(x - wc * 0.5, y, wc, hc * 0.4, hc * 0.2);
-          ctx.fill();
+          const smallFactor = w < 640 ? 0.68 : 0.96;
+          for (const cl of clouds) {
+            const x = ((((cl.x0 * span + time * cl.speed + px * cl.depth * 30) % span) + span) % span) - 210;
+            const y = groundY * cl.y + py * cl.depth * 8;
+            const s = cl.s * smallFactor;
+            ctx.drawImage(cloudSprite, x - CLOUD_PAD_X * s, y - CLOUD_TOP_PAD * s, CLOUD_W * s, CLOUD_H * s);
+          }
         }
 
         function drawFireflies(groundY) {
-          const bright = 0.24 + curNum.night * 0.72;
+          if (!glowSprite) return;
+          const bright = Math.min(1, 0.24 + curNum.night * 0.72);
           ctx.save();
           ctx.globalCompositeOperation = 'lighter';
           for (const f of flies) {
             const x = f.bx * w + Math.sin(time * f.sp + f.ph) * 34 + px * f.depth * 18;
             const y = f.by * groundY + Math.cos(time * f.sp * 0.8 + f.ph) * 20 + py * f.depth * 10;
             const pulse = 0.5 + 0.5 * Math.sin(time * 2.1 + f.ph * 2);
-            const a = Math.min(1, bright) * pulse;
+            const a = bright * pulse;
+            if (a <= 0.01) continue;
             const rad = f.r * 5.2;
-            const col = lerpRgb(curColors.accent, [255, 246, 160], 0.55);
-            const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
-            g.addColorStop(0, rgbToCss(col, 0.9 * a));
-            g.addColorStop(1, rgbToCss(col, 0));
-            ctx.fillStyle = g;
-            ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+            ctx.globalAlpha = a;
+            ctx.drawImage(glowSprite, x - rad, y - rad, rad * 2, rad * 2);
           }
           ctx.restore();
         }
 
         function drawTerrain(groundY, edgeX) {
-          const x0 = -24 + px * -8;
+          const x0 = terrainWorldX0 + px * -8;
           const x1 = edgeX + px * -8;
-          const rad = 22;
-
-          // Cliff ledge ending at edgeX (end of the sculpted map!)
-          const profile = new Path2D();
-          profile.moveTo(x0, h + 24);
-          profile.lineTo(x0, groundY + rad);
-          profile.quadraticCurveTo(x0, groundY, x0 + rad, groundY);
-          profile.lineTo(x1 - rad, groundY);
-          profile.quadraticCurveTo(x1, groundY, x1, groundY + rad);
-          profile.lineTo(x1 - 12, h + 24);
-          profile.closePath();
-
-          ctx.save();
-          ctx.shadowColor = 'rgba(0,0,0,0.42)';
-          ctx.shadowBlur = 24;
-          ctx.shadowOffsetY = -4;
-          ctx.fillStyle = '#7a3d22';
-          ctx.fill(profile);
-          ctx.restore();
-
-          // Layered terracotta soil strata
-          ctx.save();
-          ctx.clip(profile);
-          const bands = ['#7a4326', '#c8693a', '#a8502a', '#dc9a5b', '#8a4526', '#bf5f33', '#6a3720'];
-          let y = groundY - 6;
-          for (let i = 0; i < bands.length; i++) {
-            const bh = 22 + (i % 3) * 8;
-            ctx.fillStyle = bands[i];
-            ctx.beginPath();
-            ctx.moveTo(x0 - 4, y);
-            for (let x = x0 - 4; x <= x1 + 8; x += 16) {
-              ctx.lineTo(x, y + Math.sin(x * 0.03 + i * 1.7) * 2.6);
-            }
-            ctx.lineTo(x1 + 8, y + bh + 6);
-            ctx.lineTo(x0 - 4, y + bh + 6);
-            ctx.closePath();
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(255,230,190,0.18)';
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-            y += bh;
+          if (terrainCache) {
+            ctx.drawImage(
+              terrainCache,
+              x0 - TERRAIN_SIDE_PAD,
+              groundY - TERRAIN_TOP_PAD,
+              terrainCssW,
+              terrainCssH,
+            );
           }
-          // Embedded clay pebbles
-          ctx.fillStyle = 'rgba(65,30,16,0.42)';
-          for (let i = 0; i < 32; i++) {
-            const pxb = x0 + 18 + ((i * 97) % Math.max(20, x1 - x0 - 30));
-            const pyb = groundY + 24 + ((i * 47) % Math.max(16, h - groundY - 12));
-            ctx.beginPath();
-            ctx.ellipse(pxb, pyb, 4.5 + (i % 3) * 2, 2.5 + (i % 2), 0, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          if (curNum.night > 0.02) {
-            ctx.fillStyle = `rgba(16,20,60,${curNum.night * 0.3})`;
-            ctx.fillRect(x0 - 4, groundY - 10, x1 - x0 + 20, h);
-          }
-          ctx.restore();
 
-          // Lush rounded grass cap along top + cliff lip
-          const cap = new Path2D();
-          cap.moveTo(x0, groundY);
-          cap.lineTo(x1 - rad, groundY);
-          cap.quadraticCurveTo(x1, groundY, x1 + 2, groundY + rad * 0.85);
-          ctx.save();
-          ctx.lineJoin = 'round';
-          ctx.lineCap = 'round';
-          ctx.strokeStyle = rgbToCss(lerpRgb(curColors.grass, [10, 20, 40], 0.3 + curNum.night * 0.25));
-          ctx.lineWidth = 22;
-          ctx.stroke(cap);
-          ctx.strokeStyle = rgbToCss(lerpRgb(curColors.grass, [10, 20, 60], curNum.night * 0.28));
-          ctx.lineWidth = 16;
-          ctx.stroke(cap);
-          ctx.translate(0, -3);
-          ctx.strokeStyle = 'rgba(255,255,255,0.34)';
-          ctx.lineWidth = 3;
-          ctx.stroke(cap);
-          ctx.restore();
-
-          // Grass tufts & tiny flowers
+          // Swaying grass tufts batched in a single path
           ctx.fillStyle = rgbToCss(lerpRgb(curColors.grass, [255, 255, 200], 0.26));
+          ctx.beginPath();
           for (let x = 22; x < x1 - 18; x += 26) {
             const sway = Math.sin(time * 1.8 + x * 0.05) * 1.8;
-            ctx.beginPath();
             ctx.moveTo(x - 3, groundY - 6);
             ctx.lineTo(x + sway, groundY - 17);
             ctx.lineTo(x + 3, groundY - 6);
-            ctx.fill();
           }
+          ctx.fill();
+
           const flowerFrac = [0.1, 0.24, 0.56, 0.86];
-          flowerFrac.forEach((f, i) => {
-            const fx = Math.max(24, (x1 - 30) * f);
+          ctx.strokeStyle = '#3f9a52';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let i = 0; i < flowerFrac.length; i++) {
+            const fx = Math.max(24, (x1 - 30) * flowerFrac[i]);
             const sway = Math.sin(time * 1.5 + i) * 1.4;
-            ctx.strokeStyle = '#3f9a52';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
             ctx.moveTo(fx, groundY - 5);
             ctx.lineTo(fx + sway, groundY - 21);
-            ctx.stroke();
+          }
+          ctx.stroke();
+
+          for (let i = 0; i < flowerFrac.length; i++) {
+            const fx = Math.max(24, (x1 - 30) * flowerFrac[i]);
+            const sway = Math.sin(time * 1.5 + i) * 1.4;
             ctx.fillStyle = i % 2 ? '#ffc4d6' : c('accent');
             ctx.beginPath();
             ctx.arc(fx + sway, groundY - 23, 4.6, 0, Math.PI * 2);
@@ -1467,13 +1763,12 @@
             ctx.beginPath();
             ctx.arc(fx + sway, groundY - 23, 2, 0, Math.PI * 2);
             ctx.fill();
-          });
+          }
 
           // Distant small floating clay stepping island across the gap
           const islX = x1 + (w < 640 ? 44 : 84);
           if (islX < w - 10) {
             const islY = groundY + 18 + Math.sin(time * 1.1) * 4;
-            ctx.save();
             ctx.fillStyle = '#9c4e28';
             ctx.beginPath();
             ctx.roundRect(islX, islY, 64, 34, [12, 12, 22, 22]);
@@ -1482,7 +1777,6 @@
             ctx.beginPath();
             ctx.roundRect(islX - 4, islY - 4, 72, 14, 7);
             ctx.fill();
-            ctx.restore();
           }
         }
 
@@ -1583,12 +1877,10 @@
           ctx.save();
           ctx.translate(bx, blockY + bob - bumpOffset);
 
-          // Golden glow behind block
-          const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, sz * 1.15);
-          glow.addColorStop(0, 'rgba(255, 224, 96, 0.55)');
-          glow.addColorStop(1, 'rgba(255, 224, 96, 0)');
-          ctx.fillStyle = glow;
-          ctx.fillRect(-sz * 1.2, -sz * 1.2, sz * 2.4, sz * 2.4);
+          // Golden glow behind block (pre-baked sprite)
+          if (blockGlowSprite) {
+            ctx.drawImage(blockGlowSprite, -sz * 1.15, -sz * 1.15, sz * 2.3, sz * 2.3);
+          }
 
           // Spinning coin crest perched right above block
           const coinSpin = Math.cos(time * 2.8);
@@ -1598,7 +1890,7 @@
           ctx.translate(0, coinY);
           ctx.scale(Math.max(0.1, Math.abs(coinSpin)), 1);
           if (coinReady) {
-            ctx.drawImage(coinImg, -coinSz / 2, -coinSz / 2, coinSz, coinSz);
+            ctx.drawImage(coinBmp || coinImg, -coinSz / 2, -coinSz / 2, coinSz, coinSz);
           } else {
             ctx.fillStyle = '#ffdc46';
             ctx.beginPath();
@@ -1698,7 +1990,7 @@
           ctx.rotate(tilt);
           ctx.scale(sx * facing, sy);
           if (mangoReady) {
-            ctx.drawImage(mangoImg, -size / 2, -size * 0.96, size, size);
+            ctx.drawImage(mangoBmp || mangoImg, -size / 2, -size * 0.96, size, size);
           } else {
             // Canonical cherry-crimson Mango Canvas2D fallback before icon_mango.svg decodes
             const u = size / 64;
@@ -1846,51 +2138,58 @@
 
         function draw() {
           if (!ctx || w === 0 || h === 0) return;
+          if (cacheDirty || cachedW !== w || cachedH !== h || cachedDpr !== dpr) {
+            ensureAndRebuildCaches();
+          }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, w, h);
 
           const mInfo = getSceneMetrics();
           const { small, groundY, edgeX, mangoX, signX, blockX, blockY } = mInfo;
 
-          // 1. Sky
-          const sky = ctx.createLinearGradient(0, 0, 0, groundY + 40);
-          sky.addColorStop(0, c('skyTop'));
-          sky.addColorStop(0.52, c('skyMid'));
-          sky.addColorStop(1, c('skyBot'));
-          ctx.fillStyle = sky;
-          ctx.fillRect(0, 0, w, h);
+          // 1. Baked Sky
+          if (skyStrip) {
+            ctx.drawImage(skyStrip, 0, 0, w, h);
+          }
 
-          // 2. Stars
+          // 2. Stars (crisp fillRect twinkles across 3 alpha buckets)
           if (curNum.night > 0.02) {
             ctx.fillStyle = '#ffffff';
-            for (const [sx, sy, sr, sp] of stars) {
-              const tw = 0.55 + 0.45 * Math.sin(time * 1.6 + sp * 3);
-              ctx.globalAlpha = curNum.night * tw * (1 - sy * 0.7) * 0.9;
-              ctx.beginPath();
-              ctx.arc(sx * w + px * -6, sy * groundY * 0.85, sr * 0.72, 0, Math.PI * 2);
-              ctx.fill();
+            const starXOff = px * -6;
+            const starYSpan = groundY * 0.85;
+            for (let bucket = 0; bucket < 3; bucket++) {
+              ctx.globalAlpha = curNum.night * (0.28 + bucket * 0.26);
+              for (let i = 0; i < stars.length; i++) {
+                const [sx, sy, sr, sp] = stars[i];
+                const tw = 0.55 + 0.45 * Math.sin(time * 1.6 + sp * 3);
+                const b = tw * (1 - sy * 0.7);
+                const idx = b < 0.35 ? 0 : b < 0.65 ? 1 : 2;
+                if (idx !== bucket) continue;
+                const x = sx * w + starXOff;
+                const y = sy * starYSpan;
+                const sz = Math.max(1, sr * 1.35);
+                ctx.fillRect(x - sz * 0.5, y - sz * 0.5, sz, sz);
+              }
             }
             ctx.globalAlpha = 1;
           }
 
-          // 3. Celestial body + Aurora
+          // 3. Celestial body + low-res Aurora
           drawCelestial(groundY, small);
           drawAurora(groundY);
 
-          // 4. Sculpted clouds
-          for (const cl of clouds) drawCloud(cl, groundY);
+          // 4. Stamped clouds
+          drawClouds(groundY);
 
-          // 5. Rolling hill silhouettes + pines
+          // 5. Cached parallax hills + baked pines
           const par = (d) => px * d * 22;
-          drawHill('hillFar', groundY - 104, 82, 0.0042, 1.3, par(0.5), 0.45);
-          drawHill('hillMid', groundY - 46, 66, 0.0058, 4.1, par(0.9), 0.3);
-          drawPines(groundY - 46, 66, 0.0058, 4.1, par(0.9), small);
-          drawHill('hillNear', groundY + 4, 40, 0.0085, 2.2, par(1.4), 0.2);
+          blitHillLayer(hillFarCache, par(0.5));
+          blitHillLayer(hillMidCache, par(0.9));
+          blitHillLayer(hillNearCache, par(1.4));
 
           // 6. Fireflies
           drawFireflies(groundY);
 
-          // 7. Terracotta ledge + grass cap
+          // 7. Baked terracotta ledge + swaying tufts
           drawTerrain(groundY, edgeX);
 
           // 8. Wooden "?" trail signpost + golden "?" block + curious/hopping Mango
@@ -1902,21 +2201,59 @@
           drawFx();
         }
 
-        function step(dt) {
+        function step(dt, wallDt) {
           time += dt;
-          const k = 1 - Math.exp(-dt * 3.4);
-          for (const key of COLOR_KEYS) {
-            curColors[key] = lerpRgb(curColors[key], hexToRgb(targetMood[key]), k);
-          }
-          curNum.night = lerp(curNum.night, targetMood.night, k);
-          curNum.moon = lerp(curNum.moon, targetMood.moon, k);
-          curNum.celestialX = lerp(curNum.celestialX, targetMood.celestialX, k);
-          curNum.celestialY = lerp(curNum.celestialY, targetMood.celestialY, k);
-          curNum.aurora = lerp(curNum.aurora, targetMood.aurora, 1 - Math.exp(-dt * 2.4));
+          if (transitioning) {
+            transitionElapsed += wallDt;
+            const k = 1 - Math.exp(-wallDt * 4.5);
+            let maxRgbDelta = 0;
+            for (const key of COLOR_KEYS) {
+              const col = curColors[key];
+              const tgt = targetColors[key];
+              col[0] = lerp(col[0], tgt[0], k);
+              col[1] = lerp(col[1], tgt[1], k);
+              col[2] = lerp(col[2], tgt[2], k);
+              maxRgbDelta = Math.max(
+                maxRgbDelta,
+                Math.abs(col[0] - tgt[0]),
+                Math.abs(col[1] - tgt[1]),
+                Math.abs(col[2] - tgt[2]),
+              );
+            }
+            curNum.night = lerp(curNum.night, targetMood.night, k);
+            curNum.moon = lerp(curNum.moon, targetMood.moon, k);
+            curNum.celestialX = lerp(curNum.celestialX, targetMood.celestialX, k);
+            curNum.celestialY = lerp(curNum.celestialY, targetMood.celestialY, k);
+            curNum.aurora = lerp(curNum.aurora, targetMood.aurora, 1 - Math.exp(-wallDt * 3.8));
 
-          const pk = 1 - Math.exp(-dt * 5);
-          px = lerp(px, tpx, pk);
-          py = lerp(py, tpy, pk);
+            const maxNumDelta = Math.max(
+              Math.abs(curNum.night - targetMood.night),
+              Math.abs(curNum.moon - targetMood.moon),
+              Math.abs(curNum.celestialX - targetMood.celestialX),
+              Math.abs(curNum.celestialY - targetMood.celestialY),
+              Math.abs(curNum.aurora - targetMood.aurora),
+            );
+            if (transitionElapsed >= 0.7 || (maxRgbDelta < 0.8 && maxNumDelta < 0.004)) {
+              snapMood();
+              cacheDirty = true;
+              cacheRebuildAccum = 0;
+            } else {
+              cacheRebuildAccum += wallDt;
+              if (cacheRebuildAccum >= 0.1) {
+                cacheDirty = true;
+                cacheRebuildAccum = 0;
+              }
+            }
+          }
+
+          if (Math.abs(px - tpx) > 1e-4 || Math.abs(py - tpy) > 1e-4) {
+            const pk = 1 - Math.exp(-dt * 5);
+            px = lerp(px, tpx, pk);
+            py = lerp(py, tpy, pk);
+          } else {
+            px = tpx;
+            py = tpy;
+          }
 
           if (hopTimer >= 0) {
             hopTimer += dt;
@@ -1931,7 +2268,7 @@
             d.vy += 40 * dt;
             d.life -= dt * 1.7;
           }
-          dust = dust.filter((d) => d.life > 0);
+          if (dust.length > 0) dust = dust.filter((d) => d.life > 0);
 
           for (const b of bursts) {
             b.x += b.vx * dt;
@@ -1939,34 +2276,37 @@
             b.vy += 150 * dt;
             b.life -= dt * 1.35;
           }
-          bursts = bursts.filter((b) => b.life > 0);
+          if (bursts.length > 0) bursts = bursts.filter((b) => b.life > 0);
 
           for (const p of pops) {
             p.y += p.vy * dt;
             p.vy *= 0.96;
             p.life -= dt * 1.1;
           }
-          pops = pops.filter((p) => p.life > 0);
+          if (pops.length > 0) pops = pops.filter((p) => p.life > 0);
         }
 
         function resize() {
           if (!canvas) return;
           w = Math.max(1, window.innerWidth);
           h = Math.max(1, window.innerHeight);
-          dpr = Math.min(window.devicePixelRatio || 1, w < 600 ? 1.5 : 2);
+          dpr = Math.min(window.devicePixelRatio || 1, w < 600 ? 1.5 : 1);
           canvas.width = Math.round(w * dpr);
           canvas.height = Math.round(h * dpr);
           canvas.style.width = `${w}px`;
           canvas.style.height = `${h}px`;
+          cacheDirty = true;
           draw();
         }
 
         function loop(ts) {
           rafId = 0;
           if (document.hidden || reducedMotion) return;
-          const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
+          const rawDt = Math.max(0.001, (ts - lastTs) / 1000);
+          const dt = Math.min(0.05, rawDt);
+          const wallDt = Math.min(0.2, rawDt);
           lastTs = ts;
-          step(dt);
+          step(dt, wallDt);
           draw();
           rafId = requestAnimationFrame(loop);
         }
@@ -1978,6 +2318,9 @@
         }
 
         mangoImg.onload = function () {
+          mangoBmp = makeCanvas(256, 256);
+          const bctx = mangoBmp.getContext('2d');
+          if (bctx) bctx.drawImage(mangoImg, 0, 0, 256, 256);
           mangoReady = true;
           draw();
         };
@@ -1987,6 +2330,9 @@
           }
         };
         coinImg.onload = function () {
+          coinBmp = makeCanvas(128, 128);
+          const bctx = coinBmp.getContext('2d');
+          if (bctx) bctx.drawImage(coinImg, 0, 0, 128, 128);
           coinReady = true;
           draw();
         };

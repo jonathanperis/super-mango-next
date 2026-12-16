@@ -91,10 +91,20 @@ function initHero(): void {
   const stage = canvas?.parentElement ?? hero;
 
   diorama.resize();
+  let heroRect = hero.getBoundingClientRect();
+  const refreshHeroRect = (): void => {
+    heroRect = hero.getBoundingClientRect();
+  };
   if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(() => diorama.resize()).observe(stage);
+    new ResizeObserver(() => {
+      diorama.resize();
+      refreshHeroRect();
+    }).observe(stage);
   } else {
-    window.addEventListener('resize', () => diorama.resize());
+    window.addEventListener('resize', () => {
+      diorama.resize();
+      refreshHeroRect();
+    });
   }
 
   if (typeof IntersectionObserver === 'function') {
@@ -105,11 +115,16 @@ function initHero(): void {
   document.addEventListener('visibilitychange', () => diorama.setVisible(!document.hidden));
 
   if (!reducedMotion) {
-    hero.addEventListener('pointermove', (e) => {
-      const r = hero.getBoundingClientRect();
-      diorama.setPointer(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1);
-    });
-    hero.addEventListener('pointerleave', () => diorama.setPointer(0, 0));
+    hero.addEventListener('pointerenter', refreshHeroRect, { passive: true });
+    hero.addEventListener(
+      'pointermove',
+      (e) => {
+        if (heroRect.width <= 0 || heroRect.height <= 0) return;
+        diorama.setPointer(((e.clientX - heroRect.left) / heroRect.width) * 2 - 1, ((e.clientY - heroRect.top) / heroRect.height) * 2 - 1);
+      },
+      { passive: true },
+    );
+    hero.addEventListener('pointerleave', () => diorama.setPointer(0, 0), { passive: true });
     let ticking = false;
     window.addEventListener(
       'scroll',
@@ -131,21 +146,68 @@ function initHero(): void {
 function initTilt(): void {
   const card = document.getElementById('tilt-card');
   if (!card || reducedMotion) return;
-  card.addEventListener('pointermove', (e) => {
-    const r = card.getBoundingClientRect();
-    const nx = (e.clientX - r.left) / r.width;
-    const ny = (e.clientY - r.top) / r.height;
+  let rect: DOMRect | null = null;
+  let pendingRaf = 0;
+  let lastX = 0;
+  let lastY = 0;
+
+  const invalidateRect = (): void => {
+    rect = null;
+  };
+  const applyTilt = (): void => {
+    pendingRaf = 0;
+    if (!rect) rect = card.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(0, Math.min(1, (lastX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (lastY - rect.top) / rect.height));
     card.classList.add('is-tilting');
     card.style.setProperty('--ry', `${((nx - 0.5) * 16).toFixed(2)}deg`);
     card.style.setProperty('--rx', `${((0.5 - ny) * 12).toFixed(2)}deg`);
-    card.style.setProperty('--mx', `${(nx * 100).toFixed(1)}%`);
-    card.style.setProperty('--my', `${(ny * 100).toFixed(1)}%`);
-  });
+    card.style.setProperty('--sx', `${((nx - 0.5) * 50).toFixed(1)}%`);
+    card.style.setProperty('--sy', `${((ny - 0.5) * 50).toFixed(1)}%`);
+    card.style.setProperty('--so', '1');
+  };
+
+  card.addEventListener('pointerenter', () => {
+    rect = card.getBoundingClientRect();
+  }, { passive: true });
+  window.addEventListener('resize', invalidateRect, { passive: true });
+  window.addEventListener('scroll', invalidateRect, { passive: true });
+
+  card.addEventListener(
+    'pointermove',
+    (e) => {
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!pendingRaf) pendingRaf = requestAnimationFrame(applyTilt);
+    },
+    { passive: true },
+  );
   card.addEventListener('pointerleave', () => {
+    if (pendingRaf) {
+      cancelAnimationFrame(pendingRaf);
+      pendingRaf = 0;
+    }
+    rect = null;
     card.classList.remove('is-tilting');
     card.style.setProperty('--ry', '0deg');
     card.style.setProperty('--rx', '0deg');
+    card.style.setProperty('--so', '0');
   });
+}
+
+/* ------------------------------------------- pause offscreen animations */
+function initAnimPause(): void {
+  if (reducedMotion || typeof IntersectionObserver !== 'function') return;
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const en of entries) {
+        en.target.classList.toggle('anim-paused', !en.isIntersecting);
+      }
+    },
+    { rootMargin: '80px 0px' },
+  );
+  document.querySelectorAll('#top, .meadow-coin, .studio-demo, .envelope').forEach((el) => io.observe(el));
 }
 
 /* --------------------------------------------------------- scroll reveal */
@@ -423,6 +485,7 @@ function registerAboutServiceWorker(): void {
 function boot(): void {
   initHero();
   initTilt();
+  initAnimPause();
   initReveal();
   initNavSpy();
   initCoins();
