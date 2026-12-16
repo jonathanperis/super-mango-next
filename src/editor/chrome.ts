@@ -142,6 +142,37 @@ const TOOL_SPECS: readonly { id: ToolMode; label: string; hotkey: string; icon: 
   },
 ];
 
+function uiSvg(
+  inner: string,
+  size = 14,
+  { fill = 'none', stroke = 'currentColor', strokeWidth = 2 }: { fill?: string; stroke?: string; strokeWidth?: number } = {},
+): string {
+  const strokeAttrs =
+    stroke === 'none'
+      ? ''
+      : ` stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"`;
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="${fill}"${strokeAttrs} aria-hidden="true">${inner}</svg>`;
+}
+
+const UI_ICONS = {
+  chevronLeft: uiSvg('<path d="M15 18l-6-6 6-6"/>', 14, { strokeWidth: 2.2 }),
+  chevronRight: uiSvg('<path d="M9 18l6-6-6-6"/>', 14, { strokeWidth: 2.2 }),
+  chevronRightSm: uiSvg('<path d="M9 18l6-6-6-6"/>', 12, { strokeWidth: 2.4 }),
+  chevronDownSm: uiSvg('<path d="M6 9l6 6 6-6"/>', 12, { strokeWidth: 2.4 }),
+  arrowLeft: uiSvg('<path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/>', 13, { strokeWidth: 2.2 }),
+  minus: uiSvg('<path d="M5 12h14"/>', 12, { strokeWidth: 2.4 }),
+  plus: uiSvg('<path d="M12 5v14M5 12h14"/>', 12, { strokeWidth: 2.4 }),
+  keyboard: uiSvg('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>', 13, { strokeWidth: 2 }),
+  check: uiSvg('<path d="M20 6L9 17l-5-5"/>', 13, { strokeWidth: 2.4 }),
+  checkSm: uiSvg('<path d="M20 6L9 17l-5-5"/>', 11, { strokeWidth: 2.6 }),
+  checkCircle: uiSvg('<circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>', 15, { strokeWidth: 2.2 }),
+  warnTriangle: uiSvg('<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>', 13, { strokeWidth: 2.2 }),
+  errorCircle: uiSvg('<circle cx="12" cy="12" r="9"/><path d="M15 9l-6 6M9 9l6 6"/>', 13, { strokeWidth: 2.2 }),
+  closeX: uiSvg('<path d="M18 6L6 18M6 6l12 12"/>', 15, { strokeWidth: 2.2 }),
+  starFilled: uiSvg('<polygon points="12,2.5 15.1,8.8 22,9.7 17,14.5 18.2,21.4 12,18.1 5.8,21.4 7,14.5 2,9.7 8.9,8.8"/>', 14, { fill: 'currentColor', strokeWidth: 1.8 }),
+  starOutline: uiSvg('<polygon points="12,2.5 15.1,8.8 22,9.7 17,14.5 18.2,21.4 12,18.1 5.8,21.4 7,14.5 2,9.7 8.9,8.8"/>', 14, { fill: 'none', strokeWidth: 2 }),
+} as const;
+
 function ensureStudioFontFace(): void {
   if (typeof document === 'undefined') return;
   if (document.getElementById('smw-studio-font-face')) return;
@@ -286,7 +317,8 @@ export class StudioChrome {
     leftClose.type = 'button';
     leftClose.className = 'smw-rail-collapse-btn';
     leftClose.title = 'Collapse Left Rail';
-    leftClose.textContent = '‹';
+    leftClose.setAttribute('aria-label', 'Collapse Left Rail');
+    leftClose.innerHTML = UI_ICONS.chevronLeft;
     leftClose.addEventListener('click', () => {
       this._actions.onUiClick?.();
       this._leftCollapsed = !this._leftCollapsed;
@@ -365,7 +397,8 @@ export class StudioChrome {
     rightClose.type = 'button';
     rightClose.className = 'smw-rail-collapse-btn';
     rightClose.title = 'Collapse Inspector';
-    rightClose.textContent = '›';
+    rightClose.setAttribute('aria-label', 'Collapse Inspector');
+    rightClose.innerHTML = UI_ICONS.chevronRight;
     rightClose.addEventListener('click', () => {
       this._actions.onUiClick?.();
       this._rightCollapsed = !this._rightCollapsed;
@@ -701,7 +734,7 @@ export class StudioChrome {
     const backLink = document.createElement('a');
     backLink.className = 'smw-back-link';
     backLink.href = '../';
-    backLink.textContent = '← Game';
+    backLink.innerHTML = `${UI_ICONS.arrowLeft}<span>Game</span>`;
     backLink.setAttribute('data-testid', 'link-back-game');
 
     const brand = document.createElement('div');
@@ -966,9 +999,15 @@ export class StudioChrome {
     const strip = document.createElement('div');
     strip.className = 'smw-pane-overlay smw-pane-overlay-2d';
 
-    const zoomOut = this._makeTopBtn('−', 'btn-zoom-out', () => this._actions.onZoomDelta(0.84), 'smw-btn smw-btn-xs');
+    const zoomOut = this._makeTopBtn('', 'btn-zoom-out', () => this._actions.onZoomDelta(0.84), 'smw-btn smw-btn-xs');
+    zoomOut.innerHTML = UI_ICONS.minus;
+    zoomOut.title = 'Zoom Out';
+    zoomOut.setAttribute('aria-label', 'Zoom Out');
     const fitBtn = this._makeTopBtn('Fit', 'btn-fit-course', () => this._actions.onFitCourse(), 'smw-btn smw-btn-xs');
-    const zoomIn = this._makeTopBtn('+', 'btn-zoom-in', () => this._actions.onZoomDelta(1.2), 'smw-btn smw-btn-xs');
+    const zoomIn = this._makeTopBtn('', 'btn-zoom-in', () => this._actions.onZoomDelta(1.2), 'smw-btn smw-btn-xs');
+    zoomIn.innerHTML = UI_ICONS.plus;
+    zoomIn.title = 'Zoom In';
+    zoomIn.setAttribute('aria-label', 'Zoom In');
 
     this._smartGuidesBtn = document.createElement('button');
     this._smartGuidesBtn.type = 'button';
@@ -980,7 +1019,8 @@ export class StudioChrome {
       this._store.setSmartGuides(!this._store.smartGuides);
     });
 
-    const cmdBtn = this._makeTopBtn('⌘K', 'btn-open-palette', () => this.openModal('palette'), 'smw-btn smw-btn-xs');
+    const cmdBtn = this._makeTopBtn('', 'btn-open-palette', () => this.openModal('palette'), 'smw-btn smw-btn-xs');
+    cmdBtn.innerHTML = `${UI_ICONS.keyboard}<span>Ctrl+K</span>`;
     cmdBtn.title = 'Open Quick Command Palette (Ctrl+K)';
 
     strip.append(zoomOut, fitBtn, zoomIn, this._smartGuidesBtn, cmdBtn);
@@ -1161,7 +1201,7 @@ export class StudioChrome {
       const header = document.createElement('button');
       header.type = 'button';
       header.className = 'smw-cat-header';
-      header.innerHTML = `<span>${cat.label}</span><span class="smw-cat-count">${items.length} ${isCollapsed ? '▸' : '▾'}</span>`;
+      header.innerHTML = `<span>${cat.label}</span><span class="smw-cat-count">${items.length}${isCollapsed ? UI_ICONS.chevronRightSm : UI_ICONS.chevronDownSm}</span>`;
       header.addEventListener('click', () => {
         this._actions.onUiClick?.();
         if (this._collapsedCategories.has(cat.id)) this._collapsedCategories.delete(cat.id);
@@ -1377,10 +1417,10 @@ export class StudioChrome {
     });
     wrap.appendChild(applyParBtn);
 
-    // Kishōtenketsu intensity chart
+    // Kishotenketsu intensity chart
     const chartCard = document.createElement('div');
     chartCard.className = 'smw-stat-card';
-    chartCard.innerHTML = `<div class="smw-insp-section-title">Kishōtenketsu Pacing Intensity</div>`;
+    chartCard.innerHTML = `<div class="smw-insp-section-title">Kishotenketsu Pacing Intensity</div>`;
     const barsRow = document.createElement('div');
     barsRow.className = 'smw-pacing-bars';
 
@@ -1439,13 +1479,13 @@ export class StudioChrome {
     const warnings = issues.filter((i) => i.severity === 'warning').length;
     if (errors > 0) {
       this._validatorBtn.dataset.state = 'error';
-      this._validatorBtn.textContent = `✕ ${errors} Err${warnings > 0 ? ` · ${warnings} Warn` : ''}`;
+      this._validatorBtn.innerHTML = `${UI_ICONS.errorCircle}<span>${errors} Err${warnings > 0 ? ` · ${warnings} Warn` : ''}</span>`;
     } else if (warnings > 0) {
       this._validatorBtn.dataset.state = 'warn';
-      this._validatorBtn.textContent = `⚠ ${warnings} Warn`;
+      this._validatorBtn.innerHTML = `${UI_ICONS.warnTriangle}<span>${warnings} Warn</span>`;
     } else {
       this._validatorBtn.dataset.state = 'valid';
-      this._validatorBtn.textContent = '✓ Valid';
+      this._validatorBtn.innerHTML = `${UI_ICONS.check}<span>Valid</span>`;
     }
 
     // Refresh Left Rail only when its visible signature changed & search isn't focused
@@ -1538,7 +1578,9 @@ export class StudioChrome {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'smw-btn smw-btn-icon';
-    closeBtn.textContent = '✕';
+    closeBtn.innerHTML = UI_ICONS.closeX;
+    closeBtn.title = 'Close (Esc)';
+    closeBtn.setAttribute('aria-label', 'Close');
     closeBtn.setAttribute('data-testid', 'modal-close');
     closeBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
@@ -1658,7 +1700,7 @@ export class StudioChrome {
     if (entry.creatorVerified) {
       const badge = document.createElement('span');
       badge.className = 'smw-verified-pill';
-      badge.textContent = '✓ Creator Verified';
+      badge.innerHTML = `${UI_ICONS.checkSm}<span>Creator Verified</span>`;
       thumb.appendChild(badge);
     }
 
@@ -1666,7 +1708,8 @@ export class StudioChrome {
     starBtn.type = 'button';
     starBtn.className = `smw-card-star-btn${entry.starred ? ' active' : ''}`;
     starBtn.title = 'Star Favorite';
-    starBtn.textContent = entry.starred ? '★' : '☆';
+    starBtn.setAttribute('aria-label', entry.starred ? 'Unstar Favorite' : 'Star Favorite');
+    starBtn.innerHTML = entry.starred ? UI_ICONS.starFilled : UI_ICONS.starOutline;
     starBtn.addEventListener('click', () => {
       this._actions.onUiClick?.();
       toggleStarStage(entry.id);
@@ -1944,7 +1987,7 @@ export class StudioChrome {
     if (issues.length === 0) {
       const ok = document.createElement('div');
       ok.className = 'smw-empty-state smw-val-ok';
-      ok.innerHTML = `<strong>✓ 100% Play-Ready!</strong><p>Zero overlaps, zero reachability blockers, and all water gaps &amp; rails are valid.</p>`;
+      ok.innerHTML = `<strong class="smw-val-ok-title">${UI_ICONS.checkCircle}<span>100% Play-Ready!</span></strong><p>Zero overlaps, zero reachability blockers, and all water gaps &amp; rails are valid.</p>`;
       list.appendChild(ok);
     } else {
       issues.forEach((issue, idx) => {
@@ -2163,10 +2206,10 @@ export class StudioChrome {
       <div class="smw-shortcuts-grid">
         <div class="smw-sc-group">
           <h3>Editing & Selection</h3>
-          <div class="smw-sc-row"><kbd>Ctrl / ⌘ + Z</kbd><span>Undo</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / ⌘ + Shift + Z</kbd><span>Redo</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / ⌘ + C / V</kbd><span>Copy / Paste at Cursor</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / ⌘ + D</kbd><span>Duplicate Selection</span></div>
+          <div class="smw-sc-row"><kbd>Ctrl / Cmd + Z</kbd><span>Undo</span></div>
+          <div class="smw-sc-row"><kbd>Ctrl / Cmd + Shift + Z</kbd><span>Redo</span></div>
+          <div class="smw-sc-row"><kbd>Ctrl / Cmd + C / V</kbd><span>Copy / Paste at Cursor</span></div>
+          <div class="smw-sc-row"><kbd>Ctrl / Cmd + D</kbd><span>Duplicate Selection</span></div>
           <div class="smw-sc-row"><kbd>Del / Backspace</kbd><span>Delete Selection</span></div>
           <div class="smw-sc-row"><kbd>Arrow Keys</kbd><span>Nudge Selection (Shift = 16px)</span></div>
           <div class="smw-sc-row"><kbd>Shift + Drag</kbd><span>Multi-select / Axis-lock move</span></div>
@@ -2180,8 +2223,8 @@ export class StudioChrome {
           <div class="smw-sc-row"><kbd>G</kbd><span>Cycle Snap Grid (48 / 16 / 8 / Free)</span></div>
           <div class="smw-sc-row"><kbd>M</kbd><span>Toggle 2D Live Motion Sim</span></div>
           <div class="smw-sc-row"><kbd>P / F5</kbd><span>Start / Stop Playtest</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / ⌘ + K</kbd><span>Open Command Palette</span></div>
-          <div class="smw-sc-row"><kbd>Ctrl / ⌘ + S</kbd><span>Save Stage to Library</span></div>
+          <div class="smw-sc-row"><kbd>Ctrl / Cmd + K</kbd><span>Open Command Palette</span></div>
+          <div class="smw-sc-row"><kbd>Ctrl / Cmd + S</kbd><span>Save Stage to Library</span></div>
           <div class="smw-sc-row"><kbd>Esc</kbd><span>Stop Playtest / Close Modal</span></div>
         </div>
       </div>

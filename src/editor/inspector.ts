@@ -254,7 +254,7 @@ export class PropertyInspector {
       hint.textContent =
         railCount > 0
           ? `Available rail indices: 0 .. ${railCount - 1}`
-          : 'No Steel Rails placed yet — add a Rail or switch mode.';
+          : 'No Steel Rails placed yet - add a Rail or switch mode.';
       fieldsCard.appendChild(hint);
     }
 

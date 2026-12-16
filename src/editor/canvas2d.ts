@@ -3740,7 +3740,15 @@ export class BlueprintCanvas {
     const phys = resolveEffectivePhysics(level);
     const lw = clamp(1.6 / Math.min(zoom, 1.4), 1, 2.2);
 
-    const drawTrajectory = (pts: Point2D[], apex: Point2D, color: string, dashed: boolean, label?: string) => {
+    type TrajectoryLabelSpec = string | { text: string; t?: number; dx?: number; dy?: number };
+
+    const drawTrajectory = (
+      pts: Point2D[],
+      apex: Point2D,
+      color: string,
+      dashed: boolean,
+      label?: TrajectoryLabelSpec,
+    ) => {
       if (pts.length < 2) return;
       ctx.save();
       ctx.strokeStyle = color;
@@ -3760,11 +3768,28 @@ export class BlueprintCanvas {
       ctx.fill();
 
       if (label) {
-        ctx.fillStyle = color;
-        ctx.font = '700 8px system-ui, sans-serif';
+        const spec = typeof label === 'string' ? { text: label } : label;
+        const anchor =
+          typeof spec.t === 'number'
+            ? pts[clamp(Math.round((pts.length - 1) * spec.t), 0, pts.length - 1)]
+            : apex;
+        const lx = anchor.x + (spec.dx ?? 0);
+        const ly = anchor.y + (spec.dy ?? -10);
+
+        ctx.font = '700 8px system-ui, -apple-system, sans-serif';
+        const pillW = Math.ceil(ctx.measureText(spec.text).width) + 8;
+        const pillH = 12;
+        drawRoundedRectPath(ctx, lx - pillW * 0.5, ly - pillH * 0.5, pillW, pillH, 3);
+        ctx.fillStyle = 'rgba(13, 19, 31, 0.88)';
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+
+        ctx.fillStyle = '#F8FAFC';
         ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(label, apex.x, apex.y - 4);
+        ctx.textBaseline = 'middle';
+        ctx.fillText(spec.text, lx, ly + 0.5);
       }
       ctx.restore();
     };
@@ -3780,8 +3805,18 @@ export class BlueprintCanvas {
 
     const walkArc = computeJumpTrajectory(sx, sy, phys.walk_max_speed, JUMP_VY, FLOOR_Y);
     const runArc = computeJumpTrajectory(sx, sy, phys.run_max_speed, JUMP_VY, FLOOR_Y);
-    drawTrajectory(walkArc.points, walkArc.apex, 'rgba(62, 240, 255, 0.72)', false, `Walk ${walkArc.maxRisePx}px`);
-    drawTrajectory(runArc.points, runArc.apex, 'rgba(255, 214, 56, 0.75)', true, `Sprint ${runArc.maxRisePx}px`);
+    drawTrajectory(walkArc.points, walkArc.apex, 'rgba(62, 240, 255, 0.72)', false, {
+      text: `Walk ${walkArc.maxRisePx}px`,
+      t: 0.40,
+      dx: -10,
+      dy: -6,
+    });
+    drawTrajectory(runArc.points, runArc.apex, 'rgba(255, 214, 56, 0.75)', true, {
+      text: `Sprint ${runArc.maxRisePx}px`,
+      t: 0.64,
+      dx: 18,
+      dy: -16,
+    });
 
     // Bouncepad parabolic launch envelopes
     const allPads: Array<{ kind: EntityKind; index: number; bp: BouncepadData }> = [

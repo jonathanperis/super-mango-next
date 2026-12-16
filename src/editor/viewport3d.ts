@@ -37,6 +37,7 @@ const MAX_HEARTS = 3;
 const GHOST_SAMPLE_INTERVAL_SEC = 1 / 15; // ~66.7ms (15Hz)
 const STATS_EMIT_INTERVAL_SEC = 0.08; // ~12Hz DOM telemetry throttle
 const SYNC_DEBOUNCE_MS = 220;
+const SOFTWARE_IDLE_RENDER_INTERVAL_MS = 160;
 
 export interface PlaytestStatsPayload {
   hearts: number;
@@ -172,6 +173,10 @@ export class StudioViewport3D {
   private _rebuildInFlight: Promise<void> | null = null;
   private _pendingRebuildAfterCurrent: { level: LevelData; seq: number } | null = null;
   private _rebuildCount = 0;
+  private _rebuildingScene = false;
+  private _isSoftwareGl = false;
+  private _previewDirty = true;
+  private _lastSoftwareRenderMs = 0;
 
   private _worldWPx = GAME_W * 4;
   private _interiorWaterfallXs: number[] = [];
@@ -256,6 +261,48 @@ export class StudioViewport3D {
     return this._isPlaying;
   }
 
+  isSynced(): boolean {
+    if (this._disposed || !this._isReady) return false;
+    if (this._syncTimer !== null || this._rebuildInFlight !== null || this._rebuildingScene) {
+      return false;
+    }
+    const latest = this._queuedLevel ?? this._currentLevel;
+    return this._computeWorldSignature(latest) === this._builtWorldKey;
+  }
+
+  async waitSynced(): Promise<void> {
+    await this._initPromise;
+    if (this._disposed || !this._isReady) return;
+    if (this._syncTimer !== null) {
+      clearTimeout(this._syncTimer);
+      this._syncTimer = null;
+      const latest = this._queuedLevel;
+      if (latest && !this._isPlaying && this._computeWorldSignature(latest) !== this._builtWorldKey) {
+        this._scheduleRebuild(latest, this._rebuildSeq);
+      }
+    }
+    while (this._rebuildInFlight && !this._disposed) {
+      await this._rebuildInFlight;
+    }
+  }
+
+  private _detectSoftwareGl(renderer: THREE.WebGLRenderer): boolean {
+    try {
+      const gl = renderer.getContext();
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const unmasked = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? '') : '';
+      const vendor = ext ? String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) ?? '') : '';
+      const rendererStr = String(gl.getParameter(gl.RENDERER) ?? '');
+      return /swiftshader|llvmpipe|softpipe/i.test(`${unmasked} ${vendor} ${rendererStr}`);
+    } catch {
+      return false;
+    }
+  }
+
+  private _markPreviewDirty(): void {
+    this._previewDirty = true;
+  }
+
   private _setStatus(status: 'loading' | 'ready' | 'error', detail?: string): void {
     this._status = status;
     this._callbacks.onStatusChange?.(status, detail);
@@ -316,6 +363,7 @@ export class StudioViewport3D {
     const pxPerScreenPx = (GAME_W / Math.max(320, this._viewportW || 640)) / this._previewZoom;
     const nextX = clamp(this._previewTargetX - dx * pxPerScreenPx * 1.15, 0, Math.max(GAME_W, this._worldWPx));
     this._previewTargetX = nextX;
+    this._markPreviewDirty();
     this._callbacks.onPreviewCameraChange?.(nextX);
   };
 
@@ -345,10 +393,12 @@ export class StudioViewport3D {
         Math.max(GAME_W, this._worldWPx),
       );
       this._previewTargetX = nextX;
+      this._markPreviewDirty();
       this._callbacks.onPreviewCameraChange?.(nextX);
     } else {
       const factor = e.deltaY < 0 ? 1.08 : 1 / 1.08;
       this._previewZoom = clamp(this._previewZoom * factor, 0.62, 1.65);
+      this._markPreviewDirty();
     }
   };
 
@@ -365,7 +415,7 @@ export class StudioViewport3D {
   };
 
   private async _init(): Promise<void> {
-    this._setStatus('loading', 'Initializing 3D clay diorama…');
+    this._setStatus('loading', 'Initializing 3D clay diorama...');
     if (!probeWebGL2Available()) {
       this._setStatus('error', 'WebGL2 unavailable in this browser context.');
       return;
@@ -387,13 +437,14 @@ export class StudioViewport3D {
           if (this._isPlaying) {
             this.stopPlaytest();
           }
-          this._callbacks.onToast?.('3D graphics context paused — restoring…', 'warn');
+          this._callbacks.onToast?.('3D graphics context paused - restoring...', 'warn');
         },
         onContextRestored: () => {
           this._handleContextRestored();
         },
       });
       this._diorama = diorama;
+      this._isSoftwareGl = this._detectSoftwareGl(diorama.renderer);
       diorama.renderer.debug.checkShaderErrors = Boolean(import.meta.env.DEV);
 
       const { renderer, scene, camera } = diorama;
@@ -437,7 +488,7 @@ export class StudioViewport3D {
       const player = this._createPlayer(scene, particles);
       this._player = player;
 
-      this._setStatus('loading', 'Preloading sculpted 3D clay cast…');
+      this._setStatus('loading', 'Preloading sculpted 3D clay cast...');
 
       // Preload EVERY sculpted clay entity GLB + Mango GLB once so edits never stall!
       await Promise.all([
@@ -735,69 +786,77 @@ export class StudioViewport3D {
       return;
     }
 
-    // Tear down previous world/entities BEFORE building next so _sharedHeroAtlasCache is cleanly refreshed
-    entities.clearLevel();
-    this._world?.dispose();
-    this._world = null;
-    this._physics?.dispose();
-    this._physics = null;
+    // Tear down previous world/entities BEFORE building next so _sharedHeroAtlasCache is cleanly refreshed.
+    // _rebuildingScene guards _frame() against rendering an empty sky dome mid-transition.
+    const prevRebuilding = this._rebuildingScene;
+    this._rebuildingScene = true;
+    try {
+      entities.clearLevel();
+      this._world?.dispose();
+      this._world = null;
+      this._physics?.dispose();
+      this._physics = null;
 
-    const [nextWorld] = await Promise.all([
-      buildSandboxWorld(diorama.scene, nextLevel, gltfLoader, texLoader),
-      // Refreshes _heroPropsAtlas cleanly after world.dispose() while all 24 GLBs stay hot-cached
-      entities.loadAssets(gltfLoader, texLoader, ALL_ASSETS_PRELOAD_LEVEL),
-    ]);
+      const [nextWorld] = await Promise.all([
+        buildSandboxWorld(diorama.scene, nextLevel, gltfLoader, texLoader),
+        // Refreshes _heroPropsAtlas cleanly after world.dispose() while all 24 GLBs stay hot-cached
+        entities.loadAssets(gltfLoader, texLoader, ALL_ASSETS_PRELOAD_LEVEL),
+      ]);
 
-    if (this._disposed || (typeof seq === 'number' && seq !== this._rebuildSeq)) {
-      nextWorld.dispose();
-      nextPhysics.dispose();
-      return;
+      if (this._disposed) {
+        nextWorld.dispose();
+        nextPhysics.dispose();
+        return;
+      }
+
+      this._physics = nextPhysics;
+      this._world = nextWorld;
+      this._currentLevel = nextLevel;
+      this._builtWorldKey = this._computeWorldSignature(rawLevel);
+      this._rebuildCount += 1;
+
+      this._worldWPx = worldWidthPx(nextLevel);
+      this._waterfallAnchors = nextWorld.waterGapAnchors ?? [];
+      this._interiorWaterfallXs = (nextLevel.floor_gaps || [])
+        .filter((gx) => gx > 0)
+        .map((gx) => (gx + 16) / TILE_SIZE);
+
+      diorama.invalidateSceneCache?.();
+      if (nextLevel.defaultLighting && nextLevel.defaultLighting !== this._lightingPreset) {
+        this._lightingPreset = nextLevel.defaultLighting;
+        diorama.setLightingPreset(this._lightingPreset);
+      }
+
+      entities.physics = nextPhysics;
+      player.physicsWorld = nextPhysics;
+
+      entities.buildLevel(nextLevel);
+      this._disablePointLights();
+      player.configureLevel(nextLevel);
+
+      this._cameraRig?.setWorldBounds(this._worldWPx, nextLevel.last_star ?? null, nextLevel.physics);
+
+      if (this._viewportW >= 16 && this._viewportH >= 16) {
+        nextWorld.setViewportAspect?.(this._viewportW / this._viewportH);
+      }
+
+      this._particles?.clearDynamic();
+      this._prewarmMist();
+
+      const activeWonder = this._isPlaying ? this._playState.wonderActive : this._wonderPreview;
+      entities.setWonderActive(activeWonder);
+      diorama.setWonderMode(activeWonder, activeWonder ? 1 : 0, true);
+
+      entities.setCullingEnabled(true);
+      const focusX3 = this._previewCurrentX / TILE_SIZE;
+      (entities as { _applyOffscreenCulling?: (x: number, d?: number) => void })._applyOffscreenCulling?.(
+        focusX3,
+        Math.max(7.2, 8.5 / this._previewZoom),
+      );
+      this._markPreviewDirty();
+    } finally {
+      this._rebuildingScene = prevRebuilding;
     }
-
-    this._physics = nextPhysics;
-    this._world = nextWorld;
-    this._currentLevel = nextLevel;
-    this._builtWorldKey = this._computeWorldSignature(rawLevel);
-    this._rebuildCount += 1;
-
-    this._worldWPx = worldWidthPx(nextLevel);
-    this._waterfallAnchors = nextWorld.waterGapAnchors ?? [];
-    this._interiorWaterfallXs = (nextLevel.floor_gaps || [])
-      .filter((gx) => gx > 0)
-      .map((gx) => (gx + 16) / TILE_SIZE);
-
-    diorama.invalidateSceneCache?.();
-    if (nextLevel.defaultLighting && nextLevel.defaultLighting !== this._lightingPreset) {
-      this._lightingPreset = nextLevel.defaultLighting;
-      diorama.setLightingPreset(this._lightingPreset);
-    }
-
-    entities.physics = nextPhysics;
-    player.physicsWorld = nextPhysics;
-
-    entities.buildLevel(nextLevel);
-    this._disablePointLights();
-    player.configureLevel(nextLevel);
-
-    this._cameraRig?.setWorldBounds(this._worldWPx, nextLevel.last_star ?? null, nextLevel.physics);
-
-    if (this._viewportW >= 16 && this._viewportH >= 16) {
-      nextWorld.setViewportAspect?.(this._viewportW / this._viewportH);
-    }
-
-    this._particles?.clearDynamic();
-    this._prewarmMist();
-
-    const activeWonder = this._isPlaying ? this._playState.wonderActive : this._wonderPreview;
-    entities.setWonderActive(activeWonder);
-    diorama.setWonderMode(activeWonder, activeWonder ? 1 : 0, true);
-
-    entities.setCullingEnabled(true);
-    const focusX3 = this._previewCurrentX / TILE_SIZE;
-    (entities as { _applyOffscreenCulling?: (x: number, d?: number) => void })._applyOffscreenCulling?.(
-      focusX3,
-      Math.max(7.2, 8.5 / this._previewZoom),
-    );
   }
 
   private async _warmUpShaders(): Promise<void> {
@@ -914,6 +973,7 @@ export class StudioViewport3D {
       diorama.updateShadowFocus(this._previewCurrentX / TILE_SIZE, 2.0);
       composer.render();
     }
+    this._markPreviewDirty();
     this._callbacks.onToast?.('3D graphics restored!', 'ok');
   }
 
@@ -968,14 +1028,33 @@ export class StudioViewport3D {
       return;
     }
     const run = async () => {
-      let nextJob: { level: LevelData; seq: number } | null = { level, seq };
-      while (nextJob && !this._disposed) {
-        const job = nextJob;
-        this._pendingRebuildAfterCurrent = null;
-        if (job.seq === this._rebuildSeq) {
-          await this._buildWorldAndEntities(job.level, job.seq);
+      this._rebuildingScene = true;
+      if (this._isReady) {
+        this._setStatus('loading', 'Building 3D...');
+      }
+      try {
+        let nextJob: { level: LevelData; seq: number } | null = { level, seq };
+        while (nextJob && !this._disposed) {
+          const job = nextJob;
+          this._pendingRebuildAfterCurrent = null;
+          if (job.seq === this._rebuildSeq) {
+            await this._buildWorldAndEntities(job.level, job.seq);
+          }
+          nextJob = this._pendingRebuildAfterCurrent;
         }
-        nextJob = this._pendingRebuildAfterCurrent;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || 'Failed to rebuild 3D viewport');
+        console.error('[StudioViewport3D] rebuild failed:', err);
+        if (!this._disposed) {
+          this._setStatus('error', msg);
+        }
+        return;
+      } finally {
+        this._rebuildingScene = false;
+        this._markPreviewDirty();
+      }
+      if (!this._disposed && this._isReady) {
+        this._setStatus('ready');
       }
     };
     this._rebuildInFlight = run().finally(() => {
@@ -996,26 +1075,56 @@ export class StudioViewport3D {
     const sig = this._computeWorldSignature(level);
     if (sig !== this._builtWorldKey) {
       const seq = ++this._rebuildSeq;
-      await this._buildWorldAndEntities(level, seq);
+      this._rebuildingScene = true;
+      if (this._isReady) {
+        this._setStatus('loading', 'Building 3D...');
+      }
+      try {
+        await this._buildWorldAndEntities(level, seq);
+      } finally {
+        this._rebuildingScene = false;
+        this._markPreviewDirty();
+      }
+      if (!this._disposed && this._isReady) {
+        this._setStatus('ready');
+      }
     }
   }
 
   setLightingPreset(preset: LightingPreset): void {
     this._lightingPreset = preset;
     this._diorama?.setLightingPreset(preset);
+    this._markPreviewDirty();
   }
 
   setWonderPreview(enabled: boolean): void {
     this._wonderPreview = Boolean(enabled);
     if (!this._isPlaying) {
-      this._diorama?.setWonderMode(this._wonderPreview, this._wonderPreview ? 1 : 0);
+      this._diorama?.setWonderMode(this._wonderPreview, this._wonderPreview ? 1 : 0, true);
       this._entities?.setWonderActive(this._wonderPreview);
+      this._markPreviewDirty();
+      if (
+        this._isReady &&
+        !this._rebuildingScene &&
+        this._world &&
+        this._viewportW >= 16 &&
+        this._viewportH >= 16 &&
+        !this._diorama?.isContextLost?.()
+      ) {
+        this._tickPreview(1 / 60);
+        this._composer?.render();
+        this._previewDirty = false;
+        if (this._isSoftwareGl) {
+          this._lastSoftwareRenderMs = performance.now();
+        }
+      }
     }
   }
 
   setCameraX(xPx: number): void {
     if (!Number.isFinite(xPx)) return;
     this._previewTargetX = clamp(xPx, 0, Math.max(GAME_W, this._worldWPx));
+    this._markPreviewDirty();
   }
 
   syncSize(force = false): void {
@@ -1036,6 +1145,7 @@ export class StudioViewport3D {
     this._world?.setViewportAspect?.(aspect);
     this._diorama?.resize(w, h);
     this._composer?.setSize(w, h);
+    this._markPreviewDirty();
   }
 
   async startPlaytest(level: LevelData, startPos?: { x: number; y: number }): Promise<void> {
@@ -1213,6 +1323,7 @@ export class StudioViewport3D {
       this._previewTargetX = this._previewCurrentX;
       this._applyPreviewCameraPose();
     }
+    this._markPreviewDirty();
 
     this._callbacks.onPlaytestStopped?.(ghostCopy, wasCleared);
 
@@ -1403,9 +1514,30 @@ export class StudioViewport3D {
       return;
     }
 
+    // Guard composer render during atomic rebuild so the 3D viewport never flashes empty sky
+    if (this._rebuildingScene || !this._world) {
+      this._lastTs = now;
+      this._rafId = requestAnimationFrame(this._frame);
+      return;
+    }
+
     // Pause heavy 3D rendering while viewport is hidden (e.g., 2D-only mode)
     if (this._viewportW < 16 || this._viewportH < 16) {
       this._lastTs = now;
+      this._rafId = requestAnimationFrame(this._frame);
+      return;
+    }
+
+    // Pace stationary Software GL preview renders to ~6 FPS unless dirty or dragging
+    const cameraSettling = !this._isPlaying && Math.abs(this._previewTargetX - this._previewCurrentX) > 0.25;
+    if (
+      this._isSoftwareGl &&
+      !this._isPlaying &&
+      !this._dragActive &&
+      !this._previewDirty &&
+      !cameraSettling &&
+      now - this._lastSoftwareRenderMs < SOFTWARE_IDLE_RENDER_INTERVAL_MS
+    ) {
       this._rafId = requestAnimationFrame(this._frame);
       return;
     }
@@ -1439,6 +1571,10 @@ export class StudioViewport3D {
     }
 
     this._composer?.render();
+    this._previewDirty = false;
+    if (this._isSoftwareGl) {
+      this._lastSoftwareRenderMs = now;
+    }
     this._rafId = requestAnimationFrame(this._frame);
   };
 
