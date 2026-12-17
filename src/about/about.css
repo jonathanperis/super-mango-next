@@ -129,6 +129,7 @@ html {
   scroll-padding-top: 68px;
   -webkit-text-size-adjust: 100%;
   background: #0d131f;
+  overflow-x: clip;
 }
 
 body {
@@ -385,7 +386,7 @@ a {
   justify-content: flex-start;
   padding: 72px 20px 236px;
   isolation: isolate;
-  overflow: hidden;
+  overflow: clip;
 }
 .hero-stage {
   position: absolute;
