@@ -1718,6 +1718,51 @@ export class MangoPlayer {
     this._morphTargets.MouthSmile = 0.9;
   }
 
+  /**
+   * Launches Mango cleanly off a Whimsy Bud (`BLOOM HOP!` / coins / sparkle) while clearing
+   * Ground Pound, Fast-Fall, Roll, and Wall-Slide states so full horizontal air steering stays responsive.
+   */
+  applyBudBounce(
+    launchVy: number,
+    opts?: { trailColor?: number; groundPoundBoost?: number },
+  ): void {
+    const wasGroundPounding = this.isGroundPounding;
+    this.isGroundPounding = false;
+    this._gpWindupTimer = 0;
+    this.isFastFalling = false;
+    this.isRolling = false;
+    this.rollTimer = 0;
+    this._rollSpinRad = 0;
+    this.isRollJumping = false;
+    this._rollJumpFlourishTimer = 0;
+    this.isSideFlipping = false;
+    this._sideFlipTimer = 0;
+    this.isCrouching = false;
+    this.isBackflipping = false;
+    this._backflipTimer = 0;
+    this.isWallSliding = false;
+    this.wallSlideDir = 0;
+    this._wallCoyoteTimer = 0;
+    this._wallJumpKickTimer = 0;
+    this.isMidAirTwirling = false;
+    this._twirlTimer = 0;
+    this._canMidAirTwirl = true;
+    this.onGround = false;
+    this.onVine = false;
+    this.airIsRunning = this.isRunning;
+    this.coyoteTimer = 0;
+    this.jumpCutArmed = false;
+
+    const boost = wasGroundPounding && opts?.groundPoundBoost ? opts.groundPoundBoost : 1.0;
+    this.vy = launchVy * boost;
+    if (opts?.trailColor !== undefined) {
+      this._jumpTrailBoost = true;
+      this._jumpTrailColor = opts.trailColor;
+    }
+    this._squashScale.set(0.82, 1.24, 0.82);
+    this._squashVel.set(-0.5, 1.1, -0.5);
+  }
+
   startVictoryCelebration() {
     this._victoryMode = true;
     this._victoryJumpDone = false;
@@ -2096,6 +2141,12 @@ export class MangoPlayer {
     const prevCenterX = this.wx + PLAYER_FRAME_W * 0.5;
     const preImpactVy = this.vy;
     const wasGroundPounding = this.isGroundPounding;
+
+    // Safety invariant: any external upward launch (bud, spring, bounce, etc.) must immediately exit Ground Pound
+    // so Mango can never get locked in vertical-only damping with horizontal air control disabled!
+    if (this.isGroundPounding && this._gpWindupTimer <= 0 && this.vy < -60) {
+      this.isGroundPounding = false;
+    }
 
     // Mid-air Ground Pound wind-up pause -> high-speed slam dive!
     if (this.isGroundPounding) {

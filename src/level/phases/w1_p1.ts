@@ -46,7 +46,7 @@ export const WORLD1_PHASE_1: LevelData = {
     { x: 1840, tile_height: 2, tile_width: 1, surface: 'pillar' },
     { x: 2016, tile_height: 2, tile_width: 1, surface: 'pillar' },
     { x: 2192, tile_height: 1, tile_width: 1, surface: 'terrace' },
-    { x: 2240, tile_height: 2, tile_width: 2, surface: 'terrace' },
+    { x: 2240, tile_height: 2, tile_width: 3, surface: 'terrace' },
   ],
   coins: [
     { x: 112, y: 214 },
@@ -85,7 +85,7 @@ export const WORLD1_PHASE_1: LevelData = {
     { x: 306, y: 232, reward: 'coins' },
     { x: 616, y: 232, reward: 'bounce' },
     { x: 1204, y: 232, reward: 'sparkle' },
-    { x: 1356, y: 232, reward: 'bounce' },
+    { x: 1344, y: 232, reward: 'bounce' },
   ],
   wonder_flower: {
     x: 1140,

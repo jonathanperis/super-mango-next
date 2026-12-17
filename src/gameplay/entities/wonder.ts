@@ -1173,6 +1173,30 @@ function _startNonBounceBudVanish(ctx, bud) {
   bud.vanished = false;
 }
 
+function _launchPlayerFromBud(
+  player: any,
+  launchVy: number,
+  opts?: { trailColor?: number; groundPoundBoost?: number },
+) {
+  if (!player) return;
+  if (typeof player.applyBudBounce === 'function') {
+    player.applyBudBounce(launchVy, opts);
+    return;
+  }
+  const boost = player.isGroundPounding && opts?.groundPoundBoost ? opts.groundPoundBoost : 1.0;
+  player.isGroundPounding = false;
+  player._gpWindupTimer = 0;
+  player.isFastFalling = false;
+  player.isRolling = false;
+  player.vy = launchVy * boost;
+  player.onGround = false;
+  player.onVine = false;
+  if (opts?.trailColor !== undefined) {
+    player._jumpTrailBoost = true;
+    player._jumpTrailColor = opts.trailColor;
+  }
+}
+
 export function checkWonderCollisions(ctx, player, phit) {
   // 1. Big Whimsy Coins (3 per course)
   for (let i = 0; i < ctx._wonderCoins.length; i++) {
@@ -1256,19 +1280,13 @@ export function checkWonderCollisions(ctx, player, phit) {
             ctx.particles?.emitSparkle?.(pos.x + (k - 2) * 0.18, pos.y + 0.35 + (k % 2) * 0.14, pos.z, 4, 0xffd848);
           }
           if (player && onTop) {
-            player.vy = -215;
-            player.onGround = false;
-            player.onVine = false;
+            _launchPlayerFromBud(player, -215);
           }
           ctx.particles?.emitPopup?.(pos.x, pos.y + 0.45, pos.z, '+500 BLOSSOM!', '#ffe866', 1.08);
           ctx.audio?.playCoin?.(4, ctx._audioPan(pos.x));
         } else if (bud.reward === 'bounce') {
           if (player) {
-            player.vy = -425;
-            player.onGround = false;
-            player.onVine = false;
-            player._jumpTrailBoost = true;
-            player._jumpTrailColor = 0x7affeb;
+            _launchPlayerFromBud(player, -425, { trailColor: 0x7affeb, groundPoundBoost: 1.12 });
           }
           bud.reBounceCooldown = 0.25;
           ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, 'BLOOM HOP!', '#78ffdf', 1.08);
@@ -1276,9 +1294,7 @@ export function checkWonderCollisions(ctx, player, phit) {
         } else {
           _startNonBounceBudVanish(ctx, bud);
           if (player && onTop) {
-            player.vy = -215;
-            player.onGround = false;
-            player.onVine = false;
+            _launchPlayerFromBud(player, -215);
           }
           ctx.particles?.emitCelebrationBurst?.(pos.x, pos.y + 0.3, pos.z);
           ctx.particles?.emitPopup?.(pos.x, pos.y + 0.42, pos.z, '+300 SPARKLE!', '#ff9cf6', 1.08);
@@ -1288,11 +1304,7 @@ export function checkWonderCollisions(ctx, player, phit) {
       }
     } else if (onTop && bud.reward === 'bounce' && (bud.reBounceCooldown ?? 0) <= 0 && player) {
       // Keep bloomed 'bounce' buds playfully springy on subsequent top jumps (never pass through!)
-      player.vy = -425;
-      player.onGround = false;
-      player.onVine = false;
-      player._jumpTrailBoost = true;
-      player._jumpTrailColor = 0x7affeb;
+      _launchPlayerFromBud(player, -425, { trailColor: 0x7affeb, groundPoundBoost: 1.12 });
       bud.reBounceCooldown = 0.25;
       bud.bouncePopTimer = 0.28;
       const pos = bud.node.position;

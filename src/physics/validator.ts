@@ -18,6 +18,7 @@ import {
   ROPE_STEP,
   VINE_H,
   VINE_STEP,
+  worldWidthPx,
 } from '../level/coordinates';
 import type { LevelData, Point2D } from '../level/types';
 import type { PhysicsWorld, SolidBoxPx, WaterVolume } from './physicsWorld';
@@ -394,9 +395,39 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
   });
 
   // 6f. Enclosed Floor Pit Anti-Soft-Lock Sweep: every valley between two tall front-lane terraces
-  // (`surface: 'terrace'`, h > MANGO_MAX_JUMP_PX) MUST provide an in-pit escape (bouncepad launching above wall,
-  // floor-reaching climbable, or low step-out)! Recessed 2.5D pillars (`surface: 'pillar'`) sit behind FRONT_LANE_Z
-  // and never block lower-meadow passage.
+  // (`surface: 'terrace'`, h > MANGO_MAX_JUMP_PX) — AND any playable pocket between a tall front-lane
+  // terrace and the left/right world boundary — MUST provide an in-pit escape (bouncepad launching above
+  // wall, floor-reaching climbable, or low step-out)! Recessed 2.5D pillars (`surface: 'pillar'`) sit
+  // behind FRONT_LANE_Z and never block lower-meadow passage.
+  const hasPitEscape = (
+    pitX0: number,
+    pitX1: number,
+    minWallH: number,
+    leftWallY: number | null,
+    rightWallY: number | null,
+  ): boolean => {
+    const hasPitBounce = bouncepads.some(
+      (bp) => bp.x + 24 >= pitX0 && bp.x + 24 <= pitX1 && bounceHeightPx(bp.launch_vy) >= minWallH - 8,
+    );
+    const hasPitClimb = climbables.some(
+      (cl) =>
+        cl.x >= pitX0 - 16 &&
+        cl.x <= pitX1 + 16 &&
+        FLOOR_Y - cl.bottom <= MANGO_MAX_JUMP_PX + 12 &&
+        ((leftWallY !== null && cl.top <= leftWallY + 12) ||
+          (rightWallY !== null && cl.top <= rightWallY + 12)),
+    );
+    const hasPitFloat = floatRects.some(
+      (fr) =>
+        fr.x1 >= pitX0 &&
+        fr.x0 <= pitX1 &&
+        FLOOR_Y - fr.yTop <= MANGO_MAX_JUMP_PX &&
+        ((leftWallY !== null && fr.yTop - leftWallY <= MANGO_MAX_JUMP_PX) ||
+          (rightWallY !== null && fr.yTop - rightWallY <= MANGO_MAX_JUMP_PX)),
+    );
+    return hasPitBounce || hasPitClimb || hasPitFloat;
+  };
+
   const sortedFrontWalls = pillars
     .filter((p) => p.surface === 'terrace')
     .sort((a, b) => a.x - b.x);
@@ -411,27 +442,31 @@ export function validateAndResolveWorldVolumes(level: LevelData, physics: Physic
     if (!leftTall || !rightTall) continue;
     // Skip if there is an interior low terrace inside this pit (handled by adjacent pairs)
     const minWallH = Math.min(leftP.h, rightP.h);
-    const hasPitBounce = bouncepads.some(
-      (bp) => bp.x + 24 >= pitX0 && bp.x + 24 <= pitX1 && bounceHeightPx(bp.launch_vy) >= minWallH - 8,
-    );
-    const hasPitClimb = climbables.some(
-      (cl) =>
-        cl.x >= pitX0 - 16 &&
-        cl.x <= pitX1 + 16 &&
-        FLOOR_Y - cl.bottom <= MANGO_MAX_JUMP_PX + 12 &&
-        (cl.top <= leftP.y + 12 || cl.top <= rightP.y + 12),
-    );
-    const hasPitFloat = floatRects.some(
-      (fr) =>
-        fr.x1 >= pitX0 &&
-        fr.x0 <= pitX1 &&
-        FLOOR_Y - fr.yTop <= MANGO_MAX_JUMP_PX &&
-        (fr.yTop - leftP.y <= MANGO_MAX_JUMP_PX || fr.yTop - rightP.y <= MANGO_MAX_JUMP_PX),
-    );
-    if (!hasPitBounce && !hasPitClimb && !hasPitFloat) {
+    if (!hasPitEscape(pitX0, pitX1, minWallH, leftP.y, rightP.y)) {
       reachabilityIssues.push(
         `enclosed pit [${pitX0}..${pitX1}] between tall pillars (h=${leftP.h}/${rightP.h}px) has no bouncepad/climbable/float escape`,
       );
+    }
+  }
+
+  if (sortedFrontWalls.length > 0) {
+    const worldW = worldWidthPx(resolved);
+    const firstP = sortedFrontWalls[0];
+    if (firstP.h > MANGO_MAX_JUMP_PX && firstP.x >= 24) {
+      if (!hasPitEscape(0, firstP.x, firstP.h, null, firstP.y)) {
+        reachabilityIssues.push(
+          `enclosed pit [0..${firstP.x}] between left world edge and tall pillar (h=${firstP.h}px) has no bouncepad/climbable/float escape`,
+        );
+      }
+    }
+    const lastP = sortedFrontWalls[sortedFrontWalls.length - 1];
+    const endPitX0 = lastP.x + lastP.w;
+    if (lastP.h > MANGO_MAX_JUMP_PX && worldW - endPitX0 >= 24) {
+      if (!hasPitEscape(endPitX0, worldW, lastP.h, lastP.y, null)) {
+        reachabilityIssues.push(
+          `enclosed pit [${endPitX0}..${worldW}] between tall pillar (h=${lastP.h}px) and right world edge has no bouncepad/climbable/float escape`,
+        );
+      }
     }
   }
 

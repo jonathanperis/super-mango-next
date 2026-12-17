@@ -1800,6 +1800,7 @@ export const STARTER_TEMPLATES: readonly StarterTemplate[] = [
         { x: 144, tile_height: 1, tile_width: 3, surface: 'terrace' },
         { x: 2144, tile_height: 1, tile_width: 1, surface: 'terrace' },
         { x: 2192, tile_height: 2, tile_width: 2, surface: 'terrace' },
+        { x: 2288, tile_height: 1, tile_width: 1, surface: 'terrace' },
       ],
       coins: [
         { x: 168, y: 176 },
@@ -1873,6 +1874,7 @@ export const STARTER_TEMPLATES: readonly StarterTemplate[] = [
         { x: 1440, tile_height: 2, tile_width: 3, surface: 'terrace' },
         { x: 2240, tile_height: 1, tile_width: 2, surface: 'terrace' },
         { x: 2336, tile_height: 2, tile_width: 2, surface: 'terrace' },
+        { x: 2432, tile_height: 1, tile_width: 1, surface: 'terrace' },
       ],
       coins: [
         { x: 184, y: 176 },
@@ -1957,6 +1959,7 @@ export const STARTER_TEMPLATES: readonly StarterTemplate[] = [
         { x: 1668, tile_height: 2, tile_width: 2, surface: 'terrace' },
         { x: 2160, tile_height: 1, tile_width: 1, surface: 'terrace' },
         { x: 2208, tile_height: 2, tile_width: 2, surface: 'terrace' },
+        { x: 2304, tile_height: 1, tile_width: 1, surface: 'terrace' },
       ],
       coins: [
         { x: 660, y: 142 },
@@ -2046,6 +2049,7 @@ export const STARTER_TEMPLATES: readonly StarterTemplate[] = [
         { x: 1464, tile_height: 3, tile_width: 1, surface: 'terrace' },
         { x: 2160, tile_height: 1, tile_width: 1, surface: 'terrace' },
         { x: 2208, tile_height: 2, tile_width: 2, surface: 'terrace' },
+        { x: 2304, tile_height: 1, tile_width: 1, surface: 'terrace' },
       ],
       coins: [
         { x: 176, y: 174 },
@@ -2141,6 +2145,7 @@ export const STARTER_TEMPLATES: readonly StarterTemplate[] = [
         { x: 2048, tile_height: 3, tile_width: 1, surface: 'terrace' },
         { x: 2176, tile_height: 1, tile_width: 1, surface: 'terrace' },
         { x: 2224, tile_height: 2, tile_width: 2, surface: 'terrace' },
+        { x: 2320, tile_height: 1, tile_width: 1, surface: 'terrace' },
       ],
       coins: [
         // Act 1 starter arc & bounce guide

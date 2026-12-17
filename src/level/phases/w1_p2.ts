@@ -46,8 +46,8 @@ export const WORLD1_PHASE_2: LevelData = {
     { x: 1928, tile_height: 1, tile_width: 1, surface: 'terrace' },
     { x: 1976, tile_height: 2, tile_width: 2, surface: 'terrace' },
     { x: 2264, tile_height: 2, tile_width: 3, surface: 'terrace' },
-    { x: 2584, tile_height: 1, tile_width: 1, surface: 'terrace' },
-    { x: 2632, tile_height: 2, tile_width: 2, surface: 'terrace' },
+    { x: 2596, tile_height: 1, tile_width: 1, surface: 'terrace' },
+    { x: 2644, tile_height: 2, tile_width: 3, surface: 'terrace' },
   ],
   coins: [
     { x: 120, y: 210 },

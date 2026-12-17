@@ -311,6 +311,7 @@ export const COMPOSER_SEGMENTS: readonly ComposerSegmentSpec[] = [
         platforms: [
           { x: offsetX + 592, tile_height: 1, tile_width: 1, surface: 'terrace' },
           { x: offsetX + 640, tile_height: 2, tile_width: 2, surface: 'terrace' },
+          { x: offsetX + 736, tile_height: 1, tile_width: 1, surface: 'terrace' },
         ],
         wonder_seed: { x: offsetX + 676, y: 128 },
         wonder_coins: [{ id: 1, x: offsetX + 340, y: 74 }],

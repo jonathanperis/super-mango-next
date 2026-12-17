@@ -111,7 +111,7 @@ function build20ScreenMegaCourse(): LevelData {
     { x: 6560, tile_height: 1, tile_width: 3, surface: 'terrace' },
     { x: 6960, tile_height: 3, tile_width: 4, surface: 'terrace' },
     { x: 7440, tile_height: 1, tile_width: 4, surface: 'terrace' },
-    { x: 7740, tile_height: 3, tile_width: 4, surface: 'terrace' },
+    { x: 7740, tile_height: 3, tile_width: 5, surface: 'terrace' },
   ];
 
   const rails: LevelData['rails'] = [
