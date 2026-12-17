@@ -1710,9 +1710,9 @@ async function boot(): Promise<void> {
       prewarmMistForPhase();
     }
     entities.setCullingEnabled(true);
-    (entities as { _applyOffscreenCulling?: (camX: number) => void })._applyOffscreenCulling?.(
-      cameraRig.camTarget.x,
-    );
+    (
+      entities as { _applyOffscreenCulling?: (camX: number, maxDist?: number) => void }
+    )._applyOffscreenCulling?.(cameraRig.camTarget.x, cameraRig.getCullHalfWidth());
   }
 
   loadPhaseFn = async (
@@ -2149,6 +2149,7 @@ async function boot(): Promise<void> {
     if (inHitstop) {
       state.hitstopTimer = Math.max(0, state.hitstopTimer - dt);
     }
+    const cullHalfW = cameraRig.getCullHalfWidth();
 
     if (!inHitstop) {
       if (state.phase === 'playing') {
@@ -2163,7 +2164,7 @@ async function boot(): Promise<void> {
         player.step(dt, inp, entities, cameraRig.camTarget.x);
         physics.step(dt);
         const camRevealX = cameraRig.camPx + GAME_W + 48;
-        entities.step(dt, player, state.hearts, camRevealX, cameraRig.camTarget.x);
+        entities.step(dt, player, state.hearts, camRevealX, cameraRig.camTarget.x, cullHalfW);
 
         // Edge-triggered subtle foley & micro-impulse for expressive movement moves (zero allocs)
         const pExt = player as unknown as {
@@ -2291,7 +2292,7 @@ async function boot(): Promise<void> {
     dampedPlayerVy += (-player.vy / 325 - dampedPlayerVy) * velAlpha;
     updateFoliagePlayerFn?.(feet.x, feet.y, feet.z, speedNorm, dampedPlayerVx, dampedPlayerVy);
     world.updateFoliage?.(elapsed) ?? updateWorldFoliage(world, elapsed);
-    world.updateSetpieces?.(elapsed);
+    world.updateSetpieces?.(elapsed, cameraRig.camTarget.x, cullHalfW);
     updateWorldClouds(world.clouds, dt, elapsed);
     updateWaterTime(world.waterMeshes, elapsed);
 
@@ -2300,9 +2301,10 @@ async function boot(): Promise<void> {
     if (waterfallMistTimer <= 0) {
       waterfallMistTimer = 0.18;
       if (waterfallAnchors && waterfallAnchors.length > 0 && particlesFx.emitWaterfallMist) {
+        const mistCullW = Math.max(16.0, cullHalfW);
         for (let i = 0; i < waterfallAnchors.length; i++) {
           const a = waterfallAnchors[i];
-          if (Math.abs(a.x - cameraRig.camTarget.x) <= 13.5) {
+          if (Math.abs(a.x - cameraRig.camTarget.x) <= mistCullW) {
             particlesFx.emitWaterfallMist(a.x, a.y + 0.06, a.z + 0.34, a.width, 2);
           }
         }

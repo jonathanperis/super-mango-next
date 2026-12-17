@@ -291,6 +291,16 @@ export function enforceSolidFrontSide(root) {
   });
 }
 
+export function isNearVisual(ctx: any, x3: number, minDist = 12.0): boolean {
+  if (typeof ctx?._isNearVisual === 'function') {
+    return ctx._isNearVisual(x3, minDist);
+  }
+  if (typeof ctx?._isNearCamera === 'function') {
+    return ctx._isNearCamera(x3, minDist);
+  }
+  return true;
+}
+
 export function enableShadowsAndSkinSafety(root) {
   root.traverse((obj) => {
     if (obj.isMesh || obj.isSkinnedMesh) {
@@ -2019,7 +2029,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
           ctx.physics?.setKinematicBoxPos(fp.colliderId, pos3.x, pos3.y - fpHy, 0.0);
           ctx.physics?.setColliderEnabled(fp.colliderId, true);
           ctx.physics?.setKinematicPlayerSolid?.(fp.colliderId, true);
-          if (ctx._isNearCamera(pos3.x, 10.5)) {
+          if (isNearVisual(ctx, pos3.x, 12.0)) {
             ctx.particles?.emitSparkle?.(pos3.x, pos3.y, FLOAT_Z, 8, 0xffe48a);
             ctx.particles?.emitGlint?.(pos3.x, pos3.y + 0.08, FLOAT_Z + 0.06, 0xfff2b0, 0.28);
           }
@@ -2169,14 +2179,15 @@ export function updateFloatPlatforms(ctx, dt, player) {
       fp.waveAmp = (fp.waveAmp ?? 5) + (targetAmp - (fp.waveAmp ?? 5)) * Math.min(1, dt * 3.5);
       fp.wavePhase = (fp.wavePhase ?? fp.initT) + targetFreq * dt;
 
-      // Skip offscreen kinematic oscillation when Wonder Mode is off & platform is > 600px from both camera & player
+      // Skip offscreen kinematic oscillation when Wonder Mode is off & platform is outside cull range from both camera & player
       // (syncs cleanly immediately when approaching or when Wonder Mode activates!).
+      const offscreenSkipPx = Math.max(840, (ctx._cullHalfWidth ?? 14.0) * TILE_SIZE);
       const farOffscreen =
         !activeWonder &&
         landedIdx !== i &&
         hasCamFocus &&
-        Math.abs(fp.x - camXPx) > 600 &&
-        !(Number.isFinite(playerXPx) && Math.abs(fp.x - playerXPx) <= 600);
+        Math.abs(fp.x - camXPx) > offscreenSkipPx &&
+        !(Number.isFinite(playerXPx) && Math.abs(fp.x - playerXPx) <= offscreenSkipPx);
 
       const prevGlow = fp.wonderGlow ?? 0;
       const targetGlow = activeWonder ? 1.0 : 0.0;
@@ -2233,7 +2244,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
       if (activeWonder && prevSin > -0.94 && waveSin <= -0.94 && fp.node.visible) {
         const cx3 = (fp.x + fp.w * 0.5) / TILE_SIZE;
         const cy3 = (GAME_H - fp.y) / TILE_SIZE;
-        if (ctx._isNearCamera(cx3, 10.5)) {
+        if (isNearVisual(ctx, cx3, 12.0)) {
           ctx.particles?.emitGlint?.(cx3, cy3 + 0.08, FLOAT_Z + 0.08, 0x78f5ff, 0.24);
           if (landedIdx === i && player) {
             ctx.particles?.emitSparkle?.(cx3, cy3 + 0.14, FLOAT_Z + 0.06, 8, 0xffe866);
@@ -2260,7 +2271,7 @@ export function updateFloatPlatforms(ctx, dt, player) {
           fp.wonderSparkleTimer = 0.13;
           const sx3 = (fp.x + fp.w * (0.2 + 0.6 * ctx._rand())) / TILE_SIZE;
           const sy3 = (GAME_H - (fp.y + fp.h + 4)) / TILE_SIZE;
-          if (ctx._isNearCamera(sx3, 12.5)) {
+          if (isNearVisual(ctx, sx3, 12.0)) {
             const colHex = ctx._rand() < 0.5 ? 0x5cf2ff : ctx._rand() < 0.6 ? 0xff7ae8 : 0xffe266;
             ctx.particles?.emitSparkle?.(sx3, sy3, FLOAT_Z, 2, colHex);
           }
@@ -2638,7 +2649,7 @@ export function updateCheckpoints(ctx, dt = 0) {
         cp.glintTimer -= dt;
         if (cp.glintTimer <= 0) {
           cp.glintTimer = 0.95;
-          if (ctx._isNearCamera(cp.pos3.x, 10.5)) {
+          if (isNearVisual(ctx, cp.pos3.x, 12.0)) {
             ctx.particles?.emitGlint?.(cp.pos3.x + 0.18, cp.pos3.y + 1.02, cp.pos3.z + 0.08, 0xffe878, 0.17);
           }
         }

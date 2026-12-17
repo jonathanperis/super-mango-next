@@ -7,6 +7,7 @@ import {
   cloneMaterialsUnique,
   enforceSolidFrontSide,
   findAction,
+  isNearVisual,
   toClayLambertMaterial,
   convertHierarchyToClay,
   CLAY_PRESET_COLLECTIBLE,
@@ -570,7 +571,7 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
       if (c.glintTimer <= 0) {
         c.glintTimer = ctx._randRange(1.05, 2.25);
         const p = c.node.position;
-        if (ctx._isNearCamera(p.x, 10.5)) {
+        if (isNearVisual(ctx, p.x, 12.0)) {
           ctx.particles?.emitGlint(p.x, p.y + 0.05, p.z + 0.04, 0xfff5ad, 0.19);
         }
       }
@@ -611,7 +612,7 @@ export function updateCollectiblesVisuals(ctx, dt = 0) {
       if (st.glintTimer <= 0) {
         st.glintTimer = ctx._randRange(0.46, 0.84);
         const p = st.node.position;
-        if (ctx._isNearCamera(p.x, 11.5)) {
+        if (isNearVisual(ctx, p.x, 12.0)) {
           ctx.particles?.emitGlint?.(p.x, p.y + 0.04, p.z + 0.05, st.colorHex, 0.17);
         }
       }

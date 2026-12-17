@@ -150,7 +150,7 @@ export interface SandboxWorldHandle {
   updateFoliage: (t: number) => void;
   updateFoliagePlayer: (x: number, y: number, z: number, speed?: number, vx?: number, vy?: number) => void;
   triggerFoliageImpulse: (x3: number, y3: number, z3?: number, strength?: number) => void;
-  updateSetpieces: (t: number) => void;
+  updateSetpieces: (t: number, focusX?: number | null, cullHalfWidth?: number) => void;
   setViewportAspect: (aspect: number) => void;
   dispose: () => void;
 }
@@ -2364,6 +2364,7 @@ class ModelInstanceBatcher {
           inst.instanceMatrix.needsUpdate = true;
           if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
           inst.computeBoundingSphere();
+          if (inst.boundingSphere) inst.boundingSphere.radius += 1.5;
 
           parent.add(inst);
           created.push(inst);
@@ -3299,6 +3300,7 @@ class SculptedTerrainAccumulator {
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
         inst.computeBoundingSphere();
+        if (inst.boundingSphere) inst.boundingSphere.radius += 1.25;
         parent.add(inst);
         disposables.push(merged, inst);
       }
@@ -3329,6 +3331,7 @@ class SculptedTerrainAccumulator {
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
         inst.computeBoundingSphere();
+        if (inst.boundingSphere) inst.boundingSphere.radius += 1.25;
         parent.add(inst);
         disposables.push(merged, inst);
       }
@@ -3562,6 +3565,7 @@ function addChunkedInstances(
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     inst.computeBoundingSphere();
+    if (inst.boundingSphere) inst.boundingSphere.radius += 1.25;
     parent.add(inst);
     disposables.push(inst);
   }
@@ -6258,6 +6262,8 @@ function buildWildlifeAndSetpieces(
         inst.setColorAt(0, wheelTint);
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.computeBoundingSphere();
+        if (inst.boundingSphere) inst.boundingSphere.radius += 0.75;
         inst.castShadow = false;
         inst.receiveShadow = false;
         pNode.add(inst);
@@ -6753,7 +6759,7 @@ function enqueuePanoramicBackdrop(
         cloudInst.instanceMatrix.needsUpdate = true;
         cloudInst.computeBoundingSphere();
         if (cloudInst.boundingSphere) {
-          cloudInst.boundingSphere.radius += driftAmp + 0.35;
+          cloudInst.boundingSphere.radius += driftAmp + 1.8;
         }
         cloudGroup.add(cloudInst);
         disposables.push(chunkGeo, cloudInst);
@@ -6895,18 +6901,26 @@ function stepSetpieces(
   t: number,
   lastState: { prevT: number | null },
   scene?: THREE.Scene | null,
-  playerX?: number
+  focusXArg?: number | null,
+  cullHalfWidth?: number
 ): void {
   if (!setpieces) return;
   const time = Number.isFinite(t) ? t : 0;
   const dt = lastState.prevT === null ? 0.016 : clamp(time - lastState.prevT, 0, 0.05);
   lastState.prevT = time;
-  const focusX = typeof playerX === 'number' && playerX > -500 ? playerX : null;
+  const focusX =
+    typeof focusXArg === 'number' && Number.isFinite(focusXArg) && focusXArg > -500 ? focusXArg : null;
+  const baseCull =
+    typeof cullHalfWidth === 'number' && Number.isFinite(cullHalfWidth)
+      ? Math.max(14.0, cullHalfWidth)
+      : 14.0;
+  const wheelCullDist = Math.max(22.0, baseCull + 6.0);
+  const butterflyCullDist = Math.max(20.0, baseCull + 5.0);
 
   // Spinning valley waterwheels (skip off-screen wheels for lower CPU!)
   for (let i = 0; i < setpieces.waterwheels.length; i++) {
     const w = setpieces.waterwheels[i];
-    const isNear = focusX === null || Math.abs(w.node.position.x - focusX) <= 13.0;
+    const isNear = focusX === null || Math.abs(w.node.position.x - focusX) <= wheelCullDist;
     w.node.visible = isNear;
     if (isNear) w.node.rotation.z = -time * w.speed;
   }
@@ -6919,7 +6933,7 @@ function stepSetpieces(
   for (let i = 0; i < setpieces.butterflies.length; i++) {
     const b = setpieces.butterflies[i];
     const { cx, cy, cz, phase, wingL, wingR } = b.userData;
-    const isNear = focusX === null || Math.abs(cx - focusX) <= 11.5;
+    const isNear = focusX === null || Math.abs(cx - focusX) <= butterflyCullDist;
     b.visible = isNear;
     if (!isNear) continue;
     if (setpieces.butterflyMixers[i]) {
@@ -8855,8 +8869,10 @@ export async function buildSandboxWorld(
     triggerFoliageImpulse(x3: number, y3: number, z3 = FRONT_LANE_Z, strength = 1.0) {
       triggerFoliageImpulse(foliageHandles, x3, y3, z3, strength);
     },
-    updateSetpieces(t: number) {
-      stepSetpieces(setpieces, t, setpieceState, scene, playerUniform.value.x);
+    updateSetpieces(t: number, focusX?: number | null, cullHalfWidth?: number) {
+      const targetFocusX =
+        typeof focusX === 'number' && Number.isFinite(focusX) ? focusX : playerUniform.value.x;
+      stepSetpieces(setpieces, t, setpieceState, scene, targetFocusX, cullHalfWidth);
     },
     setViewportAspect(aspect: number) {
       subterraneanGroup.visible = Number.isFinite(aspect) ? aspect < 1.0 : false;

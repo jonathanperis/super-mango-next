@@ -9,6 +9,8 @@ export const LIVE_CAM_YAW_DEG = 3.0;
 export const LIVE_CAM_YAW_VX_DEG = 0.45;
 export const CONCEPT_CAM_YAW_DEG = 4.5;
 export const DEFAULT_ACTOR_FOCUS_Z = 0.52;
+export const DEFAULT_ENTITY_CULL_MARGIN = 7.0;
+export const MIN_ENTITY_CULL_HALF_WIDTH = 14.0;
 
 const DEFAULT_CAM_LOOKAHEAD_VX_FACTOR = 0.20;
 const DEFAULT_CAM_LOOKAHEAD_MAX = 50.0;
@@ -136,6 +138,19 @@ export class CameraRig {
 
   getFocusDistance(): number {
     return this._computeFocusDistance(this.camPos, this.camTarget);
+  }
+
+  /**
+   * Computes a frustum-aware horizontal culling half-width at `depthPlaneZ` with extra margin
+   * so entities and setpieces stay visible well past the screen boundaries.
+   */
+  getCullHalfWidth(margin = DEFAULT_ENTITY_CULL_MARGIN, depthPlaneZ = -2.5): number {
+    const camZ = Math.max(this.camPos.z, BASE_CAM_OFFSET_Z * this._mobileDistScale);
+    const dz = Math.max(2.0, camZ - depthPlaneZ);
+    const effFov = Math.max(this._baseFov, this._camera.fov) + 2.0;
+    const halfH = dz * Math.tan(THREE.MathUtils.degToRad(effFov * 0.5));
+    const visibleHalfW = halfH * this._aspect;
+    return Math.max(MIN_ENTITY_CULL_HALF_WIDTH, visibleHalfW + Math.max(0, margin));
   }
 
   resetEffects(): void {

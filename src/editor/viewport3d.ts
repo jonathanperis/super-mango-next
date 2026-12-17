@@ -2259,7 +2259,11 @@ export class StudioViewport3D {
 
   private _getPreviewCullHalfWidth(): number {
     const presetScale = Math.max(1, this._presetCurrentOffsetZ / BASE_CAM_OFFSET_Z);
-    return Math.max(7.2, (8.5 / this._previewZoom) * presetScale);
+    const baseHalfW =
+      typeof this._cameraRig?.getCullHalfWidth === 'function'
+        ? this._cameraRig.getCullHalfWidth()
+        : 14.0;
+    return Math.max(14.0, (baseHalfW / this._previewZoom) * presetScale);
   }
 
   private _applyPreviewCameraPose(): void {
@@ -2286,6 +2290,8 @@ export class StudioViewport3D {
     if (!player || !physics || !entities || !cameraRig || !world || !particles) return;
 
     const ps = this._playState;
+    const cullHalfW =
+      typeof cameraRig.getCullHalfWidth === 'function' ? cameraRig.getCullHalfWidth() : 14.0;
     if (ps.hitstopTimer > 0) {
       ps.hitstopTimer = Math.max(0, ps.hitstopTimer - dt);
     }
@@ -2297,7 +2303,7 @@ export class StudioViewport3D {
         player.step(dt, inp, entities, cameraRig.camTarget.x);
         physics.step(dt);
         const camRevealX = cameraRig.camPx + GAME_W + 48;
-        entities.step(dt, player, ps.hearts, camRevealX, cameraRig.camTarget.x);
+        entities.step(dt, player, ps.hearts, camRevealX, cameraRig.camTarget.x, cullHalfW);
 
         // Proximity waterfall audio ambience
         const playerX3 = player.getCenterX() / TILE_SIZE;
@@ -2339,7 +2345,7 @@ export class StudioViewport3D {
       this._dampedPlayerVx,
       this._dampedPlayerVy,
     );
-    this._stepEnvironmentVisuals(dt, cameraRig.camTarget.x);
+    this._stepEnvironmentVisuals(dt, cameraRig.camTarget.x, cullHalfW);
   }
 
   private _tickPreview(dt: number): void {
@@ -2367,19 +2373,20 @@ export class StudioViewport3D {
     if (this._player?.mixer) {
       this._player.mixer.update(dt);
     }
+    const previewCullW = this._getPreviewCullHalfWidth();
     (this._entities as { _applyOffscreenCulling?: (x: number, d?: number) => void } | null)
-      ?._applyOffscreenCulling?.(focusX3, this._getPreviewCullHalfWidth());
+      ?._applyOffscreenCulling?.(focusX3, previewCullW);
 
-    this._stepEnvironmentVisuals(dt, focusX3);
+    this._stepEnvironmentVisuals(dt, focusX3, previewCullW);
   }
 
-  private _stepEnvironmentVisuals(dt: number, camX3: number): void {
+  private _stepEnvironmentVisuals(dt: number, camX3: number, cullHalfWidth = 14.0): void {
     const world = this._world;
     const particles = this._particles;
     if (!world || !particles) return;
 
     world.updateFoliage?.(this._elapsed) ?? updateWorldFoliage(world, this._elapsed);
-    world.updateSetpieces?.(this._elapsed);
+    world.updateSetpieces?.(this._elapsed, camX3, cullHalfWidth);
     updateWorldClouds(world.clouds, dt, this._elapsed);
     updateWaterTime(world.waterMeshes, this._elapsed);
 
@@ -2388,9 +2395,10 @@ export class StudioViewport3D {
       this._waterfallMistTimer = 0.18;
       const pFx = particles as unknown as ParticlesFxHandle;
       if (this._waterfallAnchors.length > 0 && pFx.emitWaterfallMist) {
+        const mistCullW = Math.max(16.0, cullHalfWidth);
         for (let i = 0; i < this._waterfallAnchors.length; i++) {
           const a = this._waterfallAnchors[i];
-          if (Math.abs(a.x - camX3) <= 13.5) {
+          if (Math.abs(a.x - camX3) <= mistCullW) {
             pFx.emitWaterfallMist(a.x, a.y + 0.06, a.z + 0.34, a.width, 2);
           }
         }

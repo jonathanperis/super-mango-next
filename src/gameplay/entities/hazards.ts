@@ -27,6 +27,7 @@ import {
   cloneMaterialsUnique,
   findAction,
   railWorldPos,
+  isNearVisual,
   convertHierarchyToClay,
   CLAY_PRESET_HAZARD,
   mergeSculptedParts,
@@ -449,6 +450,8 @@ export function spawnSpikePlatforms(ctx, spsRaw) {
       }
     }
     rivetInst.instanceMatrix.needsUpdate = true;
+    rivetInst.computeBoundingSphere();
+    if (rivetInst.boundingSphere) rivetInst.boundingSphere.radius += 0.5;
     spGroup.add(rivetInst);
 
     // Twin vertical iron support chains extending cleanly upward into overhead rafters
@@ -474,6 +477,8 @@ export function spawnSpikePlatforms(ctx, spsRaw) {
       }
     }
     chainInst.instanceMatrix.needsUpdate = true;
+    chainInst.computeBoundingSphere();
+    if (chainInst.boundingSphere) chainInst.boundingSphere.radius += 0.5;
     spGroup.add(chainInst);
 
     for (let t = 0; t < tc; t++) {
@@ -860,7 +865,7 @@ export function updateCircularSaws(ctx, dt) {
     s.sparkTimer = (s.sparkTimer ?? 0.09) - dt;
     if (s.sparkTimer <= 0) {
       s.sparkTimer = 0.095;
-      if (ctx._isNearCamera(s.currPos3.x, 9.5)) {
+      if (isNearVisual(ctx, s.currPos3.x, 12.0)) {
         const sx3 = s.currPos3.x - s.direction * 0.14;
         const sy3 = s.currPos3.y - 0.10;
         ctx.particles?.emitSparkle?.(sx3, sy3, SAW_Z + 0.05, 2, 0xffaa38);
@@ -997,8 +1002,8 @@ export function updateFlames(ctx, dt) {
         if (f.telegraphTick <= 0) {
           f.telegraphTick = 0.14;
           const surfPos = to3DInto(f.x + FLAME_DISPLAY_W * 0.5, GAME_H - WATER_ART_H, WATER_ACTOR_Z, _tmpPos3);
-          if (ctx._isNearCamera(surfPos.x, 8.5)) {
-            ctx.particles?.emitFlameVortex(surfPos.x, surfPos.y, surfPos.z, f.isFire);
+          if (isNearVisual(ctx, surfPos.x, 12.0)) {
+            ctx.particles?.emitFlameVortex?.(surfPos.x, surfPos.y, surfPos.z, f.isFire);
           }
         }
       }
@@ -1030,8 +1035,8 @@ export function updateFlames(ctx, dt) {
           const capY = GAME_H - (ray.y - 0.36) * TILE_SIZE - FLAME_DISPLAY_H * 0.5;
           f.y = Math.max(f.y, capY);
           hitCeiling = true;
-          ctx.particles?.emitFlameSpark(ray.x, ray.y - 0.06, WATER_ACTOR_Z, f.isFire);
-          ctx.particles?.emitGlint(ray.x, ray.y - 0.06, WATER_ACTOR_Z, f.isFire ? 0xffae34 : 0x5aefff, 0.24);
+          ctx.particles?.emitFlameSpark?.(ray.x, ray.y - 0.06, WATER_ACTOR_Z, f.isFire);
+          ctx.particles?.emitGlint?.(ray.x, ray.y - 0.06, WATER_ACTOR_Z, f.isFire ? 0xffae34 : 0x5aefff, 0.24);
         }
       }
 
@@ -1063,7 +1068,7 @@ export function updateFlames(ctx, dt) {
       }
     }
 
-    const visible = f.state !== 0 && (!ctx._cullingEnabled || Math.abs((f.x + FLAME_DISPLAY_W * 0.5) / TILE_SIZE - ctx._camFocusX) <= 15.0);
+    const visible = f.state !== 0 && (!ctx._cullingEnabled || Math.abs((f.x + FLAME_DISPLAY_W * 0.5) / TILE_SIZE - ctx._camFocusX) <= Math.max(18.0, (ctx._cullHalfWidth ?? 14.0) + 4.0));
     f.node.visible = visible;
     if (visible) {
       to3DInto(f.x + FLAME_DISPLAY_W * 0.5, f.y + FLAME_DISPLAY_H * 0.5, WATER_ACTOR_Z, f.currPos3);
@@ -1082,8 +1087,8 @@ export function updateFlames(ctx, dt) {
       f.sparkTimer = (f.sparkTimer ?? 0.025) - dt;
       if (f.sparkTimer <= 0) {
         f.sparkTimer = 0.038;
-        ctx.particles?.emitFlameSpark(f.currPos3.x, f.currPos3.y, f.currPos3.z, f.isFire);
-        ctx.particles?.emitFlameSpark(
+        ctx.particles?.emitFlameSpark?.(f.currPos3.x, f.currPos3.y, f.currPos3.z, f.isFire);
+        ctx.particles?.emitFlameSpark?.(
           f.currPos3.x + ((Math.sin((ctx._time || 0) * 31) > 0 ? 1 : -1) * 0.06),
           f.currPos3.y - 0.05,
           f.currPos3.z,

@@ -16,6 +16,7 @@ import {
   _tmpPos3,
   rectsIntersect,
   findAction,
+  isNearVisual,
   WATER_ACTOR_Z,
   convertHierarchyToClay,
   CLAY_PRESET_ENEMY,
@@ -942,7 +943,7 @@ export function updateBirds(ctx, arr, isFaster, dt) {
       b.wispTimer = (b.wispTimer ?? 0.08) - dt;
       if (b.wispTimer <= 0) {
         b.wispTimer = 0.095;
-        if (ctx._isNearCamera(b.currPos3.x, 10.5)) {
+        if (isNearVisual(ctx, b.currPos3.x, 12.0)) {
           const tailSign = b.vx >= 0 ? -1 : 1;
           const col = ((ctx._time * 10) | 0) % 2 === 0 ? 0xff7ef4 : 0x76f2ff;
           ctx.particles?.emitGlint?.(
@@ -1162,7 +1163,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
       if (f.jumpTimer <= FISH_TELEGRAPH_LEAD && f.jumpTimer > 0 && !f.telegraphSent) {
         f.telegraphSent = true;
         const surfPos = to3DInto(f.initX + FISH_RENDER_W * 0.5, surfaceY, WATER_ACTOR_Z, _tmpPos3);
-        if (ctx._isNearCamera(surfPos.x, 9.5)) {
+        if (isNearVisual(ctx, surfPos.x, 12.0)) {
           ctx.particles?.emitWaterBubbles(surfPos.x, surfPos.y, surfPos.z, 7);
           ctx.particles?.emitWaterRipple(surfPos.x, surfPos.y, surfPos.z, 2, 0.52);
         }
@@ -1197,7 +1198,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
     if (!f.splashedOut && f.vy < 0 && f.y + 22.5 <= surfaceY + 8) {
       f.splashedOut = true;
       const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, surfaceY, WATER_ACTOR_Z, _tmpPos3);
-      if (ctx._isNearCamera(splashPos.x, 12)) {
+      if (isNearVisual(ctx, splashPos.x, 12.0)) {
         ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 11);
         ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.68);
         ctx.particles?.emitSparkle?.(splashPos.x, splashPos.y + 0.06, splashPos.z + 0.04, 5, 0x8ef6ff);
@@ -1222,7 +1223,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
         f.vy = Math.max(48, Math.abs(f.vy) * 0.25);
         f.apexFlipped = true;
         if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.95).play();
-        if (ctx._isNearCamera(fx3, 12)) {
+        if (isNearVisual(ctx, fx3, 12.0)) {
           ctx.particles?.emitSplash(fx3, ray.y - 0.06, WATER_ACTOR_Z, 6);
           ctx.particles?.emitSparkle?.(fx3, ray.y - 0.06, WATER_ACTOR_Z, 5, 0x8ef4ff);
         }
@@ -1234,7 +1235,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
       f.apexFlipped = true;
       if (f.apexFlipAction) f.apexFlipAction.reset().setEffectiveWeight(0.9).play();
       const apexPos = to3DInto(f.x + FISH_RENDER_W * 0.5, f.y + 22.5, WATER_ACTOR_Z, _tmpPos3);
-      if (ctx._isNearCamera(apexPos.x, 11)) {
+      if (isNearVisual(ctx, apexPos.x, 12.0)) {
         ctx.particles?.emitSparkle?.(apexPos.x, apexPos.y + 0.08, apexPos.z, 4, 0x9cf6ff);
       }
     }
@@ -1243,7 +1244,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
     if (!f.splashedIn && f.vy > 0 && prevY + 22.5 < surfaceY && f.y + 22.5 >= surfaceY) {
       f.splashedIn = true;
       const splashPos = to3DInto(f.x + FISH_RENDER_W * 0.5, surfaceY, WATER_ACTOR_Z, _tmpPos3);
-      if (ctx._isNearCamera(splashPos.x, 12)) {
+      if (isNearVisual(ctx, splashPos.x, 12.0)) {
         ctx.particles?.emitSplash(splashPos.x, splashPos.y, splashPos.z, 10);
         ctx.particles?.emitWaterRipple(splashPos.x, splashPos.y, splashPos.z, 2, 0.72);
         ctx.particles?.emitSparkle?.(splashPos.x, splashPos.y + 0.05, splashPos.z + 0.04, 4, 0x9cf8ff);
@@ -1280,7 +1281,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
           ch.rotation.y = ctx._time * 6.0 + si;
         }
         f.whimsySparkleTimer = (f.whimsySparkleTimer ?? 0.08) - dt;
-        if (f.whimsySparkleTimer <= 0 && ctx._isNearCamera(f.currPos3.x, 12)) {
+        if (f.whimsySparkleTimer <= 0 && isNearVisual(ctx, f.currPos3.x, 12.0)) {
           f.whimsySparkleTimer = 0.075;
           const col = ctx._rand() < 0.5 ? 0xffe866 : 0x6cf6ff;
           ctx.particles?.emitSparkle?.(f.currPos3.x, f.currPos3.y - 0.04, WATER_ACTOR_Z, 2, col);
@@ -1289,7 +1290,7 @@ export function updateFish(ctx, arr, isFaster, dt) {
       }
     } else if (!f.submerged && f.node.visible && f.y < f.waterY - 4) {
       f.dropletTimer = (f.dropletTimer ?? 0.12) - dt;
-      if (f.dropletTimer <= 0 && ctx._isNearCamera(f.currPos3.x, 10)) {
+      if (f.dropletTimer <= 0 && isNearVisual(ctx, f.currPos3.x, 12.0)) {
         f.dropletTimer = 0.14;
         ctx.particles?.emitSplash?.(f.currPos3.x, f.currPos3.y - 0.06, WATER_ACTOR_Z, 1);
       }

@@ -241,7 +241,7 @@ describe('/about/ page: content, copy and icon invariants', () => {
     expect(aboutHtml).toContain('href="https://github.com/jonathanperis/super-mango-whimsy"');
     expect(aboutHtml).toContain('href="https://github.com/jonathanperis"');
     expect(aboutHtml).toContain('MIT license');
-    expect(aboutHtml).toContain('Itanha&eacute;m, SP');
+    expect(aboutHtml).not.toMatch(/Itanha/i);
     expect(aboutHtml).toContain('&copy; 2026');
     expect(aboutHtml).not.toMatch(/world\s*0?1|sunpetal/i);
     expect(aboutCss).not.toMatch(/backdrop-filter\s*:/i);

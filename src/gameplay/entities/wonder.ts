@@ -7,6 +7,7 @@ import { createSunburstMaterial, resolveCollectibleZ } from './collectibles';
 import {
   cloneMaterialsUnique,
   findAction,
+  isNearVisual,
   rectsIntersect,
   to3D,
   convertHierarchyToClay,
@@ -903,7 +904,7 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
       if (wc.glintTimer <= 0) {
         wc.glintTimer = ctx._randRange(0.38, 0.78);
         const p = wc.node.position;
-        if (ctx._isNearCamera(p.x, 11.5)) {
+        if (isNearVisual(ctx, p.x, 12.0)) {
           ctx.particles?.emitGlint?.(p.x, p.y + 0.06, p.z + 0.05, 0xffe48a, 0.22);
         }
       }
@@ -1074,7 +1075,7 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
         if (wf.auraTimer <= 0) {
           wf.auraTimer = 0.24;
           const p = wf.node.position;
-          if (ctx._isNearCamera(p.x, 11.5)) {
+          if (isNearVisual(ctx, p.x, 12.0)) {
             const ox = (ctx._rand() - 0.5) * 0.52;
             const oy = (ctx._rand() - 0.3) * 0.36;
             const col = ctx._rand() < 0.55 ? 0x5cf4ff : 0xffe46e;
@@ -1127,7 +1128,7 @@ export function updateWonderEntities(ctx, dt = 0, player = null) {
         if (ws.auraTimer <= 0) {
           ws.auraTimer = 0.22;
           const p = ws.node.position;
-          if (ctx._isNearCamera(p.x, 11.5)) {
+          if (isNearVisual(ctx, p.x, 12.0)) {
             const ox = (ctx._rand() - 0.5) * 0.48;
             const oy = (ctx._rand() - 0.3) * 0.36;
             const col = ctx._rand() < 0.55 ? 0x68ffd8 : 0xfff08a;
@@ -1489,7 +1490,7 @@ export function updateSecretStashes(ctx, dt = 0, player = null) {
     _stashTmpMat.compose(_stashTmpPos, _stashTmpQuat, _stashTmpScale);
     bundle.mesh.setMatrixAt(i, _stashTmpMat);
 
-    if (dt > 0 && ctx._isNearCamera(st.pos3.x, 10.5)) {
+    if (dt > 0 && isNearVisual(ctx, st.pos3.x, 12.0)) {
       st.glintTimer -= dt * (near ? 2.2 : 1.0);
       if (st.glintTimer <= 0) {
         st.glintTimer = near ? 0.36 : 0.92;

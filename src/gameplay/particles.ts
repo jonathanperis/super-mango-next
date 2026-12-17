@@ -13,7 +13,28 @@ const POPUP_SLOT_W = 256;
 const POPUP_SLOT_H = 96;
 const POPUP_ATLAS_COLS = 2;
 const POPUP_ATLAS_ROWS = 6;
-const POLLEN_COUNT = 96;
+export const AMBIENT_WRAP_HALF = 15.0;
+export const AMBIENT_WRAP_SPAN = AMBIENT_WRAP_HALF * 2;
+export const AMBIENT_BUTTERFLY_COUNT = 28;
+const POLLEN_COUNT = 168;
+
+/**
+ * Computes world-anchored X position for ambient butterflies, petals, and motes
+ * matching the vertex shader's Euclidean modulo wrap around `camFocusX`.
+ */
+export function computeAmbientMoteWrappedX(
+  seedX: number,
+  speedX: number,
+  driftTime: number,
+  camFocusX: number,
+  wrapHalf = AMBIENT_WRAP_HALF
+): { offsetX: number; worldX: number } {
+  const wrapSpan = wrapHalf * 2;
+  const worldDriftX = seedX + speedX * driftTime;
+  const raw = worldDriftX - camFocusX + wrapHalf;
+  const offsetX = raw - wrapSpan * Math.floor(raw / wrapSpan) - wrapHalf;
+  return { offsetX, worldX: camFocusX + offsetX };
+}
 
 const _dummyPos = new THREE.Vector3();
 const _dummyQuat = new THREE.Quaternion();
@@ -270,10 +291,11 @@ function createAmbientMoteMaterial() {
         vKind = kind;
         float isButterfly = step(1.5, kind);
 
-        float wrapHalf = 8.6;
-        float wrapSpan = 17.2;
+        float wrapHalf = 15.0;
+        float wrapSpan = 30.0;
         float driftT = mix(uDriftTime.x, uDriftTime.y, isButterfly);
-        float offsetX = mod(aSeedPos.x + aSeedPos.w * driftT + wrapHalf, wrapSpan) - wrapHalf;
+        float worldDriftX = aSeedPos.x + aSeedPos.w * driftT;
+        float offsetX = mod((worldDriftX - uCamFocusX) + wrapHalf, wrapSpan) - wrapHalf;
 
         float bobFreq = aSeedAnim.x;
         float bobAmp = aSeedAnim.y;
@@ -293,7 +315,7 @@ function createAmbientMoteMaterial() {
         float pulse = mix(dayPulse, fireflyTwinkle, uWonderMix);
         float sc = aSeedStyle.x * (1.0 + mix(0.42, 0.22, isButterfly) * uWonderMix + uWonderPulse * 0.36) * pulse;
 
-        float edgeFade = min(1.0, (wrapHalf - abs(offsetX)) * 0.75);
+        float edgeFade = smoothstep(0.0, 2.2, wrapHalf - abs(offsetX));
         float baseAlpha = mix(aSeedStyle.y, 0.72 + 0.26 * fireflyTwinkle, uWonderMix) + uWonderPulse * 0.22;
         float alpha = clamp(baseAlpha * edgeFade, 0.0, 1.0);
 
@@ -1098,8 +1120,8 @@ export class ParticleSystem {
     const butterflyPalette = [0xffe46b, 0xffa4c8, 0x7ce6ff, 0xd4a8ff, 0xfff0be];
     const fireflyPalette = [0xffe878, 0x56ffd8, 0xffd268, 0xf28aff, 0x62f0ff];
     for (let i = 0; i < POLLEN_COUNT; i++) {
-      // 16 living pastel meadow butterflies (indices 0..15), ~32 dandelion petals, ~48 golden sun-motes
-      const isButterfly = i < 16;
+      // 28 living pastel meadow butterflies (indices 0..27), ~56 dandelion petals, ~84 golden sun-motes
+      const isButterfly = i < AMBIENT_BUTTERFLY_COUNT;
       const isPetal = !isButterfly && (i % 5 === 0 || i % 5 === 3);
       const kind = isButterfly ? 2.0 : isPetal ? 1.0 : 0.0;
       const dayHex = isButterfly
@@ -1118,7 +1140,7 @@ export class ParticleSystem {
       const fb = _tmpColor.b;
 
       const m = {
-        offsetX: this._randRange(-8.5, 8.5),
+        offsetX: this._randRange(-AMBIENT_WRAP_HALF, AMBIENT_WRAP_HALF),
         baseY: isButterfly ? this._randRange(1.55, 3.85) : this._randRange(0.95, 4.15),
         baseZ: isButterfly ? this._randRange(-0.55, 1.05) : this._randRange(-0.9, 1.32),
         speedX: isButterfly

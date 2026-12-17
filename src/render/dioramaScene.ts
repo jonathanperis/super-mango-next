@@ -2162,12 +2162,12 @@ export function createDioramaScene(
   sunLight.castShadow = true;
   const initQ = QUALITY_PROFILES[activeQuality];
   sunLight.shadow.mapSize.set(initQ.shadowSize, initQ.shadowSize);
-  sunLight.shadow.camera.left = -7.5;
-  sunLight.shadow.camera.right = 7.5;
-  sunLight.shadow.camera.top = 6.0;
-  sunLight.shadow.camera.bottom = -6.0;
-  sunLight.shadow.camera.near = 4.0;
-  sunLight.shadow.camera.far = 29.0;
+  sunLight.shadow.camera.left = -11.0;
+  sunLight.shadow.camera.right = 11.0;
+  sunLight.shadow.camera.top = 8.5;
+  sunLight.shadow.camera.bottom = -8.5;
+  sunLight.shadow.camera.near = 2.0;
+  sunLight.shadow.camera.far = 38.0;
   sunLight.shadow.camera.updateProjectionMatrix();
   sunLight.shadow.bias = -0.00018;
   sunLight.shadow.normalBias = 0.010;

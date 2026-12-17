@@ -123,6 +123,8 @@ const PROCEDURAL_NO_MIXER_ASSETS = new Set([
 // Rigged props whose mixer only needs stepping during active triggers (sleeps when idle!)
 const SLEEPING_MIXER_ASSETS = new Set(['bouncepad']);
 
+export const DEFAULT_ENTITY_CULL_HALF_WIDTH = 14.0;
+
 /**
  * Modular dynamic 3D entity runtime for Super Mango Whimsy stages:
  * bridges, float platforms, bouncepads, interactive checkpoints, coins, stars,
@@ -214,6 +216,7 @@ export class SandboxEntities {
   _coinStreakTimer: number;
   _stompCombo: number;
   _camFocusX: number;
+  _cullHalfWidth: number;
 
   constructor(scene: THREE.Scene, { physics = null, particles = null, audio = null, callbacks = {} }: any = {}) {
     this.scene = scene;
@@ -322,6 +325,17 @@ export class SandboxEntities {
     this._coinStreakTimer = 0;
     this._stompCombo = 0;
     this._camFocusX = 4.35;
+    this._cullHalfWidth = DEFAULT_ENTITY_CULL_HALF_WIDTH;
+  }
+
+  setCullHalfWidth(halfWidth: number) {
+    if (typeof halfWidth === 'number' && Number.isFinite(halfWidth)) {
+      this._cullHalfWidth = Math.max(DEFAULT_ENTITY_CULL_HALF_WIDTH, Math.min(40.0, halfWidth));
+    }
+  }
+
+  getCullHalfWidth(): number {
+    return this._cullHalfWidth;
   }
 
   _audioPan(x3) {
@@ -330,6 +344,10 @@ export class SandboxEntities {
 
   _isNearCamera(x3, maxDist = 6.8) {
     return Math.abs(x3 - this._camFocusX) <= maxDist;
+  }
+
+  _isNearVisual(x3: number, minDist = 12.0): boolean {
+    return Math.abs(x3 - this._camFocusX) <= Math.max(minDist, this._cullHalfWidth);
   }
 
   _rand() {
@@ -823,7 +841,7 @@ export class SandboxEntities {
     }
   }
 
-  _applyOffscreenCulling(camX: number, maxDist = 6.4) {
+  _applyOffscreenCulling(camX: number, maxDist = this._cullHalfWidth) {
     const cull = this._cullingEnabled;
     let coinVisChanged = false;
     for (let i = 0; i < this._coins.length; i++) {
@@ -930,20 +948,24 @@ export class SandboxEntities {
       const b = this._bridges[i];
       const halfSpan = (b.brickCount * 8) / 48;
       const midX = b.x / 48 + halfSpan;
-      b.root.visible = !cull || Math.abs(midX - camX) <= maxDist + Math.max(0.4, halfSpan - 0.15);
+      b.root.visible = !cull || Math.abs(midX - camX) <= maxDist + Math.max(0.8, halfSpan + 0.4);
     }
     for (let i = 0; i < this._floatPlatforms.length; i++) {
       const fp = this._floatPlatforms[i];
       if (!fp.active) continue;
+      const halfSpan = (fp.w * 0.5) / 48;
       const midX = (fp.x + fp.w * 0.5) / 48;
-      fp.node.visible = !cull || Math.abs(midX - camX) <= maxDist + 0.6;
+      fp.node.visible = !cull || Math.abs(midX - camX) <= maxDist + Math.max(0.8, halfSpan + 0.4);
     }
   }
 
-  step(dt, player, playerHearts, camRevealX, camFocusX = null) {
+  step(dt, player, playerHearts, camRevealX, camFocusX = null, cullHalfWidth?: number) {
     this._time += dt;
     if (Number.isFinite(camFocusX)) {
       this._camFocusX = camFocusX;
+    }
+    if (typeof cullHalfWidth === 'number' && Number.isFinite(cullHalfWidth)) {
+      this.setCullHalfWidth(cullHalfWidth);
     }
     if (this._coinStreakTimer > 0) {
       this._coinStreakTimer = Math.max(0, this._coinStreakTimer - dt);
@@ -972,7 +994,7 @@ export class SandboxEntities {
     updateWonderEntities(this, dt, player);
     updateSecretStashes(this, dt, player);
 
-    this._applyOffscreenCulling(this._camFocusX, 6.4);
+    this._applyOffscreenCulling(this._camFocusX, this._cullHalfWidth);
 
     // Only step AnimationMixers for visible near-camera entities (~65% CPU skinning savings!)
     for (let i = 0; i < this._mixerEntries.length; i++) {
