@@ -191,7 +191,7 @@ describe('/about/ page: content, copy and icon invariants', () => {
       expect(aboutHtml).toContain(`../textures/${t}_albedo.webp`);
       expect(fs.existsSync(path.join(ROOT, 'public/textures', `${t}_albedo.webp`))).toBe(true);
     }
-    for (const s of ['Rhythmic jump arcs', 'Coyote time', 'Jump buffering', 'Ledge auto-vault', 'Mid-air twirl', 'Water-skim recovery']) {
+    for (const s of ['Rhythmic jump arcs', 'Coyote time', 'Jump buffering', 'Ledge auto-vault', 'Momentum sprint &amp; skid', 'Water-skim recovery']) {
       expect(aboutHtml).toContain(s);
     }
     for (const s of ['11 physics sliders', 'Figma-style rulers', 'Course Packs', '1200&times;630 Share Cards', 'Creator Seal', '2D Blueprint', 'Live 3D Diorama']) {

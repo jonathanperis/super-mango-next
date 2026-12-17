@@ -68,17 +68,17 @@ export interface Rect2D {
 // ---------------------------------------------------------------------------
 
 export const ENGINE_PHYSICS_DEFAULTS: Required<LevelPhysicsOverrides> = {
-  walk_max_speed: 200,
+  walk_max_speed: 100,
   run_max_speed: 250,
   walk_ground_accel: 750,
   run_ground_accel: 600,
   ground_friction: 550,
-  ground_counter_accel: 420,
+  ground_counter_accel: 100,
   air_accel_walk: 350,
   air_accel_run: 180,
   air_friction: 80,
-  cam_lookahead_vx_factor: 0.36,
-  cam_lookahead_max: 92,
+  cam_lookahead_vx_factor: 0.20,
+  cam_lookahead_max: 50,
 };
 
 export interface PhysicsFieldSpec {
@@ -146,7 +146,7 @@ export const PHYSICS_FIELD_SPECS: readonly PhysicsFieldSpec[] = [
   {
     key: 'ground_counter_accel',
     label: 'Turnaround Skid Accel',
-    min: 120,
+    min: 0,
     max: 1400,
     step: 20,
     unit: 'px/s²',
@@ -198,7 +198,7 @@ export const PHYSICS_FIELD_SPECS: readonly PhysicsFieldSpec[] = [
     label: 'Camera Max Lead',
     min: 0,
     max: 180,
-    step: 4,
+    step: 2,
     unit: 'px',
     description: 'Maximum horizontal camera lookahead distance in logical pixels.',
     defaultVal: ENGINE_PHYSICS_DEFAULTS.cam_lookahead_max,
@@ -216,7 +216,7 @@ export const PHYSICS_PRESETS: readonly PhysicsPreset[] = [
   {
     id: 'classic_mango',
     name: 'Classic Mango',
-    tagline: 'Signature balanced Sunpetal Meadow momentum & apex hang.',
+    tagline: 'Signature balanced momentum, crisp sprint commitment & steady camera lead.',
     values: { ...ENGINE_PHYSICS_DEFAULTS },
   },
   {

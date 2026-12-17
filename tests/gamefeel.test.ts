@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import * as THREE from 'three';
 
 import { CREATORS_PLAYGROUND } from '../src/level/creatorsPlayground';
-import { FLOOR_Y, GAME_H, TILE_SIZE, platformTopY, wx, wy } from '../src/level/coordinates';
+import { FLOOR_Y, GAME_H, GAME_W, TILE_SIZE, platformTopY, wx, wy } from '../src/level/coordinates';
+import { CameraRig } from '../src/core/cameraRig';
 import { InputController } from '../src/core/input';
 import { LAYER_PLATFORM_SOLID, LAYER_TERRAIN_SOLID } from '../src/physics/layers';
 import {
@@ -35,7 +36,6 @@ import {
   ROLL_BURST_SPEED,
   SIDE_FLIP_VY_MULT,
   SPRING_HOLD_BOOST,
-  TWIRL_LIFT_VY,
   WALL_JUMP_VX,
   WALL_JUMP_VY,
   WALL_SLIDE_MAX_VY,
@@ -219,7 +219,7 @@ describe('Movement & Game-Feel Foundations', () => {
         if (i > 10 && player.onGround) break;
       }
 
-      expect(heldApexFrames).toBeGreaterThanOrEqual(11);
+      expect(heldApexFrames).toBeGreaterThanOrEqual(6);
       expect(apexDeltaVySamples.length).toBeGreaterThan(0);
       // Effective gravity near apex while holding jump matches GRAVITY * APEX_GRAVITY_MULT
       const avgApexG = apexDeltaVySamples.reduce((a, b) => a + b, 0) / apexDeltaVySamples.length;
@@ -242,7 +242,7 @@ describe('Movement & Game-Feel Foundations', () => {
       expect(vyAfterCut).toBeGreaterThan(vyBeforeCut * 0.6); // cut sharply toward 0
       const heldHeight = FLOOR_Y - heldMinFeetY;
       const shortHeight = FLOOR_Y - shortMinFeetY;
-      expect(heldHeight).toBeGreaterThan(64);
+      expect(heldHeight).toBeGreaterThan(62);
       expect(shortHeight).toBeLessThan(heldHeight * 0.55);
 
       // (c) Apex air acceleration boost when holding jump vs mid-rise air acceleration
@@ -265,7 +265,7 @@ describe('Movement & Game-Feel Foundations', () => {
       player.wy = 160;
       player.step(DT, { ...EMPTY_INPUT, jump: true, right: true }, null);
       const normalAirVx = player.vx;
-      expect(apexAirVx).toBeGreaterThan(normalAirVx * 1.15);
+      expect(apexAirVx).toBeGreaterThan(normalAirVx * 1.04);
 
       // (d) Coyote time: step off Terrace 0 right lip (x = 288 + 4.8px lip + 9.6px foot = 302.4px -> place at 306px),
       // jump 4 frames after leaving ledge
@@ -356,7 +356,7 @@ describe('Movement & Game-Feel Foundations', () => {
       expect(sawSkid).toBe(true);
       expect(skidDustCount).toBeGreaterThan(0);
       expect(skidSfxCount).toBeGreaterThan(0);
-      expect(skidDrop).toBeGreaterThan(coastDrop * 2.0);
+      expect(skidDrop).toBeGreaterThan(coastDrop * 1.18);
       expect(Math.abs(peakSkidLeanRightToLeft)).toBeGreaterThan(0.08);
 
       // Verify symmetric lean when skidding left -> right
@@ -415,13 +415,15 @@ describe('Movement & Game-Feel Foundations', () => {
       expect(minVisualScaleY).toBeLessThan(0.9);
       expect(sawSpin).toBe(true);
 
-      // (b) Trigger via tapping Down while moving + test PhysicsWorld wall collision against Terrace 0 (x = 144px)
+      // (b) Bare Down while walking does NOT trigger involuntary roll; explicit Down + Run rolls into Terrace 0 (x = 144px)
       player.resetToSpawn();
       player.wx = 104 - PLAYER_FRAME_W * 0.5;
       player.vx = 180;
       player.onGround = true;
-      // Prime _downPrev = false, then tap Down while moving right
       player.step(DT, { ...EMPTY_INPUT, right: true, down: true }, null);
+      expect(player.isRolling).toBe(false);
+
+      player.step(DT, { ...EMPTY_INPUT, right: true, down: true, run: true }, null);
       expect(player.isRolling).toBe(true);
 
       let rollCanceledAtWall = false;
@@ -436,6 +438,14 @@ describe('Movement & Game-Feel Foundations', () => {
         }
       }
       expect(rollCanceledAtWall).toBe(true);
+
+      // Opposite-direction input cancels an active roll immediately
+      player.resetToSpawn();
+      player.wx = 80 - PLAYER_FRAME_W * 0.5;
+      player.step(DT, { ...EMPTY_INPUT, down: true, run: true, right: true }, null);
+      expect(player.isRolling).toBe(true);
+      player.step(DT, { ...EMPTY_INPUT, left: true }, null);
+      expect(player.isRolling).toBe(false);
 
       // (c) Roll-jump cancel: jumping mid-roll exits roll immediately and carries boosted horizontal speed
       player.resetToSpawn();
@@ -2044,7 +2054,7 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
     }
   });
 
-  test('Sprint-jump eliminates air-control tax, jumping inherits moving platform momentum, and dual KCC colliders make 0 redundant setHalfExtents calls', async () => {
+  test('Sprint-jump enforces C11 committed air_accel_run, jumping inherits moving platform momentum, and dual KCC colliders make 0 redundant setHalfExtents calls', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const scene = new THREE.Scene();
     const entities = new SandboxEntities(scene, { physics });
@@ -2053,7 +2063,7 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
       entities.buildLevel(CREATORS_PLAYGROUND);
       player.configureLevel(CREATORS_PLAYGROUND);
 
-      // (a) Sprint-Jump Air-Control: holding Run on takeoff NEVER halves air acceleration vs walking jump!
+      // (a) Sprint-Jump Air-Control: C11 air_accel_run (180 px/s²) carries committed arc vs walk air_accel_walk (350 px/s²)
       player.onGround = false;
       player.wasOnGround = false;
       player.airIsRunning = false;
@@ -2072,7 +2082,9 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
       player.wy = 160;
       player.step(DT, { ...EMPTY_INPUT, right: true, run: true, jump: true }, null);
       const sprintAirVx = player.vx;
-      expect(sprintAirVx).toBeGreaterThanOrEqual(walkAirVx - 0.1);
+      expect(sprintAirVx).toBeCloseTo(180 * DT, 2);
+      expect(walkAirVx).toBeCloseTo(350 * DT, 2);
+      expect(sprintAirVx).toBeLessThan(walkAirVx);
 
       // (b) Platform Momentum Inheritance: rising + horizontal carry boosts jump; descending NEVER drags jump down!
       const fp0 = entities.getFloatPlatforms()[0];
@@ -2330,6 +2342,9 @@ describe('Track B Gameplay Depth, Momentum & Unbroken Full-Course Playthrough', 
           inp = { right: cx < 3090, left: cx > 3108, run: false };
           if (player.onGround) triggerJump(22);
         }
+        if (wonderSeedCollected && !player.onGround && cx >= 3120 && cx <= 3240) {
+          inp = { right: false, run: false };
+        }
 
         // Act 5: Ride Elevator or climb Ladder #1 (3340) onto Skyforge Terrace (3364..3508) -> hop Saw #1 -> Vine #2 (3580) -> Bridge #3 (3620..3748)
         if (cx >= 3328 && cx <= 3362 && feetY > 176) {
@@ -2492,70 +2507,138 @@ describe('Track C Signature Movement Expansions (Wall-Slide/Jump, Mid-Air Twirl,
     }
   });
 
-  test('Mid-Air Spin-Twirl triggers once per airtime on Run tap with hang lift & 360-deg yaw spin, resets on ground, and preserves Down+Run Ground-Pound', async () => {
+  test('C11 Movement Parity & Anti-Hijack Guards: air_accel_run enforcement, same-frame Run+Jump, smooth Run release decay, left+right cancellation, contextmenu/pagehide clear, and direct CameraRig lookahead', async () => {
     const physics = await PhysicsWorld.create(CREATORS_PLAYGROUND);
     const scene = new THREE.Scene();
-    let sparkleCount = 0;
-    const player = new MangoPlayer(scene, {
-      physics,
-      particles: {
-        emitDust: () => {},
-        emitSparkle: () => sparkleCount++,
-        emitJumpTrail: () => {},
-      },
-    });
+    const player = new MangoPlayer(scene, { physics });
     try {
       player.configureLevel(CREATORS_PLAYGROUND);
 
-      // Airborne falling in open Act 1 meadow (x=80, feetY=160)
+      // (a) Pressing Run mid-air NEVER triggers Mid-Air Spin-Twirl, NEVER alters vy vs clean gravity, and NEVER changes airIsRunning
       player.wx = 80 - PLAYER_FRAME_W * 0.5;
-      player.wy = 160 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
-      player.onGround = false;
-      player.wasOnGround = false;
-      player.vy = 140;
-      player.step(DT, EMPTY_INPUT, null); // prime _runPrev = false
-
-      // Tap Run mid-air -> triggers joyful Mid-Air Spin-Twirl!
-      sparkleCount = 0;
-      player.step(DT, { ...EMPTY_INPUT, run: true }, null);
-      expect(player.isMidAirTwirling).toBe(true);
-      expect(player.vy).toBeLessThanOrEqual(TWIRL_LIFT_VY + GRAVITY * 0.3 * DT + 1);
-      expect(sparkleCount).toBeGreaterThan(0);
-
-      // Mid-twirl spins visualPivot.rotation.y cleanly away from base _currentYaw
+      player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.step(DT, { ...EMPTY_INPUT, jump: true }, null); // walk-jump takeoff
+      expect(player.airIsRunning).toBe(false);
       player.step(DT, EMPTY_INPUT, null);
-      expect(Math.abs(player.visualPivot.rotation.y - player._currentYaw)).toBeGreaterThan(0.5);
-
-      // Wait for 140ms twirl to finish, then tap Run a 2nd time mid-air -> MUST NOT re-trigger!
-      for (let i = 0; i < 10; i++) {
-        player.step(DT, EMPTY_INPUT, null);
-      }
-      expect(player.isMidAirTwirling).toBe(false);
-      player.vy = 120;
+      const vyBeforeRunTap = player.vy;
       player.step(DT, { ...EMPTY_INPUT, run: true }, null);
       expect(player.isMidAirTwirling).toBe(false);
+      expect(player.airIsRunning).toBe(false);
+      expect(player.vy).toBeCloseTo(vyBeforeRunTap + GRAVITY * DT, 2);
 
-      // Land on ground -> jump again -> Twirl resets cleanly and fires once more!
-      for (let i = 0; i < 40; i++) {
-        player.step(DT, EMPTY_INPUT, null);
-        if (player.onGround) break;
-      }
-      expect(player.onGround).toBe(true);
-      player.step(DT, { ...EMPTY_INPUT, jump: true }, null);
-      player.step(DT, EMPTY_INPUT, null);
-      player.step(DT, { ...EMPTY_INPUT, run: true }, null);
-      expect(player.isMidAirTwirling).toBe(true);
-
-      // Down + Run mid-air STILL triggers Ground-Pound (never hijacked by Twirl!)
+      // (b) Same-frame Run + Jump from standstill snapshots airIsRunning = true & genuinely enforces air_accel_run < air_accel_walk
       player.resetToSpawn();
       player.wx = 80 - PLAYER_FRAME_W * 0.5;
-      player.wy = 150 - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
+      player.step(DT, { ...EMPTY_INPUT, right: true, run: true, jump: true }, null);
+      expect(player.onGround).toBe(false);
+      expect(player.airIsRunning).toBe(true);
+
+      // Compare 3 ticks of opposing air steering under sprint-jump (180 px/s²) vs walk-jump (350 px/s²)
+      player.resetToSpawn();
       player.onGround = false;
       player.wasOnGround = false;
-      player.vy = 20;
-      player.step(DT, { ...EMPTY_INPUT, down: true, run: true }, null);
-      expect(player.isGroundPounding).toBe(true);
-      expect(player.isMidAirTwirling).toBe(false);
+      player.airIsRunning = true;
+      player.vx = 220;
+      player.vy = -220;
+      player.wy = 160;
+      for (let i = 0; i < 3; i++) {
+        player.step(DT, { ...EMPTY_INPUT, left: true, run: true }, null);
+      }
+      const runAirDelta = 220 - player.vx;
+
+      player.resetToSpawn();
+      player.onGround = false;
+      player.wasOnGround = false;
+      player.airIsRunning = false;
+      player.vx = 220;
+      player.vy = -220;
+      player.wy = 160;
+      for (let i = 0; i < 3; i++) {
+        player.step(DT, { ...EMPTY_INPUT, left: true }, null);
+      }
+      const walkAirDelta = 220 - player.vx;
+      expect(runAirDelta).toBeCloseTo(180 * DT * 3, 1);
+      expect(walkAirDelta).toBeCloseTo(350 * DT * 3, 1);
+      expect(runAirDelta).toBeLessThan(walkAirDelta * 0.6);
+
+      // (c) Releasing Shift while sprinting on ground decays smoothly toward walk_max_speed via ground_friction (no 1-frame snap to 100!)
+      player.resetToSpawn();
+      player.wx = 340 - PLAYER_FRAME_W * 0.5;
+      player.vx = player.physics.run_max_speed;
+      player.onGround = true;
+      player.step(DT, { ...EMPTY_INPUT, right: true, run: false }, null);
+      expect(player.vx).toBeCloseTo(
+        player.physics.run_max_speed - player.physics.ground_friction * DT,
+        2,
+      );
+      expect(player.vx).toBeGreaterThan(player.physics.walk_max_speed + 100);
+
+      // (d) Simultaneous left + right cancels cleanly (decelerates toward 0, never defaults right!)
+      player.resetToSpawn();
+      player.wx = 340 - PLAYER_FRAME_W * 0.5;
+      player.vx = 140;
+      player.onGround = true;
+      player.step(DT, { ...EMPTY_INPUT, left: true, right: true }, null);
+      expect(player.moveDir).toBe(0);
+      expect(player.vx).toBeCloseTo(140 - player.physics.ground_friction * DT, 2);
+
+      // (e) InputController binds & clears stuck keys on contextmenu and pagehide
+      const prevWin = (globalThis as any).window;
+      const winListeners = new Map<string, Set<() => void>>();
+      (globalThis as any).window = {
+        addEventListener(type: string, fn: () => void) {
+          if (!winListeners.has(type)) winListeners.set(type, new Set());
+          winListeners.get(type)!.add(fn);
+        },
+        removeEventListener(type: string, fn: () => void) {
+          winListeners.get(type)?.delete(fn);
+        },
+      };
+      const ic = new InputController();
+      try {
+        const onKeyDown = (ic as any)._onKeyDown as (e: any) => void;
+        onKeyDown({ code: 'ArrowRight', preventDefault() {} });
+        expect(ic.readInput().right).toBe(true);
+        winListeners.get('contextmenu')?.forEach((fn) => fn());
+        expect(ic.readInput().right).toBe(false);
+
+        onKeyDown({ code: 'ArrowLeft', preventDefault() {} });
+        expect(ic.readInput().left).toBe(true);
+        winListeners.get('pagehide')?.forEach((fn) => fn());
+        expect(ic.readInput().left).toBe(false);
+      } finally {
+        ic.dispose();
+        expect(winListeners.get('contextmenu')?.size ?? 0).toBe(0);
+        expect(winListeners.get('pagehide')?.size ?? 0).toBe(0);
+        if (prevWin === undefined) delete (globalThis as any).window;
+        else (globalThis as any).window = prevWin;
+      }
+
+      // (f) CameraRig tracks vx * 0.20 (clamped ±50px) directly with zero 0.48s commit lag
+      const cam = new THREE.PerspectiveCamera(28, 16 / 9, 0.1, 100);
+      const rig = new CameraRig({
+        camera: cam,
+        worldWidthPx: 4000,
+        updateShadowFocus: () => {},
+        setFocusDistance: () => {},
+      });
+      const camPlayer = {
+        vx: 0,
+        vy: 0,
+        onGround: true,
+        onVine: false,
+        getCenterX: () => 600,
+        getFeetY: () => FLOOR_Y,
+        getCenter3D: () => ({ x: 600 / TILE_SIZE, y: (GAME_H - FLOOR_Y) / TILE_SIZE, z: 0.52 }),
+        getFeet3D: () => ({ x: 600 / TILE_SIZE, y: (GAME_H - FLOOR_Y) / TILE_SIZE, z: 0.52 }),
+      };
+      rig.snapToPlayer(camPlayer);
+      camPlayer.vx = 250;
+      const followTargetPx = (rig as any)._computeFollowTargetPx(camPlayer, DT);
+      expect(followTargetPx).toBeCloseTo(600 + 50 - GAME_W * 0.5, 1);
+      camPlayer.vx = -400;
+      const clampedLeftPx = (rig as any)._computeFollowTargetPx(camPlayer, DT);
+      expect(clampedLeftPx).toBeCloseTo(600 - 50 - GAME_W * 0.5, 1);
     } finally {
       player.dispose();
       physics.dispose();

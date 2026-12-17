@@ -138,9 +138,9 @@ export function classifyGhostSegmentStyle(
 // Exact engine jump physics constants matching src/gameplay/player.ts
 const GRAVITY = 800;
 const JUMP_VY = -325;
-const APEX_VY_THRESHOLD = 75;
-const APEX_GRAVITY_MULT = 0.62;
-const FALL_GRAVITY_MULT = 1.12;
+const APEX_VY_THRESHOLD = 48;
+const APEX_GRAVITY_MULT = 0.88;
+const FALL_GRAVITY_MULT = 1.05;
 const MAX_FALL_SPEED = 560;
 const ROLL_JUMP_SPEED_MULT = 1.16;
 const WALL_JUMP_VX = 215;

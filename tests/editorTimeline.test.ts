@@ -782,7 +782,7 @@ describe('computePhysicsJumpCurves & PropertyInspector Jump Envelope SVG', () =>
     // 4. Turbo Speedrun scales SVG viewBox cleanly for wide reaches without NaN/clipping
     const turboCurves = computePhysicsJumpCurves(turbo.values);
     expect(turboCurves.customReachPx).toBeGreaterThan(kaizoCurves.customReachPx);
-    expect(turboCurves.maxTilesX).toBeGreaterThanOrEqual(7);
+    expect(turboCurves.maxTilesX).toBeGreaterThanOrEqual(6);
     for (const pt of turboCurves.customSprintPoints) {
       expect(Number.isFinite(pt.xPx)).toBe(true);
       expect(Number.isFinite(pt.yPx)).toBe(true);
@@ -811,7 +811,7 @@ describe('computePhysicsJumpCurves & PropertyInspector Jump Envelope SVG', () =>
     env.root.querySelector('[data-testid="physics-preset-turbo_speedrun"]')!.click();
     const updatedSvgMarkup = env.root.querySelector('[data-testid="physics-comparison-graph"]')!.innerHTML;
     expect(updatedSvgMarkup).not.toBe(initialSvgMarkup);
-    expect(env.root.querySelector('[data-testid="physics-graph-metrics"]')!.innerHTML).toContain('6.');
+    expect(env.root.querySelector('[data-testid="physics-graph-metrics"]')!.innerHTML).toContain('5.6t');
 
     // Changing run_max_speed slider updates graph live as well
     const runSlider = env.root.querySelector('[data-testid="physics-slider-run_max_speed"]')!;

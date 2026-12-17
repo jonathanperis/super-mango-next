@@ -157,7 +157,7 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       player.resetToSpawn();
       player.wx = 442 - PLAYER_FRAME_W * 0.5;
       player.wy = FLOOR_Y - PLAYER_FRAME_H + PLAYER_FLOOR_SINK;
-      for (let i = 0; i < 36; i++) {
+      for (let i = 0; i < 60; i++) {
         player.step(1 / 60, { right: true }, null);
       }
       expect(player.getCenterX()).toBeGreaterThan(522);
@@ -196,8 +196,8 @@ describe('Pure-TS 2.5D PhysicsWorld & Volume Validator', () => {
       expect(player._currentZ).toBeCloseTo(PILLAR_TOP_Z, 1);
 
       // Walk left off Pillar #1 and drop back down to the meadow floor -> smoothly returns to FRONT_LANE_Z (+0.52)!
-      for (let i = 0; i < 55; i++) {
-        player.step(1 / 60, i < 16 ? { left: true } : {}, null);
+      for (let i = 0; i < 70; i++) {
+        player.step(1 / 60, i < 30 ? { left: true } : {}, null);
       }
       expect(player.onGround).toBe(true);
       expect(Math.abs(player.getFeetY() - FLOOR_Y)).toBeLessThan(1.5);

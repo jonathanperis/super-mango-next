@@ -50,17 +50,17 @@ describe('Super Mango Studio Catalog & Templates', () => {
 
   test('physics defaults, 11 field specs, 5 presets, 5 lighting moods, and meta fields are complete', () => {
     expect(ENGINE_PHYSICS_DEFAULTS).toEqual({
-      walk_max_speed: 200,
+      walk_max_speed: 100,
       run_max_speed: 250,
       walk_ground_accel: 750,
       run_ground_accel: 600,
       ground_friction: 550,
-      ground_counter_accel: 420,
+      ground_counter_accel: 100,
       air_accel_walk: 350,
       air_accel_run: 180,
       air_friction: 80,
-      cam_lookahead_vx_factor: 0.36,
-      cam_lookahead_max: 92,
+      cam_lookahead_vx_factor: 0.20,
+      cam_lookahead_max: 50,
     });
     expect(PHYSICS_FIELD_SPECS.length).toBe(11);
     expect(PHYSICS_PRESETS.map((p) => p.name)).toEqual([

@@ -136,6 +136,8 @@ export class InputController {
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('keyup', this._onKeyUp);
       window.addEventListener('blur', this._onBlur);
+      window.addEventListener('contextmenu', this._onBlur);
+      window.addEventListener('pagehide', this._onBlur);
       window.addEventListener('gamepadconnected', this._onGamepadConnected);
       window.addEventListener('gamepaddisconnected', this._onGamepadDisconnected);
     }
@@ -380,6 +382,8 @@ export class InputController {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
       window.removeEventListener('blur', this._onBlur);
+      window.removeEventListener('contextmenu', this._onBlur);
+      window.removeEventListener('pagehide', this._onBlur);
       window.removeEventListener('gamepadconnected', this._onGamepadConnected);
       window.removeEventListener('gamepaddisconnected', this._onGamepadDisconnected);
     }

@@ -122,15 +122,15 @@ const PLATFORM_LIP_PAD_PX = PLATFORM_LIP_PAD_X * TILE_SIZE;
 
 export const GRAVITY = 800;
 export const JUMP_VY = -325;
-export const JUMP_CUT_FACTOR = 0.42;
+export const JUMP_CUT_FACTOR = 0.45;
 export const COYOTE_TIME = 0.10;
-export const JUMP_BUFFER_TIME = 0.12;
+export const JUMP_BUFFER_TIME = 0.10;
 export const FLOAT_PLATFORM_STICK_TOL = 16;
 
-export const APEX_VY_THRESHOLD = 75;
-export const APEX_GRAVITY_MULT = 0.62;
-export const APEX_AIR_ACCEL_MULT = 1.25;
-export const FALL_GRAVITY_MULT = 1.12;
+export const APEX_VY_THRESHOLD = 48;
+export const APEX_GRAVITY_MULT = 0.88;
+export const APEX_AIR_ACCEL_MULT = 1.08;
+export const FALL_GRAVITY_MULT = 1.05;
 export const MAX_FALL_SPEED = 560;
 export const FAST_FALL_GRAVITY_MULT = 1.65;
 export const FAST_FALL_MAX_SPEED = 640;
@@ -140,7 +140,7 @@ export const LEDGE_AUTO_VAULT_TOL_PX = 10.5;
 export const SQUASH_SPRING_K = 210;
 export const SQUASH_SPRING_D = 18.5;
 
-export const SKID_SPEED_THRESHOLD = 65;
+export const SKID_SPEED_THRESHOLD = 115;
 export const ROLL_DURATION = 0.34;
 export const ROLL_COOLDOWN = 0.28;
 export const ROLL_BURST_SPEED = 325;
@@ -217,12 +217,12 @@ const MORPH_KEYS = [
 ] as const;
 
 const DEFAULT_PHYSICS = {
-  walk_max_speed: 200,
+  walk_max_speed: 100,
   run_max_speed: 250,
   walk_ground_accel: 750,
   run_ground_accel: 600,
   ground_friction: 550,
-  ground_counter_accel: 420,
+  ground_counter_accel: 100,
   air_accel_walk: 350,
   air_accel_run: 180,
   air_friction: 80,
@@ -2356,7 +2356,7 @@ export class MangoPlayer {
         !this.isFastFalling &&
         !this.isDrowning &&
         this._waterSkimTimer <= 0 &&
-        this.vy > 20 &&
+        this.vy > 45 &&
         postFeetY < FLOOR_Y - 4 &&
         touchingWallDir !== 0
       ) {
@@ -2625,7 +2625,7 @@ export class MangoPlayer {
         this._footstepSfxTimer = Math.max(0.18, 0.34 / Math.max(0.65, speedRatio));
         const feet = this.getFeet3D();
         this.audio?.playStep(surf, this._pan(feet.x));
-        if (absVx > 95) {
+        if (absVx > Math.min(90, this.physics.walk_max_speed * 0.85)) {
           this.particles?.emitStepDust(feet.x, feet.y, feet.z, moveSign, surf);
           if (absVx > 195) {
             // Energetic double heel-wisp when at full sprint speed
@@ -3536,11 +3536,14 @@ export class MangoPlayer {
       }
     }
 
-    let inputDir = 0;
-    if (left) inputDir = -1;
-    if (right) inputDir = 1;
+    const inputDir = (right ? 1 : 0) - (left ? 1 : 0);
 
-    // Grounded Crouch-Roll / Tumble-Dash (Down + Run/Shift or tapping Down while moving!)
+    // Allow cancelling an active roll immediately when pressing the opposite direction
+    if (this.isRolling && inputDir !== 0 && inputDir === -this.rollDir) {
+      this._cancelRoll(false);
+    }
+
+    // Grounded Crouch-Roll / Tumble-Dash (explicit Down + Run/Shift so casual Down taps stay predictable)
     if (
       !this.onVine &&
       !this.isRolling &&
@@ -3549,10 +3552,8 @@ export class MangoPlayer {
       this.onGround &&
       this.rollCooldown <= 0
     ) {
-      const downTapWhileMoving =
-        downJustPressed && (Math.abs(this.vx) >= ROLL_MIN_MOVE_SPEED || inputDir !== 0);
       const downPlusRun = (downJustPressed && runDown) || (down && runJustPressed);
-      if (downTapWhileMoving || downPlusRun) {
+      if (downPlusRun) {
         const dir =
           inputDir !== 0
             ? inputDir
@@ -3605,31 +3606,8 @@ export class MangoPlayer {
         this._squashScale.set(1.22, 0.78, 1.22);
         this._squashVel.set(0.5, -0.9, 0.5);
         this.jumpCutArmed = false;
-      } else if (
-        runJustPressed &&
-        !down &&
-        !this.isGroundPounding &&
-        !this.isWallSliding &&
-        !this._victoryMode &&
-        this._canMidAirTwirl &&
-        this._waterSkimTimer <= 0
-      ) {
-        // Joyful 1x-per-airtime Mid-Air Spin-Twirl / Flutter-Hop!
-        this.isMidAirTwirling = true;
-        this._twirlTimer = TWIRL_DURATION;
-        this._canMidAirTwirl = false;
-        this.isFastFalling = false;
-        this.jumpCutArmed = false;
-        this.vy = Math.min(this.vy, TWIRL_LIFT_VY);
-        this._squashScale.set(1.14, 0.88, 1.14);
-        this._squashVel.set(0.6, -0.5, 0.6);
-        this._jumpTrailBoost = true;
-        this._jumpTrailColor = 0xfff0a8;
-        this._jumpTrailTimer = 0.02;
-        const feet = this.getFeet3D();
-        this.particles?.emitSparkle?.(feet.x, feet.y + 0.24, feet.z, 7, 0xfff0a8);
-        this.particles?.emitDust?.(feet.x, feet.y + 0.12, feet.z, 3, 0.62);
       } else {
+        // Pressing or releasing Run mid-air leaves air physics untouched until landing
         if (downJustPressed) {
           this._airDownTapTimer = GP_DOUBLE_TAP_WINDOW;
         }
@@ -3799,6 +3777,9 @@ export class MangoPlayer {
       this._backflipTimer = 0;
     }
     this.isCrouching = false;
+    if (!fromRoll) {
+      this.airIsRunning = this.isRunning || Math.abs(this.vx) > this.physics.walk_max_speed + 1;
+    }
     this.vy = fromCrouchBackflip
       ? JUMP_VY * BACKFLIP_VY_MULT
       : fromSkidFlip
@@ -4062,13 +4043,12 @@ export class MangoPlayer {
     const running = prevGround ? this.isRunning : this.airIsRunning;
     const p = this.physics;
     const maxSpd = running ? p.run_max_speed : p.walk_max_speed;
-    // Eliminate sprint-startup air-control tax: holding Run on takeoff keeps full crisp air acceleration!
     let accel = prevGround
       ? running
         ? p.run_ground_accel
         : p.walk_ground_accel
       : running
-        ? Math.max(p.air_accel_walk, p.air_accel_run)
+        ? p.air_accel_run
         : p.air_accel_walk;
 
     // Extra crisp aerial control right near jump apex while jump is held
@@ -4082,8 +4062,7 @@ export class MangoPlayer {
       const counter =
         prevGround &&
         ((this.moveDir > 0 && this.vx < 0) || (this.moveDir < 0 && this.vx > 0));
-      const skidBonus = counter && Math.abs(this.vx) > SKID_SPEED_THRESHOLD ? 220 : 0;
-      const effAccel = accel + (counter ? p.ground_counter_accel + skidBonus : 0);
+      const effAccel = accel + (counter ? p.ground_counter_accel : 0);
       const step = effAccel * dt;
 
       // Preserve carried Roll-Jump forward momentum in mid-air without clamping it down to run_max_speed!
@@ -4100,9 +4079,17 @@ export class MangoPlayer {
         }
         const targetVx = this.moveDir * maxSpd;
         if (this.moveDir > 0) {
-          this.vx = Math.min(this.vx + step, targetVx);
+          if (this.vx > targetVx) {
+            this.vx = Math.max(targetVx, this.vx - friction * dt);
+          } else {
+            this.vx = Math.min(this.vx + step, targetVx);
+          }
         } else {
-          this.vx = Math.max(this.vx - step, targetVx);
+          if (this.vx < targetVx) {
+            this.vx = Math.min(targetVx, this.vx + friction * dt);
+          } else {
+            this.vx = Math.max(this.vx - step, targetVx);
+          }
         }
       }
     } else {

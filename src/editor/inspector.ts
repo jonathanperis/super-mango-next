@@ -67,9 +67,9 @@ function approxEq(a: number, b: number, eps = 1e-4): boolean {
 // Engine jump constants matching src/gameplay/player.ts & src/editor/canvas2d.ts
 const JUMP_GRAVITY = 800;
 const JUMP_INIT_VY = -325;
-const JUMP_APEX_VY_THRESHOLD = 75;
-const JUMP_APEX_GRAVITY_MULT = 0.62;
-const JUMP_FALL_GRAVITY_MULT = 1.12;
+const JUMP_APEX_VY_THRESHOLD = 48;
+const JUMP_APEX_GRAVITY_MULT = 0.88;
+const JUMP_FALL_GRAVITY_MULT = 1.05;
 const JUMP_MAX_FALL_SPEED = 560;
 
 export interface PhysicsCurvePoint {

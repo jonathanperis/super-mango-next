@@ -6,15 +6,12 @@ export const BASE_CAM_OFFSET_Z = 13.0;
 export const BASE_TARGET_Y = 2.40;
 export const DESKTOP_FOV = 28;
 export const LIVE_CAM_YAW_DEG = 3.0;
-export const LIVE_CAM_YAW_VX_DEG = 1.2;
+export const LIVE_CAM_YAW_VX_DEG = 0.45;
 export const CONCEPT_CAM_YAW_DEG = 4.5;
 export const DEFAULT_ACTOR_FOCUS_Z = 0.52;
 
-const DEFAULT_CAM_LOOKAHEAD_VX_FACTOR = 0.36;
-const DEFAULT_CAM_LOOKAHEAD_MAX = 92.0;
-const CAM_LOOKAHEAD_DEADZONE_VX = 38.0;
-const CAM_RUN_COMMIT_DELAY = 0.14;
-const CAM_RUN_COMMIT_RAMP = 0.34;
+const DEFAULT_CAM_LOOKAHEAD_VX_FACTOR = 0.20;
+const DEFAULT_CAM_LOOKAHEAD_MAX = 50.0;
 const CAM_SMOOTHING = 8.0;
 
 export interface CameraLookaheadOverrides {
@@ -73,8 +70,6 @@ export class CameraRig {
 
   camPx = 0;
   private _camLookaheadPx = 0;
-  private _camRunCommitDir = 0;
-  private _camRunCommitTime = 0;
   private _camVertAnchorY = 1.35;
   private _camVerticalLeadY = 0;
   private _camYawRad = THREE.MathUtils.degToRad(LIVE_CAM_YAW_DEG);
@@ -223,9 +218,7 @@ export class CameraRig {
 
   snapToPlayer(player: CameraPlayerRef): void {
     this._camLookaheadPx = 0;
-    this._camRunCommitDir = 0;
-    this._camRunCommitTime = 0;
-    this._portraitLookDir = player.vx < -CAM_LOOKAHEAD_DEADZONE_VX ? -1 : 1;
+    this._portraitLookDir = player.vx < -8 ? -1 : 1;
     this._camVertAnchorY = 1.35;
     this._camVerticalLeadY = 0;
     this.camPx = this._computeFollowTargetPx(player, 0);
@@ -350,9 +343,9 @@ export class CameraRig {
     this._camYawRad += (liveYaw - this._camYawRad) * (1 - Math.exp(-3.0 * dt));
 
     // Kinetic camera framing: gentle sprint / high-route / Whimsy pull-back & Goal Star zoom-in
-    const sprintPull = clamp((Math.abs(player.vx) - 165) / 85, 0, 1) * 0.55;
+    const sprintPull = clamp((Math.abs(player.vx) - 165) / 85, 0, 1) * 0.22;
     const highClimbPull = player.onVine ? clamp((playerY3 - 2.2) / 2.4, 0, 1) * 0.62 : 0;
-    const highAirPull = !player.onGround ? clamp((playerY3 - 2.35) / 2.2, 0, 1) * 0.72 : 0;
+    const highAirPull = !player.onGround ? clamp((playerY3 - 2.35) / 2.2, 0, 1) * 0.28 : 0;
     const wonderPull = wonderActive ? 0.44 : 0;
     let desiredKineticZ = Math.max(sprintPull, highClimbPull, highAirPull) + wonderPull;
     if (this._goalStarPos) {
@@ -390,7 +383,7 @@ export class CameraRig {
     return halfH * this._aspect * TILE_SIZE;
   }
 
-  private _computeFollowTargetPx(player: CameraPlayerRef, dt: number): number {
+  private _computeFollowTargetPx(player: CameraPlayerRef, _dt: number): number {
     const pcx = player.getCenterX();
     const visibleHalfW = this._getVisibleHalfWidthPx();
     const minTargetX =
@@ -398,42 +391,16 @@ export class CameraRig {
         ? visibleHalfW
         : Math.max(GAME_W * 0.5, visibleHalfW - 88);
     const maxTargetX = Math.max(minTargetX, this._worldWidthPx - minTargetX);
+    if (Math.abs(player.vx) > 8) {
+      this._portraitLookDir = Math.sign(player.vx);
+    }
     const portraitBias = this._portraitFactor * 26.0 * this._portraitLookDir;
-
-    if (dt <= 0) {
-      this._camLookaheadPx =
-        clamp(player.vx * 0.24, -this._lookaheadMax, this._lookaheadMax) + portraitBias;
-      const clampedTarget = clamp(pcx + this._camLookaheadPx, minTargetX, maxTargetX);
-      return clampedTarget - GAME_W * 0.5;
-    }
-
-    const dir = Math.abs(player.vx) > CAM_LOOKAHEAD_DEADZONE_VX ? Math.sign(player.vx) : 0;
-    if (dir !== 0) {
-      this._portraitLookDir = dir;
-      if (dir === this._camRunCommitDir) {
-        this._camRunCommitTime = Math.min(1.0, this._camRunCommitTime + dt);
-      } else {
-        this._camRunCommitDir = dir;
-        this._camRunCommitTime = 0;
-      }
-    } else {
-      this._camRunCommitTime = Math.max(0, this._camRunCommitTime - dt * 2.4);
-      if (this._camRunCommitTime <= 0.01) this._camRunCommitDir = 0;
-    }
-
-    const rawT = clamp((this._camRunCommitTime - CAM_RUN_COMMIT_DELAY) / CAM_RUN_COMMIT_RAMP, 0, 1);
-    const commitEase = rawT * rawT * (3 - 2 * rawT);
-    const commitScale = 0.16 + 0.84 * commitEase;
-    const desiredLookahead =
-      (dir !== 0
-        ? clamp(player.vx * this._lookaheadVxFactor, -this._lookaheadMax, this._lookaheadMax) *
-          commitScale
-        : 0) + portraitBias;
-
-    const advancingSameSide =
-      dir !== 0 && Math.sign(desiredLookahead) === Math.sign(this._camLookaheadPx || desiredLookahead);
-    const lookRate = advancingSameSide ? 3.8 : 2.5;
-    this._camLookaheadPx += (desiredLookahead - this._camLookaheadPx) * (1 - Math.exp(-lookRate * dt));
+    const rawLookahead = clamp(
+      player.vx * this._lookaheadVxFactor,
+      -this._lookaheadMax,
+      this._lookaheadMax,
+    );
+    this._camLookaheadPx = rawLookahead + portraitBias;
     const clampedTarget = clamp(pcx + this._camLookaheadPx, minTargetX, maxTargetX);
     return clampedTarget - GAME_W * 0.5;
   }

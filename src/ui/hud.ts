@@ -964,9 +964,9 @@ export class HudUI {
       '<span class="setting-label">Moves</span>' +
       '<div class="moves-chips">' +
       '<span class="move-chip"><kbd>Wall</kbd>+<kbd>Jump</kbd><span>Wall-Jump</span></span>' +
-      '<span class="move-chip"><kbd>Air</kbd>+<kbd>Shift</kbd><span>Twirl</span></span>' +
+      '<span class="move-chip"><kbd>Shift</kbd><span>Sprint</span></span>' +
       '<span class="move-chip"><kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd>+<kbd>Jump</kbd><span>Backflip</span></span>' +
-      '<span class="move-chip"><kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd>+<kbd>Move</kbd><span>Roll</span></span>' +
+      '<span class="move-chip"><kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd>+<kbd>Shift</kbd><span>Roll</span></span>' +
       '<span class="move-chip"><kbd>Turn</kbd>+<kbd>Jump</kbd><span>Side-Flip</span></span>' +
       '<span class="move-chip"><kbd>Air</kbd>+<kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd><span>Pound</span></span>' +
       '<span class="move-chip"><kbd>Hold Jump</kbd><span>High Spring</span></span>' +
@@ -1453,7 +1453,7 @@ export class HudUI {
     runBtn.type = 'button';
     runBtn.className = 'touch-btn touch-btn-run';
     runBtn.textContent = 'RUN';
-    runBtn.setAttribute('aria-label', 'Run or Twirl');
+    runBtn.setAttribute('aria-label', 'Run');
     this._touchRunBtn = runBtn;
 
     const jumpBtn = document.createElement('button');
