@@ -1,4 +1,16 @@
 import { assetUrl } from '../core/assetBase';
+import {
+  type ControlBindings,
+  DEFAULT_CONTROL_BINDINGS,
+  INPUT_ACTION_LABELS,
+  INPUT_ACTIONS,
+  type InputAction,
+  cloneControlBindings,
+  formatKeyCodeLabel,
+  formatPadButtonLabel,
+  normalizeControlBindings,
+  validateControlBindings,
+} from '../core/inputBindings';
 import type {
   GameSettings,
   LightingPreset,
@@ -29,7 +41,7 @@ export interface HudProgressFlags {
   goal?: boolean;
 }
 
-export type DrawerTabId = 'pause' | 'phases' | 'settings';
+export type DrawerTabId = 'pause' | 'phases' | 'controls' | 'settings';
 
 export interface WorldPhaseCardInfo {
   id: string;
@@ -76,6 +88,11 @@ export interface HudCallbacks {
   onTouchModeChange?: (mode: TouchMode) => void;
   onVolumeChange?: (channel: VolumeChannel, value: number) => void;
   onUiClick?: () => void;
+  initialBindings?: ControlBindings;
+  onBindingsChange?: (bindings: ControlBindings) => void;
+  onResetBindings?: () => void;
+  onBeginPadCapture?: () => void;
+  onPollPadCapture?: () => number | null;
   suppressWelcome?: boolean;
   isShotMode?: boolean;
   minimalHud?: boolean;
@@ -230,6 +247,10 @@ export class HudUI {
   private _onTouchModeChange: ((mode: TouchMode) => void) | null;
   private _onVolumeChange: ((channel: VolumeChannel, value: number) => void) | null;
   private _onUiClick: (() => void) | null;
+  private _onBindingsChange: ((bindings: ControlBindings) => void) | null;
+  private _onResetBindings: (() => void) | null;
+  private _onBeginPadCapture: (() => void) | null;
+  private _onPollPadCapture: (() => number | null) | null;
   private _touchMode: TouchMode = 'auto';
   private _reducedShake = false;
 
@@ -335,6 +356,20 @@ export class HudUI {
   private _tabPanels: Record<string, HTMLDivElement> = {};
   private _controls: Record<string, HTMLSelectElement | HTMLInputElement> = {};
   private _sliderValueEls: Record<string, HTMLSpanElement> = {};
+  private _bindings: ControlBindings;
+  private _captureTarget: { kind: 'key' | 'pad'; action: InputAction } | null = null;
+  private _captureKeyListener: ((e: KeyboardEvent) => void) | null = null;
+  private _padCaptureRaf = 0;
+  private _bindKeyBtns: Partial<Record<InputAction, HTMLButtonElement>> = {};
+  private _bindPadBtns: Partial<Record<InputAction, HTMLButtonElement>> = {};
+  private _controlsPadBannerEl: HTMLDivElement | null = null;
+  private _controlsPadTextEl: HTMLSpanElement | null = null;
+  private _controlsStatusEl: HTMLDivElement | null = null;
+  private _controlsDeadzoneSlider: HTMLInputElement | null = null;
+  private _controlsDeadzoneValEl: HTMLSpanElement | null = null;
+  private _moveChipJumpKbdEl: HTMLElement | null = null;
+  private _moveChipSprintKbdEl: HTMLElement | null = null;
+  private _moveChipRollKbdEl: HTMLElement | null = null;
   private _lastFocusedBeforeDialog: HTMLElement | null = null;
   private _touchRoot!: HTMLDivElement;
   private _touchPadEl!: HTMLDivElement;
@@ -369,6 +404,11 @@ export class HudUI {
     this._onTouchModeChange = opts.onTouchModeChange || null;
     this._onVolumeChange = opts.onVolumeChange || null;
     this._onUiClick = opts.onUiClick || null;
+    this._onBindingsChange = opts.onBindingsChange || null;
+    this._onResetBindings = opts.onResetBindings || null;
+    this._onBeginPadCapture = opts.onBeginPadCapture || null;
+    this._onPollPadCapture = opts.onPollPadCapture || null;
+    this._bindings = normalizeControlBindings(opts.initialBindings);
 
     this._welcomeDismissed = Boolean(opts.suppressWelcome);
     this._isShotMode = Boolean(opts.isShotMode);
@@ -769,18 +809,11 @@ export class HudUI {
     this._welcomeTitleEl = welcomeTitle;
     this._welcomeSubEl = welcomeSub;
 
-    // 3. Bottom-Center Subtle Controls Hint Pill (SVG Down arrow -> zero tofu!)
+    // 3. Bottom-Center Subtle Controls Hint Pill (dynamically mirrors remapped keys, zero tofu!)
     const hint = document.createElement('div');
     hint.className = 'controls-hint';
-    hint.innerHTML =
-      '<kbd>Arrows</kbd>/<kbd>WASD</kbd> Move · ' +
-      '<kbd>Space</kbd> Jump (Hold on Springs) · ' +
-      '<kbd>Shift</kbd> Run · ' +
-      '<kbd class="kbd-ico" aria-label="Down"><svg class="hud-svg-ico" aria-hidden="true" focusable="false"><use href="#ico-arrow-down"></use></svg></kbd> Roll / Fast-Fall / Pound · ' +
-      '<kbd>Esc</kbd> Menu · ' +
-      '<kbd>R</kbd> Restart · ' +
-      '<kbd>M</kbd> Mute';
     this._hintEl = hint;
+    this._updateControlsHint();
 
     // 5. Floating Status Toast
     const toast = document.createElement('div');
@@ -925,6 +958,7 @@ export class HudUI {
     const tabDefs: Array<[DrawerTabId, string]> = [
       ['pause', 'Pause'],
       ['phases', 'World 1'],
+      ['controls', 'Controls'],
       ['settings', 'Settings'],
     ];
     for (const [id, label] of tabDefs) {
@@ -960,24 +994,64 @@ export class HudUI {
 
     const movesRow = document.createElement('div');
     movesRow.className = 'setting-row setting-row--stack';
-    movesRow.innerHTML =
-      '<span class="setting-label">Moves</span>' +
-      '<div class="moves-chips">' +
-      '<span class="move-chip"><kbd>Wall</kbd>+<kbd>Jump</kbd><span>Wall-Jump</span></span>' +
-      '<span class="move-chip"><kbd>Shift</kbd><span>Sprint</span></span>' +
-      '<span class="move-chip"><kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd>+<kbd>Jump</kbd><span>Backflip</span></span>' +
-      '<span class="move-chip"><kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd>+<kbd>Shift</kbd><span>Roll</span></span>' +
-      '<span class="move-chip"><kbd>Turn</kbd>+<kbd>Jump</kbd><span>Side-Flip</span></span>' +
-      '<span class="move-chip"><kbd>Air</kbd>+<kbd class="kbd-ico"><svg class="hud-svg-ico" aria-hidden="true"><use href="#ico-arrow-down"></use></svg></kbd><span>Pound</span></span>' +
-      '<span class="move-chip"><kbd>Hold Jump</kbd><span>High Spring</span></span>' +
-      '</div>';
+    const movesLbl = document.createElement('span');
+    movesLbl.className = 'setting-label';
+    movesLbl.textContent = 'Moves';
+    const movesChips = document.createElement('div');
+    movesChips.className = 'moves-chips';
+
+    const makeTextKbd = (txt: string): HTMLElement => {
+      const k = document.createElement('kbd');
+      k.textContent = txt;
+      return k;
+    };
+    const makeDownKbd = (): HTMLElement => {
+      const k = document.createElement('kbd');
+      k.className = 'kbd-ico';
+      k.appendChild(createSvgIcon('ico-arrow-down', 'hud-svg-ico'));
+      return k;
+    };
+    const addMoveChip = (parts: Array<string | HTMLElement>, name: string) => {
+      const chip = document.createElement('span');
+      chip.className = 'move-chip';
+      for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        if (i > 0) {
+          const plus = document.createElement('span');
+          plus.textContent = '+';
+          chip.appendChild(plus);
+        }
+        chip.appendChild(typeof p === 'string' ? makeTextKbd(p) : p);
+      }
+      const lbl = document.createElement('span');
+      lbl.textContent = name;
+      chip.appendChild(lbl);
+      movesChips.appendChild(chip);
+    };
+
+    const jumpKbd = makeTextKbd(formatKeyCodeLabel(this._bindings.keys.jump));
+    const sprintKbd = makeTextKbd(formatKeyCodeLabel(this._bindings.keys.run));
+    const rollKbd = makeTextKbd(formatKeyCodeLabel(this._bindings.keys.run));
+    this._moveChipJumpKbdEl = jumpKbd;
+    this._moveChipSprintKbdEl = sprintKbd;
+    this._moveChipRollKbdEl = rollKbd;
+
+    addMoveChip(['Wall', 'Jump'], 'Wall-Jump');
+    addMoveChip([sprintKbd], 'Sprint');
+    addMoveChip([makeDownKbd(), jumpKbd], 'Backflip');
+    addMoveChip([makeDownKbd(), rollKbd], 'Roll');
+    addMoveChip(['Turn', 'Jump'], 'Side-Flip');
+    addMoveChip(['Air', makeDownKbd()], 'Pound');
+    addMoveChip(['Hold Jump'], 'High Spring');
+    movesRow.appendChild(movesLbl);
+    movesRow.appendChild(movesChips);
     pausePanel.appendChild(movesRow);
 
     const camRow = document.createElement('div');
     camRow.className = 'setting-row';
     camRow.innerHTML =
       '<span class="setting-label">Shortcuts</span>' +
-      '<span class="shortcuts-chips"><kbd>T</kbd> Timer · <kbd>R</kbd> Restart · <kbd>M</kbd> Mute · <kbd>Esc</kbd> Pause</span>';
+      '<span class="shortcuts-chips"><kbd>F1</kbd> Controls · <kbd>T</kbd> Timer · <kbd>R</kbd> Restart · <kbd>M</kbd> Mute · <kbd>Esc</kbd> Pause</span>';
     pausePanel.appendChild(camRow);
 
     const pauseBtnRow = document.createElement('div');
@@ -1306,10 +1380,14 @@ export class HudUI {
     );
     this._tabPanels.phases = phasesPanel;
 
+    const controlsPanel = this._buildControlsPanel();
+    this._tabPanels.controls = controlsPanel;
+
     drawer.appendChild(header);
     drawer.appendChild(tabs);
     drawer.appendChild(pausePanel);
     drawer.appendChild(phasesPanel);
+    drawer.appendChild(controlsPanel);
     drawer.appendChild(settingsPanel);
 
     const footerLinks = document.createElement('div');
@@ -2016,7 +2094,380 @@ export class HudUI {
     }
   }
 
+  private _buildControlsPanel(): HTMLDivElement {
+    const panel = document.createElement('div');
+    panel.className = 'drawer-panel hidden';
+    this._bindKeyBtns = {};
+    this._bindPadBtns = {};
+
+    const padBanner = document.createElement('div');
+    padBanner.className = 'controls-pad-banner';
+    padBanner.setAttribute('data-testid', 'controls-pad-status');
+    const padDot = document.createElement('span');
+    padDot.className = 'controls-pad-dot';
+    padDot.setAttribute('aria-hidden', 'true');
+    const padTxt = document.createElement('span');
+    padTxt.className = 'controls-pad-text';
+    padTxt.textContent = 'No controller connected - press any button';
+    padBanner.appendChild(padDot);
+    padBanner.appendChild(padTxt);
+    this._controlsPadBannerEl = padBanner;
+    this._controlsPadTextEl = padTxt;
+    panel.appendChild(padBanner);
+
+    const statusMsg = document.createElement('div');
+    statusMsg.className = 'controls-status-msg';
+    statusMsg.setAttribute('data-testid', 'controls-status-msg');
+    statusMsg.setAttribute('role', 'status');
+    statusMsg.setAttribute('aria-live', 'polite');
+    statusMsg.textContent = 'Arrow keys & Right Shift always stay active in game.';
+    this._controlsStatusEl = statusMsg;
+    panel.appendChild(statusMsg);
+
+    const grid = document.createElement('div');
+    grid.className = 'controls-grid';
+
+    const head = document.createElement('div');
+    head.className = 'controls-grid-head';
+    for (const hTxt of ['Action', 'Keyboard', 'Controller']) {
+      const hCell = document.createElement('span');
+      hCell.textContent = hTxt;
+      head.appendChild(hCell);
+    }
+    grid.appendChild(head);
+
+    for (const action of INPUT_ACTIONS) {
+      const row = document.createElement('div');
+      row.className = 'controls-grid-row';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'controls-action-name';
+      nameEl.textContent = INPUT_ACTION_LABELS[action];
+
+      const keyBtn = document.createElement('button');
+      keyBtn.type = 'button';
+      keyBtn.className = 'control-bind-btn';
+      keyBtn.setAttribute('data-testid', `bind-key-${action}`);
+      keyBtn.setAttribute('aria-label', `Remap ${INPUT_ACTION_LABELS[action]} keyboard key`);
+      keyBtn.textContent = formatKeyCodeLabel(this._bindings.keys[action]);
+      keyBtn.addEventListener('click', () => {
+        this._clickSfx();
+        if (this._captureTarget?.kind === 'key' && this._captureTarget.action === action) {
+          this.cancelBindingCapture();
+          return;
+        }
+        this._startKeyCapture(action);
+      });
+      this._bindKeyBtns[action] = keyBtn;
+
+      const padBtn = document.createElement('button');
+      padBtn.type = 'button';
+      padBtn.className = 'control-bind-btn control-bind-btn--pad';
+      padBtn.setAttribute('data-testid', `bind-pad-${action}`);
+      padBtn.setAttribute('aria-label', `Remap ${INPUT_ACTION_LABELS[action]} controller button`);
+      padBtn.textContent = formatPadButtonLabel(this._bindings.buttons[action]);
+      padBtn.addEventListener('click', () => {
+        this._clickSfx();
+        if (this._captureTarget?.kind === 'pad' && this._captureTarget.action === action) {
+          this.cancelBindingCapture();
+          return;
+        }
+        this._startPadCapture(action);
+      });
+      this._bindPadBtns[action] = padBtn;
+
+      row.appendChild(nameEl);
+      row.appendChild(keyBtn);
+      row.appendChild(padBtn);
+      grid.appendChild(row);
+    }
+    panel.appendChild(grid);
+
+    const dzRow = document.createElement('label');
+    dzRow.className = 'setting-row';
+    const dzLbl = document.createElement('span');
+    dzLbl.className = 'setting-label';
+    dzLbl.textContent = 'Stick Dead Zone';
+    const dzWrap = document.createElement('span');
+    dzWrap.className = 'setting-slider-wrap';
+    const dzPct = Math.round(this._bindings.deadZone * 100);
+    const dzInput = document.createElement('input');
+    dzInput.type = 'range';
+    dzInput.min = '5';
+    dzInput.max = '85';
+    dzInput.step = '1';
+    dzInput.value = String(dzPct);
+    dzInput.className = 'setting-slider';
+    dzInput.setAttribute('data-testid', 'controls-deadzone-slider');
+    dzInput.setAttribute('aria-label', 'Stick Dead Zone');
+    const dzValEl = document.createElement('span');
+    dzValEl.className = 'setting-slider-val';
+    dzValEl.textContent = `${dzPct}%`;
+
+    const applyDeadzone = () => {
+      const pct = Math.max(5, Math.min(85, Math.round(Number(dzInput.value) || 24)));
+      dzValEl.textContent = `${pct}%`;
+      this._bindings.deadZone = pct / 100;
+      this._onBindingsChange?.(cloneControlBindings(this._bindings));
+    };
+    dzInput.addEventListener('input', applyDeadzone);
+    dzInput.addEventListener('change', applyDeadzone);
+
+    dzWrap.appendChild(dzInput);
+    dzWrap.appendChild(dzValEl);
+    dzRow.appendChild(dzLbl);
+    dzRow.appendChild(dzWrap);
+    panel.appendChild(dzRow);
+    this._controlsDeadzoneSlider = dzInput;
+    this._controlsDeadzoneValEl = dzValEl;
+
+    const footerRow = document.createElement('div');
+    footerRow.className = 'controls-actions-row';
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'win-btn secondary';
+    resetBtn.setAttribute('data-testid', 'controls-reset-btn');
+    resetBtn.textContent = 'Restore Defaults';
+    resetBtn.addEventListener('click', () => {
+      this._clickSfx();
+      this.cancelBindingCapture(true);
+      this._bindings = cloneControlBindings(DEFAULT_CONTROL_BINDINGS);
+      this.syncControlsUi(this._bindings);
+      this._setControlsStatus('Default controls restored.', 'ok');
+      if (this._onResetBindings) {
+        this._onResetBindings();
+      } else {
+        this._onBindingsChange?.(cloneControlBindings(this._bindings));
+      }
+    });
+    footerRow.appendChild(resetBtn);
+    panel.appendChild(footerRow);
+
+    return panel;
+  }
+
+  private _setControlsStatus(msg: string, tone: 'default' | 'capturing' | 'error' | 'ok' = 'default'): void {
+    const el = this._controlsStatusEl;
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle('is-capturing', tone === 'capturing');
+    el.classList.toggle('is-error', tone === 'error');
+    el.classList.toggle('is-ok', tone === 'ok');
+  }
+
+  isCapturingBinding(): boolean {
+    return this._captureTarget !== null;
+  }
+
+  cancelBindingCapture(preserveStatus = false): void {
+    this._captureTarget = null;
+    if (this._captureKeyListener && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._captureKeyListener, true);
+    }
+    this._captureKeyListener = null;
+    if (this._padCaptureRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._padCaptureRaf);
+    }
+    this._padCaptureRaf = 0;
+    for (const action of INPUT_ACTIONS) {
+      this._bindKeyBtns[action]?.classList.remove('capturing');
+      this._bindPadBtns[action]?.classList.remove('capturing');
+    }
+    if (!preserveStatus) {
+      this._setControlsStatus('Arrow keys & Right Shift always stay active in game.', 'default');
+    }
+  }
+
+  private _startKeyCapture(action: InputAction): void {
+    this.cancelBindingCapture(true);
+    this._captureTarget = { kind: 'key', action };
+    this._bindKeyBtns[action]?.classList.add('capturing');
+    this._setControlsStatus(`Press a new key for ${INPUT_ACTION_LABELS[action]} - Esc cancels.`, 'capturing');
+
+    const onCaptureKey = (e: KeyboardEvent) => {
+      if (!this._captureTarget || this._captureTarget.kind !== 'key') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      if (e.code === 'Escape' || e.key === 'Escape') {
+        this.cancelBindingCapture();
+        return;
+      }
+      const candidate = cloneControlBindings(this._bindings);
+      candidate.keys[action] = e.code;
+      const res = validateControlBindings(candidate);
+      if (!res.ok) {
+        const msg = 'message' in res ? res.message : 'Invalid key binding.';
+        this._setControlsStatus(msg, 'error');
+        return;
+      }
+      this._bindings = candidate;
+      this.cancelBindingCapture(true);
+      this.syncControlsUi(this._bindings);
+      this._setControlsStatus(
+        `${INPUT_ACTION_LABELS[action]} key set to ${formatKeyCodeLabel(e.code)}.`,
+        'ok',
+      );
+      this._onBindingsChange?.(cloneControlBindings(this._bindings));
+    };
+
+    this._captureKeyListener = onCaptureKey;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', onCaptureKey, true);
+    }
+  }
+
+  private _startPadCapture(action: InputAction): void {
+    this.cancelBindingCapture(true);
+    this._captureTarget = { kind: 'pad', action };
+    this._bindPadBtns[action]?.classList.add('capturing');
+    this._setControlsStatus(
+      `Press a controller button for ${INPUT_ACTION_LABELS[action]} - Esc cancels.`,
+      'capturing',
+    );
+    this._onBeginPadCapture?.();
+
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.code === 'Escape' || e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.cancelBindingCapture();
+      }
+    };
+    this._captureKeyListener = onEsc;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', onEsc, true);
+    }
+
+    const tickPad = () => {
+      if (!this._captureTarget || this._captureTarget.kind !== 'pad') return;
+      const btn = this._onPollPadCapture?.();
+      if (typeof btn === 'number') {
+        const candidate = cloneControlBindings(this._bindings);
+        candidate.buttons[action] = btn;
+        const res = validateControlBindings(candidate);
+        if (!res.ok) {
+          const msg = 'message' in res ? res.message : 'Invalid controller button.';
+          this._setControlsStatus(msg, 'error');
+        } else {
+          this._bindings = candidate;
+          this.cancelBindingCapture(true);
+          this.syncControlsUi(this._bindings);
+          this._setControlsStatus(
+            `${INPUT_ACTION_LABELS[action]} controller set to ${formatPadButtonLabel(btn)}.`,
+            'ok',
+          );
+          this._onBindingsChange?.(cloneControlBindings(this._bindings));
+          return;
+        }
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        this._padCaptureRaf = requestAnimationFrame(tickPad);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this._padCaptureRaf = requestAnimationFrame(tickPad);
+    }
+  }
+
+  private _updateControlsHint(): void {
+    const hint = this._hintEl;
+    if (!hint) return;
+    hint.innerHTML = '';
+
+    const k = this._bindings.keys;
+    const appendKbd = (txt: string) => {
+      const el = document.createElement('kbd');
+      el.textContent = txt;
+      hint.appendChild(el);
+    };
+    const appendTxt = (txt: string) => {
+      const sp = document.createElement('span');
+      sp.textContent = txt;
+      hint.appendChild(sp);
+    };
+
+    const isDefaultDirs =
+      k.left === DEFAULT_CONTROL_BINDINGS.keys.left &&
+      k.right === DEFAULT_CONTROL_BINDINGS.keys.right &&
+      k.up === DEFAULT_CONTROL_BINDINGS.keys.up &&
+      k.down === DEFAULT_CONTROL_BINDINGS.keys.down;
+
+    appendKbd('Arrows');
+    appendTxt('/');
+    if (isDefaultDirs) {
+      appendKbd('WASD');
+    } else {
+      appendKbd(
+        `${formatKeyCodeLabel(k.left)}/${formatKeyCodeLabel(k.up)}/${formatKeyCodeLabel(k.down)}/${formatKeyCodeLabel(k.right)}`,
+      );
+    }
+    appendTxt(' Move · ');
+    appendKbd(formatKeyCodeLabel(k.jump));
+    appendTxt(' Jump (Hold on Springs) · ');
+    appendKbd(formatKeyCodeLabel(k.run));
+    appendTxt(' Run · ');
+
+    const downKbd = document.createElement('kbd');
+    downKbd.className = 'kbd-ico';
+    downKbd.setAttribute('aria-label', 'Down');
+    downKbd.appendChild(createSvgIcon('ico-arrow-down', 'hud-svg-ico'));
+    hint.appendChild(downKbd);
+    appendTxt(' Roll / Fast-Fall / Pound · ');
+    appendKbd('Esc');
+    appendTxt(' Menu · ');
+    appendKbd('R');
+    appendTxt(' Restart · ');
+    appendKbd('M');
+    appendTxt(' Mute');
+
+    if (this._moveChipJumpKbdEl) {
+      this._moveChipJumpKbdEl.textContent = formatKeyCodeLabel(k.jump);
+    }
+    if (this._moveChipSprintKbdEl) {
+      this._moveChipSprintKbdEl.textContent = formatKeyCodeLabel(k.run);
+    }
+    if (this._moveChipRollKbdEl) {
+      this._moveChipRollKbdEl.textContent = formatKeyCodeLabel(k.run);
+    }
+  }
+
+  syncControlsUi(bindings: ControlBindings): void {
+    this._bindings = normalizeControlBindings(bindings);
+    for (const action of INPUT_ACTIONS) {
+      const kBtn = this._bindKeyBtns[action];
+      if (kBtn) {
+        kBtn.textContent = formatKeyCodeLabel(this._bindings.keys[action]);
+      }
+      const pBtn = this._bindPadBtns[action];
+      if (pBtn) {
+        pBtn.textContent = formatPadButtonLabel(this._bindings.buttons[action]);
+      }
+    }
+    const dzPct = Math.round(this._bindings.deadZone * 100);
+    if (this._controlsDeadzoneSlider) {
+      this._controlsDeadzoneSlider.value = String(dzPct);
+    }
+    if (this._controlsDeadzoneValEl) {
+      this._controlsDeadzoneValEl.textContent = `${dzPct}%`;
+    }
+    this._updateControlsHint();
+  }
+
+  setConnectedControllerName(name: string | null): void {
+    const clean = typeof name === 'string' && name.trim() ? name.trim() : null;
+    if (this._controlsPadBannerEl) {
+      this._controlsPadBannerEl.classList.toggle('connected', Boolean(clean));
+    }
+    if (this._controlsPadTextEl) {
+      this._controlsPadTextEl.textContent = clean
+        ? `Controller: ${clean}`
+        : 'No controller connected - press any button';
+    }
+  }
+
   private _setDrawerTab(tabId: DrawerTabId): void {
+    this.cancelBindingCapture();
     for (const [id, btn] of Object.entries(this._tabBtns)) {
       btn.classList.toggle('active', id === tabId);
     }
@@ -2029,7 +2480,13 @@ export class HudUI {
     this._captureFocusBeforeDialog(this._drawerBackdrop);
     this._drawerOpen = true;
     const nextTab: DrawerTabId =
-      tabId === 'settings' ? 'settings' : tabId === 'phases' ? 'phases' : 'pause';
+      tabId === 'controls'
+        ? 'controls'
+        : tabId === 'settings'
+          ? 'settings'
+          : tabId === 'phases'
+            ? 'phases'
+            : 'pause';
     this._setDrawerTab(nextTab);
     this._drawerBackdrop.classList.remove('hidden');
     if (nextTab === 'pause') {
@@ -2040,6 +2497,7 @@ export class HudUI {
   }
 
   closeDrawer(): void {
+    this.cancelBindingCapture();
     const wasOpen = this._drawerOpen;
     this._drawerOpen = false;
     this._drawerBackdrop.classList.add('hidden');
@@ -2843,6 +3301,7 @@ export class HudUI {
   }
 
   dispose(): void {
+    this.cancelBindingCapture();
     if (typeof document !== 'undefined') {
       document.removeEventListener('keydown', this._handleDialogKeyDown);
     }

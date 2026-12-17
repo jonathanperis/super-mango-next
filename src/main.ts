@@ -40,6 +40,12 @@ import {
   normalizeCoursePack,
 } from './level/packCodec';
 import { InputController } from './core/input';
+import {
+  DEFAULT_CONTROL_BINDINGS,
+  cloneControlBindings,
+  loadControlBindings,
+  saveControlBindings,
+} from './core/inputBindings';
 import { CameraRig } from './core/cameraRig';
 import { PhysicsWorld } from './physics/physicsWorld';
 import { validateAndResolveWorldVolumes } from './physics/validator';
@@ -61,6 +67,7 @@ declare global {
     __SANDBOX_API__?: {
       setPaused: (v?: boolean, tab?: DrawerTabId) => void;
       openDrawer: (tab?: DrawerTabId) => void;
+      openControls: () => void;
       closeDrawer: () => void;
       setLightingPreset: (preset: LightingSelection) => void;
       setQuality: (q: QualityTier) => void;
@@ -567,6 +574,9 @@ async function boot(): Promise<void> {
   let hudTrackC: HudTrackCHandle = {};
   let worldExtrasRef: WorldExtrasHandle = {};
 
+  let controlBindings = shotMode
+    ? cloneControlBindings(DEFAULT_CONTROL_BINDINGS)
+    : loadControlBindings();
   const inputCtrl = new InputController({
     isPaused: () => state.paused,
     onStartButton: () => setPaused(),
@@ -574,6 +584,8 @@ async function boot(): Promise<void> {
       ensureLiveMusicStarted();
       hud?.dismissWelcome();
     },
+    onGamepadChange: (name) => hud?.setConnectedControllerName(name),
+    bindings: controlBindings,
   });
   const particles = new ParticleSystem(scene);
   const particlesFx = particles as unknown as ParticlesFxHandle;
@@ -680,6 +692,7 @@ async function boot(): Promise<void> {
       hud.openDrawer(tab);
     } else {
       hud.closeDrawer();
+      inputCtrl.armReleaseLatch();
     }
   }
 
@@ -776,7 +789,7 @@ async function boot(): Promise<void> {
     audio.resetPlaybackState();
     audio.setMusicIntensity(0.35);
     cameraRig.resetEffects();
-    inputCtrl.clearKeys();
+    inputCtrl.armReleaseLatch();
     hud.resetForRestart();
     entities.resetFull();
     player.resetToSpawn();
@@ -1040,6 +1053,22 @@ async function boot(): Promise<void> {
       else if ((channel as string) === 'ambience') audio.setAmbienceVolume?.(v);
     },
     onUiClick: () => audio.playUiClick?.(),
+    initialBindings: controlBindings,
+    onBindingsChange: (nextBindings) => {
+      controlBindings = cloneControlBindings(nextBindings);
+      inputCtrl.setBindings(controlBindings);
+      saveControlBindings(controlBindings);
+      hud.syncControlsUi(controlBindings);
+    },
+    onResetBindings: () => {
+      controlBindings = cloneControlBindings(DEFAULT_CONTROL_BINDINGS);
+      inputCtrl.setBindings(controlBindings);
+      saveControlBindings(controlBindings);
+      hud.syncControlsUi(controlBindings);
+      hud.showToast('Controls Reset to Defaults', 1400);
+    },
+    onBeginPadCapture: () => inputCtrl.beginPadButtonCapture(),
+    onPollPadCapture: () => inputCtrl.pollCapturedPadButton(),
     suppressWelcome: Boolean(shotMode),
     isShotMode: Boolean(shotMode),
     minimalHud: params.get('clean') === '1',
@@ -1048,6 +1077,7 @@ async function boot(): Promise<void> {
   hudTrackC.setTouchMode?.(settings.touchMode ?? 'auto');
   hud.setTimerVisible(settings.timer);
   hud.syncSettingsUi(settings, audio.getVolumes?.());
+  hud.setConnectedControllerName(inputCtrl.getConnectedGamepadName());
   refreshHudPhaseUi();
 
   // Non-blocking WebGPU adapter probe (0ms boot stall; informs ?renderer=webgpu toast & telemetry)
@@ -1823,6 +1853,7 @@ async function boot(): Promise<void> {
       } else {
         entities.setCullingEnabled(true);
       }
+      inputCtrl.armReleaseLatch();
 
       window.__SANDBOX_INFO__ = {
         shot: shotMode,
@@ -1864,26 +1895,39 @@ async function boot(): Promise<void> {
 
   // 5. Shortcuts & Pause Controls
   const onKeyDown = (e: KeyboardEvent): void => {
+    if (hud.isCapturingBinding()) {
+      return;
+    }
     if (e.code === 'Escape' || e.key === 'Escape') {
       setPaused();
+      return;
+    }
+    if (e.code === 'F1' && !e.repeat) {
+      e.preventDefault();
+      if (state.paused) {
+        hud.openDrawer('controls');
+      } else {
+        setPaused(true, 'controls');
+      }
       return;
     }
     if (isNonActivatingKeyEvent(e)) {
       return;
     }
     ensureLiveMusicStarted();
-    if (e.code === 'KeyP' && !e.repeat) {
+    const boundToGame = inputCtrl.isCodeBoundToGameplay(e.code);
+    if (e.code === 'KeyP' && !e.repeat && !boundToGame) {
       setPaused();
       return;
     }
 
     if (state.paused) return;
-    if (GAMEPLAY_DISMISS_KEYS.has(e.code)) {
+    if (GAMEPLAY_DISMISS_KEYS.has(e.code) || boundToGame) {
       hud.dismissWelcome();
     }
     if (e.repeat) return;
 
-    if (e.code === 'KeyR') {
+    if (e.code === 'KeyR' && !boundToGame) {
       e.preventDefault();
       restartGame(false);
     } else if (e.code === 'Enter' && state.phase !== 'playing') {
@@ -1906,10 +1950,10 @@ async function boot(): Promise<void> {
         }
       }
       restartGame(false);
-    } else if (e.code === 'KeyM') {
+    } else if (e.code === 'KeyM' && !boundToGame) {
       const muted = audio.toggleMute();
       hud.showToast(muted ? 'Audio Muted' : 'Audio On', 1200);
-    } else if (e.code === 'KeyT') {
+    } else if (e.code === 'KeyT' && !boundToGame) {
       applySettings('timer', !settings.timer);
       hud.syncSettingsUi(settings);
       hud.showToast(settings.timer ? 'Speedrun Timer On' : 'Speedrun Timer Off', 1200);
@@ -1941,6 +1985,7 @@ async function boot(): Promise<void> {
   window.__SANDBOX_API__ = {
     setPaused: (v, tab) => setPaused(v, tab),
     openDrawer: (tab) => setPaused(true, tab),
+    openControls: () => setPaused(true, 'controls'),
     closeDrawer: () => setPaused(false),
     setLightingPreset: (preset) => {
       applySettings('lightingPreset', preset);

@@ -12,6 +12,7 @@ import {
   LIVE_CAM_YAW_DEG,
 } from '../core/cameraRig';
 import { InputController } from '../core/input';
+import { loadControlBindings } from '../core/inputBindings';
 import { SandboxEntities } from '../gameplay/entities/index';
 import { ParticleSystem } from '../gameplay/particles';
 import { ACTOR_Z, MangoPlayer } from '../gameplay/player';
@@ -678,6 +679,7 @@ export class StudioViewport3D {
         onGameplayActivity: () => {
           this._audio?.unlock?.();
         },
+        bindings: loadControlBindings(),
       });
       this._inputCtrl = inputCtrl;
 
@@ -2057,7 +2059,8 @@ export class StudioViewport3D {
     cameraRig.resetEffects();
     cameraRig.snapToPlayer(player);
 
-    this._inputCtrl?.clearKeys();
+    this._inputCtrl?.setBindings(loadControlBindings());
+    this._inputCtrl?.armReleaseLatch();
     this._audio?.resetPlaybackState?.();
     this._audio?.setPaused?.(false);
     this._audio?.setWonderTempo?.(false);
@@ -2106,7 +2109,7 @@ export class StudioViewport3D {
     this._accumulator = 0;
     this._dampedPlayerVx = 0;
     this._dampedPlayerVy = 0;
-    this._inputCtrl?.clearKeys();
+    this._inputCtrl?.armReleaseLatch();
     this._audio?.resetPlaybackState?.();
     this._audio?.setWonderTempo?.(false);
     this._audio?.setSawProximity?.(0, 0);
