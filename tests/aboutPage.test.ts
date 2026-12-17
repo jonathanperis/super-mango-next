@@ -60,7 +60,7 @@ describe('/about/ page: routes, build and PWA wiring', () => {
     expect(aboutHtml).toContain('Coins: 0/5');
     expect(aboutHtml).toContain('href="../" data-testid="nav-play"');
     expect(aboutHtml).toContain('href="../editor/" data-testid="nav-studio"');
-    expect(aboutHtml).toContain('Play World 1');
+    expect(aboutHtml).toContain('Play Game');
     expect(aboutHtml).toContain('Open Level Studio');
     expect(aboutHtml).toContain('Support Project');
     expect(aboutHtml).toContain('href="#support"');
@@ -235,7 +235,7 @@ describe('/about/ page: content, copy and icon invariants', () => {
     }
   });
 
-  test('author credits footer and compositor performance invariants are intact', () => {
+  test('author credits footer, multi-world agnostic copy, and compositor performance invariants are intact', () => {
     expect(aboutHtml).toContain('<meta name="author" content="Jonathan Peris" />');
     expect(aboutHtml).toContain('href="https://jonathanperis.dev/"');
     expect(aboutHtml).toContain('href="https://github.com/jonathanperis/super-mango-whimsy"');
@@ -243,6 +243,7 @@ describe('/about/ page: content, copy and icon invariants', () => {
     expect(aboutHtml).toContain('MIT license');
     expect(aboutHtml).toContain('Itanha&eacute;m, SP');
     expect(aboutHtml).toContain('&copy; 2026');
+    expect(aboutHtml).not.toMatch(/world\s*0?1|sunpetal/i);
     expect(aboutCss).not.toMatch(/backdrop-filter\s*:/i);
   });
 });
