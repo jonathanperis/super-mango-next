@@ -234,6 +234,17 @@ describe('/about/ page: content, copy and icon invariants', () => {
       expect(`${name}:${/[\u2190-\u21FF\u2600-\u27BF]/.test(src)}`).toBe(`${name}:false`);
     }
   });
+
+  test('author credits footer and compositor performance invariants are intact', () => {
+    expect(aboutHtml).toContain('<meta name="author" content="Jonathan Peris" />');
+    expect(aboutHtml).toContain('href="https://jonathanperis.dev/"');
+    expect(aboutHtml).toContain('href="https://github.com/jonathanperis/super-mango-whimsy"');
+    expect(aboutHtml).toContain('href="https://github.com/jonathanperis"');
+    expect(aboutHtml).toContain('MIT license');
+    expect(aboutHtml).toContain('Itanha&eacute;m, SP');
+    expect(aboutHtml).toContain('&copy; 2026');
+    expect(aboutCss).not.toMatch(/backdrop-filter\s*:/i);
+  });
 });
 
 describe('/about/ page: palettes and animation helpers', () => {

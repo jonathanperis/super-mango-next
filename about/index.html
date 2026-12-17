@@ -3,10 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>About Super Mango Whimsy — Vision, Art Direction &amp; Level Studio</title>
+    <meta name="author" content="Jonathan Peris" />
+    <title>About Super Mango Whimsy &mdash; Field Guide, Art Direction &amp; Level Studio</title>
     <meta
       name="description"
-      content="The craft behind Super Mango Whimsy: a hand-sculpted clay diorama platformer built for instant joy, its art direction, level-design process, and the Level Studio creator tools."
+      content="The craft behind Super Mango Whimsy by Jonathan Peris: a hand-sculpted clay diorama platformer built for instant joy, its art direction, level-design process, and the Level Studio creator tools."
     />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0d131f" />
@@ -19,19 +20,22 @@
 
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Super Mango Whimsy" />
-    <meta property="og:title" content="About Super Mango Whimsy — Vision, Art Direction &amp; Level Studio" />
+    <meta property="og:title" content="About Super Mango Whimsy &mdash; Field Guide, Art Direction &amp; Level Studio" />
     <meta
       property="og:description"
-      content="A hand-sculpted clay diorama platformer: the product vision, the art direction, the level-design process, and the Level Studio behind it."
+      content="A hand-sculpted clay diorama platformer by Jonathan Peris: the product vision, the art direction, the level-design process, and the Level Studio behind it."
     />
     <meta property="og:url" content="https://jonathanperis.dev/super-mango-whimsy/about/" />
     <meta property="og:image" content="https://jonathanperis.dev/super-mango-whimsy/ui/og_card.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Super Mango Whimsy key art: Mango leaping over sculpted terracotta clay cliffs beside a rainbow waterfall" />
+    <meta
+      property="og:image:alt"
+      content="Super Mango Whimsy key art: Mango leaping over sculpted terracotta clay cliffs beside a rainbow waterfall"
+    />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="About Super Mango Whimsy — Vision, Art Direction &amp; Level Studio" />
+    <meta name="twitter:title" content="About Super Mango Whimsy &mdash; Field Guide, Art Direction &amp; Level Studio" />
     <meta
       name="twitter:description"
       content="A hand-sculpted clay diorama platformer: the product vision, the art direction, the level-design process, and the Level Studio behind it."
@@ -49,7 +53,7 @@
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
 
-    <!-- Floating clay capsule navigation -->
+    <!-- Docked studio masthead -->
     <header class="nav-wrap">
       <nav class="nav" aria-label="Primary">
         <a class="brand" href="#top" aria-label="Super Mango Whimsy, back to top">
@@ -74,7 +78,13 @@
           </a>
           <a class="btn btn-ghost" href="../editor/" data-testid="nav-studio">
             <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M4 20l4.5-1 10-10a2.1 2.1 0 00-3-3l-10 10L4 20z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+              <path
+                d="M4 20l4.5-1 10-10a2.1 2.1 0 00-3-3l-10 10L4 20z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linejoin="round"
+              />
               <path d="M13.5 7.5l3 3" stroke="currentColor" stroke-width="2" />
             </svg>
             <span>Studio</span>
@@ -84,138 +94,219 @@
     </header>
 
     <main id="main">
-      <!-- HERO -->
+      <!-- HERO: Unboxed full-bleed diorama + Collector's Postcard + Horizon Lighting Console -->
       <section class="hero" id="top" aria-labelledby="hero-title">
         <div class="hero-stage">
           <canvas id="about-hero-canvas" aria-hidden="true" data-mood="sunny" data-aurora="off"></canvas>
+          <div class="hero-scrim" aria-hidden="true"></div>
         </div>
 
-        <div class="hero-inner">
-          <div class="hero-copy reveal">
-            <img
-              class="hero-logo"
-              src="../ui/super_mango_whimsy_logo.webp"
-              alt="Super Mango Whimsy"
-              width="512"
-              height="344"
-              fetchpriority="high"
-            />
-            <h1 id="hero-title">A tiny clay world, built to make you smile in one visit.</h1>
-            <p class="hero-lede">
-              Super Mango Whimsy is a hand-sculpted 3D diorama platformer. It loads in seconds, plays offline, and comes with a
-              Level Studio so anyone can build their own meadow.
-            </p>
-            <div class="hero-ctas">
-              <a class="btn btn-play btn-lg" href="../" data-testid="hero-play">
-                <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
-                <span>Play World 1</span>
-              </a>
-              <a class="btn btn-ghost btn-lg" href="../editor/" data-testid="hero-studio">
-                <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
-                  <path d="M4 20l4.5-1 10-10a2.1 2.1 0 00-3-3l-10 10L4 20z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
-                </svg>
-                <span>Open Level Studio</span>
-              </a>
-              <a class="btn btn-soft btn-lg" href="#support" data-testid="hero-support">
-                <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
-                  <path d="M12 20s-7-4.4-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.6-7 10-7 10z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
-                </svg>
-                <span>Support Project</span>
-              </a>
+        <div class="hero-shell">
+          <div class="hero-inner">
+            <div class="hero-copy reveal">
+              <div class="hero-kicker">
+                <span class="kicker-tag">WORLD 01 // FIELD GUIDE &amp; PLAYBILL</span>
+                <span class="kicker-meta">SUNPETAL MEADOW</span>
+              </div>
+              <img
+                class="hero-logo"
+                src="../ui/super_mango_whimsy_logo.webp"
+                alt="Super Mango Whimsy"
+                width="512"
+                height="344"
+                fetchpriority="high"
+              />
+              <h1 id="hero-title">A tiny clay world, built to make you smile in one visit.</h1>
+              <p class="hero-lede">
+                Super Mango Whimsy is a hand-sculpted 3D diorama platformer. It loads in seconds, plays offline, and comes with a
+                Level Studio so anyone can build their own meadow.
+              </p>
+              <div class="hero-ctas">
+                <a class="btn btn-play btn-lg" href="../" data-testid="hero-play">
+                  <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
+                  <span>Play World 1</span>
+                </a>
+                <a class="btn btn-paper btn-lg" href="../editor/" data-testid="hero-studio">
+                  <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
+                    <path
+                      d="M4 20l4.5-1 10-10a2.1 2.1 0 00-3-3l-10 10L4 20z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>Open Level Studio</span>
+                </a>
+                <a class="btn btn-soft btn-lg" href="#support" data-testid="hero-support">
+                  <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
+                    <path
+                      d="M12 20s-7-4.4-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.6-7 10-7 10z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>Support Project</span>
+                </a>
+              </div>
             </div>
 
-            <div class="mood-panel" aria-labelledby="mood-label">
-              <div class="mood-head">
-                <span class="mood-label" id="mood-label">Lighting mood</span>
-                <button
-                  type="button"
-                  class="whimsy-toggle"
-                  id="whimsy-toggle"
-                  role="switch"
-                  aria-checked="false"
-                  data-testid="whimsy-toggle"
-                >
-                  <span class="whimsy-knob" aria-hidden="true"></span>
-                  <span class="whimsy-text">Whimsy</span>
-                </button>
-              </div>
-              <div class="mood-switch" id="mood-switch" role="radiogroup" aria-labelledby="mood-label">
-                <button type="button" role="radio" aria-checked="true" class="mood-chip is-active" data-mood="sunny" data-testid="mood-sunny">
-                  <i class="mood-dot" style="--a:#2576d6;--b:#5cc6ff;--c:#ffe054"></i><span>Sunny Alpine</span>
-                </button>
-                <button type="button" role="radio" aria-checked="false" class="mood-chip" data-mood="misty_dawn" data-testid="mood-misty_dawn">
-                  <i class="mood-dot" style="--a:#36529a;--b:#c298e8;--c:#ffd8c4"></i><span>Misty Dawn</span>
-                </button>
-                <button type="button" role="radio" aria-checked="false" class="mood-chip" data-mood="golden_hour" data-testid="mood-golden_hour">
-                  <i class="mood-dot" style="--a:#1c3b78;--b:#f28a52;--c:#ffc070"></i><span>Golden Hour</span>
-                </button>
-                <button type="button" role="radio" aria-checked="false" class="mood-chip" data-mood="twilight_dusk" data-testid="mood-twilight_dusk">
-                  <i class="mood-dot" style="--a:#18205c;--b:#8a5ca8;--c:#f4a88e"></i><span>Twilight Dusk</span>
-                </button>
-                <button type="button" role="radio" aria-checked="false" class="mood-chip" data-mood="alpenglow_sunset" data-testid="mood-alpenglow_sunset">
-                  <i class="mood-dot" style="--a:#16164a;--b:#f45d68;--c:#ffc24d"></i><span>Alpenglow Sunset</span>
-                </button>
-              </div>
-              <p class="mood-desc" id="mood-desc" aria-live="polite">Crisp azure sky, sunlit terracotta bounce and golden sun shafts.</p>
+            <div class="hero-card-wrap reveal">
+              <figure class="tilt-card" id="tilt-card" data-testid="hero-tilt-card">
+                <div class="tilt-shine" aria-hidden="true"></div>
+                <div class="postcard-frame">
+                  <img
+                    src="../ui/og_card.jpg"
+                    alt="Super Mango Whimsy key art: Mango leaping over sculpted terracotta clay cliffs beside a rainbow waterfall"
+                    width="1200"
+                    height="630"
+                  />
+                </div>
+                <figcaption>
+                  <span>World 1 &middot; Sunpetal Meadow</span>
+                  <span class="postcard-stamp">ED. 01</span>
+                </figcaption>
+              </figure>
             </div>
           </div>
 
-          <div class="hero-card-wrap reveal">
-            <figure class="tilt-card" id="tilt-card" data-testid="hero-tilt-card">
-              <div class="tilt-shine" aria-hidden="true"></div>
-              <img src="../ui/og_card.jpg" alt="Super Mango Whimsy key art: Mango leaping over sculpted terracotta clay cliffs beside a rainbow waterfall" width="1200" height="630" />
-              <figcaption>World 1 &middot; Sunpetal Meadow</figcaption>
-            </figure>
+          <!-- Horizon Studio Lighting Console -->
+          <div class="mood-panel reveal" aria-labelledby="mood-label">
+            <div class="mood-head">
+              <div class="mood-title-group">
+                <span class="mood-label" id="mood-label">Lighting mood</span>
+                <p class="mood-desc" id="mood-desc" aria-live="polite">Crisp azure sky, sunlit terracotta bounce and golden sun shafts.</p>
+              </div>
+              <button
+                type="button"
+                class="whimsy-toggle"
+                id="whimsy-toggle"
+                role="switch"
+                aria-checked="false"
+                data-testid="whimsy-toggle"
+              >
+                <span class="whimsy-knob" aria-hidden="true"></span>
+                <span class="whimsy-text">Whimsy</span>
+              </button>
+            </div>
+            <div class="mood-switch" id="mood-switch" role="radiogroup" aria-labelledby="mood-label">
+              <button type="button" role="radio" aria-checked="true" class="mood-chip is-active" data-mood="sunny" data-testid="mood-sunny">
+                <i class="mood-dot" style="--a:#2576d6;--b:#5cc6ff;--c:#ffe054"></i><span>Sunny Alpine</span>
+              </button>
+              <button type="button" role="radio" aria-checked="false" class="mood-chip" data-mood="misty_dawn" data-testid="mood-misty_dawn">
+                <i class="mood-dot" style="--a:#36529a;--b:#c298e8;--c:#ffd8c4"></i><span>Misty Dawn</span>
+              </button>
+              <button type="button" role="radio" aria-checked="false" class="mood-chip" data-mood="golden_hour" data-testid="mood-golden_hour">
+                <i class="mood-dot" style="--a:#1c3b78;--b:#f28a52;--c:#ffc070"></i><span>Golden Hour</span>
+              </button>
+              <button type="button" role="radio" aria-checked="false" class="mood-chip" data-mood="twilight_dusk" data-testid="mood-twilight_dusk">
+                <i class="mood-dot" style="--a:#18205c;--b:#8a5ca8;--c:#f4a88e"></i><span>Twilight Dusk</span>
+              </button>
+              <button type="button" role="radio" aria-checked="false" class="mood-chip" data-mood="alpenglow_sunset" data-testid="mood-alpenglow_sunset">
+                <i class="mood-dot" style="--a:#16164a;--b:#f45d68;--c:#ffc24d"></i><span>Alpenglow Sunset</span>
+              </button>
+            </div>
           </div>
         </div>
 
         <button type="button" class="meadow-coin coin-hero" data-coin="1" aria-label="Collect meadow coin 1 of 5">
           <img src="../ui/icon_coin.svg" alt="" width="46" height="46" />
         </button>
+
+        <svg class="hero-cutout" viewBox="0 0 1440 56" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0,26 C210,56 430,4 720,30 C1020,56 1240,10 1440,28 L1440,56 L0,56 Z" fill="#f6efe2" />
+        </svg>
       </section>
 
-      <!-- CHAPTER 1: PRODUCT & VISION -->
-      <section class="chapter" id="vision" aria-labelledby="vision-title">
+      <!-- CHAPTER 01: PRODUCT & VISION — Collector's Cream Paper Field Guide Spread -->
+      <section class="chapter chapter-vision" id="vision" aria-labelledby="vision-title">
         <div class="chapter-inner">
-          <header class="chapter-head reveal">
+          <div class="folio-bar reveal">
             <span class="eyebrow"><span class="eyebrow-num">01</span> Product &amp; Vision</span>
-            <h2 id="vision-title">Built for Instant Joy</h2>
-            <p class="chapter-lede">
-              The best first minute of a game is the one before anything gets in the way. Super Mango Whimsy is designed so a
-              single visit is enough: tap a link, land in the meadow, and keep playing even when the train goes into a tunnel.
-            </p>
-          </header>
-
-          <div class="grid-3">
-            <article class="card reveal">
-              <svg class="card-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>
-              <h3>Zero install, real 3D</h3>
-              <p>A full WebGL2 clay diorama runs right in the browser. No store page, no launcher, no waiting for a download bar.</p>
-            </article>
-            <article class="card reveal">
-              <svg class="card-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17h13a3.5 3.5 0 00.4-7A5.5 5.5 0 007.7 8.6 4.5 4.5 0 005 17z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="M9 14.5l2 2 4-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
-              <h3>Fully offline PWA</h3>
-              <p>Install it once and the whole game, the Studio and this page keep working with no connection at all.</p>
-            </article>
-            <article class="card reveal">
-              <svg class="card-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M13 3L5 13.5h6L10 21l8-10.5h-6L13 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
-              <h3>Light on purpose</h3>
-              <p>The core game ships under 3 MB, so a single visit on a phone is enough to be playing. Hand-built, budgeted, measured.</p>
-            </article>
+            <span class="folio-rule" aria-hidden="true"></span>
+            <span class="folio-code">EDITION 01 // WEBGL2 &amp; PWA</span>
           </div>
 
-          <ul class="promise reveal" aria-label="Our promises">
-            <li><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>No ads</li>
-            <li><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>No tracking walls</li>
-            <li><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>No accounts</li>
-            <li><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>Free to play</li>
-          </ul>
+          <div class="vision-spread">
+            <div class="vision-editorial">
+              <header class="chapter-head reveal">
+                <h2 id="vision-title">Built for Instant Joy</h2>
+                <p class="chapter-lede">
+                  The best first minute of a game is the one before anything gets in the way. Super Mango Whimsy is designed so a
+                  single visit is enough: tap a link, land in the meadow, and keep playing even when the train goes into a tunnel.
+                </p>
+              </header>
 
-          <div class="stats" data-testid="about-stats">
-            <div class="stat reveal"><strong class="stat-num" data-count="5">5</strong><span>Phases</span></div>
-            <div class="stat reveal"><strong class="stat-num" data-count="5">5</strong><span>Moods</span></div>
-            <div class="stat reveal"><strong class="stat-num" data-count="37">37</strong><span>Studio Assets</span></div>
-            <div class="stat reveal"><strong class="stat-num" data-count="100" data-suffix="%">100%</strong><span>Client-Side</span></div>
+              <ol class="principles" aria-label="Product principles">
+                <li class="principle reveal">
+                  <span class="principle-idx">01</span>
+                  <div class="principle-copy">
+                    <h3>Zero install, real 3D</h3>
+                    <p>A full WebGL2 clay diorama runs right in the browser. No store page, no launcher, no waiting for a download bar.</p>
+                  </div>
+                </li>
+                <li class="principle reveal">
+                  <span class="principle-idx">02</span>
+                  <div class="principle-copy">
+                    <h3>Fully offline PWA</h3>
+                    <p>Install it once and the whole game, the Studio and this page keep working with no connection at all.</p>
+                  </div>
+                </li>
+                <li class="principle reveal">
+                  <span class="principle-idx">03</span>
+                  <div class="principle-copy">
+                    <h3>Light on purpose</h3>
+                    <p>The core game ships under 3 MB, so a single visit on a phone is enough to be playing. Hand-built, budgeted, measured.</p>
+                  </div>
+                </li>
+              </ol>
+            </div>
+
+            <aside class="spec-dossier reveal" aria-label="Cartridge specification sheet">
+              <div class="dossier-head">
+                <span class="dossier-kicker">FIELD SPEC // WORLD 01</span>
+                <span class="dossier-seal">OFFLINE READY</span>
+              </div>
+
+              <div class="stats" data-testid="about-stats">
+                <div class="stat"><strong class="stat-num" data-count="5">5</strong><span>Phases</span></div>
+                <div class="stat"><strong class="stat-num" data-count="5">5</strong><span>Moods</span></div>
+                <div class="stat"><strong class="stat-num" data-count="37">37</strong><span>Studio Assets</span></div>
+                <div class="stat"><strong class="stat-num" data-count="100" data-suffix="%">100%</strong><span>Client-Side</span></div>
+              </div>
+
+              <div class="dossier-foot">
+                <span class="dossier-sub">PLAYER GUARANTEES</span>
+                <ul class="promise" aria-label="Our promises">
+                  <li>
+                    <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
+                      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>No ads</span>
+                  </li>
+                  <li>
+                    <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
+                      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>No tracking walls</span>
+                  </li>
+                  <li>
+                    <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
+                      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>No accounts</span>
+                  </li>
+                  <li>
+                    <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">
+                      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>Free to play</span>
+                  </li>
+                </ul>
+              </div>
+            </aside>
           </div>
         </div>
         <button type="button" class="meadow-coin coin-vision" data-coin="2" aria-label="Collect meadow coin 2 of 5">
@@ -223,11 +314,16 @@
         </button>
       </section>
 
-      <!-- CHAPTER 2: ART DIRECTION -->
-      <section class="chapter" id="art" aria-labelledby="art-title">
+      <!-- CHAPTER 02: ART DIRECTION — Dark Sculptor's Kiln Workbench -->
+      <section class="chapter chapter-art" id="art" aria-labelledby="art-title">
         <div class="chapter-inner">
-          <header class="chapter-head reveal">
+          <div class="folio-bar reveal">
             <span class="eyebrow"><span class="eyebrow-num">02</span> Art Direction</span>
+            <span class="folio-rule" aria-hidden="true"></span>
+            <span class="folio-code">PBR CLAY &amp; LIGHTING GELS</span>
+          </div>
+
+          <header class="chapter-head chapter-head-split reveal">
             <h2 id="art-title">Hand-Sculpted Tabletop Diorama</h2>
             <p class="chapter-lede">
               Everything is meant to feel like a miniature you could pick up: soft clay edges, a thumbprint of texture on every
@@ -235,52 +331,101 @@
             </p>
           </header>
 
+          <!-- Physical Material Specimen Tray -->
           <div class="swatches" data-testid="material-swatches">
             <figure class="swatch reveal">
-              <img src="../textures/organic_earth_albedo.webp" alt="Organic earth texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              <div class="swatch-code">MAT-01 // STRATA</div>
+              <div class="swatch-media">
+                <img src="../textures/organic_earth_albedo.webp" alt="Organic earth texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              </div>
               <figcaption><strong>Organic earth</strong><span>Layered terracotta soil strata</span></figcaption>
             </figure>
             <figure class="swatch reveal">
-              <img src="../textures/grass_turf_albedo.webp" alt="Grass turf texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              <div class="swatch-code">MAT-02 // TURF</div>
+              <div class="swatch-media">
+                <img src="../textures/grass_turf_albedo.webp" alt="Grass turf texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              </div>
               <figcaption><strong>Grass turf</strong><span>Lush, felted meadow caps</span></figcaption>
             </figure>
             <figure class="swatch reveal">
-              <img src="../textures/mossy_stone_albedo.webp" alt="Mossy stone texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              <div class="swatch-code">MAT-03 // LEDGE</div>
+              <div class="swatch-media">
+                <img src="../textures/mossy_stone_albedo.webp" alt="Mossy stone texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              </div>
               <figcaption><strong>Mossy stone</strong><span>Cool ledges softened by moss</span></figcaption>
             </figure>
             <figure class="swatch reveal">
-              <img src="../textures/carved_wood_albedo.webp" alt="Carved wood texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              <div class="swatch-code">MAT-04 // MILL</div>
+              <div class="swatch-media">
+                <img src="../textures/carved_wood_albedo.webp" alt="Carved wood texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              </div>
               <figcaption><strong>Carved wood</strong><span>Timber bridges and mill gears</span></figcaption>
             </figure>
             <figure class="swatch reveal">
-              <img src="../textures/terracotta_clay_albedo.webp" alt="Terracotta clay texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              <div class="swatch-code">MAT-05 // BOUNCE</div>
+              <div class="swatch-media">
+                <img src="../textures/terracotta_clay_albedo.webp" alt="Terracotta clay texture swatch" width="160" height="160" loading="lazy" decoding="async" />
+              </div>
               <figcaption><strong>Terracotta clay</strong><span>Warm bounce light on every cliff</span></figcaption>
             </figure>
           </div>
 
-          <div class="split">
-            <article class="card reveal">
+          <!-- Asymmetric 2-part study: Interactive Gel Filmstrip + Exhibition Shadow-Box -->
+          <div class="art-bench">
+            <article class="bench-panel reveal">
+              <div class="bench-meta">
+                <span class="bench-code">STUDY A // ATMOSPHERE</span>
+                <span class="bench-hint">Click any frame to relight page</span>
+              </div>
               <h3>Day-to-dusk, one scene at a time</h3>
               <p>
                 Five lighting moods walk the player through a single day. Each phase is composed around its own sky, so the
                 palette becomes part of the pacing: bright and open at the start, warm and dramatic at the finale.
               </p>
-              <div class="mood-strip" aria-label="The five lighting moods">
-                <span style="--a:#2576d6;--b:#9bd2f8" title="Sunny Alpine"></span>
-                <span style="--a:#36529a;--b:#e8cce8" title="Misty Dawn"></span>
-                <span style="--a:#1c3b78;--b:#f28a52" title="Golden Hour"></span>
-                <span style="--a:#18205c;--b:#de8698" title="Twilight Dusk"></span>
-                <span style="--a:#16164a;--b:#f45d68" title="Alpenglow Sunset"></span>
+              <div class="mood-strip" role="group" aria-label="The five lighting moods">
+                <button type="button" class="mood-gel is-active" data-mood-pick="sunny" style="--a:#2576d6;--b:#9bd2f8" title="Sunny Alpine" aria-pressed="true">
+                  <span class="gel-sky" aria-hidden="true"></span>
+                  <span class="gel-time">09:00</span>
+                  <span class="gel-name">Sunny</span>
+                </button>
+                <button type="button" class="mood-gel" data-mood-pick="misty_dawn" style="--a:#36529a;--b:#e8cce8" title="Misty Dawn" aria-pressed="false">
+                  <span class="gel-sky" aria-hidden="true"></span>
+                  <span class="gel-time">06:15</span>
+                  <span class="gel-name">Dawn</span>
+                </button>
+                <button type="button" class="mood-gel" data-mood-pick="golden_hour" style="--a:#1c3b78;--b:#f28a52" title="Golden Hour" aria-pressed="false">
+                  <span class="gel-sky" aria-hidden="true"></span>
+                  <span class="gel-time">17:30</span>
+                  <span class="gel-name">Golden</span>
+                </button>
+                <button type="button" class="mood-gel" data-mood-pick="twilight_dusk" style="--a:#18205c;--b:#de8698" title="Twilight Dusk" aria-pressed="false">
+                  <span class="gel-sky" aria-hidden="true"></span>
+                  <span class="gel-time">20:10</span>
+                  <span class="gel-name">Dusk</span>
+                </button>
+                <button type="button" class="mood-gel" data-mood-pick="alpenglow_sunset" style="--a:#16164a;--b:#f45d68" title="Alpenglow Sunset" aria-pressed="false">
+                  <span class="gel-sky" aria-hidden="true"></span>
+                  <span class="gel-time">19:05</span>
+                  <span class="gel-name">Glow</span>
+                </button>
               </div>
             </article>
-            <article class="card reveal">
+
+            <article class="bench-panel bench-panel-depth reveal">
+              <div class="bench-meta">
+                <span class="bench-code">STUDY B // STAGING</span>
+                <span class="bench-hint">4 parallax planes</span>
+              </div>
               <h3>Optical depth framing</h3>
               <p>
                 Foreground, midground and background are staged like a shadow box. Layered ridges fade into atmospheric haze,
                 clouds drift on their own planes, and the eye always finds the path forward.
               </p>
               <div class="depth-stack" aria-hidden="true">
-                <span class="depth d1"></span><span class="depth d2"></span><span class="depth d3"></span>
+                <div class="depth-plane dp1"><span>Z-01 // SKY DOME</span></div>
+                <div class="depth-plane dp2"><span>Z-02 // ALPINE HAZE</span></div>
+                <div class="depth-plane dp3"><span>Z-03 // PINE RIDGE</span></div>
+                <div class="depth-plane dp4"><span>Z-04 // CLAY STAGE</span></div>
               </div>
             </article>
           </div>
@@ -290,11 +435,16 @@
         </button>
       </section>
 
-      <!-- CHAPTER 3: DESIGN PROCESS -->
-      <section class="chapter" id="process" aria-labelledby="process-title">
+      <!-- CHAPTER 03: DESIGN PROCESS — Sunlit Cartographic Parchment -->
+      <section class="chapter chapter-process" id="process" aria-labelledby="process-title">
         <div class="chapter-inner">
-          <header class="chapter-head reveal">
+          <div class="folio-bar reveal">
             <span class="eyebrow"><span class="eyebrow-num">03</span> Design Process</span>
+            <span class="folio-rule" aria-hidden="true"></span>
+            <span class="folio-code">WORLD 1 PROGRESSION &amp; FEEL</span>
+          </div>
+
+          <header class="chapter-head chapter-head-split reveal">
             <h2 id="process-title">Kish&#333;tenketsu &amp; Tactile 2.5D Feel</h2>
             <p class="chapter-lede">
               Levels are paced like a four-beat story: set up an idea, twist it, develop it, then land a finale. Underneath, the
@@ -302,26 +452,75 @@
             </p>
           </header>
 
-          <ol class="acts" data-testid="act-timeline">
-            <li class="act reveal"><span class="act-tag">Setup</span><strong>1-1 Sunpetal Outskirts</strong><p>A sunlit meadow that teaches jumping, climbing and your first Whimsy Bloom.</p></li>
-            <li class="act reveal"><span class="act-tag">Twist</span><strong>1-2 Timber Mill Gorge</strong><p>Misty sawmills, rail glides and geysers change what a ledge means.</p></li>
-            <li class="act reveal"><span class="act-tag">Development</span><strong>1-3 &amp; 1-4 Spire &amp; Canyon</strong><p>Pendulums, orbiting rails and twilight canyons combine the earlier ideas.</p></li>
-            <li class="act reveal"><span class="act-tag">Finale</span><strong>1-5 Grand Gauntlet</strong><p>A ten-screen alpenglow run that asks for everything you have learned.</p></li>
-          </ol>
+          <!-- Ascending Elevation Trail -->
+          <div class="trail-stage">
+            <svg class="trail-elevation" viewBox="0 0 1000 220" preserveAspectRatio="none" aria-hidden="true">
+              <line x1="0" y1="55" x2="1000" y2="55" stroke="rgba(43,29,22,0.1)" stroke-width="1" stroke-dasharray="4 6" />
+              <line x1="0" y1="115" x2="1000" y2="115" stroke="rgba(43,29,22,0.1)" stroke-width="1" stroke-dasharray="4 6" />
+              <line x1="0" y1="175" x2="1000" y2="175" stroke="rgba(43,29,22,0.1)" stroke-width="1" stroke-dasharray="4 6" />
+              <path
+                d="M 40 190 C 210 185, 290 135, 380 135 C 500 135, 590 88, 670 88 C 770 88, 860 32, 960 28"
+                fill="none"
+                stroke="#c94f24"
+                stroke-width="2.5"
+                stroke-dasharray="7 7"
+                stroke-linecap="round"
+              />
+            </svg>
 
+            <ol class="acts" data-testid="act-timeline">
+              <li class="act act-1 reveal">
+                <div class="act-head">
+                  <span class="act-tag">Setup</span>
+                  <span class="act-elev">+0m</span>
+                </div>
+                <strong>1-1 Sunpetal Outskirts</strong>
+                <p>A sunlit meadow that teaches jumping, climbing and your first Whimsy Bloom.</p>
+              </li>
+              <li class="act act-2 reveal">
+                <div class="act-head">
+                  <span class="act-tag">Twist</span>
+                  <span class="act-elev">+140m</span>
+                </div>
+                <strong>1-2 Timber Mill Gorge</strong>
+                <p>Misty sawmills, rail glides and geysers change what a ledge means.</p>
+              </li>
+              <li class="act act-3 reveal">
+                <div class="act-head">
+                  <span class="act-tag">Development</span>
+                  <span class="act-elev">+290m</span>
+                </div>
+                <strong>1-3 &amp; 1-4 Spire &amp; Canyon</strong>
+                <p>Pendulums, orbiting rails and twilight canyons combine the earlier ideas.</p>
+              </li>
+              <li class="act act-4 reveal">
+                <div class="act-head">
+                  <span class="act-tag">Finale</span>
+                  <span class="act-elev">+480m</span>
+                </div>
+                <strong>1-5 Grand Gauntlet</strong>
+                <p>A ten-screen alpenglow run that asks for everything you have learned.</p>
+              </li>
+            </ol>
+          </div>
+
+          <!-- Game-Feel Tuning Ledger -->
           <div class="feel">
             <div class="feel-chips reveal" data-testid="feel-chips">
-              <span class="chip">Rhythmic jump arcs</span>
-              <span class="chip">Coyote time</span>
-              <span class="chip">Jump buffering</span>
-              <span class="chip">Ledge auto-vault</span>
-              <span class="chip">Mid-air twirl</span>
-              <span class="chip">Water-skim recovery</span>
+              <span class="chip"><small>F1</small><strong>Rhythmic jump arcs</strong></span>
+              <span class="chip"><small>F2</small><strong>Coyote time</strong></span>
+              <span class="chip"><small>F3</small><strong>Jump buffering</strong></span>
+              <span class="chip"><small>F4</small><strong>Ledge auto-vault</strong></span>
+              <span class="chip"><small>F5</small><strong>Mid-air twirl</strong></span>
+              <span class="chip"><small>F6</small><strong>Water-skim recovery</strong></span>
             </div>
-            <p class="feel-note reveal">
-              Miss a jump by a hair and the game quietly gives it to you. Land near a ledge and Mango vaults up. Dip into water
-              and a skim recovery turns a mistake into a flourish. The goal is not to be easy; it is to feel fair.
-            </p>
+            <blockquote class="feel-note reveal">
+              <span class="feel-note-kicker">DESIGNER'S MARGIN NOTE</span>
+              <p>
+                Miss a jump by a hair and the game quietly gives it to you. Land near a ledge and Mango vaults up. Dip into water
+                and a skim recovery turns a mistake into a flourish. The goal is not to be easy; it is to feel fair.
+              </p>
+            </blockquote>
           </div>
         </div>
         <button type="button" class="meadow-coin coin-process" data-coin="4" aria-label="Collect meadow coin 4 of 5">
@@ -329,11 +528,17 @@
         </button>
       </section>
 
-      <!-- CHAPTER 4: LEVEL STUDIO -->
-      <section class="chapter" id="studio" aria-labelledby="studio-title">
+      <!-- CHAPTER 04: LEVEL STUDIO — Cyan Architect's Blueprint Cutting Mat -->
+      <section class="chapter chapter-studio" id="studio" aria-labelledby="studio-title">
+        <div class="studio-ruler" aria-hidden="true"></div>
         <div class="chapter-inner">
-          <header class="chapter-head reveal">
+          <div class="folio-bar reveal">
             <span class="eyebrow"><span class="eyebrow-num">04</span> The Creator Studio &amp; Ownership</span>
+            <span class="folio-rule" aria-hidden="true"></span>
+            <span class="folio-code">2D BLUEPRINT &amp; CRYPTOGRAPHIC SEAL</span>
+          </div>
+
+          <header class="chapter-head chapter-head-split reveal">
             <h2 id="studio-title">Build Your Own Meadow</h2>
             <p class="chapter-lede">
               The Level Studio is a full creator tool that ships with the game. Sketch on a 2D blueprint while a live 3D
@@ -341,75 +546,152 @@
             </p>
           </header>
 
-          <div class="studio-demo reveal" aria-hidden="true">
-            <div class="pane pane-2d">
-              <span class="pane-tag">2D Blueprint</span>
-              <svg viewBox="0 0 260 150" preserveAspectRatio="xMidYMid slice">
-                <defs>
-                  <pattern id="bp-grid" width="16" height="16" patternUnits="userSpaceOnUse"><path d="M16 0H0V16" fill="none" stroke="rgba(160,210,255,.22)" stroke-width="1" /></pattern>
-                </defs>
-                <rect width="260" height="150" fill="rgba(20,50,90,.55)" />
-                <rect width="260" height="150" fill="url(#bp-grid)" />
-                <g fill="none" stroke="#9fd6ff" stroke-width="2">
-                  <rect x="12" y="104" width="96" height="30" rx="4" />
-                  <rect x="128" y="82" width="56" height="14" rx="4" />
-                  <rect x="196" y="58" width="48" height="14" rx="4" />
-                  <circle cx="156" cy="62" r="7" stroke="#ffd23f" />
-                  <circle cx="220" cy="38" r="7" stroke="#ffd23f" />
-                </g>
-                <path class="bp-arc" d="M96 104 C 112 40, 176 40, 204 56" fill="none" stroke="#ffd23f" stroke-width="2.5" stroke-dasharray="5 6" />
-              </svg>
+          <!-- Framed Workbench Mockup -->
+          <div class="studio-workbench reveal">
+            <div class="workbench-bar" aria-hidden="true">
+              <div class="workbench-dots"><i></i><i></i><i></i></div>
+              <span class="workbench-file">SUNPETAL_MEADOW.SMW</span>
+              <span class="workbench-status">SNAP 16PX // SYNC ON</span>
             </div>
-            <div class="pane pane-3d">
-              <span class="pane-tag">Live 3D Diorama</span>
-              <svg viewBox="0 0 260 150" preserveAspectRatio="xMidYMid slice">
-                <rect width="260" height="150" fill="url(#sky3d)" />
-                <defs>
-                  <linearGradient id="sky3d" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4fa0eb" /><stop offset="1" stop-color="#bfe3fa" /></linearGradient>
-                  <linearGradient id="soil3d" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d98a50" /><stop offset="1" stop-color="#8a4526" /></linearGradient>
-                </defs>
-                <g stroke-linejoin="round">
-                  <path d="M14 112 l24 -12 h92 l-24 12z" fill="#7dd35f" /><path d="M14 112 h92 v30 h-92z" fill="url(#soil3d)" /><path d="M106 112 l24 -12 v30 l-24 12z" fill="#a8502a" />
-                  <path d="M138 90 l14 -7 h42 l-14 7z" fill="#7dd35f" /><path d="M138 90 h42 v12 h-42z" fill="url(#soil3d)" /><path d="M180 90 l14 -7 v12 l-14 7z" fill="#a8502a" />
-                  <path d="M200 68 l12 -6 h34 l-12 6z" fill="#7dd35f" /><path d="M200 68 h34 v12 h-34z" fill="url(#soil3d)" />
-                </g>
-                <circle cx="168" cy="66" r="7" fill="#ffd23f" stroke="#a86206" stroke-width="2" />
-                <circle cx="226" cy="44" r="7" fill="#ffd23f" stroke="#a86206" stroke-width="2" />
-                <ellipse class="mango-hop" cx="70" cy="86" rx="12" ry="14" fill="#ff9f2e" stroke="#b9560a" stroke-width="2" />
-              </svg>
+            <div class="studio-demo" aria-hidden="true">
+              <div class="pane pane-2d">
+                <span class="pane-tag">2D Blueprint</span>
+                <svg viewBox="0 0 260 150" preserveAspectRatio="xMidYMid slice">
+                  <defs>
+                    <pattern id="bp-grid" width="16" height="16" patternUnits="userSpaceOnUse">
+                      <path d="M16 0H0V16" fill="none" stroke="rgba(130,205,255,.22)" stroke-width="1" />
+                    </pattern>
+                  </defs>
+                  <rect width="260" height="150" fill="#091b2b" />
+                  <rect width="260" height="150" fill="url(#bp-grid)" />
+                  <g fill="rgba(79,160,235,0.12)" stroke="#8dd4ff" stroke-width="2">
+                    <rect x="14" y="102" width="94" height="32" rx="4" />
+                    <rect x="128" y="82" width="56" height="14" rx="4" />
+                    <rect x="196" y="58" width="48" height="14" rx="4" />
+                    <circle cx="156" cy="62" r="7" stroke="#ffd23f" fill="rgba(255,210,63,0.18)" />
+                    <circle cx="220" cy="38" r="7" stroke="#ffd23f" fill="rgba(255,210,63,0.18)" />
+                  </g>
+                  <path
+                    class="bp-arc"
+                    d="M96 102 C 112 38, 176 38, 204 56"
+                    fill="none"
+                    stroke="#ffd23f"
+                    stroke-width="2.5"
+                    stroke-dasharray="5 6"
+                  />
+                </svg>
+              </div>
+              <div class="pane pane-3d">
+                <span class="pane-tag">Live 3D Diorama</span>
+                <svg viewBox="0 0 260 150" preserveAspectRatio="xMidYMid slice">
+                  <defs>
+                    <linearGradient id="sky3d" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#3c8de0" />
+                      <stop offset="1" stop-color="#cbe8fb" />
+                    </linearGradient>
+                    <linearGradient id="soil3d" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#d98a50" />
+                      <stop offset="1" stop-color="#8a4526" />
+                    </linearGradient>
+                  </defs>
+                  <rect width="260" height="150" fill="url(#sky3d)" />
+                  <path d="M0 112 Q 70 72 145 104 T 260 94 L260 150 L0 150 Z" fill="rgba(91, 152, 198, 0.42)" />
+                  <g stroke-linejoin="round">
+                    <path d="M14 112 l24 -12 h92 l-24 12z" fill="#7dd35f" />
+                    <path d="M14 112 h92 v30 h-92z" fill="url(#soil3d)" />
+                    <path d="M106 112 l24 -12 v30 l-24 12z" fill="#a8502a" />
+                    <path d="M138 90 l14 -7 h42 l-14 7z" fill="#7dd35f" />
+                    <path d="M138 90 h42 v12 h-42z" fill="url(#soil3d)" />
+                    <path d="M180 90 l14 -7 v12 l-14 7z" fill="#a8502a" />
+                    <path d="M200 68 l12 -6 h34 l-12 6z" fill="#7dd35f" />
+                    <path d="M200 68 h34 v12 h-34z" fill="url(#soil3d)" />
+                  </g>
+                  <circle cx="168" cy="66" r="7" fill="#ffd23f" stroke="#a86206" stroke-width="2" />
+                  <circle cx="226" cy="44" r="7" fill="#ffd23f" stroke="#a86206" stroke-width="2" />
+                  <ellipse class="mango-hop" cx="70" cy="86" rx="12" ry="14" fill="#ff9f2e" stroke="#b9560a" stroke-width="2" />
+                </svg>
+              </div>
             </div>
           </div>
 
-          <div class="grid-3 studio-grid">
-            <article class="card reveal">
-              <h3>11 physics sliders</h3>
-              <p>Tune walk and run speed, acceleration, friction, air steering and drag, with a jump envelope visualizer that draws the arc as you drag.</p>
-              <svg class="envelope" viewBox="0 0 200 70" aria-hidden="true"><path d="M8 62 C 50 -8, 150 -8, 192 62" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" /><circle class="env-dot" r="5" fill="currentColor" /></svg>
-            </article>
-            <article class="card reveal">
-              <h3>Figma-style rulers</h3>
-              <p>Pixel rulers, drag-out guides and a snap grid keep platforms aligned, so layouts stay clean and easy to read at a glance.</p>
-            </article>
-            <article class="card reveal">
-              <h3>Course Packs</h3>
-              <p>Bundle several stages into one pack, give it a name and an order, and share the whole set as a single link.</p>
-            </article>
-            <article class="card reveal">
-              <h3>1200&times;630 Share Cards</h3>
-              <p>Every course renders its own share card with a QR code, ready to post wherever your friends hang out.</p>
-            </article>
-            <article class="card card-wide reveal">
+          <!-- Asymmetric Blueprint Breakdown: Interactive Physics & Tool Ledger + Brass Creator Seal Plaque -->
+          <div class="studio-blueprint">
+            <div class="blueprint-left">
+              <article class="bp-module reveal">
+                <div class="bp-module-head">
+                  <div>
+                    <span class="bp-spec-code">SPEC // TUNING CURVE</span>
+                    <h3>11 physics sliders</h3>
+                  </div>
+                  <div class="env-presets" role="group" aria-label="Jump arc presets">
+                    <button type="button" class="env-btn is-active" data-env-preset="classic" aria-pressed="true">Classic</button>
+                    <button type="button" class="env-btn" data-env-preset="floaty" aria-pressed="false">Floaty</button>
+                    <button type="button" class="env-btn" data-env-preset="crisp" aria-pressed="false">Crisp</button>
+                  </div>
+                </div>
+                <p>
+                  Tune walk and run speed, acceleration, friction, air steering and drag, with a jump envelope visualizer that draws
+                  the arc as you drag.
+                </p>
+                <div class="envelope-stage">
+                  <svg class="envelope" viewBox="0 0 200 70" aria-hidden="true">
+                    <line x1="8" y1="62" x2="192" y2="62" stroke="rgba(141,212,255,0.28)" stroke-width="1" stroke-dasharray="3 4" />
+                    <path id="env-path" d="M8 62 C 50 -8, 150 -8, 192 62" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+                    <circle class="env-dot" id="env-dot" r="5" fill="currentColor" />
+                  </svg>
+                  <div class="env-telemetry" id="env-telemetry" aria-live="polite">
+                    <span>GRAVITY <b>1.00x</b></span>
+                    <span>JUMP <b>14.2</b></span>
+                    <span>AIR DRAG <b>0.18</b></span>
+                  </div>
+                </div>
+              </article>
+
+              <ul class="bp-ledger reveal">
+                <li>
+                  <span class="bp-idx">01 // ALIGN</span>
+                  <div>
+                    <h3>Figma-style rulers</h3>
+                    <p>Pixel rulers, drag-out guides and a snap grid keep platforms aligned, so layouts stay clean and easy to read at a glance.</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="bp-idx">02 // BUNDLE</span>
+                  <div>
+                    <h3>Course Packs</h3>
+                    <p>Bundle several stages into one pack, give it a name and an order, and share the whole set as a single link.</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="bp-idx">03 // EXPORT</span>
+                  <div>
+                    <h3>1200&times;630 Share Cards</h3>
+                    <p>Every course renders its own share card with a QR code, ready to post wherever your friends hang out.</p>
+                  </div>
+                </li>
+              </ul>
+            </div>
+
+            <aside class="seal-plaque reveal">
+              <div class="seal-emblem" aria-hidden="true">
+                <svg viewBox="0 0 88 88">
+                  <circle cx="44" cy="44" r="39" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 4" />
+                  <circle cx="44" cy="44" r="31" fill="rgba(255, 210, 63, 0.08)" stroke="currentColor" stroke-width="2" />
+                  <polygon points="44,18 51,33 67,35 55,46 58,62 44,54 30,62 33,46 21,35 37,33" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+                  <circle cx="44" cy="44" r="5" fill="currentColor" />
+                </svg>
+                <span class="seal-tag">CRYPTOGRAPHIC PROVENANCE</span>
+              </div>
               <h3>Creator Seal: you own what you make</h3>
               <p>
                 Each stage is signed on your device with a cryptographic Creator Seal. Anyone can play a shared link, but only
                 the creator can edit it. It all happens client-side, with no account and no server.
               </p>
-            </article>
-          </div>
-
-          <div class="cta-row reveal">
-            <a class="btn btn-play btn-lg" href="../editor/"><span>Open Level Studio</span></a>
-            <a class="btn btn-ghost btn-lg" href="../"><span>Play World 1</span></a>
+              <div class="cta-row">
+                <a class="btn btn-play btn-lg" href="../editor/"><span>Open Level Studio</span></a>
+                <a class="btn btn-ghost btn-lg" href="../"><span>Play World 1</span></a>
+              </div>
+            </aside>
           </div>
         </div>
         <button type="button" class="meadow-coin coin-studio" data-coin="5" aria-label="Collect meadow coin 5 of 5">
@@ -417,9 +699,20 @@
         </button>
       </section>
 
-      <!-- SUPPORT -->
+      <!-- SUPPORT: Hand-Stamped Atelier Postcard -->
       <section class="support-section" id="support" aria-labelledby="support-title">
         <div class="support-card reveal">
+          <div class="postcard-header" aria-hidden="true">
+            <span class="postcard-mark">POSTCARD // INDEPENDENT CRAFT</span>
+            <svg class="postage-stamp" viewBox="0 0 68 76">
+              <rect x="3" y="3" width="62" height="70" rx="4" fill="#f3dfc1" stroke="#2b1d16" stroke-width="2" stroke-dasharray="3 2" />
+              <rect x="8" y="8" width="52" height="60" rx="2" fill="#e0790f" opacity="0.16" />
+              <circle cx="34" cy="34" r="14" fill="#ffb22e" stroke="#2b1d16" stroke-width="2" />
+              <path d="M34 19 C 40 12, 46 15, 42 22" fill="#4f9d4a" stroke="#2b1d16" stroke-width="1.6" />
+              <text x="34" y="61" text-anchor="middle" font-size="8" font-weight="700" fill="#2b1d16">BR 2026</text>
+            </svg>
+          </div>
+
           <h2 id="support-title">Support Independent Craft</h2>
           <p>
             Super Mango Whimsy is completely free &mdash; no ads, no accounts, playable offline anywhere. If you enjoyed
@@ -461,14 +754,57 @@
       </section>
     </main>
 
-    <footer class="footer">
-      <div class="footer-inner">
-        <span>Super Mango Whimsy &middot; Sunpetal Meadow</span>
-        <nav aria-label="Footer">
-          <a href="../">Play</a>
-          <a href="../editor/">Level Studio</a>
-          <a href="#top">Back to top</a>
-        </nav>
+    <!-- FOOTER: Clay Meadow Grass Rim & Jonathan Peris Credits Colophon -->
+    <footer class="footer" aria-label="Credits and site colophon">
+      <div class="footer-grass" aria-hidden="true">
+        <svg viewBox="0 0 1440 48" preserveAspectRatio="none">
+          <path d="M0,48 L0,20 Q120,6 240,22 T480,18 T720,24 T960,16 T1200,22 T1440,18 L1440,48 Z" fill="#4f9d4a" />
+          <path d="M0,48 L0,30 Q180,18 360,30 T720,28 T1080,32 T1440,26 L1440,48 Z" fill="#3a7a38" />
+        </svg>
+      </div>
+
+      <div class="footer-earth">
+        <div class="footer-grid">
+          <div class="footer-brand-col">
+            <div class="footer-mark">
+              <img src="../ui/icon_mango.svg" alt="" width="34" height="34" />
+              <div>
+                <strong>Super Mango Whimsy &middot; Sunpetal Meadow</strong>
+                <span>World 1 Clay Diorama &amp; Level Studio</span>
+              </div>
+            </div>
+            <p class="footer-credit-copy">
+              Crafted by <a href="https://jonathanperis.dev/" target="_blank" rel="noopener">Jonathan Peris</a> in Itanha&eacute;m, SP.
+              Code and tooling shared under the
+              <a href="https://github.com/jonathanperis/super-mango-whimsy/blob/main/LICENSE" target="_blank" rel="noopener">MIT license</a>.
+            </p>
+          </div>
+
+          <div class="footer-col">
+            <h2>Explore</h2>
+            <nav aria-label="Footer navigation">
+              <a href="../">Play World 1</a>
+              <a href="../editor/">Level Studio</a>
+              <a href="#vision">Field Guide</a>
+              <a href="#top">Back to top</a>
+            </nav>
+          </div>
+
+          <div class="footer-col">
+            <h2>Credits &amp; Links</h2>
+            <ul>
+              <li><a href="https://jonathanperis.dev/" target="_blank" rel="noopener">jonathanperis.dev</a></li>
+              <li><a href="https://github.com/jonathanperis/super-mango-whimsy" target="_blank" rel="noopener">Source on GitHub</a></li>
+              <li><a href="https://github.com/jonathanperis" target="_blank" rel="noopener">GitHub (@jonathanperis)</a></li>
+              <li><a href="https://buymeacoffee.com/jonathanperis" target="_blank" rel="noopener">Buy Me a Coffee</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-colophon">
+          <span>&copy; 2026 <a href="https://jonathanperis.dev/" target="_blank" rel="noopener">Jonathan Peris</a> &middot; Itanha&eacute;m, SP</span>
+          <span>Set in Fredoka &middot; WebGL2 &amp; Canvas2D &middot; Zero trackers</span>
+        </div>
       </div>
     </footer>
 

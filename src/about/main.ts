@@ -44,6 +44,7 @@ function initHero(): void {
   const canvas = document.getElementById('about-hero-canvas') as HTMLCanvasElement | null;
   const hero = document.getElementById('top');
   const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('.mood-chip'));
+  const gels = Array.from(document.querySelectorAll<HTMLButtonElement>('.mood-gel[data-mood-pick]'));
   const whimsyBtn = document.getElementById('whimsy-toggle') as HTMLButtonElement | null;
   const desc = document.getElementById('mood-desc');
 
@@ -59,9 +60,18 @@ function initHero(): void {
       chip.tabIndex = on ? 0 : -1;
       if (on && focus) chip.focus();
     });
+    gels.forEach((gel) => {
+      const on = gel.dataset.moodPick === mood.id;
+      gel.classList.toggle('is-active', on);
+      gel.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     if (desc) desc.textContent = mood.blurb;
     diorama?.setMood(mood);
   };
+
+  gels.forEach((gel) => {
+    gel.addEventListener('click', () => applyMood(gel.dataset.moodPick ?? DEFAULT_MOOD_ID));
+  });
 
   chips.forEach((chip) => {
     chip.addEventListener('click', () => applyMood(chip.dataset.mood ?? DEFAULT_MOOD_ID));
@@ -481,10 +491,70 @@ function registerAboutServiceWorker(): void {
   }
 }
 
+interface EnvelopePreset {
+  path: string;
+  gravity: string;
+  jump: string;
+  drag: string;
+}
+
+const ENVELOPE_PRESETS: Record<string, EnvelopePreset> = {
+  classic: {
+    path: 'M8 62 C 50 -8, 150 -8, 192 62',
+    gravity: '1.00x',
+    jump: '14.2',
+    drag: '0.18',
+  },
+  floaty: {
+    path: 'M8 62 C 40 -22, 162 -22, 192 62',
+    gravity: '0.76x',
+    jump: '15.6',
+    drag: '0.11',
+  },
+  crisp: {
+    path: 'M8 62 C 48 6, 134 10, 192 62',
+    gravity: '1.28x',
+    jump: '13.4',
+    drag: '0.26',
+  },
+};
+
+/* ------------------------------------------- Chapter 04 jump envelope presets */
+function initEnvelopePresets(): void {
+  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-env-preset]'));
+  const pathEl = document.getElementById('env-path');
+  const dotEl = document.getElementById('env-dot') as (Element & ElementCSSInlineStyle) | null;
+  const telemetry = document.getElementById('env-telemetry');
+  if (buttons.length === 0 || !pathEl || !telemetry) return;
+
+  const metricValues = Array.from(telemetry.querySelectorAll<HTMLElement>('b'));
+
+  const applyPreset = (key: string): void => {
+    const preset = ENVELOPE_PRESETS[key] ?? ENVELOPE_PRESETS.classic;
+    pathEl.setAttribute('d', preset.path);
+    if (dotEl) dotEl.style.offsetPath = `path('${preset.path}')`;
+    if (metricValues.length >= 3) {
+      metricValues[0].textContent = preset.gravity;
+      metricValues[1].textContent = preset.jump;
+      metricValues[2].textContent = preset.drag;
+    }
+    buttons.forEach((btn) => {
+      const active = btn.dataset.envPreset === key;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  };
+
+  buttons.forEach((btn) => {
+    btn.addEventListener('click', () => applyPreset(btn.dataset.envPreset ?? 'classic'));
+  });
+}
+
 /* ------------------------------------------------------------------ boot */
 function boot(): void {
   initHero();
   initTilt();
+  initEnvelopePresets();
   initAnimPause();
   initReveal();
   initNavSpy();
