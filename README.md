@@ -142,4 +142,4 @@ scripts/
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Project source code (`src/`, `scripts/`, `tests/`): MIT — see [LICENSE](LICENSE). Creative assets (CC BY 4.0, with AI-generation provenance) and third-party components (`three`, Fredoka under SIL OFL 1.1): see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
